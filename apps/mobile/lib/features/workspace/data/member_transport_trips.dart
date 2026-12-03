@@ -125,18 +125,32 @@ class MemberRecordedTrips {
   final List<RecordedTransportTrip> trips;
 }
 
+typedef LinkedChildSchoolTodayTrips = ({
+  TransportTripWindow window,
+  MemberRecordedTrips data,
+});
+
 extension MemberTransportTripsDirectory on SchoolDirectory {
   Future<TransportTripWindow> transportTripWindow(
     SchoolMembership school,
     MemberTransportAccess access, {
     CancelToken? cancel,
+  }) => _transportTripWindow(school, access, cancel: cancel);
+
+  Future<TransportTripWindow> _transportTripWindow(
+    SchoolMembership school,
+    MemberTransportAccess access, {
+    CancelToken? cancel,
+    bool requireCompleteResponse = false,
   }) async {
     final scope = _transportScope(school);
     if (access._scope != scope) throw _forbidden;
-    final window = await _getObject(
+    final window = await _read(
       '${_memberTransportPath(school, null)}/trip-window',
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
       parse: (row) {
+        if (row is! Map<String, Object?>) throw _invalid;
         final today = _date(row, 'schoolToday');
         final first = _date(row, 'earliestDay');
         final zone = _field(row, 'timezone', 64);
@@ -152,6 +166,32 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     return window;
   }
 
+  Future<LinkedChildSchoolTodayTrips> linkedChildRecordedTripsToday(
+    SchoolMembership school,
+    MemberTransportAccess access,
+    TransportChild child, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _transportScope(school);
+    if (access._scope != scope || child._scope != scope) throw _forbidden;
+    final window = await _transportTripWindow(
+      school,
+      access,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
+    final data = await _memberTransportTrips(
+      school,
+      access,
+      window,
+      window.schoolToday,
+      child: child,
+      cancel: cancel,
+      revalidateExactChild: true,
+    );
+    return (window: window, data: data);
+  }
+
   Future<MemberRecordedTrips> memberTransportTrips(
     SchoolMembership school,
     MemberTransportAccess access,
@@ -159,6 +199,23 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     DateTime day, {
     TransportChild? child,
     CancelToken? cancel,
+  }) => _memberTransportTrips(
+    school,
+    access,
+    window,
+    day,
+    child: child,
+    cancel: cancel,
+  );
+
+  Future<MemberRecordedTrips> _memberTransportTrips(
+    SchoolMembership school,
+    MemberTransportAccess access,
+    TransportTripWindow window,
+    DateTime day, {
+    TransportChild? child,
+    CancelToken? cancel,
+    bool revalidateExactChild = false,
   }) async {
     final scope = _transportScope(school);
     if (access._scope != scope ||
@@ -174,11 +231,15 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
       query: {'day': _schoolDatePath(chosen)},
       cancel: cancel,
       badRequest: _invalidDate,
+      requireCompleteResponse: revalidateExactChild,
       parse: (row) =>
           RecordedTransportTrip._parse(row, chosen, window.timezone),
     );
     if (scope != _transportScope(school)) throw _forbidden;
     if (rows.length > 100) throw _invalid;
-    return MemberRecordedTrips._(name, List.unmodifiable(rows));
+    final verifiedName = revalidateExactChild
+        ? await _verifyTransportAudience(school, scope, child, cancel)
+        : name;
+    return MemberRecordedTrips._(verifiedName, List.unmodifiable(rows));
   }
 }

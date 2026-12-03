@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ApiError } from '../../../../../../lib/api';
+import { key } from '../../../../../../lib/auth';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import {
   ADMISSION_DOCUMENTS_MANAGE, DOCUMENT_STATUS_PAGE, UnverifiedAdmissionDocumentRegister,
-  admissionDocumentRegister, documentRegisterPaths, documentRegisterQuery,
+  admissionDocumentRegister, documentRegisterPaths, documentRegisterQuery, exactAdmissionDocumentStatus,
+  openDocumentStatusSelection, sealDocumentStatusSelection,
 } from '../../../../../../lib/admission-document-register';
 import { HomeworkFrame } from '../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
@@ -32,14 +34,22 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
   if (!school.permissions.includes(ADMISSION_DOCUMENTS_MANAGE)) notFound();
   // The native listing independently checks both staff grants and the exact
   // case. It is not the separately gated synthetic blob-store capability.
-  const result=await admissionDocumentRegister(token,school.id,caseId.data,query.data.after).catch((error:unknown)=>{
+  const {after,slot}=query.data;
+  const recover=(error:unknown)=>{
+    if (slot && error instanceof TypeError) return null; // Fetch transport failed; no slot data is known.
     if (error instanceof UnverifiedAdmissionDocumentRegister || error instanceof SyntaxError ||
         (error instanceof ApiError && [502,503,504].includes(error.status)) ||
         (error instanceof DOMException && error.name==='TimeoutError')) return null;
     return onAdmissionError(error);
-  });
+  };
   const {casePath,documentPage}=documentRegisterPaths(school.id,caseId.data,query.data);
+  const selection=slot ? await openDocumentStatusSelection(key(),token,school.id,caseId.data,slot) : null;
+  const exact=selection ? await exactAdmissionDocumentStatus(token,school.id,caseId.data,selection).catch(recover) : null;
+  const result=slot ? null : await admissionDocumentRegister(token,school.id,caseId.data,after).catch(recover);
   const page=result?.slice(0,DOCUMENT_STATUS_PAGE)??[];
+  const selectionKey=page.length ? key() : null;
+  const links=selectionKey ? await Promise.all(page.map(async row => ({row,
+    ticket:await sealDocumentStatusSelection(selectionKey,token,school.id,caseId.data,row.id)}))) : [];
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private admissions workspace" title="Case document status">
     <RevalidatePrivatePage />
@@ -48,11 +58,19 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
       <h2 id="document-status-list">Upload and scan register</h2>
       <p>A clean scan does not mean an officer reviewed the document. This page does not show file contents,
         delivery, custody or an admission decision.</p>
-      {result===null ? <>
+      {slot ? <>
+        <h3>Recorded upload and scan status</h3>
+        {exact ? <p><strong>{exact.label}</strong>: {labels[exact.state]}</p>
+          : <p role="alert">The selected document slot could not be verified. No status is shown.</p>}
+        <p>{selection && <><a className="button secondary" href={documentPage(after,slot)}>Check this slot again</a>{' '}</>}
+          <a className={selection ? 'text-link' : 'button secondary'} href={documentPage(after)}>Back to the document status page</a></p>
+      </> : result===null ? <>
         <p role="alert">The current page could not be verified. No document status is shown.</p>
         <p><a className="button secondary" href={documentPage(query.data.after)}>Check this document page again</a></p>
-      </> : page.length ? <ul className="academic-list">{page.map(row=>
-        <li key={row.id}><strong>{row.label}</strong><p>{labels[row.state]}</p></li>)}</ul>
+      </> : page.length ? <ul className="academic-list">{links.map(({row,ticket})=>
+        <li key={row.id}><strong>{row.label}</strong><p>{labels[row.state]}</p>
+          <a className="text-link" href={documentPage(after,ticket)}
+            aria-label={'Check current status for ' + row.label}>Check current status</a></li>)}</ul>
       : <p>No document slots were returned on this page.</p>}
       {result && (query.data.after || result.length>DOCUMENT_STATUS_PAGE) &&
         <nav className="workspace-tools" aria-label="Document status pages">

@@ -4,7 +4,10 @@ import {ZodError} from 'zod';
 import {ApiError} from '../../../../../lib/api';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {key} from '../../../../../lib/auth';
-import {canReviewPromotion,IncompletePromotionBasis,promotionPath,promotionQuery,reviewPromotion,sealReviewedPromotion} from '../../../../../lib/academic-promotion';
+import {canReviewPromotion,IncompletePromotionBasis,openRecordedPromotionCheck,promotionPath,promotionQuery,
+  recordedPromotionCheckPath,reviewPromotion,sealRecordedPromotionCheck,sealReviewedPromotion} from '../../../../../lib/academic-promotion';
+import {IncompleteRecordedPromotionRead,readRecordedRolloverTarget} from '../../../../../lib/academic-rollover-api';
+import {hasAcademicRolloverGrants} from '../../../../../lib/academic-rollover-contracts';
 import {placementProvenancePath} from '../../../../../lib/placement-provenance-contracts';
 import {openPlacementProvenance} from '../../../../../lib/placement-provenance-ticket';
 import {IncompletePlacementProvenance} from '../../../../../lib/placement-provenance-api';
@@ -21,12 +24,41 @@ export default async function SingleStudentPromotionPage({params,searchParams}:{
 }){
   const query=promotionQuery.safeParse(await searchParams);
   if(!query.success)notFound();
-  const {selection,targetYear,targetClass}=query.data;
+  const {selection,targetYear,targetClass,recorded}=query.data;
   const {school,token}=await signedSchool((await params).schoolId);
   if(!canReviewPromotion(school.permissions))notFound();
   const selected=await openPlacementProvenance(key(),token,school.id,selection);
   if(!selected)notFound();
   const {school:schoolId,year,cls,student}=selected;
+  const previous=placementProvenancePath(schoolId,selection);
+  const canVerify=hasAcademicRolloverGrants(school.permissions);
+  if(recorded){
+    if(!canVerify)notFound();
+    const target=await openRecordedPromotionCheck(key(),token,schoolId,selection,recorded);
+    if(!target)notFound();
+    const recordedCheckPath=recordedPromotionCheckPath(schoolId,selection,recorded);
+    const status=await academicView(readRecordedRolloverTarget(token,{
+      school:schoolId,sourceYearId:year,sourceClassId:cls,...target,
+    },student).catch((cause:unknown)=>{
+      if(cause instanceof IncompleteRecordedPromotionRead||cause instanceof TypeError||
+        (cause instanceof ApiError&&[409,422,429,500,502,503,504].includes(cause.status))||
+        (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+      throw cause;
+    }));
+    return <HomeworkFrame schoolId={schoolId} schoolName={school.displayName} caption="Private academic staff" title="Check the exact recorded promotion">
+      <RevalidatePrivatePage/>
+      <p><a href={previous}>Back to source placement evidence</a></p>
+      <section className="panel" aria-labelledby="exact-recorded-promotion">
+        <h2 id="exact-recorded-promotion">Recorded result for this selection</h2>
+        <p role="status">{status==='matching'?'A promotion is recorded for this exact learner, source placement and target year and class.':
+          status==='other'?'A promotion is recorded from this source, but not to the selected target.':
+          status==='not-matching'?'No promotion to the selected target was found. An existing target placement is not a promotion.':
+          'The exact recorded promotion could not be verified. No status was inferred.'}</p>
+        <p>This check does not send a promotion or identify which request recorded any result.</p>
+        <p><a className="button secondary" href={recordedCheckPath}>Check this exact result again</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const turn=await academicView(reviewPromotion(token,{school:schoolId,year,cls,student},targetYear,targetClass)).catch((error:unknown)=>{
     if(error instanceof IncompletePromotionBasis||error instanceof IncompletePlacementProvenance||error instanceof ZodError||
       (error instanceof ApiError&&[502,503,504].includes(error.status))||
@@ -36,7 +68,6 @@ export default async function SingleStudentPromotionPage({params,searchParams}:{
   if(turn.kind==='invalid')notFound();
   const summary=turn.kind==='review'?turn.basis:turn.kind==='years'||turn.kind==='classes'?turn:null;
   const href=(chosenYear?:string,chosenClass?:string)=>promotionPath(schoolId,selection,chosenYear,chosenClass);
-  const previous=placementProvenancePath(schoolId,selection);
   return <HomeworkFrame schoolId={schoolId} schoolName={school.displayName} caption="Private academic staff" title="Review a single student promotion">
     <RevalidatePrivatePage/>
     <p><a href={previous}>Back to source placement evidence</a></p>
@@ -67,7 +98,9 @@ export default async function SingleStudentPromotionPage({params,searchParams}:{
       <p><strong>Target:</strong> {turn.basis.year.label} · {room(turn.basis.cls)}</p>
       <p>{turn.basis.targetAlreadyPlaced?'This exact target class placement is already recorded. The promotion will use that placement.'
         :'The promotion will create the selected target-year placement.'} The source placement is retained.</p>
-      <PromotionReview school={schoolId} ticket={await sealReviewedPromotion(key(),token,turn.basis)} statusPath={previous}/>
+      <PromotionReview school={schoolId} ticket={await sealReviewedPromotion(key(),token,turn.basis)} statusPath={previous}
+        recordedCheckPath={canVerify?recordedPromotionCheckPath(schoolId,selection,
+          await sealRecordedPromotionCheck(key(),token,selection,turn.basis)):undefined}/>
       <p><a href={href(turn.basis.year.id)}>Return to target classes without recording a promotion</a></p>
     </section>}
   </HomeworkFrame>;

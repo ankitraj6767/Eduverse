@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { EncryptJWT } from 'jose';
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import * as contracts from '../lib/admission-document-content-contracts.ts';
 import * as common from '../lib/contracts.ts';
@@ -14,6 +16,8 @@ const school = id(1), caseId = id(2), caseListAfter = id(3);
 const caseUrl = '/workspace/'+school+'/admissions/'+caseId;
 const native = '/api/v1/schools/'+school+'/admission-cases/'+caseId+'/documents';
 const ctx = {caseListAfter,revisionAfter:'4'};
+const staffKey = new Uint8Array(32).fill(4);
+const staffActor = 'ordinary-synthetic-staff';
 const denial = new Error('Synthetic role or exact case denied');
 const row = (n: number, state = 'PENDING') => ({id:id(n),label:'Synthetic slot '+n,state});
 class ApiError extends Error {
@@ -28,10 +32,10 @@ function load<T>(path:string, dependencies:Record<string,unknown>):T {
   compileFunction(output,['require','exports'])((name:string)=>Object.hasOwn(dependencies,name)?dependencies[name]:external(name),symbols);
   return symbols as T;
 }
-function fixture(reply:()=>Response, canManage = true, admitted = true){
+function fixture(reply:()=>Response, canManage = true, admitted = true, actor = staffActor, activeSchool = school, activeCase = caseId){
   const trace:string[]=[];
   const api={ApiError, async response(path:string,token:string, ...rest:unknown[]){
-    assert.equal(token,'ordinary-synthetic-staff');
+    assert.equal(token,actor);
     assert.deepEqual(rest,[]);
     trace.push(path);
     return reply();
@@ -43,19 +47,21 @@ function fixture(reply:()=>Response, canManage = true, admitted = true){
     '../app/workspace/[schoolId]/admissions/[caseId]/documents/page.tsx',{
     'next/navigation':{notFound(){throw denial;}},
     '../../../../../../lib/api':api,'../../../../../../lib/contracts':common,
+    '../../../../../../lib/auth':{key:()=>staffKey},
     '../../../../../../lib/admission-document-register':lib,
     '../../../homework/frame':{HomeworkFrame:({children}:{children:unknown})=>children},
     '../../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
     '../../access':{
       async schoolForAdmissions(requested:string){
-        if(!admitted||requested!==school)throw denial;
-        return {school:{id:school,displayName:'Synthetic school',permissions:canManage?['admissions.documents.manage']:[]},token:'ordinary-synthetic-staff'};
+        if(!admitted||requested!==activeSchool)throw denial;
+        return {school:{id:activeSchool,displayName:'Synthetic school',permissions:canManage?['admissions.documents.manage']:[]},token:actor};
       },
       onAdmissionError(error:unknown):never{throw error;},
     },
   }).default;
-  return {trace,lib,render:async (searchParams:Record<string,string|string[]|undefined>=ctx)=>{
-    const view=await route({params:Promise.resolve({schoolId:school,caseId}),searchParams:Promise.resolve(searchParams)});
+  return {trace,lib,selection:(idValue:string) => lib.sealDocumentStatusSelection(staffKey,actor,activeSchool,activeCase,idValue),
+    render:async (searchParams:Record<string,string|string[]|undefined>=ctx)=>{
+    const view=await route({params:Promise.resolve({schoolId:activeSchool,caseId:activeCase}),searchParams:Promise.resolve(searchParams)});
     return renderToStaticMarkup(view);
   }};
 }
@@ -122,5 +128,102 @@ test('document register never calls native listings without both staff gates or 
     const f=fixture(()=>{throw new ApiError(status);});
     await assert.rejects(f.render(),ApiError);
     assert.deepEqual(f.trace,[native+'?limit=17']);
+  }
+});
+
+test('staff can check one exact selected slot without reopening the page or fetching file content',async()=>{
+  const selectedId=id(14), cursor=id(13);
+  const f=fixture(()=>Response.json([{
+    ...row(14,'QUARANTINED'),objectKey:'private-fixture-object',reviewer:'private-fixture-human',
+  }]));
+  const list=await f.render({...ctx,after:cursor});
+  const open=href(list,'Check current status');
+  assert.equal(open.pathname,caseUrl+'/documents');
+  const ticket=open.searchParams.get('slot')!;
+  assert.ok(ticket&&!ticket.includes(selectedId));
+  assert.deepEqual(Object.fromEntries(open.searchParams),{...ctx,after:cursor,slot:ticket});
+  assert.match(list,/aria-label="Check current status for Synthetic slot 14"/);
+  const body=await f.render(Object.fromEntries(open.searchParams));
+  assert.match(body,/Recorded upload and scan status/);
+  assert.match(body,/<strong>Synthetic slot 14<\/strong>: Quarantined/);
+  assert.doesNotMatch(body,/private-fixture-|Next page|No document slots|<form/);
+  assert.deepEqual(Object.fromEntries(href(body,'Check this slot again').searchParams),{...ctx,after:cursor,slot:ticket});
+  assert.deepEqual(Object.fromEntries(href(body,'Back to the document status page').searchParams),{...ctx,after:cursor});
+  assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=1&after='+cursor]);
+});
+test('selected slot drops a missing or neighboring row and all unverified exact response envelopes',async()=>{
+  const replies=[
+    ()=>Response.json([]),
+    ()=>Response.json([row(15,'CLEAN')]),
+    ()=>Response.json([row(14),row(15,'CLEAN')]),
+    ()=>Response.json([row(14,'UNOBSERVED')]),
+    ()=>Response.json([row(14)],{status:206}),
+    ()=>Response.json([row(14)],{headers:{'Content-Range':'items 0-0/1'}}),
+    ()=>new Response(JSON.stringify([row(14)]),{headers:{'Content-Type':'text/plain'}}),
+    ()=>new Response('{',{headers:{'Content-Type':'application/json'}}),
+    ()=>{throw new ApiError(503);},
+    ()=>{throw new DOMException('Synthetic timeout','TimeoutError');},
+    ()=>{throw new TypeError('Synthetic fetch transport failed');},
+  ];
+  for(const reply of replies){
+    const f=fixture(reply);
+    const ticket=await f.selection(id(14));
+    const body=await f.render({...ctx,slot:ticket});
+    assert.match(body,/The selected document slot could not be verified/);
+    assert.doesNotMatch(body,/Synthetic slot|Next page|No document slots|<form/);
+    assert.deepEqual(Object.fromEntries(href(body,'Check this slot again').searchParams),{...ctx,slot:ticket});
+    assert.deepEqual(f.trace,[native+'?limit=1&after='+id(13)]);
+  }
+});
+test('exact slot selection retains staff and case gates and rejects mixed or invalid slot parameters',async()=>{
+  for(const f of [fixture(()=>Response.json([row(14)]),false),fixture(()=>Response.json([row(14)]),true,false)]){
+    await assert.rejects(f.render({slot:await f.selection(id(14))}),denial);
+    assert.deepEqual(f.trace,[]);
+  }
+  for(const value of ['bad',[id(14),id(15)]]){
+    const f=fixture(()=>Response.json([row(14)]));
+    await assert.rejects(f.render({slot:value}),denial);
+    assert.deepEqual(f.trace,[]);
+  }
+  for(const status of [401,403,404,429]){
+    const f=fixture(()=>{throw new ApiError(status);});
+    await assert.rejects(f.render({slot:await f.selection(id(14))}),ApiError);
+    assert.deepEqual(f.trace,[native+'?limit=1&after='+id(13)]);
+  }
+});
+test('exact document keyset read computes the PostgreSQL bytewise predecessor across UUID field boundaries',async()=>{
+  const boundaries: Array<[string, string | undefined]> = [
+    ['e8fa2a52-cbb5-4f76-9000-000000000000','e8fa2a52-cbb5-4f76-8fff-ffffffffffff'],
+    ['e8fa2a52-cbb5-4f76-8000-000000000000','e8fa2a52-cbb5-4f76-7fff-ffffffffffff'],
+    ['00000000-0000-0000-0000-000000000000',undefined],
+  ];
+  for(const [selected,after] of boundaries){
+    const f=fixture(()=>Response.json([{...row(14),id:selected}]));
+    assert.match(await f.render({slot:await f.selection(selected)}),/Synthetic slot 14/);
+    assert.deepEqual(f.trace,[native+'?limit=1'+(after?'&after='+after:'')]);
+  }
+});
+
+test('status preview never reinterprets an edited, expired, foreign-case, foreign-school, or other-session selection',async()=>{
+  const original=fixture(()=>Response.json([row(14)]));
+  const ticket=await original.selection(id(14));
+  const otherSchool=fixture(()=>Response.json([row(14)]),true,true,staffActor,id(90));
+  const otherCase=fixture(()=>Response.json([row(14)]),true,true,staffActor,school,id(91));
+  const otherActor=fixture(()=>Response.json([row(14)]),true,true,'other-synthetic-staff');
+  const past=Math.floor(Date.now()/1000)-301;
+  const claims={school,caseId,slot:id(14),viewer:createHash('sha256').update(staffActor).digest('hex')};
+  const wrongTime=await new EncryptJWT(claims).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer('eduverse-web').setAudience('eduverse-admission-document-status-v1')
+    .setIssuedAt(past).setExpirationTime(past+300).encrypt(staffKey);
+  const wrongPurpose=await new EncryptJWT(claims).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer('eduverse-web').setAudience('session').setIssuedAt().setExpirationTime('5m').encrypt(staffKey);
+  for(const [f,slot] of [[otherSchool,ticket],[otherCase,ticket],[otherActor,ticket],
+    [original,id(14)],[original,(ticket[0]==='A'?'B':'A')+ticket.slice(1)],[original,wrongTime],
+    [original,wrongPurpose]] as const){
+    const body=await f.render({slot});
+    assert.match(body,/The selected document slot could not be verified/);
+    assert.doesNotMatch(body,/Synthetic slot|Check this slot again/);
+    assert.equal(href(body,'Back to the document status page').searchParams.has('slot'),false);
+    assert.deepEqual(f.trace,[]);
   }
 });

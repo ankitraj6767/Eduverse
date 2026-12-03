@@ -26,3 +26,22 @@ export async function explainRolloverLearner(token:string,scope:RolloverScope,st
   if(reason.snapshot!==snapshot)throw Error('Unexpected academic rollover snapshot');
   return reason.reason;
 }
+
+export class IncompleteRecordedPromotionRead extends Error {}
+
+// No expectedSnapshot/day: an explicit, fresh observation for this known learner;
+// the native endpoint compares the persisted target in one read-only snapshot.
+export async function readRecordedRolloverTarget(token:string,scope:RolloverScope,student:string){
+  const reply=await response(exact(scope,student),token);
+  if(reply.status!==200||reply.headers.has('Content-Range')||
+    reply.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
+    void reply.body?.cancel().catch(()=>{});
+    throw new IncompleteRecordedPromotionRead();
+  }
+  let payload:unknown;
+  try{payload=await reply.json();}catch{throw new IncompleteRecordedPromotionRead();}
+  const parsed=rolloverExactReason.safeParse(payload);
+  if(!parsed.success)throw new IncompleteRecordedPromotionRead();
+  return parsed.data.reason==='ALREADY_PROMOTED'?'matching' as const:
+    parsed.data.reason==='OTHER_PROMOTION'?'other' as const:'not-matching' as const;
+}

@@ -6,7 +6,7 @@ import {submitReviewedPromotion,type PromotionOutcome} from './actions';
 const subscribe=()=>()=>{};
 const yes=()=>true,no=()=>false;
 
-export function PromotionReview({school,ticket,statusPath}:{school:string;ticket:string;statusPath:string}){
+export function PromotionReview({school,ticket,statusPath,recordedCheckPath}:{school:string;ticket:string;statusPath:string;recordedCheckPath?:string}){
   const ready=useSyncExternalStore(subscribe,yes,no);
   const [confirm,setConfirm]=useState(false);
   const [pending,start]=useTransition();
@@ -15,6 +15,9 @@ export function PromotionReview({school,ticket,statusPath}:{school:string;ticket
   return result?<div>
     <p role={result.kind==='recorded'?'status':'alert'}>{result.message}</p>
     <a className="button secondary" href={statusPath}>Check source placement</a>
+    {result.kind==='unconfirmed'&&recordedCheckPath&&<p>
+      <a className="button secondary" href={recordedCheckPath}>Check the exact recorded promotion</a>
+    </p>}
   </div>:<form aria-label="Record reviewed student promotion" onSubmit={event=>{
     event.preventDefault();
     if(!ready||!confirm||submitted.current)return;
