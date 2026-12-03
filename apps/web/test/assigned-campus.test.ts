@@ -27,7 +27,7 @@ function load<T>(path:string,deps:Record<string,unknown>):T {
   const js=ts.transpileModule(readFileSync(source,'utf8'),{fileName:source.pathname,
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   const exports={};
-  compileFunction(js,['require','exports'])(name=>Object.hasOwn(deps,name)?deps[name]:external(name),exports);
+  compileFunction(js,['require','exports'])((name:string)=>Object.hasOwn(deps,name)?deps[name]:external(name),exports);
   return exports as T;
 }
 
