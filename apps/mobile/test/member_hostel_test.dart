@@ -375,6 +375,63 @@ void main() {
     },
   );
 
+  for (final moduleDisabled in [false, true]) {
+    final permission = moduleDisabled ? 'hostel module' : 'selected child link';
+    testWidgets(
+      'same-session $permission loss discards an already requested bed',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var noLongerAuthorized = false;
+        final adapter = DirectoryAdapter(
+          (r) => switch (r.path) {
+            _capability when noLongerAuthorized && moduleDisabled => (
+              200,
+              {'enabled': false},
+            ),
+            childrenPath when noLongerAuthorized && !moduleDisabled => (
+              200,
+              [child(2)],
+            ),
+            _ when r.path == _linked(1) => pending.future,
+            _ => _standard(r),
+          },
+        );
+        await open(tester, adapter);
+        await tapList(tester, 'Linked child’s boarding bed');
+        await tapList(tester, 'Linked child 1', settle: false);
+        for (var i = 0; i < 7; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(adapter.requests.last.path, _linked(1));
+        expect(find.text('Bed: BED-A_07'), findsNothing);
+
+        final deliveryStart = adapter.requests.length;
+        noLongerAuthorized = true;
+        pending.complete((200, _allocation));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.text('Bed: BED-A_07'), findsNothing);
+        expect(find.text('Room: Synthetic room'), findsNothing);
+        expect(
+          find.text('A current bed allocation is not available.'),
+          findsNothing,
+        );
+        expect(
+          adapter.requests.skip(deliveryStart).map((r) => r.path),
+          [_capability, if (!moduleDisabled) childrenPath],
+        );
+        expect(
+          adapter.requests.where((r) => r.path.endsWith('/allocation')).map(
+            (r) => (r.method, r.path),
+          ),
+          [('GET', _linked(1))],
+        );
+        expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      },
+    );
+  }
+
   testWidgets(
     'lock cancels outstanding exact allocation and clears selection without refetch',
     (tester) async {

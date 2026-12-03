@@ -140,6 +140,24 @@ extension MemberHostelDirectory on SchoolDirectory {
     );
   }
 
+  Future<void> _verifyHostelChild(
+    SchoolMembership school,
+    _HostelScope scope,
+    HostelChild child,
+    CancelToken? cancel,
+  ) async {
+    final links = await myChildren(
+      school,
+      after: child._previous,
+      cancel: cancel,
+    );
+    if (scope != _hostelScope(school) ||
+        links.familyAccess?._scope != _familyScope(school) ||
+        !links.children.any((row) => row._studentId == child._student)) {
+      throw _forbidden;
+    }
+  }
+
   Future<MemberHostelAllocation?> memberHostelAllocation(
     SchoolMembership school,
     MemberHostelAccess access, {
@@ -158,25 +176,24 @@ extension MemberHostelDirectory on SchoolDirectory {
       if (own._scope != _studentHomeworkScope(school)) throw _forbidden;
       path = '$root/allocation';
     } else {
-      final links = await myChildren(
-        school,
-        after: child._previous,
-        cancel: cancel,
-      );
-      if (links.familyAccess?._scope != _familyScope(school) ||
-          !links.children.any((row) => row._studentId == child._student)) {
-        throw _forbidden;
-      }
+      await _verifyHostelChild(school, scope, child, cancel);
       path = '$root/children/${child._student}/allocation';
     }
     if (scope != _hostelScope(school)) throw _forbidden;
     final result = await _read<MemberHostelAllocation?>(
       path,
       cancel: cancel,
+      requireCompleteResponse: child != null,
       // Intentionally don't distinguish unassigned, released or unavailable.
       onNotFound: () => null,
       parse: MemberHostelAllocation._parse,
     );
+    if (child != null && result != null) {
+      // A dated bed is private. Keep the exact response hidden until the
+      // same still-linked child and enabled module are proved again.
+      await _recheckHostel(school, scope, cancel);
+      await _verifyHostelChild(school, scope, child, cancel);
+    }
     if (scope != _hostelScope(school)) throw _forbidden;
     return result;
   }

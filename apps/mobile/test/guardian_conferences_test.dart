@@ -683,6 +683,87 @@ void main() {
   );
 
   testWidgets(
+    'unconfirmed reservation recovery refuses a removed child and never switches to a sibling',
+    (tester) async {
+      var firstChildRevoked = false;
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == _book(1, 1) && request.method == 'POST') {
+          return (503, null);
+        }
+        if (request.path == childrenPath && firstChildRevoked) {
+          return (200, [child(2)]);
+        }
+        if (request.path == _reservations(2)) {
+          return (200, [_reservation(2)]);
+        }
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await choose(tester, 'Available conference slots');
+      await tapList(tester, 'Review reservation');
+      await tapList(tester, 'Confirm reservation');
+      expect(
+        find.text('The conference change could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.last.path, _book(1, 1));
+
+      firstChildRevoked = true;
+      final recoveryStart = adapter.requests.length;
+      await tester.tap(find.text('Check my reservations'));
+      await tester.pumpAndSettle();
+
+      final denied = adapter.requests.skip(recoveryStart).toList();
+      expect(denied.map((request) => request.path), [_cap, childrenPath]);
+      expect(denied.map((request) => request.method), ['GET', 'GET']);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('No current reservations are listed.'), findsNothing);
+      expect(find.text('The school confirmed your reservation.'), findsNothing);
+      expect(find.text('Synthetic meeting 1'), findsNothing);
+      expect(find.text('Synthetic meeting 2'), findsNothing);
+
+      Future<void> back() async {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+
+      await back();
+      await back();
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(
+        adapter.requests.where((request) => request.path == _reservations(2)),
+        isEmpty,
+      );
+      await tapList(tester, 'Linked child 2');
+      await tapList(tester, 'My reservations');
+
+      expect(find.text('Synthetic meeting 2'), findsOneWidget);
+      expect(find.text('Synthetic meeting 1'), findsNothing);
+      expect(find.text('The school confirmed your reservation.'), findsNothing);
+      final historyReads = adapter.requests
+          .where(
+            (request) =>
+                request.path == _reservations(1) ||
+                request.path == _reservations(2),
+          )
+          .toList();
+      expect(historyReads.map((request) => request.path), [_reservations(2)]);
+      expect(historyReads.single.method, 'GET');
+      expect(
+        historyReads.single.headers['Authorization'],
+        'Bearer access-initial',
+      );
+      expect(
+        adapter.requests
+            .where((request) => request.method != 'GET')
+            .map((request) => (request.method, request.path)),
+        [('POST', _book(1, 1))],
+      );
+    },
+  );
+
+  testWidgets(
     'workspace lock cancels a pending action and ignores late confirmation and no replay',
     (tester) async {
       final pending = Completer<(int, Object?)>();

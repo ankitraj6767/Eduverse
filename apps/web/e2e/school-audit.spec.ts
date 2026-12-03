@@ -55,3 +55,56 @@ test('only an exact audit grant opens the minimal no-store timeline; pagination 
   await expect(page.getByRole('region', {name: 'Time window'}).getByRole('alert')).toContainText('restart at the first page');
   await expect(page.getByRole('region', {name: 'Recorded events'})).toHaveCount(0);
 });
+
+test('signed audit history cannot be reopened after signing out in another tab', async ({page, context, request}) => {
+  await page.goto('/workspace');
+  await page.getByRole('button', {name: 'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading', {name: 'Choose a school'})).toBeVisible();
+
+  const getStats = async () => {
+    const response = await request.get(stats);
+    expect(response.ok()).toBe(true);
+    return await response.json() as {
+      tenant: string; method: string; from: string; to: string; prefix: string | null; after: string | null; limit: number;
+    }[];
+  };
+  const cursor = 'opaque_audit_23';
+  const exact = allowed + route + '?' + new URLSearchParams({from, to, prefix:'calendar.', after:cursor});
+  const before = await getStats();
+  const opened = await page.goto(exact);
+  expect(opened?.status()).toBe(200);
+  expect(opened?.headers()['cache-control']).toContain('no-store');
+  const records = page.getByRole('region', {name: 'Recorded events'});
+  await expect(records.getByRole('listitem')).toHaveCount(2);
+  await expect(records.getByText('2026-11-26 09:16:00.001 UTC', {exact:true})).toBeVisible();
+  const authorized = await getStats();
+  expect(authorized.slice(before.length)).toEqual([
+    {tenant:allowed.split('/').at(-1),method:'GET',from,to,prefix:'calendar.',after:cursor,limit:25},
+  ]);
+
+  const signOut = await context.newPage();
+  try {
+    // Open the same protected route in this session without loading an audit range.
+    await signOut.goto(allowed + route);
+    await expect(signOut.getByRole('heading', {name: 'School audit timeline', exact:true})).toBeVisible();
+    await signOut.getByRole('link', {name: 'Sign out', exact:true}).click();
+    await expect(signOut.getByRole('heading', {name: 'Sign out of Eduverse?'})).toBeVisible();
+    const signedOut = signOut.waitForResponse(response =>
+      new URL(response.url()).pathname === '/auth/logout' && response.request().method() === 'POST');
+    await signOut.getByRole('button', {name: 'Sign out', exact:true}).click();
+    expect((await signedOut).status()).toBe(303);
+    await expect(signOut.getByRole('heading', {name: 'Sign in to Eduverse'})).toBeVisible();
+
+    // The old tab reloads its original exact filters and cursor, not a public copy.
+    // This does not assert what was visible before the user revisited the tab.
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(exact);
+    await page.reload();
+    await expect(page).toHaveURL(/\/workspace$/);
+    await expect(page.getByRole('heading', {name: 'Sign in to Eduverse'})).toBeVisible();
+    await expect(records).toHaveCount(0);
+    expect(await page.content()).not.toMatch(/calendar\.event\.published|must-not-show-audit-|opaque_audit_/);
+    expect(await getStats()).toEqual(authorized);
+  } finally {
+    await signOut.close();
+  }
+});
