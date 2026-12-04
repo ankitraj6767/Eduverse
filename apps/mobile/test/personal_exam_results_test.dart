@@ -42,6 +42,8 @@ const _scored = {
 
 class _RawResultAdapter extends DirectoryAdapter {
   _RawResultAdapter(super.reply);
+  int status = 200;
+  bool contentRange = false;
   String raw =
       '{"version":42,"status":"SCORED","points":78.092e0,"maximumPoints":80.5}';
 
@@ -55,9 +57,10 @@ class _RawResultAdapter extends DirectoryAdapter {
     requests.add(options);
     return ResponseBody.fromString(
       raw,
-      200,
+      status,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        if (contentRange) 'Content-Range': ['bytes 0-9/100'],
       },
     );
   }
@@ -395,6 +398,64 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final ranged in [false, true]) {
+    testWidgets(
+      'partial own result never replaces a score; explicit retry is exact '
+      '(${ranged ? 'ranged 200' : '206'})',
+      (tester) async {
+        final adapter = _RawResultAdapter(standard)
+          ..raw =
+              '{"version":42,"status":"SCORED","points":78.09,"maximumPoints":80.5}';
+        Iterable<(String, String)> readsSince(int checkpoint) => adapter.requests
+            .skip(checkpoint)
+            .map((request) => (request.method, request.path));
+
+        await openExams(tester, adapter);
+        await tapInList(tester, 'View result');
+        expect(find.text('Points: 78.09 out of 80.50'), findsOneWidget);
+        expect(find.text('Released version: 42'), findsOneWidget);
+        adapter.status = ranged ? 200 : 206;
+        adapter.contentRange = ranged;
+        adapter.raw =
+            '{"version":43,"status":"SCORED","points":75.5,"maximumPoints":80.5}';
+        final beforeRefresh = adapter.requests.length;
+        await tapInList(tester, 'Refresh result');
+        expect(readsSince(beforeRefresh), [('GET', _proof), ('GET', _result)]);
+        expect(find.text('Exam result could not be verified'), findsOneWidget);
+        expect(find.text('Algebra assessment'), findsNothing);
+        expect(find.text('Points: 78.09 out of 80.50'), findsNothing);
+        expect(find.text('Points: 75.50 out of 80.50'), findsNothing);
+        expect(find.textContaining('Released version:'), findsNothing);
+        expect(
+          find.text('No released result is available for this examination.'),
+          findsNothing,
+        );
+
+        final beforeRetry = adapter.requests.length;
+        adapter
+          ..status = 200
+          ..contentRange = false;
+        await tester.pumpAndSettle();
+        expect(readsSince(beforeRetry), isEmpty);
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(readsSince(beforeRetry), [('GET', _proof), ('GET', _result)]);
+        expect(find.text('Algebra assessment'), findsOneWidget);
+        expect(find.text('Points: 75.50 out of 80.50'), findsOneWidget);
+        expect(find.text('Released version: 43'), findsOneWidget);
+        expect(find.text('Points: 78.09 out of 80.50'), findsNothing);
+        expect(find.text('Exam result could not be verified'), findsNothing);
+        for (final read in adapter.requests.skip(beforeRefresh)) {
+          expect(read.headers['Authorization'], 'Bearer access-initial');
+          expect(read.headers['Cache-Control'], 'no-store');
+          expect(read.queryParameters, isEmpty);
+          expect(read.followRedirects, isFalse);
+          expect(read.data, isNull);
+        }
+      },
+    );
+  }
 
   testWidgets(
     'revoked student proof is denial and does not fetch another result',

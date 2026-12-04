@@ -188,6 +188,7 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
       child: child,
       cancel: cancel,
       revalidateExactChild: true,
+      requireCompleteAudience: true,
     );
     return (window: window, data: data);
   }

@@ -114,6 +114,38 @@ test('authorized same document page can be retried without treating an unverifie
   assert.match(body,/No document slots were returned on this page/);
   assert.deepEqual(Object.fromEntries(href(body,'First page').searchParams),ctx);
 });
+test('paged document register refuses non-JSON bodies before offering an exact slot selector',async()=>{
+  const cursor=id(13);
+  const rows=[row(14,'CLEAN')];
+  for(const media of ['text/plain',null]){
+    let clean=false;
+    const f=fixture(()=>clean
+      ? Response.json(rows,{headers:{'Content-Type':'Application/JSON; Charset=UTF-8'}})
+      : new Response(new TextEncoder().encode(JSON.stringify(rows)),{
+          headers:media===null ? {} : {'Content-Type':media},
+        }));
+    const rejected=await f.render({...ctx,after:cursor});
+    assert.match(rejected,/The current page could not be verified/);
+    assert.doesNotMatch(rejected,/Synthetic slot 14|Scan reports clean|Check current status|[?&]slot=|No document slots|Next page|First page/);
+    const retry=href(rejected,'Check this document page again');
+    assert.equal(retry.pathname,caseUrl+'/documents');
+    assert.deepEqual(Object.fromEntries(retry.searchParams),{...ctx,after:cursor});
+    assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor]);
+
+    clean=true;
+    const recovered=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(recovered,/Synthetic slot 14/);
+    assert.match(recovered,/Scan reports clean/);
+    assert.doesNotMatch(recovered,/The current page could not be verified|No document slots/);
+    const selected=href(recovered,'Check current status');
+    assert.equal(selected.pathname,caseUrl+'/documents');
+    const ticket=selected.searchParams.get('slot');
+    assert.ok(ticket&&!ticket.includes(id(14)));
+    assert.deepEqual(Object.fromEntries(selected.searchParams),{...ctx,after:cursor,slot:ticket});
+    assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=17&after='+cursor]);
+  }
+});
+
 test('a paged register connection failure keeps the same authorized cursor and no document status until a fresh read',async()=>{
   const cursor=id(13);
   let unavailable=true;

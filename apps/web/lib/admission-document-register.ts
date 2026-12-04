@@ -73,16 +73,20 @@ function precedingDocumentCursor(slot: string) {
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 
-export async function exactAdmissionDocumentStatus(token: string, school: string, caseId: string, rawSlot: string) {
-  const slot = canonicalUuid.parse(rawSlot);
-  const after = precedingDocumentCursor(slot);
-  const search = new URLSearchParams({limit:'1', ...(after ? {after} : {})});
-  const result = await response(documentStatusPath(school,caseId) + search, token);
+function requireCompleteDocumentStatusJson(result: Response) {
   const type = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (result.status !== 200 || type !== 'application/json' || result.headers.has('content-range')) {
     void result.body?.cancel().catch(() => {});
     throw new UnverifiedAdmissionDocumentRegister();
   }
+}
+
+export async function exactAdmissionDocumentStatus(token: string, school: string, caseId: string, rawSlot: string) {
+  const slot = canonicalUuid.parse(rawSlot);
+  const after = precedingDocumentCursor(slot);
+  const search = new URLSearchParams({limit:'1', ...(after ? {after} : {})});
+  const result = await response(documentStatusPath(school,caseId) + search, token);
+  requireCompleteDocumentStatusJson(result);
   const rows = z.array(documentStatus).length(1).safeParse(await result.json());
   const row = rows.success ? rows.data[0] : undefined;
   if (!row || row.id.toLowerCase() !== slot) throw new UnverifiedAdmissionDocumentRegister();
@@ -94,10 +98,7 @@ export async function admissionDocumentRegister(token: string, school: string, c
   const cursor = after ? canonicalUuid.parse(after) : undefined;
   if (cursor) search.set('after', cursor);
   const result = await response(documentStatusPath(school,caseId) + search, token);
-  if (result.status !== 200 || result.headers.has('content-range')) {
-    void result.body?.cancel().catch(() => {});
-    throw new UnverifiedAdmissionDocumentRegister();
-  }
+  requireCompleteDocumentStatusJson(result);
   const rows = z.array(documentStatus).max(DOCUMENT_STATUS_PAGE + 1).safeParse(await result.json());
   if (!rows.success) throw new UnverifiedAdmissionDocumentRegister();
   // One complete bounded page, including lookahead. PostgreSQL's ascending

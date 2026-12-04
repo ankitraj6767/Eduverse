@@ -113,6 +113,9 @@ test('partial, cached, malformed or refused status cannot become a fresh outcome
     ()=>Response.json({outcome:'OPEN',submittedAt},{status:202,headers:privateResponse}),
     ()=>Response.json({outcome:'OPEN',submittedAt},{headers:{...privateResponse,'Content-Range':'bytes 0-50/51'}}),
     ()=>Response.json({outcome:'OPEN',submittedAt}),
+    ()=>Response.json({outcome:'ADMITTED',submittedAt},{headers:{'Cache-Control':'private="x,no-store,y"'}}),
+    ()=>Response.json({outcome:'ADMITTED',submittedAt},{headers:{'Cache-Control':'private="x", no-store'}}),
+    ()=>Response.json({outcome:'ADMITTED',submittedAt},{headers:{'Cache-Control':'no-store=false'}}),
     ()=>new Response(JSON.stringify({outcome:'OPEN',submittedAt}),{headers:{...privateResponse,'Content-Type':'text/html'}}),
     ()=>Response.json({outcome:'ADMITTED',submittedAt,reference:'APP-MUST-NOT-LEAK'},{headers:privateResponse}),
     ()=>Response.json({outcome:'OPEN',submittedAt:'not-a-date'},{headers:privateResponse}),
@@ -129,6 +132,9 @@ test('partial, cached, malformed or refused status cannot become a fresh outcome
     assert.deepEqual(f.reads.splice(0),[api]);
   }
   f.reply(()=>accepted('OPEN'));
+  assert.match(await f.render(),/Under review/);
+  assert.deepEqual(f.reads.splice(0),[api]);
+  f.reply(()=>Response.json({outcome:'OPEN',submittedAt},{headers:{'Cache-Control':'private, No-Store'}}));
   assert.match(await f.render(),/Under review/);
   assert.deepEqual(f.reads,[api]);
 });
