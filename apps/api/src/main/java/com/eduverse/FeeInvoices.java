@@ -14,8 +14,11 @@ import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -41,6 +44,15 @@ class FeeInvoices {
         return service.read(SchoolDirectory.subject(jwt),school,id);
     }
 
+    // Read-only body lookup: the issued reference does not enter URL or proxy query logs.
+    @PostMapping(path="/fee-invoices/issued/reference-lookup",consumes="application/json",produces="application/json")
+    ResponseEntity<IssuedFeeInvoiceLocator> locateIssued(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestBody IssuedFeeReference input) {
+        return service.locateIssued(SchoolDirectory.subject(jwt),school,input.reference())
+            .map(row->ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(row))
+            .orElseGet(()->ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build());
+    }
+
     @PutMapping("/fee-invoices/{id}/issue")
     FeeDraft issue(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
                    @Valid @RequestBody IssueInvoice body) {
@@ -60,6 +72,24 @@ record FeeDraftSummary(UUID id,UUID planId,UUID studentId,String reference,Strin
     }
 }
 record FeeDraft(FeeDraftSummary invoice,List<FeeLine> lines,long totalMinor) {}
+record IssuedFeeInvoiceLocator(UUID id,UUID planId,OffsetDateTime issuedAt) {}
+@JsonDeserialize(using=IssuedFeeReference.Decoder.class)
+record IssuedFeeReference(String reference) {
+    static final class Decoder extends JsonDeserializer<IssuedFeeReference> {
+        @Override public IssuedFeeReference deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+            if(!parser.isExpectedStartObjectToken()||parser.nextToken()!=JsonToken.FIELD_NAME||
+                !"reference".equals(parser.currentName())||parser.nextToken()!=JsonToken.VALUE_STRING) return invalid(context);
+            String value=parser.getText();
+            if(value.length()>40||parser.nextToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null) return invalid(context);
+            String trimmed=value.strip();
+            if(!trimmed.matches("[Ff][Ee][Ee]-[0-9A-Fa-f]{32}"))return invalid(context);
+            return new IssuedFeeReference(trimmed.toUpperCase(Locale.ROOT));
+        }
+        private static IssuedFeeReference invalid(DeserializationContext context)throws IOException {
+            return context.reportInputMismatch(IssuedFeeReference.class,"Expected exactly one generated fee invoice reference");
+        }
+    }
+}
 record IssueInvoice(@JsonDeserialize(using=FeeInvoiceRevisionToken.class)
                     @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record DraftInvoice(@JsonDeserialize(using=FeeInvoiceRevisionToken.class)
@@ -95,6 +125,17 @@ class FeeInvoiceService {
     FeeDraft read(String actor,UUID school,UUID id) {
         access(actor,school);
         return view(school,id);
+    }
+
+    @Transactional(readOnly=true)
+    Optional<IssuedFeeInvoiceLocator> locateIssued(String actor,UUID school,String reference) {
+        access(actor,school);
+        var match=db.sql("""
+            select id,plan_id,issued_at from fee_invoice
+            where school_id=:school and reference=:reference and state='ISSUED' and issued_at is not null
+            """).param("school",school).param("reference",reference).query(IssuedFeeInvoiceLocator.class).optional();
+        schools.require(actor,school,"fees.read");
+        return match;
     }
 
     @Transactional

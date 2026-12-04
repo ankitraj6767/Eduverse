@@ -4,18 +4,67 @@ const school='a509f140-6adf-4a60-ae2d-84a2f6416037',denied='c24eb8c5-4f64-48d3-8
   malformed='6b7bccc0-78f5-4b13-8e46-39fad91e28f8',draft='27277528-389c-4dd8-b654-81aca65fe31f',
   absent='2837ac2d-2c88-48db-8904-3474fbbdca01',studentId='9c313c4c-58d1-4caa-b6ea-9462f0a4b169',
   planId='2146d818-e0ba-4416-a1a4-dd84f382d535';
+const referenceSchool='984fa876-e2b7-4de5-8eef-1d7bda639e0f', referenceOtherSchool='1431b55c-c8db-4940-9f82-4cc68dfaa5cb',
+  referenceInvoice='5f34e6c4-ce4e-4e0f-9622-2151dd2e9baf', referencePlan='839babd1-3aff-4ef8-94d2-2d40ba0045bb',
+  referenceStudent='5b79bb03-9c29-4742-a7ab-ec11dee3e38e', referenceValue='FEE-'+'A'.repeat(32),
+  referencePartial='FEE-'+'B'.repeat(32), referenceIssuedAt='2090-01-01T04:30:12.123456Z';
 const schoolToday='2090-01-10',stamp='2090-01-01T09:00:00+05:30',unavailable={};
 const ready={currency:'INR',currencyMinorDigits:2,schoolToday,invoiceMinor:'10001',scheduledThroughTodayMinor:'10001',
   grossRecordedMinor:'900719925474099312345678',reversedMinor:'900719925474099312335677',activeRecordedMinor:'10001',
   remainingMinor:'0',status:'FULLY_RECORDED',discrepancies:[]};
 
 export function createInvoiceIntegrityFixture(){
-  const trace=[];
+  const trace=[], referenceTrace=[];
+  let referenceMode='current';
   const memberSchools=[
     {id:school,slug:'fictional-integrity-school',displayName:'Fictional Invoice Integrity School',permissions:['fees.read']},
     {id:denied,slug:'fictional-no-finance',displayName:'Fictional Unentitled School',permissions:[]},
+    {id:referenceSchool,slug:'fictional-fee-reference',displayName:'Fictional Fee Reference School',permissions:['fees.read']},
+    {id:referenceOtherSchool,slug:'fictional-other-fee-reference',displayName:'Fictional Other Fee School',permissions:['fees.read']},
   ];
+  async function referenceHealth(request,read,json){
+    if(request.method==='GET')return json(200,referenceTrace);
+    if(request.method!=='POST')return json(405,{});
+    const {mode,reset}=JSON.parse(await read(request));
+    if(!['current','stale','revoked'].includes(mode))return json(400,{});
+    referenceMode=mode;
+    if(reset===true)referenceTrace.length=0;
+    return json(200,{mode});
+  }
+  async function referenceApi(path,request,response,read,json){
+    const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices(?:\/(issued\/reference-lookup|[0-9a-f-]+))?$/);
+    if(!match||![referenceSchool,referenceOtherSchool].includes(match[1]))return false;
+    const [,tenant,selection]=match,method=request.method;
+    const result=(status,data)=>{response.setHeader('Cache-Control','no-store');json(status,data);return true;};
+    const miss=()=>{response.writeHead(404,{'Cache-Control':'no-store'});response.end();return true;};
+    if(selection===undefined&&method==='GET')return result(200,[]);
+    if(selection==='issued/reference-lookup'){
+      if(method!=='POST'||path.search!==''||request.headers['content-type']!=='application/json')return result(400,{});
+      let data;
+      try{data=JSON.parse(await read(request));}catch{return result(400,{});}
+      if(!data||Object.keys(data).length!==1||typeof data.reference!=='string'||data.reference.length!==36||
+          !/^FEE-[0-9A-F]{32}$/.test(data.reference))return result(400,{});
+      const found=tenant===referenceSchool&&(data.reference===referenceValue||data.reference===referencePartial);
+      referenceTrace.push({action:'lookup',method,matched:found});
+      if(referenceMode==='revoked')return result(403,{});
+      if(!found)return miss();
+      const partial=data.reference===referencePartial;
+      if(partial)response.setHeader('Content-Range','bytes 0-12/220');
+      return result(partial?206:200,{id:referenceInvoice,planId:referencePlan,issuedAt:referenceIssuedAt});
+    }
+    if(selection===referenceInvoice&&method==='GET'){
+      referenceTrace.push({action:'detail',method,matched:tenant===referenceSchool});
+      if(referenceMode==='revoked')return result(403,{});
+      if(tenant!==referenceSchool)return miss();
+      const issuedAt=referenceMode==='stale'?'2090-01-01T04:30:12.123455Z':referenceIssuedAt;
+      return result(200,{invoice:{id:referenceInvoice,planId:referencePlan,reference:referenceValue,issuedAt,
+        state:'ISSUED',studentId:referenceStudent,currency:'INR',currencyMinorDigits:2,createdAt:stamp,revision:1},
+        lines:[{label:'Private synthetic line',amountMinor:705,dueOn:schoolToday}],totalMinor:705});
+    }
+    return miss();
+  }
   async function api(path,request,response,_read,json){
+    if(await referenceApi(path,request,response,_read,json))return true;
     const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)(?:\/(recorded-payments\/integrity))?$/);
     if(!match||![school,denied].includes(match[1]))return false;
     const [,tenant,id,operation]=match,method=request.method;
@@ -38,5 +87,5 @@ export function createInvoiceIntegrityFixture(){
       planId,studentId,createdAt:stamp,issuedAt:isDraft?null:stamp,state:isDraft?'DRAFT':'ISSUED',revision:isDraft?0:1},
       lines:[{label:'Fictional line',amountMinor:10001,dueOn:schoolToday}],totalMinor:10001});
   }
-  return {memberSchools,api,health:json=>json(200,trace)};
+  return {memberSchools,api,health:json=>json(200,trace),referenceHealth};
 }

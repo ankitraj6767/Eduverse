@@ -110,13 +110,13 @@ test('only a verified student sees their own loans, not a child’s or ordinary 
 
 test('learner opens exactly one own loan for a fresh due and return check, not a matching nearby row', async ({ page, context, request }) => {
   const id = '78f319f7-0dc6-4608-adab-090000000001';
-  const previous = '78f319f7-0dc6-4608-adab-090000000000';
+  const unknown = '78f319f7-0dc6-4608-adab-090000000000';
   const ownStatus = loans + '/' + id;
   await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await login(page);
   try {
     await request.post(catalogMode, { data: { enabled: true } });
-    await request.post(trace, { data: { reset: true, mode: 'normal' } });
+    await request.post(trace, { data: { reset: true, mode: 'point-open' } });
     await page.goto(loans + '?view=self');
     const check = page.getByRole('link', { name: 'Check due and return status for Own synthetic loan' });
     await expect(check).toBeVisible();
@@ -126,28 +126,32 @@ test('learner opens exactly one own loan for a fresh due and return check, not a
     await expect(page).toHaveURL(ownStatus);
     const details = page.getByRole('region', { name: 'Own synthetic loan' });
     await expect(details.locator('time[datetime="2026-11-06"]')).toBeVisible();
-    await expect(details.locator('time[datetime="2026-11-01"]')).toBeVisible();
+    await expect(details.getByText('No return recorded', { exact: true })).toBeVisible();
     expect(await page.content()).not.toContain('fixture-staff-loan-sensitive');
     await expect(page.getByRole('button', { name: /return|renew|reserve/i })).toHaveCount(0);
     expect(await (await request.get(trace)).json()).toEqual([
-      { child: null, after: '', limit: 25 }, { child: null, after: previous, limit: 1 },
+      { child: null, after: '', limit: 25 }, { point: id },
     ]);
+    await request.post(trace, { data: { mode: 'point-partial' } });
     await page.getByRole('link', { name: 'Check current status again' }).click();
-    await expect(details).toBeVisible();
-    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([{ child: null, after: previous, limit: 1 }]);
+    await expect(page.getByRole('alert')).toContainText('The current due or return status could not be verified.');
+    await expect(details).toHaveCount(0);
+    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([{ point: id }]);
+    await request.post(trace, { data: { mode: 'normal' } });
+    await page.getByRole('link', { name: 'Check again', exact: true }).click();
+    await expect(details.locator('time[datetime="2026-11-01"]')).toBeVisible();
+    expect((await (await request.get(trace)).json()).slice(-2)).toEqual([{ point: id }, { point: id }]);
     const current = await page.goto(ownStatus);
     expect(current?.headers()['cache-control']).toContain('no-store');
 
-    expect((await page.goto(loans + '/' + previous))?.status()).toBe(404);
+    expect((await page.goto(loans + '/' + unknown))?.status()).toBe(404);
     await expect(details).toHaveCount(0);
-    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([
-      { child: null, after: '78f319f7-0dc6-4608-adab-08ffffffffff', limit: 1 },
-    ]);
+    expect((await (await request.get(trace)).json()).slice(-1)).toEqual([{ point: unknown }]);
 
     await request.post(trace, { data: { reset: true, mode: 'backend-revoked' } });
     expect((await page.goto(ownStatus))?.status()).toBe(404);
     await expect(details).toHaveCount(0);
-    expect(await (await request.get(trace)).json()).toEqual([{ child: null, after: previous, limit: 1 }]);
+    expect(await (await request.get(trace)).json()).toEqual([{ point: id }]);
   } finally {
     await request.post(catalogMode, { data: { enabled: null } });
     await request.post(trace, { data: { mode: null } });
