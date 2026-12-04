@@ -246,6 +246,38 @@ test('an unchanged, different or partial record cannot be mistaken for that reso
   }
 });
 
+test('an unavailable resolution read or unreadable body retains the same deliberate exact retry',async()=>{
+  for (const failure of ['request','body'] as const) {
+    let requests=0;
+    const f=fixture({action:'resolution',guided:true,uncertain:true,lookup:()=>{
+      if(++requests===1) {
+        if(failure==='request')throw new TypeError('Hidden synthetic resolution transport failure');
+        return new Response(new ReadableStream({
+          start(controller){controller.error(new TypeError('Hidden synthetic resolution body failure'));}
+        }),{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+      }
+      return Response.json(resultTicket,{headers:{'Cache-Control':'no-store'}});
+    }});
+    const pending=await f.submit();
+    assert.ok(pending.resolutionCheck);
+    const neutral=await f.check(pending.resolutionCheck);
+    assert.match(neutral,/The current resolution could not be verified/);
+    assert.doesNotMatch(neutral,/Hidden synthetic|saved note matches|Recorded close time|Resolve reviewed ticket|<textarea/);
+    const retry=neutral.match(/href="([^"]+)">Check this exact resolution again<[/]a>/)?.[1];
+    assert.equal(retry,pending.resolutionCheck);
+    assert.ok(retry);
+    const verified=await f.check(retry);
+    assert.match(verified,/resolved at revision 2 and the saved note matches/);
+    assert.doesNotMatch(verified,/Check this exact resolution again|Hidden synthetic|Reviewed synthetic resolution/);
+    assert.equal(requests,2);
+    assert.deepEqual(f.events.slice(-6).map(({method,path})=>[method,path]),[
+      ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],
+      ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],
+    ]);
+    assert.equal(f.events.filter(({method})=>method==='PUT').length,1);
+  }
+});
+
 test('different context or revoked authority does not read ticket data or permit resolution checking',async()=>{
   const f=fixture({action:'resolution',guided:true,uncertain:true,lookup:()=>assert.fail('Out of scope read')});
   const outcome=await f.submit();

@@ -51,12 +51,19 @@ export class UnverifiedHelpdeskResolution extends Error {
   constructor(){super('Cannot verify current helpdesk resolution');}
 }
 export async function readHelpdeskResolutionTicket(token:string,school:string,id:string){
-  const res=await response(ticket(school,id),token);
+  const res=await response(ticket(school,id),token).catch((error:unknown)=>{
+    if(error instanceof TypeError)throw new UnverifiedHelpdeskResolution();
+    throw error;
+  });
   if(res.status!==200||res.headers.has('content-range')){
     void res.body?.cancel().catch(()=>{});
     throw new UnverifiedHelpdeskResolution();
   }
-  const row=staffHelpdeskTicket.safeParse(await res.json());
+  const raw:unknown=await res.json().catch((error:unknown)=>{
+    if(error instanceof TypeError)throw new UnverifiedHelpdeskResolution();
+    throw error;
+  });
+  const row=staffHelpdeskTicket.safeParse(raw);
   if(!row.success||row.data.id!==id||row.data.closedAt&&Date.parse(row.data.closedAt)<Date.parse(row.data.createdAt))
     throw new UnverifiedHelpdeskResolution();
   return row.data;

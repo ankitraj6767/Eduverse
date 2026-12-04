@@ -186,3 +186,41 @@ test('catalogue-only staff can check the exact facility’s repeated local start
     }
   }
 });
+
+test('book-only checks one recorded cancellation without using a schedule or replaying a write', async ({ page, request }) => {
+  const own = 'ae1bc2fe-a268-4f89-840c-000000000001';
+  const peer = 'ae1bc2fe-a268-4f89-840c-000000000003';
+  await login(page);
+  await request.post(trace, { data:{ mode:'own-receipt-partial', reset:true } });
+  try {
+    await page.goto(root);
+    await expect(page.getByRole('link', { name:'View a schedule' })).toHaveCount(0);
+    const title = 'Check a recorded cancellation for my reservation';
+    await page.getByText(title, { exact:true }).click();
+    const form = page.locator('details').filter({ hasText:title });
+    const check = form.getByRole('button', { name:'Check my exact reservation' });
+    await expect(check).toBeEnabled();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await form.getByLabel('Category reference').fill(category);
+    await form.getByLabel('Facility reference').fill(room);
+    await form.getByLabel('Reservation reference').fill(own);
+    await check.click();
+    await expect(form.getByRole('alert')).toContainText('could not be verified');
+    await expect(form.getByRole('status')).toHaveCount(0);
+    await request.post(trace, { data:{ mode:'own-receipt' } });
+    await check.click();
+    await expect(form.getByRole('status')).toHaveText('This reservation is recorded as cancelled in Eduverse.');
+    expect(new URL(page.url()).search).toBe('');
+    await form.getByLabel('Reservation reference').fill(peer);
+    await expect(form.getByRole('status')).toHaveCount(0);
+    await check.click();
+    await expect(form.getByRole('alert')).toContainText('could not be verified');
+    expect(await (await request.get(trace)).json()).toEqual([
+      { action:'own-cancellation', method:'GET', exact:true },
+      { action:'own-cancellation', method:'GET', exact:true },
+      { action:'own-cancellation', method:'GET', exact:false },
+    ]);
+  } finally {
+    await request.post(trace, { data:{ mode:null, reset:true, schoolToday:'2027-10-01' } });
+  }
+});

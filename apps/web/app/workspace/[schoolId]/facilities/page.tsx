@@ -15,6 +15,7 @@ import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { BookingControls, CancellationControls, CatalogueControls, ScheduleControls } from './controls';
 import { ProposedStartTime } from './proposed-start-form';
+import { OwnCancellationCheck } from './own-cancellation-form';
 import styles from './facilities.module.css';
 
 export const metadata: Metadata = {
@@ -175,6 +176,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
         {book && <a className="button secondary" href={book}>Book a known facility</a>}
         {cancel && <a className="button secondary" href={cancel}>Cancel a known reservation</a>}
       </nav>
+      {!view && caps.canBook && <OwnCancellationCheck key={school.id} school={school.id} />}
       {view?.kind === 'categories' && <section className="panel" aria-labelledby="facility-categories">
         <h2 id="facility-categories">Facility categories</h2>
         {categoryLinks.length ? <ul className="academic-list">{categoryLinks.map(({ label, code, href, enabled }) =>

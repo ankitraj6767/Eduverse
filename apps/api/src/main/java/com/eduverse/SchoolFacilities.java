@@ -103,6 +103,20 @@ class SchoolFacilities {
             body.offset("startsAt"),body.offset("endsAt"),body.operation());
         return result(booked.created()?HttpStatus.CREATED:HttpStatus.OK,booked.receipt());
     }
+    @GetMapping(BOOKINGS+"/{reservation}/own-cancellation")
+    ResponseEntity<OwnFacilityCancellation> ownCancellation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@PathVariable UUID facility,@PathVariable UUID reservation) {
+        try {
+            return service.ownCancellation(SchoolDirectory.subject(jwt),school,category,facility,reservation)
+                .map(SchoolFacilities::ok).orElseGet(SchoolFacilities::unavailableCancellation);
+        } catch (ResponseStatusException denied) {
+            if (denied.getStatusCode().value()!=403 && denied.getStatusCode().value()!=404) throw denied;
+            return unavailableCancellation();
+        }
+    }
+    private static ResponseEntity<OwnFacilityCancellation> unavailableCancellation() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build();
+    }
     @PutMapping(BOOKINGS+"/{reservation}/cancellation")
     ResponseEntity<FacilityReceipt> cancel(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID category,@PathVariable UUID facility,@PathVariable UUID reservation,@RequestBody FacilityInput body) {
@@ -130,6 +144,7 @@ record PrivateFacilityBooking(UUID id,String startsAt,String endsAt,String timez
     }
 }
 record FacilityReceipt(UUID id,long revision) {}
+record OwnFacilityCancellation(UUID id,String state,long revision) {}
 record FacilityBookResult(FacilityReceipt receipt,boolean created) {}
 record StoredFacilityBooking(UUID id,OffsetDateTime startsAt,OffsetDateTime endsAt,String timezone,String state,long revision,
     boolean owned) {}
@@ -401,6 +416,15 @@ class SchoolFacilityService {
             """),school,category,facility).param("reservation",reservation).query(FacilityReceipt.class).single();
         audit(actor,school,saved.id(),facility,"facility.reservation.cancelled");
         return saved;
+    }
+    @Transactional
+    java.util.Optional<OwnFacilityCancellation> ownCancellation(String actor,UUID school,UUID category,UUID facility,UUID reservation) {
+        access(actor,school,BOOK);
+        var recorded=roomQ(db.sql("select id,state,revision"+BOOKINGS+
+            " and id=:reservation and owner_subject=:actor and state='CANCELLED' and revision=1"),school,category,facility)
+            .param("reservation",reservation).param("actor",actor).query(OwnFacilityCancellation.class).optional();
+        schools.require(actor,school,BOOK);
+        return recorded;
     }
     static void validateTime(OffsetDateTime start,OffsetDateTime end,ZoneId zone,LocalDate today) {
         var startDay=start.toLocalDate();
