@@ -16,6 +16,7 @@ const app='http://127.0.0.1:3000',api='http://127.0.0.1:8080',member='/api/v1/me
 const caps='/api/v1/schools/'+school.id+'/helpdesk/capabilities',status='/api/v1/schools/'+school.id+'/helpdesk/queue/';
 const base='/workspace/'+school.id+'/helpdesk/recovery-status',desired=['helpdesk.queue.read','helpdesk.queue.recover'];
 const noStore={'Cache-Control':'no-store'},denied=new Error('Synthetic denial');
+const privateOwner='synthetic-recovery-owner-do-not-render';
 class Navigation extends Error {
   readonly target:string;
   constructor(target:string){super('Synthetic redirect');this.target=target;}
@@ -105,14 +106,19 @@ test('terminal or missing reference and unverified recovery proof stay neutral w
     ()=>Response.json({revision:2,canReturnToQueue:true},{status:206,headers:noStore}),
     ()=>Response.json({revision:2,canReturnToQueue:true},{headers:{...noStore,'Content-Range':'items 0-0/2'}}),
     ()=>Response.json({revision:Number.MAX_SAFE_INTEGER,canReturnToQueue:true},{headers:noStore}),
-    ()=>Response.json({revision:2,canReturnToQueue:true,owner:'private'},{headers:noStore}),
+    ()=>Response.json({revision:2,canReturnToQueue:true,owner:privateOwner},{headers:noStore}),
     ()=>Response.json({revision:2,canReturnToQueue:true}),
   ]){
     const f=fixture(make),href=await f.lookup([ticket]),view=await f.render(href);
     assert.deepEqual(f.trace,[member,caps,member,caps,exactPath(ticket)]);
     assert.ok(view.includes('href="'+href+'">Check this reference again</a>'));
     assert.match(view,/Recovery eligibility could not be confirmed/);
-    assert.doesNotMatch(view,/eligible for return-to-queue review when checked|Confirm return|owner/);
+    // React's generated form shim contains ownerDocument. Check UI separately,
+    // then inspect the unfiltered output for any serialized owner data.
+    const markup=view.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
+    assert.doesNotMatch(markup,/eligible for return-to-queue review when checked|Confirm return|Review return|owner/i);
+    assert.doesNotMatch(view,/\bowner\b|\bowner(?:Subject|Name|Id|Email)\b/i);
+    assert.ok(!view.includes(privateOwner));
   }
 });
 
