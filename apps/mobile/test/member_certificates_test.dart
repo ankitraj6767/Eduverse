@@ -436,6 +436,136 @@ void main() {
     },
   );
 
+  for (final ranged in [false, true]) {
+    testWidgets(
+      'incomplete own certificate page and detail require exact fresh retry '
+      '(${ranged ? 'ranged 200' : '206'})',
+      (tester) async {
+        var incompleteList = true;
+        var incompleteDetail = true;
+        var lostOwnLink = false;
+        final exact = _detail(51);
+        final adapter = DirectoryAdapter((request) {
+          if (request.path == _student && lostOwnLink) return (404, null);
+          if (request.path == _root) {
+            final after = request.queryParameters['after'];
+            if (after == null) {
+              return (200, List.generate(50, (i) => _certificate(i + 1)));
+            }
+            expect(after, _id(50));
+            return incompleteList
+                ? (ranged ? 200 : 206, <Object>[])
+                : (200, [_certificate(51)]);
+          }
+          if (request.path == exact) {
+            return (
+              incompleteDetail && !ranged ? 206 : 200,
+              _certificate(51),
+            );
+          }
+          return _standard(request);
+        });
+        if (ranged) {
+          dio.interceptors.add(
+            InterceptorsWrapper(
+              onResponse: (response, handler) {
+                final request = response.requestOptions;
+                if ((request.path == _root &&
+                        request.queryParameters['after'] != null &&
+                        incompleteList) ||
+                    (request.path == exact && incompleteDetail)) {
+                  response.headers.set('Content-Range', 'items 0-0/2');
+                }
+                handler.next(response);
+              },
+            ),
+          );
+        }
+        Iterable<String> pathsSince(int start) =>
+            adapter.requests.skip(start).map((r) => r.path);
+        void expectLaterQuery() {
+          expect(adapter.requests.last.queryParameters, {
+            'limit': 50,
+            'after': _id(50),
+          });
+        }
+
+        await open(tester, adapter);
+        await tapList(tester, 'My certificates');
+        expect(find.text('Bonafide · BONA-2028/1'), findsOneWidget);
+        final next = find.text('Next page');
+        final scrollable = find.byType(Scrollable);
+        expect(scrollable, findsOneWidget);
+        await tester.scrollUntilVisible(next, 400, scrollable: scrollable);
+        await tester.pumpAndSettle();
+        expect(next.hitTestable(), findsOneWidget);
+        final beforeLater = adapter.requests.length;
+        await tester.tap(next.hitTestable());
+        await tester.pumpAndSettle();
+        expect(pathsSince(beforeLater), [_cap, _student, _root]);
+        expectLaterQuery();
+        expect(
+          find.text('School certificates could not be loaded'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('No more released certificates were found.'),
+          findsNothing,
+        );
+        expect(find.text('Bonafide · BONA-2028/1'), findsNothing);
+
+        incompleteList = false;
+        final beforeListRetry = adapter.requests.length;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(pathsSince(beforeListRetry), [_cap, _student, _root]);
+        expectLaterQuery();
+        expect(find.text('Page 2'), findsOneWidget);
+        expect(find.text('Bonafide · BONA-2028/51'), findsOneWidget);
+
+        final beforeDetail = adapter.requests.length;
+        await tapList(tester, 'Bonafide · BONA-2028/51');
+        expect(pathsSince(beforeDetail), [_cap, _student, exact]);
+        expect(
+          find.text('Certificate details could not be loaded'),
+          findsOneWidget,
+        );
+        expect(find.text('Bonafide certificate details'), findsNothing);
+        expect(find.textContaining('Verified captured learner'), findsNothing);
+        expect(find.text('Captured school name'), findsNothing);
+        expect(find.text('Reference: BONA-2028/51'), findsNothing);
+
+        incompleteDetail = false;
+        final beforeDetailRetry = adapter.requests.length;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(pathsSince(beforeDetailRetry), [_cap, _student, exact]);
+        expect(adapter.requests.last.queryParameters, isEmpty);
+        expect(find.text('Student: Verified captured learner'), findsOneWidget);
+        expect(find.text('Reference: BONA-2028/51'), findsOneWidget);
+
+        lostOwnLink = true;
+        final beforeDenied = adapter.requests.length;
+        await tapList(tester, 'Refresh certificate details');
+        expect(pathsSince(beforeDenied), [_cap, _student]);
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.textContaining('Verified captured learner'), findsNothing);
+        expect(find.text('Reference: BONA-2028/51'), findsNothing);
+        expect(
+          adapter.requests.every((r) {
+            return r.method == 'GET' &&
+                r.data == null &&
+                r.headers['Authorization'] == 'Bearer access-initial' &&
+                !r.path.startsWith('$_root/children/') &&
+                !r.path.endsWith('/pdf');
+          }),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'ambiguous guardian certificate page shows no choices and can retry the same scope',
     (tester) async {

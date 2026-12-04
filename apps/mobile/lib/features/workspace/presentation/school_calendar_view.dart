@@ -19,6 +19,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   final _end = TextEditingController();
   SchoolCalendarRange? _range;
   PublishedCalendarEvent? _registrationEvent;
+  ({SchoolCalendarCursor after, int page})? _registrationReturn;
   final _registration = GlobalKey<_EventRegistrationViewState>();
   String? _invalidRange;
 
@@ -29,7 +30,10 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
       return true;
     }
     if (_range == null) return false;
-    setState(() => _range = null);
+    setState(() {
+      _range = null;
+      _registrationReturn = null;
+    });
     return true;
   }
 
@@ -46,6 +50,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     setState(() {
       _invalidRange = null;
       _range = range;
+      _registrationReturn = null;
     });
   }
 
@@ -102,6 +107,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     final runtime = widget.runtime;
     final school = widget.school;
     return _WorkspacePager<SchoolCalendarPage, SchoolCalendarCursor>(
+      initialPosition: _registrationReturn,
       load: (after, cancel) => runtime.directory.myCalendar(
         school,
         range,
@@ -159,7 +165,13 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
           return _CalendarEventCard(
             event,
             openRegistration: event.kind == PublishedCalendarKind.event
-                ? () => setState(() => _registrationEvent = event)
+                ? () => setState(() {
+                    _registrationEvent = event;
+                    final after = event.sourcePageCursor;
+                    _registrationReturn = after == null
+                        ? null
+                        : (after: after, page: page);
+                  })
                 : null,
           );
         },
