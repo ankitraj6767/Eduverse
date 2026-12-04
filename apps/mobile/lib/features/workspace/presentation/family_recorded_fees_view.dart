@@ -239,7 +239,9 @@ class _FamilyReceiptByReferenceViewState
         );
     _input.clear();
     FocusScope.of(context).unfocus();
-    setState(() => _result = result);
+    setState(() {
+      _result = result;
+    });
   }
 
   @override
