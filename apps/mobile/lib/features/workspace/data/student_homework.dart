@@ -112,12 +112,14 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     SchoolMembership school, {
     CancelToken? cancel,
     bool allowUnlinked = false,
+    bool requireCompleteResponse = false,
   }) {
     final scope = _studentHomeworkScope(school);
     return _read<MyStudentAccess?>(
       '/api/v1/schools/${school.id}/my-student',
       cancel: cancel,
       onNotFound: allowUnlinked ? () => null : null,
+      requireCompleteResponse: requireCompleteResponse,
       parse: (json) {
         if (json is! Map<String, Object?>) throw _invalid;
         return MyStudentAccess._(scope, _field(json, 'displayName', 160));
