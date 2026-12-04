@@ -7,12 +7,15 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -39,6 +42,13 @@ class Timetable {
         return service.periods(SchoolDirectory.subject(jwt),school,year,cls,term);
     }
 
+    @GetMapping("/terms/{term}/my-regular-timetable")
+    ResponseEntity<OwnRegularTimetable> ownRegular(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID year,@PathVariable UUID cls,@PathVariable UUID term) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.ownRegular(SchoolDirectory.subject(jwt),school,year,cls,term));
+    }
+
     @PostMapping("/terms/{term}/timetable")
     @ResponseStatus(HttpStatus.CREATED)
     TimetablePeriod schedule(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
@@ -49,6 +59,10 @@ class Timetable {
 
 record TimetablePeriod(UUID id,UUID subjectId,String subjectCode,String subjectLabel,int weekday,
                        String startsAt,String endsAt,String room) {}
+record OwnRegularTimetable(UUID schoolId,UUID yearId,UUID classId,UUID termId,LocalDate termStartsOn,LocalDate termEndsOn,
+                           List<OwnRegularPeriod> periods) {}
+record OwnRegularPeriod(UUID id,String subjectCode,String subjectLabel,int weekday,String startsAt,String endsAt) {}
+
 record SchedulePeriod(@NotNull UUID subjectId,@NotNull @Min(1) @Max(7) Integer weekday,
                       @NotBlank @Pattern(regexp="^([01][0-9]|2[0-3]):[0-5][0-9]$") String startsAt,
                       @NotBlank @Pattern(regexp="^([01][0-9]|2[0-3]):[0-5][0-9]$") String endsAt,
@@ -90,6 +104,33 @@ class TimetableService {
             """,school,year,cls,term).query((r,n)->new TimetablePeriod(r.getObject("id",UUID.class),
             r.getObject("subject_id",UUID.class),r.getString("code"),r.getString("label"),r.getInt("weekday"),
             clock(r.getInt("starts_minute")),clock(r.getInt("ends_minute")),r.getString("room"))).list();
+    }
+
+    @Transactional(readOnly=true)
+    OwnRegularTimetable ownRegular(String actor,UUID school,UUID year,UUID cls,UUID term) {
+        schools.scope(school);
+        requireOwnClass(actor,school,year,cls);
+        ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+        requireOwnClass(actor,school,year,cls);
+        var window=validateScope(school,year,cls,term);
+        var rows=scoped("""
+            select p.id,s.code,s.label,p.weekday,p.starts_minute,p.ends_minute
+            from class_timetable_period p
+            join academic_subject s on s.school_id=p.school_id and s.year_id=p.year_id and s.id=p.subject_id
+            where p.school_id=:school and p.year_id=:year and p.class_id=:class and p.term_id=:term
+              and p.teacher_subject=:actor
+            order by p.weekday,p.starts_minute,p.id limit 501
+            """,school,year,cls,term).param("actor",actor).query((r,n)->new OwnRegularPeriod(
+                r.getObject("id",UUID.class),r.getString("code"),r.getString("label"),r.getInt("weekday"),
+                clock(r.getInt("starts_minute")),clock(r.getInt("ends_minute")))).list();
+        // The class-staff key is still held; check active school and membership again before disclosing.
+        requireOwnClass(actor,school,year,cls);
+        if(rows.size()>500) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        return new OwnRegularTimetable(school,year,cls,term,window.startsOn(),window.endsOn(),List.copyOf(rows));
+    }
+
+    private void requireOwnClass(String actor,UUID school,UUID year,UUID cls) {
+        if(!staff.assigned(actor,school,year,cls,false)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     @Transactional

@@ -1,0 +1,82 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private hostel roll-call operation verification
+  version: 0.1.0
+  description: >-
+    A deliberate read-only POST after an uncertain result. Requires the current hostel module and existing
+    hostel.attendance.manage permission. It never writes, audits, retries a mark, records absence, or reads a room list.
+paths:
+  /api/v1/schools/{school}/hostel/buildings/{building}/rooms/{room}/attendance/allocations/{allocation}/recorded-operation:
+    post:
+      operationId: verifyOwnRecordedHostelAttendanceOperation
+      description: >-
+        Recheck only the same exact school, building, room, active allocation, marker and previously reviewed operation.
+        Submit the exact original operation ID, school date and status only in the body, never in a URL.
+        The original authority and active allocation must still apply. The existing 31-school-date history window caps
+        this verification. A matching receipt is only a recorded operation; it does not establish anyone's present location.
+        A neutral 404 is inconclusive; do not infer that no mark exists or automatically resend the original write.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: school
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: building
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: room
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: allocation
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status, operationId, expectedDay]
+              properties:
+                status: {type: string, enum: [PRESENT, ABSENT]}
+                operationId: {type: string, format: uuid}
+                expectedDay: {type: string, format: date}
+      responses:
+        '200':
+          description: "The exact caller's recorded operation matched. No other fields are returned."
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, attendanceDay]
+                properties:
+                  id: {type: string, format: uuid}
+                  attendanceDay: {type: string, format: date}
+        '400':
+          description: Invalid scope or exact original body, or unexpected query parameters.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Current attendance recording authority unavailable.
+        '404':
+          description: Exact operation could not be verified. The response has no body and does not imply absence.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+        '415':
+          description: JSON request body required.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

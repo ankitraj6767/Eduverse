@@ -33,6 +33,7 @@ import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
 import { createStockAlertsFixture } from './stock-alerts-fixture.mjs';
 import { createStaffLibraryReservationsFixture } from './staff-library-reservations-fixture.mjs';
 import { createStaffLibraryInventorySummaryFixture } from './staff-library-inventory-summary-fixture.mjs';
+import { createOwnRegularTimetableFixture } from './own-regular-timetable-fixture.mjs';
 import { createStaffMaintenanceFixture } from './staff-maintenance-fixture.mjs';
 import { createStaffEventCapacityFixture } from './staff-event-capacity-fixture.mjs';
 import { createStaffSurveyAdminFixture } from './staff-survey-admin-fixture.mjs';
@@ -667,6 +668,7 @@ resetCorrections();
 
 const accessToken = 'synthetic-fixture-bearer';
 const staffLibraryInventorySummary = createStaffLibraryInventorySummaryFixture({ school: libraryReadSchool, staffToken: accessToken });
+const ownRegularTimetable = createOwnRegularTimetableFixture({ schoolId: instructorSchool, yearId: instructorYear, classId: instructorClasses[1].classId, term: instructorTerm, staffToken: accessToken });
 const reportTemplateConfigure = 'reports.cards.template';
 const reportTemplateDraft = 'reports.cards.draft';
 const reportTemplateReaderSchool = 'aedaaa5e-cb2c-47e0-9c6c-c343b3f74d79';
@@ -1054,6 +1056,7 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/hostel-roll-call')return hostelAttendanceFixture.health(request,read,json);
   if (path.pathname === '/health/stock-alerts') return stockAlertsFixture.health(json);
   if (await staffLibraryInventorySummary.route({ path, request, response, read, json })) return;
+  if (await ownRegularTimetable.route({ path, request, response, read, json })) return;
   if (path.pathname === '/health/staff-library-reservations') return staffLibraryReservationsFixture.health(json);
   if (path.pathname === staffLibraryReservationsFixture.handoffTracePath) return staffLibraryReservationsFixture.handoffHealth(json);
   if (path.pathname === '/health/staff-facility-maintenance') return staffMaintenanceFixture.health(json);

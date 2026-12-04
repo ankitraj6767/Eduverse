@@ -13,6 +13,7 @@ import { attendanceCorrectionOptions } from '../../../../lib/attendance-correcti
 import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
 import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
+import { ownRegularTimetablePath } from '../../../../lib/own-regular-timetable';
 import { EduverseMark } from '../../../mark';
 import { AssignedMarkForm } from './mark-form';
 
@@ -101,7 +102,9 @@ export default async function MyClasses({ params, searchParams }: {
         </li>)}</ul> : <p className="hint">No classes are assigned to your account in this school.</p>}
       </section>}
       {group && <nav className="workspace-tools" aria-label="Assigned class tools"><Link className="button secondary"
-        href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link></nav>}
+        href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link>
+        <Link className="button secondary" prefetch={false}
+          href={ownRegularTimetablePath({ schoolId: school.id, yearId: group.yearId, classId: group.classId })}>My regular periods</Link></nav>}
       {group?.attendanceAvailable && <form className="panel attendance-date" method="get" action={base} aria-label="Choose attendance date">
         <input type="hidden" name="year" value={group.yearId} /><input type="hidden" name="class" value={group.classId} />
         <div><label htmlFor="assigned-date">Attendance date</label><input id="assigned-date" name="date" type="date"

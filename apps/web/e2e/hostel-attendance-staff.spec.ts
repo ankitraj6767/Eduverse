@@ -77,10 +77,35 @@ test('one reviewed exact allocation/day is recorded, while clock changes and los
   await review();
   await affected.getByRole('button',{name:'Record reviewed mark'}).click();
   await expect(affected.getByRole('alert')).toContainText('No automatic retry was made');
+  const requestsFor=async(operation:string)=>(await(await request.get(stats)).json())
+    .filter((event:{tenant:string;operation:string})=>event.tenant===manager&&event.operation===operation);
+  const verification=page.getByRole('form',{name:'Verify the original hostel attendance operation'});
+  expect(await requestsFor('verify-original')).toEqual([]);
+  await expect(affected.getByRole('link',{name:'Refresh exact room roll call'})).toHaveCount(0);
+  await expect(affected.getByRole('button',{name:'Record reviewed mark'})).toBeDisabled();
+
+  await request.post(stats,{data:{mode:'verify-partial'}});
+  await verification.getByRole('button',{name:'Verify original mark'}).click();
+  await expect(verification.getByRole('alert')).toContainText('does not mean no mark was recorded');
+  await expect(verification.getByText('Receipt:',{exact:false})).toHaveCount(0);
+  await request.post(stats,{data:{mode:'verify-missing'}});
+  await verification.getByRole('button',{name:'Retry only this verification'}).click();
+  await expect.poll(async()=>(await requestsFor('verify-original')).length).toBe(2);
+  await expect(verification.getByRole('alert')).toBeVisible();
+  await expect(verification.getByRole('button',{name:'Retry only this verification'})).toBeEnabled();
+  await request.post(stats,{data:{mode:'normal'}});
+  await verification.getByRole('button',{name:'Retry only this verification'}).click();
+  await expect(verification.getByRole('status')).toContainText('Original mark verified.');
+  await expect(verification.getByRole('button')).toHaveCount(0);
+  await expect(affected.getByRole('button',{name:'Record reviewed mark'})).toBeDisabled();
+  expect(new URL(page.url()).search).toBe('');
   const writes=(await(await request.get(stats)).json()).filter(({method,tenant}:{method:string;tenant:string})=>method==='PUT'&&tenant===manager);
   expect(writes.map(({allocation,input}:{allocation:string;input:{status:string;expectedDay:string}})=>[allocation,input.status,input.expectedDay]))
     .toEqual([[target,'PRESENT','2026-11-27'],[second,'ABSENT','2026-11-27'],[second,'ABSENT','2026-11-27']]);
   expect(new Set(writes.map(({input}:{input:{operationId:string}})=>input.operationId)).size).toBe(3);
+  const probes=await requestsFor('verify-original');
+  expect(probes.map(({method,allocation,input}:{method:string;allocation:string;input:unknown})=>[method,allocation,input]))
+    .toEqual(Array.from({length:3},()=>['POST',second,writes.at(-1).input]));
   await affected.getByRole('link',{name:'Refresh exact room roll call'}).click();
   await expect(page.getByRole('listitem').filter({hasText:'Bed NAMEDLESS-03'}).getByText('Absent',{exact:true})).toBeVisible();
   await request.post(stats,{data:{mode:'normal'}});
