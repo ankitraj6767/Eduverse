@@ -35,6 +35,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   int _readCycle = 0;
   bool _readOwnLessonsOnly = false;
+  int? _focusedPublishedPosition;
   LearningCompletionIssue? _error;
 
   @override
@@ -50,8 +51,104 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   void _setReadMode({required bool lessonsOnly}) => setState(() {
     _readOwnLessonsOnly = lessonsOnly;
+    _focusedPublishedPosition = null;
     _readCycle++;
   });
+
+  bool _backInsideCourse() {
+    if (_focusedPublishedPosition == null) return _closeQuizzes();
+    setState(() {
+      _focusedPublishedPosition = null;
+      _readCycle++;
+    });
+    return true;
+  }
+
+  void _focusPublishedLesson(int position) {
+    if (!_readOwnLessonsOnly || widget.child != null || position < 1) return;
+    setState(() {
+      _focusedPublishedPosition = position;
+      _readCycle++;
+    });
+  }
+
+  Widget _publishedLessonReader(int position) {
+    final runtime = widget.runtime;
+    return KeyedSubtree(
+      key: ValueKey(_readCycle),
+      child: _WorkspacePager<(PublishedLearningLesson?, int?, int?), Never>(
+        load: (_, cancel) async {
+          // The exact release is immutable. Reauthorize on each deliberate
+          // navigation, then give the reader one body and only neighbor positions.
+          final detail = await runtime.directory.learningCourseDetail(
+            widget.school,
+            widget.access,
+            widget.course,
+            cancel: cancel,
+            readOwnLessonsOnly: true,
+          );
+          if (position < 1 || position > detail.lessons.length) {
+            return (null, null, null);
+          }
+          return (
+            detail.lessons[position - 1],
+            position > 1 ? position - 1 : null,
+            position < detail.lessons.length ? position + 1 : null,
+          );
+        },
+        signOut: runtime.session.signOut,
+        errorTitle: 'Published lesson could not be verified',
+        content: (data, _, _, _) {
+          final (lesson, previous, next) = data;
+          if (lesson == null) {
+            return _Notice(
+              'Published lesson could not be verified',
+              'Return to the lessons to check what the school has published.',
+              actions: [('Back to published lessons', _backInsideCourse)],
+            );
+          }
+          return _List(
+            count: 3,
+            item: (context, index) {
+              if (index == 0) {
+                return _Heading(
+                  'Lesson ${lesson.position}: ${lesson.title}',
+                  'Read-only lesson. Completion status is unknown.',
+                  announceTitle: true,
+                );
+              }
+              if (index == 1) {
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _backInsideCourse,
+                      child: const Text('Back to published lessons'),
+                    ),
+                    if (previous != null)
+                      OutlinedButton(
+                        onPressed: () => _focusPublishedLesson(previous),
+                        child: const Text('Previous lesson'),
+                      ),
+                    if (next != null)
+                      OutlinedButton(
+                        onPressed: () => _focusPublishedLesson(next),
+                        child: const Text('Next lesson'),
+                      ),
+                  ],
+                );
+              }
+              return Padding(
+                padding: const EdgeInsets.all(10),
+                child: Text(lesson.body),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
 
   Future<void> _markComplete(
     LearningCourseDetail detail,
@@ -151,6 +248,10 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
     }
     if (_save != null) return const _Busy();
     if (_error case final issue?) return _saveFailure(issue);
+    final position = _focusedPublishedPosition;
+    if (_readOwnLessonsOnly && widget.child == null && position != null) {
+      return _publishedLessonReader(position);
+    }
     final runtime = widget.runtime;
     final lessonsOnly = _readOwnLessonsOnly;
     final session = runtime.session;
@@ -277,6 +378,11 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                   expandedCrossAxisAlignment: CrossAxisAlignment.start,
                   childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                   children: [
+                    if (lessonsOnly && widget.child == null)
+                      OutlinedButton(
+                        onPressed: () => _focusPublishedLesson(lesson.position),
+                        child: const Text('Open focused lesson reader'),
+                      ),
                     Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: Text(lesson.body),

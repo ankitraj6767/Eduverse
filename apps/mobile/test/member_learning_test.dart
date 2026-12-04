@@ -876,6 +876,158 @@ void main() {
     },
   );
 
+  testWidgets(
+    'small-screen learner can open the focused reader before a long lesson',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final body = List.filled(
+        64,
+        'Synthetic reading passage about observing rainfall and recording evidence.',
+      ).join('\n\n');
+      final lessonBody = '$body\n\nFinal synthetic reading paragraph.';
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == ownDetail) {
+          return (
+            200,
+            {
+              ..._detail(),
+              'lessons': [
+                {..._lesson(1), 'body': lessonBody},
+                _lesson(2),
+              ],
+            },
+          );
+        }
+        if (request.path == '$ownDetail/progress') return (503, null);
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      await tapList(tester, 'Read published lessons');
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+
+      final cta = find.text('Open focused lesson reader').hitTestable();
+      expect(cta, findsOneWidget);
+      final before = adapter.requests.length;
+      await tester.tap(cta);
+      await tester.pumpAndSettle();
+
+      final paragraph = find.text(lessonBody);
+      final viewport = find.byType(Scrollable).first;
+      expect(paragraph, findsOneWidget);
+      expect(find.text('Next lesson').hitTestable(), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      final position = Scrollable.of(tester.element(paragraph)).position;
+      expect(position.maxScrollExtent, greaterThan(position.viewportDimension));
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final bottom = tester.getRect(paragraph).bottom;
+      final bounds = tester.getRect(viewport);
+      expect(bottom, greaterThan(bounds.top));
+      expect(bottom, lessThanOrEqualTo(bounds.bottom));
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _student,
+        ownDetail,
+        _student,
+        _cap,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  for (final back in ['explicit', 'app bar', 'system']) {
+    testWidgets(
+      'own focused published lesson rechecks each move ($back Back)',
+      (tester) async {
+        var detailReads = 0;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == ownDetail) detailReads++;
+          if (r.path == '$ownDetail/progress') return (503, null);
+          return _standard(r);
+        });
+        await open(tester, adapter);
+        await tapList(tester, 'My learning courses');
+        await tapList(tester, 'Synthetic course 1');
+        await tapList(tester, 'Read published lessons');
+        final before = adapter.requests.length;
+        await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+        await tapList(tester, 'Open focused lesson reader');
+        expect(detailReads, 3);
+        expect(find.text(_lessonBody), findsOneWidget);
+        expect(find.text('Second lesson body'), findsNothing);
+        expect(find.text('Previous lesson'), findsNothing);
+        expect(find.text('Mark lesson complete'), findsNothing);
+        expect(find.text('View course quizzes'), findsNothing);
+
+        await tapList(tester, 'Next lesson');
+        expect(detailReads, 4);
+        expect(find.text(_lessonBody), findsNothing);
+        expect(find.text('Second lesson body'), findsOneWidget);
+        expect(find.text('Next lesson'), findsNothing);
+
+        if (back == 'system') {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        } else if (back == 'app bar') {
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+        } else {
+          await tapList(tester, 'Back to published lessons');
+        }
+        expect(detailReads, 5);
+        expect(
+          find.text('Read-only lessons. Completion status is unknown.'),
+          findsOneWidget,
+        );
+        expect(find.text(_lessonBody), findsNothing);
+        expect(find.text('Second lesson body'), findsNothing);
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          for (var read = 0; read < 3; read++) ...[
+            _student,
+            ownDetail,
+            _student,
+            _cap,
+          ],
+        ]);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
+
+  testWidgets(
+    'focused lesson movement never reveals old or newly denied content',
+    (tester) async {
+      var detailReads = 0;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == ownDetail && ++detailReads == 4) return (404, null);
+        if (r.path == '$ownDetail/progress') return (503, null);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      await tapList(tester, 'Read published lessons');
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+      await tapList(tester, 'Open focused lesson reader');
+      expect(find.text(_lessonBody), findsOneWidget);
+
+      final before = adapter.requests.length;
+      await tapList(tester, 'Next lesson');
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _student,
+        ownDetail,
+      ]);
+      expect(find.text(_lessonBody), findsNothing);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(find.text('Previous lesson'), findsNothing);
+      expect(find.text('Next lesson'), findsNothing);
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
   for (final blockedBy in ['partial', 'new revision', 'removed own link']) {
     testWidgets(
       'own lesson recovery refuses $blockedBy rather than using the old release',

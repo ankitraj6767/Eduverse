@@ -1,0 +1,251 @@
+part of 'workspace_screen.dart';
+
+class _CanteenWorkspaceEntry extends StatefulWidget {
+  const _CanteenWorkspaceEntry({
+    super.key,
+    required this.school,
+    required this.runtime,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_CanteenWorkspaceEntry> createState() => _CanteenWorkspaceEntryState();
+}
+
+class _CanteenWorkspaceEntryState extends State<_CanteenWorkspaceEntry> {
+  final _member = GlobalKey<_MemberCanteenViewState>();
+  final _staff = GlobalKey<_StaffCanteenViewState>();
+  bool _reviewStaff = false;
+
+  bool _back() {
+    if (!_reviewStaff) return _member.currentState?._back() ?? false;
+    if (_staff.currentState?._back() ?? false) return true;
+    setState(() => _reviewStaff = false);
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _CanteenWorkspaceEntry oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !widget.school.canReadStaffCanteen) {
+      _reviewStaff = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    if (_reviewStaff && school.canReadStaffCanteen) {
+      return _StaffCanteenView(key: _staff, school: school, runtime: runtime);
+    }
+    final member = _MemberCanteenView(
+      key: _member,
+      school: school,
+      runtime: runtime,
+    );
+    if (!school.canReadStaffCanteen) return member;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: () => setState(() => _reviewStaff = true),
+          child: const Text('Review staff meal schedules'),
+        ),
+        Expanded(child: member),
+      ],
+    );
+  }
+}
+
+class _StaffCanteenView extends StatefulWidget {
+  const _StaffCanteenView({
+    super.key,
+    required this.school,
+    required this.runtime,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffCanteenView> createState() => _StaffCanteenViewState();
+}
+
+class _StaffCanteenViewState extends State<_StaffCanteenView> {
+  StaffCanteenCategory? _category;
+  StaffCanteenMenu? _menu;
+  ({StaffCanteenCursor after, int page})? _categoryPosition;
+  ({StaffCanteenCursor after, int page})? _menuPosition;
+
+  // Keep only an opaque navigation position, never a prior page's rows.
+  Future<T> _readPage<T>(CancelToken cancel, Future<T> Function() read) async {
+    try {
+      return await read();
+    } on DirectoryFailure catch (failure) {
+      if (mounted &&
+          !cancel.isCancelled &&
+          (failure.kind == DirectoryFailureKind.forbidden ||
+              failure.kind == DirectoryFailureKind.signInRequired)) {
+        _categoryPosition = null;
+        _menuPosition = null;
+      }
+      rethrow;
+    }
+  }
+
+
+  bool _back() {
+    if (_menu != null) {
+      setState(() => _menu = null);
+    } else if (_category != null) {
+      setState(() {
+        _category = null;
+        _menuPosition = null;
+      });
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  Widget _page(List<Widget> rows) =>
+      _List(count: rows.length, item: (_, index) => rows[index]);
+
+  Widget _schedule(StaffCanteenMenu menu) {
+    final date = menu.servingOn.toIso8601String().split('T').first;
+    return Text(
+      '${menu.state.label} · $date · ${menu.startsAt}–${menu.endsAt} · ${menu.timezone}',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final category = _category;
+    final selected = _menu;
+    final Widget content;
+    if (category == null) {
+      content = _WorkspacePager<
+        StaffCanteenPage<StaffCanteenCategory>,
+        StaffCanteenCursor
+      >(
+        initialPosition: _categoryPosition,
+        load: (after, cancel) => _readPage(
+          cancel,
+          () => runtime.directory.staffCanteenCategories(
+            school, after: after, cancel: cancel,
+          ),
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'Staff meal categories could not be verified',
+        content: (page, number, first, next) => _page([
+          const Text('Choose a meal category to review saved menus.'),
+          for (final row in page.rows)
+            ListTile(
+              title: Text(row.label),
+              subtitle: Text(row.enabled ? 'Enabled' : 'Disabled'),
+              onTap: () => setState(() => _category = row),
+            ),
+          _WorkspacePageStart(
+            page: number,
+            first: () {
+              _categoryPosition = null;
+              first();
+            },
+            label: 'Refresh categories',
+          ),
+          _WorkspacePageEnd(
+            page: number,
+            empty: page.rows.isEmpty ? 'No categories on this page.' : null,
+            onNext: page.next == null
+                ? null
+                : () {
+                    final after = page.next!;
+                    _categoryPosition = (after: after, page: number + 1);
+                    next(after);
+                  },
+          ),
+        ]),
+      );
+    } else if (selected == null) {
+      content = _WorkspacePager<
+        StaffCanteenPage<StaffCanteenMenu>,
+        StaffCanteenCursor
+      >(
+        initialPosition: _menuPosition,
+        load: (after, cancel) => _readPage(
+          cancel,
+          () => runtime.directory.staffCanteenMenus(
+            school, category, after: after, cancel: cancel,
+          ),
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'Saved meal schedules could not be verified',
+        content: (page, number, first, next) => _page([
+          Text(category.label),
+          for (final row in page.rows)
+            ListTile(
+              title: Text(row.categoryLabel),
+              subtitle: _schedule(row),
+              onTap: () => setState(() => _menu = row),
+            ),
+          _WorkspacePageStart(
+            page: number,
+            first: () {
+              _menuPosition = null;
+              first();
+            },
+            label: 'Refresh menus',
+          ),
+          _WorkspacePageEnd(
+            page: number,
+            empty: page.rows.isEmpty ? 'No menus on this page.' : null,
+            onNext: page.next == null
+                ? null
+                : () {
+                    final after = page.next!;
+                    _menuPosition = (after: after, page: number + 1);
+                    next(after);
+                  },
+          ),
+        ]),
+      );
+    } else {
+      content = _WorkspacePager<StaffCanteenMenuDetail, Never>(
+        load: (_, cancel) => _readPage(
+          cancel,
+          () => runtime.directory.staffCanteenMenu(
+            school, category, selected, cancel: cancel,
+          ),
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'That exact saved menu could not be verified',
+        content: (detail, _, _, _) => _page([
+          Text(detail.menu.categoryLabel),
+          _schedule(detail.menu),
+          for (final food in detail.foods) Text(food),
+          const Text('Saved food names only. No allergy or dietary advice.'),
+        ]),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Staff meal schedules'),
+        const Text('Read-only saved menus. No changes are available here.'),
+        if (category != null)
+          OutlinedButton(
+            onPressed: _back,
+            child: Text(selected == null ? 'Back to meal categories' : 'Back to saved menus'),
+          ),
+        Expanded(child: content),
+      ],
+    );
+  }
+}
