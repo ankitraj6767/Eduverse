@@ -15,9 +15,15 @@ export async function POST(request: NextRequest) {
     if(selections.length!==0&&(!join||query.getAll('join').length!==1||selections.length!==1||!selected.success||
       query.has('applySchool')||query.has('applyForm')))
       return new NextResponse('Invalid school invitation sign-in selection.',{status:400});
-    const application = formRoute.safeParse({
-      slug: request.nextUrl.searchParams.get('applySchool'), formKey: request.nextUrl.searchParams.get('applyForm'),
-    });
+    const application = formRoute.safeParse({slug:query.get('applySchool'),formKey:query.get('applyForm')});
+    const views = query.getAll('applyView');
+    // A status bookmark may only resume this exact, validated form, never a caller-supplied URL.
+    if(views.length&&(views.length!==1||views[0]!=='verified-status'||query.has('join')||query.has('joinSchool')||
+      query.getAll('applySchool').length!==1||query.getAll('applyForm').length!==1||!application.success))
+      return new NextResponse('Invalid application sign-in selection.',{status:400});
+    const applicationFlow = application.success
+      ? {...application.data, view: views.length ? 'verified-status' : undefined}
+      : undefined;
     const config = await oidcConfig();
     const verifier = oidc.randomPKCECodeVerifier();
     const state = oidc.randomState();
@@ -29,7 +35,7 @@ export async function POST(request: NextRequest) {
     });
     const response = NextResponse.redirect(location, 303);
     const ttl = flowTtl();
-    response.cookies.set(cookieName('flow'), await seal({ verifier, state, nonce, join, joinSchool:selected.data, application: application.success ? application.data : undefined }, 'flow', ttl, key()), cookieOptions(ttl));
+    response.cookies.set(cookieName('flow'), await seal({ verifier, state, nonce, join, joinSchool:selected.data, application:applicationFlow }, 'flow', ttl, key()), cookieOptions(ttl));
     return response;
   } catch {
     return new NextResponse('School sign-in is unavailable. Contact your school administrator.', { status: 503 });

@@ -2,6 +2,7 @@ import * as oidc from 'openid-client';
 import { NextRequest, NextResponse } from 'next/server';
 import { appOrigin, callbackUrl, cookieName, cookieOptions, key, oidcConfig, readFlow, sessionTtl } from '../../../lib/auth';
 import { seal } from '../../../lib/session-crypto';
+import { verifiedApplicantStatusPath } from '../../../lib/applicant-contracts';
 import { schoolJoinPath } from '../../../lib/invitation-join-contracts';
 
 export async function GET(request: NextRequest) {
@@ -22,7 +23,8 @@ export async function GET(request: NextRequest) {
       if (wrapped.length > 3800) return response;
       response.cookies.set(cookieName('session'), wrapped, cookieOptions(ttl));
       const landing = flow.application
-        ? '/schools/' + flow.application.slug + '/apply/' + flow.application.formKey
+        ? flow.application.view === 'verified-status' ? verifiedApplicantStatusPath(flow.application)
+          : '/schools/' + flow.application.slug + '/apply/' + flow.application.formKey
         : flow.join ? schoolJoinPath(flow.joinSchool) : '/workspace';
       response.headers.set('Location', new URL(landing, appOrigin()).href);
     } catch {

@@ -23,6 +23,7 @@ import { createOperationalFollowUpsFixture } from './operational-follow-ups-fixt
 import { createReportCardSourceReviewFixture } from './report-card-source-review-fixture.mjs';
 import { createFamilyReportAvailabilityFixture } from './family-report-availability-fixture.mjs';
 import { createApplicantCancellationFixture } from './applicant-cancellation-fixture.mjs';
+import { createApplicantVerifiedStatusBookmarkFixture } from './applicant-verified-status-bookmark-fixture.mjs';
 import { createApplicantSubmissionFocusFixture } from './applicant-submission-focus-fixture.mjs';
 import { createStaffAdmissionDecisionFixture } from './staff-admission-decision-fixture.mjs';
 import { createHash } from 'node:crypto';
@@ -68,6 +69,7 @@ const operationalFollowUpsFixture = createOperationalFollowUpsFixture();
 const reportCardSourceReviewFixture = createReportCardSourceReviewFixture();
 const familyReportAvailabilityFixture = createFamilyReportAvailabilityFixture();
 const applicantCancellationFixture = createApplicantCancellationFixture();
+const applicantVerifiedStatusBookmarkFixture = createApplicantVerifiedStatusBookmarkFixture();
 const applicantSubmissionFocusFixture = createApplicantSubmissionFocusFixture();
 const homeworkLifecycle = process.env.EDUVERSE_HOMEWORK_ACCEPTANCE === '1';
 const admissionPlacementFixture = homeworkLifecycle ? null : createAdmissionPlacementFixture();
@@ -1988,6 +1990,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
+  if (applicantVerifiedStatusBookmarkFixture.handle({path,request,response,json,origin,accessToken,familyAccessToken})) return;
   if (path.pathname === '/health/applicant-cancellation') return applicantCancellationFixture.health(request,read,json);
   if (await applicantCancellationFixture.handle({path,request,json,read,accessToken})) return;
   if (path.pathname === '/health/applicant-submission-focus') return applicantSubmissionFocusFixture.health(request,json);
