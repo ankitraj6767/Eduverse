@@ -10,6 +10,8 @@ import jakarta.validation.constraints.NotNull;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -55,6 +57,17 @@ class SchoolHostelAttendance {
         @PathVariable UUID building,@PathVariable UUID room,@PathVariable UUID allocation,@Valid @RequestBody MarkHostelAttendance input) {
         var recorded=service.mark(SchoolDirectory.subject(jwt),school,building,room,allocation,input);
         return result(recorded.created()?HttpStatus.CREATED:HttpStatus.OK,recorded.receipt());
+    }
+
+    // Read-only POST keeps the original operation, status and date out of URLs.
+    @PostMapping(path="/allocations/{allocation}/recorded-operation",consumes="application/json")
+    ResponseEntity<HostelAttendanceReceipt> recordedOperation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID building,@PathVariable UUID room,@PathVariable UUID allocation,
+        @RequestParam Map<String,String> query,@Valid @RequestBody MarkHostelAttendance original) {
+        if(!query.isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return service.recordedOperation(SchoolDirectory.subject(jwt),school,building,room,allocation,original)
+            .map(receipt->result(HttpStatus.OK,receipt))
+            .orElseGet(()->result(HttpStatus.NOT_FOUND,null));
     }
 
     private static <T> ResponseEntity<T> result(HttpStatus status,T data) {
@@ -137,6 +150,35 @@ class HostelAttendanceService {
             .param("day",day).param("limit",limit);
         if(after!=null)query.param("after",after);
         return query.query(HostelAttendanceMark.class).list();
+    }
+
+    @Transactional
+    Optional<HostelAttendanceReceipt> recordedOperation(String actor,UUID school,UUID building,UUID room,UUID allocation,
+        MarkHostelAttendance original) {
+        access(actor,school,MANAGE);
+        // Match the mutation's lock order: no building, room or bed lock while holding this one.
+        // A competing release must finish before this read can confirm that the allocation is active.
+        var resident=scope(db.sql("""
+            select student_id,bed_id,released_at is null as active,allocated_on from hostel_allocation
+            where school_id=:school and building_id=:building and room_id=:room and id=:allocation for share
+            """),school,building,room).param("allocation",allocation).query(HostelAttendanceAllocation.class).optional();
+        schools.require(actor,school,MANAGE);
+        if(resident.isEmpty()||!resident.get().active()||!schoolBedActive(school,building,room,resident.get().bedId()))
+            return Optional.empty();
+        var day=original.expectedDay();
+        if(day.getYear()<1||day.getYear()>9999)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var schoolDay=clock(school).schoolDay();
+        if(day.isBefore(resident.get().allocatedOn())||day.isBefore(schoolDay.minusDays(30))||day.isAfter(schoolDay))
+            return Optional.empty();
+        var receipt=scope(db.sql("""
+            select id,attendance_day from hostel_resident_attendance
+            where school_id=:school and building_id=:building and room_id=:room and allocation_id=:allocation
+              and actor_subject=:actor and operation_id=:operation and attendance_day=:day and status=:status
+            """),school,building,room).param("allocation",allocation).param("actor",actor)
+            .param("operation",original.operationId()).param("day",day).param("status",original.status().name())
+            .query(HostelAttendanceReceipt.class).optional();
+        schools.require(actor,school,MANAGE);
+        return receipt;
     }
 
     @Transactional

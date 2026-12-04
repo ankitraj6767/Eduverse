@@ -1,0 +1,64 @@
+openapi: 3.1.0
+info:
+  title: Eduverse own regular timetable for an assigned class
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/my-regular-timetable:
+    get:
+      summary: Read my recurring periods for exactly one assigned class and term
+      description: >
+        The caller must be a current active member of the school with a current
+        assignment to this exact class. Within the exact term, only recurring
+        periods whose recorded teacher is the signed-in caller are returned.
+        Broad academics access is not a fallback. The result is a base weekly
+        timetable expressed in school-local wall time; it does not incorporate
+        dated changes, calendar closures, substitutions, attendance, workload
+        or payroll. No room or other staff identity is returned. An authorized
+        empty periods array is a verified empty base timetable for this selection only.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: year, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: cls, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: term, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Complete private result, including a verified empty list
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, yearId, classId, termId, termStartsOn, termEndsOn, periods]
+                properties:
+                  schoolId: { type: string, format: uuid }
+                  yearId: { type: string, format: uuid }
+                  classId: { type: string, format: uuid }
+                  termId: { type: string, format: uuid }
+                  termStartsOn: { type: string, format: date }
+                  termEndsOn: { type: string, format: date }
+                  periods:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, subjectCode, subjectLabel, weekday, startsAt, endsAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        subjectCode: { type: string }
+                        subjectLabel: { type: string }
+                        weekday: { type: integer, minimum: 1, maximum: 7, description: 'ISO weekday (Monday is 1)' }
+                        startsAt: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+                        endsAt: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        '400': { description: Malformed path selection }
+        '401': { description: Sign-in required }
+        '403': { description: Selected own assignment or active school membership unavailable }
+        '404': { description: Exact term not present in this authorized class year }
+        '503': { description: The whole base timetable cannot be returned within the bound; no partial list }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
