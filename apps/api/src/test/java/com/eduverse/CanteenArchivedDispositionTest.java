@@ -6,6 +6,9 @@ import java.sql.DriverManager;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -108,6 +111,108 @@ class CanteenArchivedDispositionTest {
             assertThat(audit(q,abandoned)).isEqualTo(abandonedAudit);
             assertThat(audit(q,current)).isEqualTo(replacementAudit);
             assertThat(recordedState(withdrawn)+recordedState(abandoned)+recordedState(current)).isEqualTo(before);
+        }
+    }
+
+    @Test
+    void exactArchivedDetailRechecksGrantAfterWaitingOnItsSelectedMenuRow()throws Exception{
+        var school=seed();
+        var day=futureDay();
+        var category=category(school,"LUNCH");
+        var archived=new Menu(school,category,draft(school,category,day),day);
+        state(archived,PUBLISHER,"PUBLISHED",0);
+        state(archived,PUBLISHER,"WITHDRAWN",1);
+        exact(archived,"PUBLISHED_THEN_WITHDRAWN",2);
+        var before=recordedState(archived);
+        long auditsBefore=schoolAudits(school);
+
+        var worker=Executors.newSingleThreadExecutor();
+        boolean grantRemoved=false;
+        try(var blocker=db();var observer=db()){
+            blocker.setAutoCommit(false);
+            int blockerPid;
+            try(var hold=blocker.prepareStatement("""
+                select pg_backend_pid() from school_canteen_menu
+                where school_id=? and category_id=? and id=? and serving_on=? and state='WITHDRAWN'
+                for update
+                """)){
+                hold.setObject(1,school.id());hold.setObject(2,category);
+                hold.setObject(3,archived.id());hold.setObject(4,day);
+                try(var row=hold.executeQuery()){
+                    assertThat(row.next()).isTrue();
+                    blockerPid=row.getInt(1);
+                    assertThat(row.next()).isFalse();
+                }
+            }
+            var pending=worker.submit(()->read(archived,READER).andReturn().getResponse());
+            try{
+                awaitExactArchiveRowWait(observer,blockerPid,pending);
+                // The reader has passed its first permission check. Commit the
+                // fixture-only role change while the exact menu row is still held.
+                revokeReaderWhileMenuHeld(school);
+                grantRemoved=true;
+                assertThat(pending.isDone()).isFalse();
+            }finally{
+                blocker.rollback();
+            }
+            var denied=pending.get(10,TimeUnit.SECONDS);
+            assertThat(denied.getStatus()).isEqualTo(403);
+            assertThat(denied.getContentAsString()).doesNotContain(
+                "PUBLISHED_THEN_WITHDRAWN","ABANDONED_DRAFT","\"disposition\"",
+                "\"revision\"","\"menuId\"","\"servingOn\"","\"foods\"",PUBLISHER,AUTHOR);
+            read(archived,READER).andExpect(status().isForbidden());
+            assertThat(recordedState(archived)).isEqualTo(before);
+            assertThat(schoolAudits(school)).isEqualTo(auditsBefore);
+        }finally{
+            worker.shutdownNow();
+            if(grantRemoved)setReader(school,true);
+        }
+        exact(archived,"PUBLISHED_THEN_WITHDRAWN",2);
+        assertThat(recordedState(archived)).isEqualTo(before);
+        assertThat(schoolAudits(school)).isEqualTo(auditsBefore);
+    }
+
+    private static void awaitExactArchiveRowWait(Connection observer,int blockerPid,Future<?> pending)throws Exception{
+        try(var q=observer.prepareStatement("""
+            select exists(select 1 from pg_stat_activity
+                where datname=current_database() and usename='edu_app' and wait_event_type='Lock'
+                  and query ilike '%school_canteen_menu%' and query ilike '%as disposition%'
+                  and query ilike '%for share%' and ?=any(pg_blocking_pids(pid)))
+            """)){
+            q.setInt(1,blockerPid);
+            long started=System.nanoTime();
+            while(System.nanoTime()-started<TimeUnit.SECONDS.toNanos(7)&&!pending.isDone()){
+                try(var row=q.executeQuery()){
+                    if(row.next()&&row.getBoolean(1))return;
+                }
+                Thread.onSpinWait();
+            }
+            throw new AssertionError("The exact archived menu reader did not wait on the selected fixture row");
+        }
+    }
+
+    private static void revokeReaderWhileMenuHeld(School school)throws Exception{
+        try(var writer=db()){
+            writer.setAutoCommit(false);
+            try(var bounds=writer.createStatement();
+                var revoke=writer.prepareStatement("""
+                    delete from role_permission where school_id=? and role_id=? and permission='canteen.read'
+                    """)){
+                bounds.execute("set local lock_timeout = '2s'");
+                revoke.setObject(1,school.id());revoke.setObject(2,school.readerRole());
+                assertThat(revoke.executeUpdate()).isEqualTo(1);
+                writer.commit();
+            }
+        }
+    }
+
+    private static long schoolAudits(School school)throws Exception{
+        try(var c=db();var q=c.prepareStatement("select count(*) from audit_event where school_id=?")){
+            q.setObject(1,school.id());
+            try(var r=q.executeQuery()){
+                if(!r.next())throw new AssertionError("Expected exact school audit count");
+                return r.getLong(1);
+            }
         }
     }
 

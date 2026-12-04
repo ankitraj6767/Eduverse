@@ -6,7 +6,7 @@ import { getEventCapacityCapability } from '../../../../lib/event-capacity-api';
 import { EVENT_CAPACITY_GRANTS, eventCapacityGrants, eventCapacityPath } from '../../../../lib/event-capacity-contracts';
 import { ApiError } from '../../../../lib/api';
 import { calendarEvents, IncompleteCalendarEventPage } from '../../../../lib/calendar-event-api';
-import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
+import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventPublicationUrl, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
 import { CalendarStateForm } from './state-form';
@@ -75,9 +75,7 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
               : 'This cancelled closure does not block work. Other closures may still apply.'}
         </p>}
         {event.state === 'PUBLISHED' && event.kind === 'EVENT' && event.revision > 0 &&
-          <p><a className="button secondary" href={base + '/' + event.id + '/publication?' + new URLSearchParams({
-            on: event.startsOn, revision: String(event.revision),
-          })}>Check publication for {event.title}</a></p>}
+          <p><a className="button secondary" href={calendarEventPublicationUrl(school.id, event.id, event.startsOn, event.revision, view)}>Check publication for {event.title}</a></p>}
         {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&
           <p><a className="button secondary" href={eventCapacityPath(school.id, event.id) + '?' + new URLSearchParams({
             calendarFrom: view.from, calendarTo: view.to, ...(view.after ? { calendarAfter: view.after } : {}),

@@ -241,7 +241,8 @@ test('a partial calendar page displays neither closure information nor an empty 
   const recovered=await f.render({...range,after});
   assert.match(recovered,/Published class closure/);
   assert.match(recovered,/data-change-control/);
-  const exactPublication='/workspace/'+school.id+'/calendar-events/'+rows[4].id+'/publication?on='+rows[4].startsOn+'&amp;revision='+rows[4].revision;
+  const exactPublication='/workspace/'+school.id+'/calendar-events/'+rows[4].id+'/publication?on='+rows[4].startsOn+'&amp;revision='+rows[4].revision+
+    '&amp;calendarFrom='+range.from+'&amp;calendarTo='+range.to+'&amp;calendarAfter='+after;
   assert.ok(recovered.includes('href="'+exactPublication+'">Check publication for Ordinary event'));
   assert.doesNotMatch(recovered,/Check publication for Published class closure|Calendar page not verified/);
   assert.equal(responseNumber,2);
