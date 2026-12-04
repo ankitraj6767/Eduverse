@@ -884,7 +884,8 @@ void main() {
       final body = List.filled(
         64,
         'Synthetic reading passage about observing rainfall and recording evidence.',
-      ).join('\n\n') + '\n\nFinal synthetic reading paragraph.';
+      ).join('\n\n');
+      final lessonBody = '$body\n\nFinal synthetic reading paragraph.';
       final adapter = DirectoryAdapter((request) {
         if (request.path == ownDetail) {
           return (
@@ -892,7 +893,7 @@ void main() {
             {
               ..._detail(),
               'lessons': [
-                {..._lesson(1), 'body': body},
+                {..._lesson(1), 'body': lessonBody},
                 _lesson(2),
               ],
             },
