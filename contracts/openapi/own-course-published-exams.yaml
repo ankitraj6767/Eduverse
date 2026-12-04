@@ -1,0 +1,72 @@
+openapi: 3.1.0
+info:
+  title: Own published course class and subject exam schedule
+  version: '1.0'
+paths:
+  /api/v1/schools/{school}/my-learning/courses/{course}/published-exams:
+    get:
+      operationId: listOwnCourseClassAndSubjectPublishedExams
+      description: >-
+        For a learner's exact currently accessible published course, show the school's
+        published examination entries for its exact academic year, class and subject,
+        from the current school-local day through the end of the course's academic year.
+        This does not assert that an examination is associated with the course itself,
+        that attendance or a result exists, that an examination occurred, or that it
+        starts after the current instant. Guardian-only and staff-only access are excluded.
+        An authorized empty list is different from an unavailable selection.
+        A truncated response contains only the earliest 30 entries in schedule order.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: school
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: course
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Verified own scope; no-store, possibly empty or truncated.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [courseId, fromSchoolDay, exams, truncated]
+                properties:
+                  courseId: {type: string, format: uuid}
+                  fromSchoolDay: {type: string, format: date}
+                  truncated: {type: boolean}
+                  exams:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, title, subjectLabel, examOn, startsAt, endsAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        title: {type: string, minLength: 1, maxLength: 140}
+                        subjectLabel: {type: string, minLength: 1, maxLength: 100}
+                        examOn: {type: string, format: date}
+                        startsAt: {type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'}
+                        endsAt: {type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'}
+        '400':
+          description: Invalid course ID or an unsupported query string; no payload.
+        '401':
+          description: Authentication required.
+        '404':
+          description: Schedule selection unavailable; no payload or reason disclosed.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

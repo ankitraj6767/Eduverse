@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
-import { reportCardCohorts, reportCardRoster } from '../../../../lib/report-card-discovery-api';
+import { reportCardCohorts, reportCardRoster, UnverifiedStaffReportPage } from '../../../../lib/report-card-discovery-api';
 import { canPreviewPlacementReport, exactPlacementReportContext, hasCurrentReportPlacement, openPlacementReport, placementReportChoices, placementReportCohorts, placementReportToken, placementReportUrl } from '../../../../lib/placement-report-preview';
 import { REPORT_CARD_COHORT_PAGE, REPORT_CARD_ROSTER_PAGE, reportCardDiscoveryQuery, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../lib/report-card-discovery-contracts';
 import { REPORT_CARD_DRAFT, reportCardDraftUrl } from '../../../../lib/report-card-draft-contracts';
@@ -15,6 +15,16 @@ import styles from './[yearId]/[termId]/[studentId]/draft.module.css';
 
 export const metadata: Metadata = { title: 'Report card drafts', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export const dynamic = 'force-dynamic';
+
+async function verifiedDiscoveryPage<T>(read: Promise<T>) {
+  try { return await academicView(read); }
+  catch (error) {
+    if (error instanceof UnverifiedStaffReportPage || error instanceof TypeError ||
+        (error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && ['TimeoutError', 'AbortError'].includes(error.name))) return null;
+    throw error;
+  }
+}
 
 export default async function ReportCardDiscovery({ params, searchParams }: {
   params: Promise<{ schoolId: string }>;
@@ -87,13 +97,25 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
     </HomeworkFrame>;
   }
 
-  const cohorts = await academicView(reportCardCohorts(token, school.id, cohortAfter));
+  const unverified = (stage: 'classes' | 'roster') =>
+    <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting"
+        title="Report-card selection temporarily unavailable">
+      <section className={'panel ' + styles.panel} aria-labelledby="report-discovery-unavailable">
+        <h2 id="report-discovery-unavailable">{stage === 'classes' ? 'Class and term choices could not be verified' : 'Class report roster could not be verified'}</h2>
+        <p role="status">No report was opened or changed. Retry to check this same page.</p>
+        <Link className="button secondary" href={reportCardDiscoveryUrl(school.id, query.data)} prefetch={false}>Retry this exact report-card page</Link>
+      </section>
+    </HomeworkFrame>;
+
+  const cohorts = await verifiedDiscoveryPage(reportCardCohorts(token, school.id, cohortAfter));
+  if (cohorts === null) return unverified('classes');
   const visibleCohorts = cohorts.slice(0, REPORT_CARD_COHORT_PAGE);
   const lastCohort = visibleCohorts.at(-1);
   const selected = cohort ? visibleCohorts.find((item) => item.cursor === cohort) : undefined;
   if (cohort && !selected) notFound();
 
-  const roster = selected ? await academicView(reportCardRoster(token, school.id, selected, after)) : [];
+  const roster = selected ? await verifiedDiscoveryPage(reportCardRoster(token, school.id, selected, after)) : [];
+  if (roster === null) return unverified('roster');
   const visibleRoster = roster.slice(0, REPORT_CARD_ROSTER_PAGE);
   const lastStudent = visibleRoster.at(-1);
   const rows = selected ? await Promise.all(visibleRoster.map(async (row) => {
