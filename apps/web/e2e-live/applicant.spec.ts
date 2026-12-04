@@ -207,8 +207,13 @@ test('verified applicant submits a configured private application without school
     }
 
     const yearName='Live admission year '+suffix, className='Live admission class '+suffix;
-    const schoolYear=new Intl.DateTimeFormat('en-CA',{year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date());
-    expect(/^\d{4}$/.test(schoolYear)).toBe(true);
+    // Cedar's disposable school is in Asia/Kolkata. Pin the date and its year
+    // together so crossing midnight or New Year during the journey cannot switch scope.
+    const schoolDay=new Intl.DateTimeFormat('en-CA',{
+      year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Kolkata',
+    }).format(new Date());
+    expect(/^\d{4}-\d{2}-\d{2}$/.test(schoolDay)).toBe(true);
+    const schoolYear=schoolDay.slice(0,4);
     expect((await staff.goto(academics))?.status()).toBe(200);
     const yearForm=staff.getByRole('form',{name:'New academic year',exact:true});
     await yearForm.getByLabel('Year name',{exact:true}).fill(yearName);
@@ -281,6 +286,77 @@ test('verified applicant submits a configured private application without school
       await expect(entry).toHaveCount(1);
       await expect(entry.getByRole('cell',{name:applicantName,exact:true})).toBeVisible();
       await expect(placement).toHaveCount(0);
+
+      await test.step('diag:attendance-for-recorded-admission-placement',async()=>{
+        const link=staff.getByRole('navigation',{name:'Class tools',exact:true})
+          .getByRole('link',{name:'Class attendance',exact:true});
+        await expect(link).toBeVisible();
+        const href=await link.getAttribute('href');
+        if (!href) throw new Error('Expected a class attendance navigation link.');
+        const handoff=new URL(href,baseURL);
+        const ticket=handoff.searchParams.get('fromPlacement');
+        expect(handoff.origin===baseURL&&handoff.pathname==='/workspace/'+cedar+'/attendance'&&
+          !handoff.hash&&!handoff.username&&!handoff.password&&handoff.searchParams.size===3&&
+          handoff.searchParams.get('year')===yearId&&handoff.searchParams.get('class')===classId&&!!ticket).toBe(true);
+        await link.click();
+        // Observe the committed route, never print the sealed return ticket.
+        await expect.poll(()=>staff.url()===handoff.href).toBe(true);
+        const dateForm=staff.getByRole('form',{name:'Choose attendance date',exact:true});
+        await expect(dateForm).toBeVisible();
+        await dateForm.getByLabel('Attendance date',{exact:true}).fill(schoolDay);
+        await dateForm.getByRole('button',{name:'View attendance',exact:true}).click();
+
+        await expect.poll(()=>{
+          const opened=new URL(staff.url());
+          return opened.origin===baseURL&&opened.pathname===handoff.pathname&&!opened.hash&&
+            !opened.username&&!opened.password&&opened.searchParams.size===4&&
+            opened.searchParams.get('year')===yearId&&opened.searchParams.get('class')===classId&&
+            opened.searchParams.get('date')===schoolDay&&opened.searchParams.get('fromPlacement')===ticket;
+        }).toBe(true);
+        const attendanceUrl=staff.url();
+        const attendance=staff.getByRole('region',{name:'Attendance for '+schoolDay,exact:true});
+        await expect(attendance).toBeVisible();
+        await expect(attendance.getByRole('link',{name:'Jump to student from placement',exact:true}))
+          .toHaveAttribute('href','#student-from-placement');
+        const learner=attendance.locator('li#student-from-placement');
+        await expect(learner.getByText(applicantName,{exact:true})).toBeVisible();
+        await expect(learner.getByText('Student number: '+studentNumber,{exact:true})).toBeVisible();
+        await expect(learner.getByText('Not marked',{exact:true})).toBeVisible();
+        const learnerLabel=applicantName+' ('+studentNumber+')';
+        const mark=learner.getByRole('form',{name:'Mark attendance for '+learnerLabel,exact:true});
+        await expect(mark.locator('input[type="hidden"][name="expectedRevision"]')).toHaveValue('0');
+        const status=mark.getByLabel('Attendance status for '+learnerLabel,{exact:true});
+        await expect(status).toBeEnabled();
+        await status.selectOption('PRESENT');
+
+        let attendancePosts=0;
+        const observeAttendance=(req:Request)=>{
+          if(req.method()==='POST'&&req.url()===attendanceUrl)attendancePosts++;
+        };
+        staff.on('request',observeAttendance);
+        try {
+          // No retry. A transport response is not the persisted mark; the
+          // separately loaded, still-scoped roster supplies that evidence.
+          await completeCaseOrPlacementAction(()=>mark.getByRole('button',{name:'Save mark',exact:true}).click());
+          expect((await staff.reload())?.status()).toBe(200);
+          expect(staff.url()===attendanceUrl).toBe(true);
+          await expect(learner.getByText('Student number: '+studentNumber,{exact:true})).toBeVisible();
+          await expect(learner.locator('.attendance-status')).toHaveText('Present');
+          expect(attendancePosts).toBe(1);
+        } finally { staff.off('request',observeAttendance); }
+
+        const back=staff.getByRole('navigation',{name:'Breadcrumb',exact:true})
+          .getByRole('link',{name:className+' · A',exact:true});
+        const returnedPlacement=await academicLinkTarget(back);
+        expect(returnedPlacement.searchParams.size===3&&returnedPlacement.searchParams.get('year')===yearId&&
+          returnedPlacement.searchParams.get('class')===classId&&returnedPlacement.searchParams.get('placement')===placementToken).toBe(true);
+        await followAcademicLink(back,returnedPlacement);
+        await expect(exactPlacementStudent).toContainText(learnerLabel);
+        await expect(recorded).toContainText(className+' · Section A for '+yearName);
+        await expect(entry).toHaveCount(1);
+        await expect(entry.getByRole('cell',{name:applicantName,exact:true})).toBeVisible();
+      });
+
       const originalCase=exactPlacementStudent.getByRole('link',{name:'Back to this admission case',exact:true});
       await expect(originalCase).toHaveAttribute('href',caseHref!);
       await originalCase.click();

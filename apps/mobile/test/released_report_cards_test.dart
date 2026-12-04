@@ -42,10 +42,17 @@ Map<String, Object?> _summary(int i) => {
   'version': 7,
 };
 
-class _OwnDetailEnvelopeAdapter extends DirectoryAdapter {
-  _OwnDetailEnvelopeAdapter(super.reply, {required this.ranged});
+class _DetailEnvelopeAdapter extends DirectoryAdapter {
+  _DetailEnvelopeAdapter(
+    super.reply, {
+    required this.ranged,
+    this.detailPath = _detail,
+    this.detail,
+  });
 
   final bool ranged;
+  final String detailPath;
+  final Map<String, Object?>? detail;
   bool incomplete = true;
 
   @override
@@ -54,10 +61,10 @@ class _OwnDetailEnvelopeAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
-    if (options.path != _detail) return super.fetch(options, data, cancel);
+    if (options.path != detailPath) return super.fetch(options, data, cancel);
     requests.add(options);
     return ResponseBody.fromString(
-      jsonEncode(_card),
+      jsonEncode(detail ?? _card),
       incomplete && !ranged ? 206 : 200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
@@ -1251,7 +1258,7 @@ void main() {
     testWidgets(
       'own exact report hides ${ranged ? 'ranged 200' : '206'} before retry',
       (tester) async {
-        final adapter = _OwnDetailEnvelopeAdapter(standard, ranged: ranged);
+        final adapter = _DetailEnvelopeAdapter(standard, ranged: ranged);
         await mount(tester, adapter);
         await tapInList(tester, 'My report cards');
         await tapInList(tester, 'Synthetic term 1');
@@ -1280,6 +1287,90 @@ void main() {
         }
         expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
         expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      },
+    );
+  }
+
+  for (final ranged in [false, true]) {
+    testWidgets(
+      'guardian detail hides ${ranged ? 'ranged 200' : '206'} and retries the same child and report page',
+      (tester) async {
+        final firstPage = List.generate(50, (i) => _summary(i + 1));
+        final after = firstPage.last['cursor'];
+        final selected = _summary(51);
+        final selectedLabel = selected['termLabel'] as String;
+        final exactDetailPath = _familyDetail.replaceFirst(
+          '/terms/$_term/',
+          '/terms/${selected['termId']}/',
+        );
+        const privateClass = 'Synthetic captured guardian classroom';
+        final adapter = _DetailEnvelopeAdapter(
+          (r) => r.path == _familyCards
+              ? (
+                  200,
+                  r.queryParameters['after'] == after
+                      ? [selected]
+                      : firstPage,
+                )
+              : standard(r),
+          ranged: ranged,
+          detailPath: exactDetailPath,
+          detail: {
+            ..._card,
+            'termLabel': selectedLabel,
+            'classLabel': privateClass,
+          },
+        );
+        await mount(tester, adapter);
+        await tapInList(tester, 'Linked report cards');
+        await tapInList(tester, 'Linked child 1');
+        await tapInList(tester, 'Next page', 300);
+        expect(find.text(selectedLabel), findsOneWidget);
+
+        final beforeDetail = adapter.requests.length;
+        await tapInList(tester, selectedLabel);
+        expect(find.text('Report card could not be verified'), findsOneWidget);
+        expect(find.text('Released report card not available'), findsNothing);
+        expect(find.textContaining(privateClass), findsNothing);
+        expect(find.text('Synthetic learner'), findsNothing);
+        expect(find.text('Learning reflections'), findsNothing);
+        expect(find.text('Graph project'), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+        expect(find.text('Download'), findsNothing);
+
+        final beforeRetry = adapter.requests.length;
+        adapter.incomplete = false;
+        await tester.pumpAndSettle();
+        expect(adapter.requests, hasLength(beforeRetry));
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining(privateClass), findsOneWidget);
+        expect(find.text('Learning reflections'), findsOneWidget);
+        expect(find.text('Report card could not be verified'), findsNothing);
+        expect(find.text('Download'), findsNothing);
+
+        final detailReads = adapter.requests.skip(beforeDetail).toList();
+        expect(detailReads.map((r) => r.path), [
+          childrenPath,
+          _familyCards,
+          exactDetailPath,
+          childrenPath,
+          _familyCards,
+          exactDetailPath,
+        ]);
+        for (final offset in [0, 3]) {
+          expect(detailReads[offset].queryParameters, {'limit': 50});
+          expect(detailReads[offset + 1].queryParameters, {
+            'limit': 50,
+            'after': after,
+          });
+          final detail = detailReads[offset + 2];
+          expect(detail.queryParameters, isEmpty);
+          expect(detail.headers[_cursorHeader], isNull);
+          expect(detail.headers[_versionHeader], isNull);
+        }
+        expect(detailReads.every((r) => r.method == 'GET'), isTrue);
       },
     );
   }
