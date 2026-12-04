@@ -527,6 +527,201 @@ void main() {
     }
   }
 
+  test(
+    'own today rejects incomplete window, own proof, or rows at the exact step',
+    () async {
+      dio.httpClientAdapter = DirectoryAdapter(standard);
+      await signIn();
+      final access = await directory.transportAccess(school);
+      const paths = [_windowPath, _cap, _student, _ownTrips, _cap, _student];
+      (int, Object?) exactReply(RequestOptions request) =>
+          request.path == _ownTrips
+          ? (200, [{..._trip, 'serviceOn': _window['schoolToday']}])
+          : standard(request);
+
+      for (final (index, path) in paths.indexed) {
+        for (final ranged in [false, true]) {
+          var count = 0;
+          final adapter = _TripAudienceEnvelopeAdapter((request) {
+            final position = count++;
+            final reply = exactReply(request);
+            return position == index && !ranged ? (206, reply.$2) : reply;
+          }, (_) => ranged && count == index + 1);
+          dio.httpClientAdapter = adapter;
+          await expectLater(
+            directory.ownRecordedTripsToday(school, access, cancel: CancelToken()),
+            failure(DirectoryFailureKind.invalidResponse),
+          );
+          expect(adapter.requests.map((r) => r.path), paths.take(index + 1));
+          expect(adapter.requests.last.path, path);
+          expect(
+            adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+            isTrue,
+          );
+        }
+      }
+
+      final clean = DirectoryAdapter(exactReply);
+      dio.httpClientAdapter = clean;
+      final result = await directory.ownRecordedTripsToday(
+        school,
+        access,
+        cancel: CancelToken(),
+      );
+      expect(result.window.schoolToday, DateTime.utc(2028, 3, 1));
+      expect(result.data.verifiedChildName, isNull);
+      expect(result.data.trips.single.routeLabel, _trip['routeLabel']);
+      expect(clean.requests.map((r) => r.path), paths);
+      expect(clean.requests[3].queryParameters, {'day': _window['schoolToday']});
+    },
+  );
+
+  testWidgets(
+    'learner explicitly checks fresh school today and keeps the typed older day',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var today = '2028-03-01';
+      var earliest = '2028-01-30';
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _windowPath) {
+          return (
+            200,
+            {..._window, 'schoolToday': today, 'earliestDay': earliest},
+          );
+        }
+        if (r.path == _ownTrips && r.queryParameters['day'] == '2028-03-02') {
+          return (
+            200,
+            [
+              {
+                ..._trip,
+                'serviceOn': '2028-03-02',
+                'routeLabel': 'Synthetic own school-today route',
+                'attendance': 'UNMARKED',
+              },
+            ],
+          );
+        }
+        if (r.path == _ownTrips && r.queryParameters['day'] == '2028-03-03') {
+          return (200, <Object>[]);
+        }
+        return standard(r);
+      });
+      void expectTodayRead(int start, String day) {
+        final reads = adapter.requests.skip(start).toList();
+        expect(reads.map((r) => r.path), [
+          _windowPath,
+          _cap,
+          _student,
+          _ownTrips,
+          _cap,
+          _student,
+        ]);
+        expect(reads[3].queryParameters, {'day': day});
+      }
+
+      await open(tester, adapter);
+      await fill(tester, _day);
+      expect(adapter.requests.where((r) => r.path == _ownTrips), isEmpty);
+      today = '2028-03-02';
+      earliest = '2028-01-31';
+      final beforeToday = adapter.requests.length;
+      await tapList(tester, 'Check today’s recorded trips');
+      expectTodayRead(beforeToday, today);
+      expect(find.textContaining('March 2, 2028'), findsOneWidget);
+      expect(
+        find.text('Pickup · Synthetic own school-today route'),
+        findsOneWidget,
+      );
+      expect(find.text('Recorded attendance: Not marked'), findsOneWidget);
+      expect(find.textContaining('not live updates'), findsOneWidget);
+
+      today = '2028-03-03';
+      earliest = '2028-02-01';
+      final beforeRefresh = adapter.requests.length;
+      await tapList(tester, 'Refresh today’s recorded trips');
+      expectTodayRead(beforeRefresh, today);
+      expect(find.textContaining('March 3, 2028'), findsOneWidget);
+      expect(
+        find.text('No recorded trips are available for this school date.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Pickup · Synthetic own school-today route'),
+        findsNothing,
+      );
+
+      await tapList(tester, 'Change service date');
+      expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, _day);
+      final beforeManual = adapter.requests.length;
+      await tapList(tester, 'Show recorded trips');
+      expect(adapter.requests.skip(beforeManual).map((r) => r.path), [
+        _cap,
+        _student,
+        _ownTrips,
+      ]);
+      expect(adapter.requests.last.queryParameters, {'day': _day});
+      expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
+      expect(find.text('Recorded attendance: Boarded'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+      expect(
+        adapter.requests.every(
+          (r) =>
+              r.method == 'GET' &&
+              r.data == null &&
+              !r.path.startsWith('$_root/children/'),
+        ),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'learner today withholds received rows after losing the current own link',
+    (tester) async {
+      var ownDayRead = false;
+      final adapter = DirectoryAdapter((r) {
+        if (ownDayRead && r.path == _student) return (404, null);
+        if (r.path == _ownTrips) {
+          ownDayRead = true;
+          return (
+            200,
+            [
+              {
+                ..._trip,
+                'serviceOn': _window['schoolToday'],
+                'routeLabel': 'Route hidden after own link loss',
+              },
+            ],
+          );
+        }
+        return standard(r);
+      });
+      await open(tester, adapter);
+      final beforeToday = adapter.requests.length;
+      await tapList(tester, 'Check today’s recorded trips');
+      expect(adapter.requests.skip(beforeToday).map((r) => r.path), [
+        _windowPath,
+        _cap,
+        _student,
+        _ownTrips,
+        _cap,
+        _student,
+      ]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining('Route hidden after own link loss'), findsNothing);
+      expect(
+        find.text('No recorded trips are available for this school date.'),
+        findsNothing,
+      );
+      expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'linked guardian chooses server school-today without typing or automatic reads',
     (tester) async {

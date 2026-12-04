@@ -68,7 +68,6 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
   }
 
   void _openSchoolToday() {
-    if (widget.child == null) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _invalidInput = false;
@@ -89,8 +88,8 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
     final access = widget.access;
     final child = widget.child;
     final selected = _selected;
-    final todayChild = _schoolToday ? child : null;
-    if (selected == null && todayChild == null) {
+    final today = _schoolToday;
+    if (selected == null && !today) {
       return _WorkspacePager<TransportTripWindow, Never>(
         load: (_, cancel) => runtime.directory.transportTripWindow(
           school,
@@ -143,11 +142,10 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
                   onPressed: () => _open(window),
                   child: const Text('Show recorded trips'),
                 ),
-                if (child != null)
-                  OutlinedButton(
-                    onPressed: _openSchoolToday,
-                    child: const Text('Check today’s recorded trips'),
-                  ),
+                OutlinedButton(
+                  onPressed: _openSchoolToday,
+                  child: const Text('Check today’s recorded trips'),
+                ),
               ],
             );
           },
@@ -157,13 +155,19 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
     return _WorkspacePager<({_TransportHistoryDay? history}), Never>(
       load: (_, cancel) async {
         try {
-          if (todayChild != null) {
-            final fresh = await runtime.directory.linkedChildRecordedTripsToday(
-              school,
-              access,
-              todayChild,
-              cancel: cancel,
-            );
+          if (today) {
+            final fresh = child == null
+                ? await runtime.directory.ownRecordedTripsToday(
+                    school,
+                    access,
+                    cancel: cancel,
+                  )
+                : await runtime.directory.linkedChildRecordedTripsToday(
+                    school,
+                    access,
+                    child,
+                    cancel: cancel,
+                  );
             return (
               history: (
                 window: fresh.window,
@@ -239,7 +243,7 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
               return _WorkspacePageStart(
                 page: page,
                 first: first,
-                label: todayChild != null
+                label: today
                     ? 'Refresh today’s recorded trips'
                     : 'Refresh recorded trips',
               );
@@ -250,7 +254,9 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
                 empty: history.data.trips.isEmpty
                     ? (child != null
                           ? 'No recorded trips are available for this child on this school date.'
-                          : 'No trips were recorded for this service date.')
+                          : today
+                           ? 'No recorded trips are available for this school date.'
+                           : 'No trips were recorded for this service date.')
                     : null,
                 onNext: null,
               );

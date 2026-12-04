@@ -172,8 +172,14 @@ extension MemberTransportDirectory on SchoolDirectory {
     }
     String? name;
     if (child == null) {
-      final student = await myStudent(school, cancel: cancel);
-      if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
+      final student = await _readMyStudent(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: requireCompleteResponse,
+      );
+      if (student == null || student._scope != _studentHomeworkScope(school)) {
+        throw _forbidden;
+      }
     } else {
       final page = await _readLinkedChildren(
         school,

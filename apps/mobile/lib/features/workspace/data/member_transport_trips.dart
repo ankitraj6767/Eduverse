@@ -166,6 +166,30 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     return window;
   }
 
+  Future<({TransportTripWindow window, MemberRecordedTrips data})>
+  ownRecordedTripsToday(
+    SchoolMembership school,
+    MemberTransportAccess access, {
+    required CancelToken cancel,
+  }) async {
+    final window = await _transportTripWindow(
+      school,
+      access,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
+    final data = await _memberTransportTrips(
+      school,
+      access,
+      window,
+      window.schoolToday,
+      cancel: cancel,
+      revalidateExactAudience: true,
+      requireCompleteAudience: true,
+    );
+    return (window: window, data: data);
+  }
+
   Future<LinkedChildSchoolTodayTrips> linkedChildRecordedTripsToday(
     SchoolMembership school,
     MemberTransportAccess access,
@@ -187,7 +211,7 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
       window.schoolToday,
       child: child,
       cancel: cancel,
-      revalidateExactChild: true,
+      revalidateExactAudience: true,
       requireCompleteAudience: true,
     );
     return (window: window, data: data);
@@ -207,7 +231,7 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     day,
     child: child,
     cancel: cancel,
-    revalidateExactChild: child != null,
+    revalidateExactAudience: child != null,
     requireCompleteAudience: child != null,
   );
 
@@ -218,7 +242,7 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     DateTime day, {
     TransportChild? child,
     CancelToken? cancel,
-    bool revalidateExactChild = false,
+    bool revalidateExactAudience = false,
     bool requireCompleteAudience = false,
   }) async {
     final scope = _transportScope(school);
@@ -241,15 +265,15 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
       query: {'day': _schoolDatePath(chosen)},
       cancel: cancel,
       badRequest: _invalidDate,
-      requireCompleteResponse: revalidateExactChild,
+      requireCompleteResponse: revalidateExactAudience,
       parse: (row) =>
           RecordedTransportTrip._parse(row, chosen, window.timezone),
     );
     if (scope != _transportScope(school)) throw _forbidden;
     if (rows.length > 100) throw _invalid;
-    // Keep recorded history hidden after a changed linked audience. The
-    // school API already guards the exact child/date at its own read.
-    final verifiedName = revalidateExactChild
+    // Keep recorded history hidden if the audience changes during the read.
+    // The school API already checks the exact learner or linked child and day.
+    final verifiedName = revalidateExactAudience
         ? await _verifyTransportAudience(
             school,
             scope,
