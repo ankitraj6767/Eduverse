@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { formRoute } from './applicant-contracts.ts';
 import { joinSchoolId } from './invitation-join-contracts.ts';
 
-export const flowSchema = z.object({ verifier: z.string().min(43).max(128), state: z.string().min(20), nonce: z.string().min(20), join:z.boolean().optional(), joinSchool:joinSchoolId.optional(), application:formRoute.optional() })
-  .refine(flow=>flow.joinSchool===undefined||flow.join===true&&!flow.application);
+export const flowSchema = z.object({ verifier: z.string().min(43).max(128), state: z.string().min(20), nonce: z.string().min(20), join:z.boolean().optional(), joinSchool:joinSchoolId.optional(), application:formRoute.extend({view:z.literal('verified-status').optional()}).optional() })
+  .refine(flow=>(flow.joinSchool===undefined||flow.join===true&&!flow.application)&&
+    (flow.application?.view===undefined||flow.join!==true));
 export const sessionSchema = z.object({ accessToken: z.string().min(1) });
 
 export function sessionKey(secret: string | undefined) {

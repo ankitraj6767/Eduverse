@@ -6,7 +6,8 @@ import { sessionToken } from '../../../../../../lib/auth';
 import { RevalidatePrivatePage } from '../../../../../workspace/[schoolId]/my-report-cards/print-controls';
 import { EduverseMark } from '../../../../../mark';
 
-export const metadata: Metadata = {title: 'Verified application status', robots: {index: false, follow: false}, referrer: 'no-referrer'};
+// Keep the real Origin on the first-party form POST without sending a cross-site Referer.
+export const metadata: Metadata = {title: 'Verified application status', robots: {index: false, follow: false}, referrer: 'same-origin'};
 export const dynamic = 'force-dynamic';
 
 const outcomes = {OPEN:'Under review',ADMITTED:'Approved',REJECTED:'Not approved',WITHDRAWN:'Withdrawn'} as const;
@@ -22,7 +23,7 @@ export default async function ApplicantVerifiedStatusPage({params}: {params: Pro
 
   const here = verifiedApplicantStatusPath(scope.data);
   const application = '/schools/' + slug + '/apply/' + formKey;
-  const signIn = '/auth/login?' + new URLSearchParams({applySchool:slug,applyForm:formKey});
+  const signIn = '/auth/login?' + new URLSearchParams({applySchool:slug,applyForm:formKey,applyView:'verified-status'});
   return <div className="page-shell">
     <RevalidatePrivatePage />
     <header className="masthead"><a className="wordmark" href="/"><EduverseMark />Eduverse</a></header>
