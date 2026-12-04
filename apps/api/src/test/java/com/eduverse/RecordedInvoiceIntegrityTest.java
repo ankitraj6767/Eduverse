@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class RecordedInvoiceIntegrityTest {
-    private static final UUID CEDAR=id(1),WILLOW=id(2),ODD=id(3),LARGE=id(4),ATOMIC=id(5),WAIT=id(6),
+    private static final UUID CEDAR=id(1),WILLOW=id(2),ODD=id(3),LARGE=id(4),ATOMIC=id(5),WAIT=id(6),FAMILY_WAIT=id(7),
         YEAR=id(10),PLAN=id(11),STUDENT=id(12),FIRST=id(20),DRAFT=id(21),EMPTY=id(22),GAP=id(23),
         OUTSIDE=id(24),UNSUPPORTED=id(25),OVER=id(26),ZERO_DIGITS=id(27),THREE_DIGITS=id(28);
     private static final String READER="integrity-synthetic-reader", WRITER="integrity-synthetic-writer",
@@ -49,20 +49,7 @@ class RecordedInvoiceIntegrityTest {
     @BeforeAll
     void seed()throws Exception{
         for(var school:List.of(CEDAR,WILLOW,ODD,LARGE,ATOMIC,WAIT)){
-            execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values('%s','integrity-%s','Synthetic school','#123456','%s','en-IN',false)"
-                .formatted(school,school.toString().substring(32),school.equals(CEDAR)?"Pacific/Kiritimati":"Asia/Kolkata"));
-            var date=today(school);
-            execute("""
-                insert into academic_year(school_id,id,label,starts_on,ends_on) values('%s','%s','Synthetic year','%s','%s')
-                """.formatted(school,YEAR,date.minusDays(50),date.plusDays(50)));
-            execute("""
-                insert into fee_plan(school_id,id,year_id,label,currency,published,revision)
-                values('%s','%s','%s','Synthetic fee plan','INR',true,1)
-                """.formatted(school,PLAN,YEAR));
-            execute("""
-                insert into student(school_id,id,student_number,display_name)
-                values('%s','%s','SYNTH-INTEGRITY','Synthetic fictional learner')
-                """.formatted(school,STUDENT));
+            seedSchool(school);
             grant(school,READER,31,"fees.read");
             grant(school,WRITER,32,"fees.read","fees.payments.record","fees.payments.reverse");
             grant(school,WRITE_ONLY,33,"fees.payments.record","fees.payments.reverse");
@@ -243,6 +230,91 @@ class RecordedInvoiceIntegrityTest {
             assertThat(response.getContentAsString()).doesNotContain("invoiceMinor","Synthetic");
         }
         assertThat(audits(WAIT)).isZero();
+    }
+
+    @Test
+    void waitingGuardianReceiptReadAndDeliberateRecheckDoNotDiscloseAfterExactChildUnlink()throws Exception{
+        seedSchool(FAMILY_WAIT);
+        var schoolDay=today(FAMILY_WAIT);
+        var payment=id(116);
+        String guardian="integrity-synthetic-receipt-guardian";
+        invoice(FAMILY_WAIT,FIRST,PLAN,"INR","ISSUED");
+        line(FAMILY_WAIT,FIRST,1,1000,schoolDay);
+        execute(receipt(FAMILY_WAIT,FIRST,payment,id(117),300,schoolDay));
+        // The ordinary family projection needs only an active member and the exact verified link, not staff fees grants.
+        execute("""
+            insert into school_membership(school_id,subject) values('%1$s','%2$s');
+            insert into guardian_relationship(school_id,student_id,subject,verified_at)
+                values('%1$s','%3$s','%2$s',clock_timestamp()-interval '1 day');
+            """.formatted(FAMILY_WAIT,guardian,STUDENT));
+        String familyRoute="/api/v1/schools/"+FAMILY_WAIT+"/my-fee-invoices/"+FIRST+"/recorded-payments";
+        act(get(familyRoute).param("limit","1"),guardian).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.balance.recordedMinor").value(300))
+            .andExpect(jsonPath("$.payments[0].id").value(payment.toString()))
+            .andExpect(jsonPath("$.payments[0].amountMinor").value(300));
+        try(var workers=Executors.newSingleThreadExecutor();var blocker=db()){
+            blocker.setAutoCommit(false);
+            int blockerPid;
+            try(var sql=blocker.createStatement();var row=sql.executeQuery("""
+                select pg_backend_pid() from fee_invoice where school_id='%s' and id='%s' for update
+                """.formatted(FAMILY_WAIT,FIRST))){
+                assertThat(row.next()).isTrue();
+                blockerPid=row.getInt(1);
+            }
+            var pending=workers.submit(()->act(get(familyRoute).param("limit","1"),guardian).andReturn().getResponse());
+            try{
+                var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(7);
+                boolean waiting=false;
+                while(System.nanoTime()<deadline&&!waiting){
+                    waiting=scalar("""
+                        select count(*) from pg_stat_activity where datname=current_database() and usename='edu_app'
+                          and wait_event_type='Lock' and query ilike '%%for share of f%%'
+                          and %s=any(pg_blocking_pids(pid))
+                        """.formatted(blockerPid))>0;
+                    if(!waiting)Thread.sleep(15);
+                }
+                assertThat(waiting).as("authorized family ledger waited on the exact invoice row").isTrue();
+                execute("""
+                    update guardian_relationship set revoked_at=clock_timestamp()
+                     where school_id='%s' and student_id='%s' and subject='%s' and revoked_at is null
+                    """.formatted(FAMILY_WAIT,STUDENT,guardian));
+            }finally{blocker.rollback();}
+            assertFamilyReceiptDenied(pending.get(10,TimeUnit.SECONDS),payment);
+        }
+        assertFamilyReceiptDenied(act(get(familyRoute).param("limit","1"),guardian).andReturn().getResponse(),payment);
+        assertThat(scalar("""
+            select count(*) from fee_recorded_payment where school_id='%s' and invoice_id='%s'
+                and id='%s' and amount_minor=300
+            """.formatted(FAMILY_WAIT,FIRST,payment))).isEqualTo(1);
+        assertThat(scalar("select count(*) from fee_recorded_payment_reversal where school_id='"+FAMILY_WAIT+"'")).isZero();
+        assertThat(audits(FAMILY_WAIT)).isZero();
+    }
+
+    private void assertFamilyReceiptDenied(org.springframework.mock.web.MockHttpServletResponse denied,UUID payment)throws Exception{
+        assertThat(denied.getStatus()).isEqualTo(404);
+        assertThat(denied.getHeader("Cache-Control")).contains("no-store");
+        var problem=json.readTree(denied.getContentAsString());
+        assertThat(problem.has("balance")).isFalse();
+        assertThat(problem.has("payments")).isFalse();
+        assertThat(denied.getContentAsString()).doesNotContain("receiptReference","recordedMinor",payment.toString());
+    }
+
+    private static void seedSchool(UUID school)throws Exception{
+        execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values('%s','integrity-%s','Synthetic school','#123456','%s','en-IN',false)"
+            .formatted(school,school.toString().substring(32),school.equals(CEDAR)?"Pacific/Kiritimati":"Asia/Kolkata"));
+        var date=today(school);
+        execute("""
+            insert into academic_year(school_id,id,label,starts_on,ends_on) values('%s','%s','Synthetic year','%s','%s')
+            """.formatted(school,YEAR,date.minusDays(50),date.plusDays(50)));
+        execute("""
+            insert into fee_plan(school_id,id,year_id,label,currency,published,revision)
+            values('%s','%s','%s','Synthetic fee plan','INR',true,1)
+            """.formatted(school,PLAN,YEAR));
+        execute("""
+            insert into student(school_id,id,student_number,display_name)
+            values('%s','%s','SYNTH-INTEGRITY','Synthetic fictional learner')
+            """.formatted(school,STUDENT));
     }
 
     private ResultActions record(UUID school,UUID invoice,UUID operation,int amount,LocalDate date)throws Exception{

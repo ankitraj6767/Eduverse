@@ -191,6 +191,27 @@ class SchoolTimetableSubstitutionsTest {
         act(get(ownPath+"/"+winner+"/actions"),DESK,null).andExpect(jsonPath("$.canAssign").value(false))
             .andExpect(jsonPath("$.canCancel").value(false));
 
+        // The ordinary own ledger never revives an old pointer or treats a pending decision as a new assignment.
+        var adjacentBefore=coverRow(shifts,adjacent);
+        var afterCancellation=ownCover(COVER,first);
+        assertThat(coverIds(afterCancellation)).containsExactly(adjacent);
+        assertThat(coverRow(afterCancellation,adjacent)).isEqualTo(adjacentBefore);
+        String replacement=idOf(act(post(ownPath),DRAFTER,draft(candidate)).andExpect(status().isCreated()));
+        assertThat(replacement).isNotEqualTo(winner);
+        assertThat(coverIds(ownCover(COVER,first))).containsExactly(adjacent);
+        assertThat(coverIds(ownCover(OTHER,first))).isEmpty();
+        act(put(state(ownPath,replacement)),REVIEW,change("ASSIGNED",0)).andExpect(status().isOk());
+        var afterReplacement=ownCover(COVER,first);
+        assertThat(coverIds(afterReplacement)).containsExactlyInAnyOrder(adjacent,replacement);
+        assertThat(coverRow(afterReplacement,adjacent)).isEqualTo(adjacentBefore);
+        var replacementRow=coverRow(afterReplacement,replacement);
+        assertThat(replacementRow.get("periodId").asText()).isEqualTo((two.get(0)==200?PX:PY).toString());
+        assertThat(replacementRow.get("coverOn").asText()).isEqualTo(first.toString());
+        assertThat(coverIds(ownCover(OTHER,first))).isEmpty();
+        assertThat(coverIds(ownCover(OLD,first))).isEmpty();
+        act(put(state(ownPath,replacement)),REVIEW,change("CANCELLED",1)).andExpect(status().isOk());
+        assertThat(coverIds(ownCover(COVER,first))).containsExactly(adjacent);
+
         String racePath=path(X,CROSS,following);
         String coverDraft=idOf(act(post(racePath),DRAFTER,draft(candidate)).andExpect(status().isCreated()));
         var mixed=race(put(state(racePath,coverDraft)),REVIEW,change("ASSIGNED",0),
@@ -234,6 +255,21 @@ class SchoolTimetableSubstitutionsTest {
         assertThatThrownBy(()->SchoolTimetableSubstitutionService.window(LocalDate.of(2030,11,3),90,180,ny)).isInstanceOf(ResponseStatusException.class);
         assertThat(SchoolTimetableSubstitutionService.window(LocalDate.of(2030,3,10),210,240,ny).start().getOffset().toString()).isEqualTo("-04:00");
     }
+    private JsonNode ownCover(String actor,LocalDate day)throws Exception{
+        return parse(act(get(OWN).param("from",day.toString()).param("to",day.toString()),actor,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
+    }
+    private static List<String> coverIds(JsonNode rows){
+        assertThat(rows.isArray()).isTrue();
+        var ids=new ArrayList<String>();
+        rows.forEach(row->ids.add(row.get("id").asText()));
+        return ids;
+    }
+    private static JsonNode coverRow(JsonNode rows,String id){
+        for(var row:rows)if(row.get("id").asText().equals(id))return row;
+        throw new AssertionError("Expected one previously verified own occurrence");
+    }
+
     private List<Integer> race(MockHttpServletRequestBuilder a,String ca,String body,MockHttpServletRequestBuilder b,String cb,String payload)throws Exception{
         var ready=new CountDownLatch(2);var go=new CountDownLatch(1);
         try(var pool=Executors.newFixedThreadPool(2)){
