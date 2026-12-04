@@ -90,11 +90,31 @@ class HomeworkSubmissionService {
     HomeworkAnswer answer(String actor,UUID school,UUID id) {
         UUID student=activeStudent(actor,school);
         deadline(school,student,id,false);
-        return scoped("""
+        var selected=scoped("""
             select answer,revision,submitted_at from homework_submission
             where school_id=:school and homework_id=:id and student_id=:student
-            """,school,student,id).query(HomeworkAnswer.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            """,school,student,id).query(HomeworkAnswer.class).optional();
+        // The saved-answer query can wait after the earlier authorization.
+        // Reprove the same own account and published placement in one snapshot.
+        requireOwnAnswerScope(actor,school,student,id);
+        return selected.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private void requireOwnAnswerScope(String actor,UUID school,UUID student,UUID id) {
+        boolean publishedInPlacement=scoped("""
+            select exists(
+                select 1 from class_homework h
+                join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id
+                    and p.student_id=a.student_id
+                where h.school_id=a.school_id and h.id=:id and h.published
+            )
+            from student_account a
+            join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+            join school s on s.id=a.school_id and s.active
+            where a.school_id=:school and a.student_id=:student and a.subject=:actor and a.revoked_at is null
+            """,school,student,id).param("actor",actor).query(Boolean.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN));
+        if(!publishedInPlacement) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     @Transactional

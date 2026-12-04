@@ -433,6 +433,120 @@ void main() {
     },
   );
 
+  for (final atCapability in [true, false]) {
+    for (final ranged in [false, true]) {
+      testWidgets(
+        'selected leave hides the prior and new outcome after a partial '
+        '${atCapability ? 'capability' : 'detail'} '
+        '${ranged ? 'ranged 200' : '206'}, then retries only that request',
+        (tester) async {
+          final target = atCapability ? _cap : _detail;
+          var partial = false;
+          var approved = false;
+          final adapter = DirectoryAdapter((request) {
+            final path = request.path;
+            final status = partial && !ranged && path == target ? 206 : 200;
+            if (path == _cap) return (status, _capability());
+            if (path == _detail) {
+              return (
+                status,
+                approved
+                    ? _request(1, state: 'APPROVED', revision: 1)
+                    : _request(1),
+              );
+            }
+            return _standard(request);
+          });
+          dio.interceptors.add(
+            InterceptorsWrapper(
+              onResponse: (response, handler) {
+                if (partial && ranged && response.requestOptions.path == target) {
+                  response.headers.set('Content-Range', 'bytes 0-4/200');
+                }
+                handler.next(response);
+              },
+            ),
+          );
+          await open(tester, adapter);
+          await tapList(tester, 'My leave requests');
+          await tapList(tester, _label);
+          expect(find.text('$_label · Pending'), findsOneWidget);
+
+          approved = true;
+          partial = true;
+          final first = adapter.requests.length;
+          await tapList(tester, 'Refresh leave request');
+          expect(find.text('Leave request could not be loaded'), findsOneWidget);
+          expect(find.text('$_label · Pending'), findsNothing);
+          expect(find.text('$_label · Approved'), findsNothing);
+          expect(find.text('Review leave withdrawal'), findsNothing);
+          expect(
+            adapter.requests
+                .skip(first)
+                .map((request) => request.path)
+                .toList(),
+            atCapability ? [_cap] : [_cap, _detail],
+          );
+          await tester.pump();
+          expect(adapter.requests.length, first + (atCapability ? 1 : 2));
+
+          partial = false;
+          final retry = adapter.requests.length;
+          await tester.tap(find.text('Try again'));
+          await tester.pumpAndSettle();
+          expect(find.text('$_label · Approved'), findsOneWidget);
+          expect(find.text('Review leave withdrawal'), findsNothing);
+          expect(
+            adapter.requests
+                .skip(retry)
+                .map((request) => request.path)
+                .toList(),
+            [_cap, _detail],
+          );
+          expect(
+            adapter.requests.every((request) => request.method == 'GET'),
+            isTrue,
+          );
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'exact own leave denial after fresh capability hides the previous outcome',
+    (tester) async {
+      var revoked = false;
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == _detail) {
+          return revoked
+              ? (403, null)
+              : (200, _request(1, state: 'WITHDRAWN', revision: 1));
+        }
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My leave requests');
+      await tapList(tester, _label);
+      expect(find.text('$_label · Withdrawn'), findsOneWidget);
+      revoked = true;
+      final cut = adapter.requests.length;
+
+      await tapList(tester, 'Refresh leave request');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('$_label · Withdrawn'), findsNothing);
+      expect(find.text('Review leave withdrawal'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      expect(
+        adapter.requests.skip(cut).map((request) => request.path).toList(),
+        [_cap, _detail],
+      );
+      expect(
+        adapter.requests.every((request) => request.method == 'GET'),
+        isTrue,
+      );
+    },
+  );
+
   testWidgets(
     'withdrawal requires reviewing one exact pending request, then shows the saved state',
     (tester) async {
