@@ -1055,6 +1055,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/operational-checklist-admin') return checklistAdminFixture.health(json);
   if (path.pathname === '/health/curriculum-objective') return curriculumObjectiveFixture.health(json);
   if (path.pathname === '/health/invoice-integrity') return invoiceIntegrityFixture.health(json);
+  if (path.pathname === '/health/fee-issued-reference') return invoiceIntegrityFixture.referenceHealth(request,read,json);
   if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health/subject-group') return subjectGroupFixture.health(json);
   if (campusDirectoryFixture.health(path.pathname, request.method, json)) return;
@@ -1159,7 +1160,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, memberLoanCalls);
     if (request.method !== 'POST') return json(405, {});
     const body = JSON.parse(await read(request));
-    if (![null, 'normal', 'backend-revoked'].includes(body.mode)) return json(400, {});
+    if (![null, 'normal', 'backend-revoked', 'point-open', 'point-partial'].includes(body.mode)) return json(400, {});
     memberLoanMode = body.mode;
     if (body.reset) memberLoanCalls.length = 0;
     return json(200, { mode: memberLoanMode });
@@ -1172,6 +1173,25 @@ const requestHandler = async (request, response) => {
     if (updates.enabled === null || typeof updates.enabled === 'boolean') memberLibraryEnabled = updates.enabled;
     return json(200, { enabled: memberLibraryEnabled });
   }
+  const ownLoanPoint = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/loans\/([0-9a-f-]{36})$/);
+  if (ownLoanPoint && memberLoanMode !== null) {
+    const [, tenant, target] = ownLoanPoint;
+    if (request.method !== 'GET' || path.search !== '') return json(405, {});
+    memberLoanCalls.push({ point: target });
+    response.setHeader('Cache-Control', 'no-store');
+    if (tenant !== school || memberLibraryEnabled !== true || memberLoanMode === 'backend-revoked' ||
+        request.headers.authorization !== 'Bearer ' + studentToken || !studentFixtureAccountActive ||
+        target !== memberLoanRows[0].cursor) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    const { cursor, author, issuedOn, dueOn, returnedOn } = memberLoanRows[0];
+    const row = { cursor, title: 'Own synthetic loan', author, issuedOn, dueOn, returnedOn };
+    if (memberLoanMode === 'point-partial') response.setHeader('Content-Range', 'bytes 0-12/100');
+    if (memberLoanMode === 'point-open') row.returnedOn = null;
+    return json(memberLoanMode === 'point-partial' ? 206 : 200, row);
+  }
   const memberLoan = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/loans(?:\/children\/([0-9a-f-]+))?$/);
   if (memberLoan && memberLoanMode !== null) {
     const [, tenant, child] = memberLoan;
@@ -1183,7 +1203,8 @@ const requestHandler = async (request, response) => {
     if (tenant !== school || memberLibraryEnabled !== true || memberLoanMode === 'backend-revoked') return json(404, {});
     if (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked :
       bearer !== 'Bearer ' + studentToken || !studentFixtureAccountActive) return json(404, {});
-    const rows = child ? memberLoanRows : [{ ...memberLoanRows[0], title: 'Own synthetic loan' }];
+    const rows = child ? memberLoanRows : [{ ...memberLoanRows[0], title: 'Own synthetic loan',
+      returnedOn: memberLoanMode === 'point-open' ? null : memberLoanRows[0].returnedOn }];
     return json(200, rows.filter((row) => row.cursor > after).slice(0, limit));
   }
   const memberLibrary = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library(?:\/(capability))?$/);

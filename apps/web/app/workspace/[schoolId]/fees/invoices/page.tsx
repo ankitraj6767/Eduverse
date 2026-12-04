@@ -7,6 +7,7 @@ import { INVOICE_PAGE_SIZE } from '../../../../../lib/fee-invoice-contracts';
 import { staffInvoices } from '../../../../../lib/fee-invoices';
 import { FeeFrame } from '../frame';
 import { invoiceAccess } from './access';
+import { IssuedReferenceForm } from './issued-reference-form';
 
 export const metadata: Metadata = { title: 'School invoices', robots: { index: false, follow: false } };
 
@@ -20,6 +21,7 @@ export default async function StaffInvoicesPage({ params, searchParams }: {
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="School invoices" detail>
     <p className="lead">Drafts are private to authorized staff. Issued invoices are visible to linked guardians in the family portal. No notices are sent, and no payments are charged.</p>
     {canIssue && <nav className="workspace-tools" aria-label="Invoice tools"><Link className="button" href={base + '/new'}>Generate invoice draft</Link></nav>}
+    {!after && <IssuedReferenceForm key={school.id} school={school.id} />}
     <section className="panel" aria-labelledby="staff-invoice-list"><h2 id="staff-invoice-list">Invoices</h2>
       {invoices.length ? <ul className="academic-list">{invoices.slice(0, INVOICE_PAGE_SIZE).map((row) => <li key={row.id}>
         <div><strong>{row.reference}</strong><p className="hint">{row.state === 'DRAFT' ? 'Staff draft' : 'Issued to linked families'} · {row.currency}</p></div>

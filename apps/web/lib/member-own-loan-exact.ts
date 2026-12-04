@@ -5,26 +5,28 @@ export function isMemberOwnLoanCursor(value: string) {
   return value.length === 36 && canonicalCursor.test(value);
 }
 
-// Native orders by raw unsigned UUID bytes, with a strict greater-than keyset.
-// The predecessor is a database cursor, not necessarily an RFC variant UUID.
-export function memberOwnLoanQuery(target: string): string | null {
-  if (!isMemberOwnLoanCursor(target)) return null;
-  const query = new URLSearchParams({ limit: '1' });
-  const value = BigInt('0x' + target.replaceAll('-', ''));
-  if (value > 0n) {
-    const hex = (value - 1n).toString(16).padStart(32, '0');
-    query.set('after', [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-'));
+// The native point is bound to the selected own row. No list cursor or sibling fallback.
+export function memberOwnLoanPointPath(school: string, target: string): string | null {
+  if (!isMemberOwnLoanCursor(school) || !isMemberOwnLoanCursor(target)) return null;
+  return '/api/v1/schools/' + school + '/my-library/loans/' + target;
+}
+
+const ownLoanFields = ['cursor', 'title', 'author', 'issuedOn', 'dueOn', 'returnedOn'] as const;
+
+export async function readMemberOwnLoanPoint(response: Response, target: string): Promise<unknown> {
+  const value = await readMemberOwnLoanJson(response);
+  if (!isMemberOwnLoanCursor(target) || typeof value !== 'object' || value === null || Array.isArray(value) ||
+      Object.keys(value).length !== ownLoanFields.length || !ownLoanFields.every((key) => Object.hasOwn(value, key)) ||
+      !('cursor' in value) || value.cursor !== target) {
+    throw new Error('Unexpected exact library loan record');
   }
-  return query.toString();
+  return value;
 }
 
-export function exactMemberOwnLoan<T extends { cursor: string }>(target: string, rows: readonly T[]): T | null {
-  return isMemberOwnLoanCursor(target) && rows.length === 1 && rows[0].cursor === target ? rows[0] : null;
-}
-
-export async function readMemberOwnLoanJson(response: Response): Promise<unknown> {
+async function readMemberOwnLoanJson(response: Response): Promise<unknown> {
   if (response.status !== 200 || response.headers.has('content-range') ||
-      !/^application\/json(?:\s*;|$)/iu.test(response.headers.get('content-type') ?? '') || !response.body) {
+      !/^application\/json(?:\s*;|$)/iu.test(response.headers.get('content-type') ?? '') ||
+      response.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store' || !response.body) {
     void response.body?.cancel().catch(() => {});
     throw new Error('Unexpected library loan response');
   }

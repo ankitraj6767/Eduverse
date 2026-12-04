@@ -1,0 +1,64 @@
+openapi: 3.1.0
+info:
+  title: Eduverse staff issued invoice reference lookup
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/fee-invoices/issued/reference-lookup:
+    post:
+      operationId: locateExactIssuedInvoiceReference
+      summary: Read an issued invoice locator by its exact school-issued reference
+      description: >
+        Staff only, with current fees.read. This read-only request does not change,
+        issue, pay or disclose invoice contents, student records, receipts or balances.
+        The body keeps the reference out of URLs. Draft and unknown references
+        are indistinguishable from absence in the selected school.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: school
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reference]
+              properties:
+                reference:
+                  type: string
+                  minLength: 36
+                  maxLength: 40
+                  description: A system-generated FEE- reference followed by 32 ASCII hexadecimal digits, with optional outer whitespace within the length limit. Case is normalized.
+      responses:
+        '200':
+          description: Verified private locator for the exact issued invoice.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, planId, issuedAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  planId: { type: string, format: uuid }
+                  issuedAt: { type: string, format: date-time }
+        '400': { description: Invalid exact reference or body. }
+        '401': { description: Authentication required. }
+        '403': { description: Current school fee-read authority is absent. }
+        '404':
+          description: No verified exact issued match in this school. Empty response.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+        '406': { description: Request must accept application/json. }
+        '415': { description: Request body must be application/json. }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }

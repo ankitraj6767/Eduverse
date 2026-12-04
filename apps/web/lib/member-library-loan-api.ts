@@ -2,8 +2,8 @@ import 'server-only';
 
 import { z } from 'zod';
 import { response } from './api';
-import { exactMemberOwnLoan, memberOwnLoanQuery, readMemberOwnLoanJson } from './member-own-loan-exact';
-import { MEMBER_LIBRARY_LOAN_PAGE, memberLibraryLoanPageSchema, orderedLibraryLoans } from './member-library-loan-contracts';
+import { memberOwnLoanPointPath, readMemberOwnLoanPoint } from './member-own-loan-exact';
+import { MEMBER_LIBRARY_LOAN_PAGE, memberLibraryLoanPageSchema, memberLibraryLoanSchema, orderedLibraryLoans } from './member-library-loan-contracts';
 
 export async function memberLibraryLoans(token: string, school: string, scope: { child?: string; after?: string }) {
   const base = '/api/v1/schools/' + z.uuid().parse(school) + '/my-library/loans' +
@@ -17,9 +17,7 @@ export async function memberLibraryLoans(token: string, school: string, scope: {
 }
 
 export async function exactOwnLibraryLoan(token: string, school: string, target: string) {
-  const query = memberOwnLoanQuery(target);
-  if (query === null) return null;
-  const path = '/api/v1/schools/' + z.uuid().parse(school) + '/my-library/loans?' + query;
-  const rows = memberLibraryLoanPageSchema.max(1).parse(await readMemberOwnLoanJson(await response(path, token)));
-  return exactMemberOwnLoan(target, rows);
+  const path = memberOwnLoanPointPath(z.uuid().parse(school), target);
+  if (path === null) return null;
+  return memberLibraryLoanSchema.parse(await readMemberOwnLoanPoint(await response(path, token), target));
 }
