@@ -35,9 +35,15 @@ export default async function FamilyReceiptStatus({ params, searchParams }: {
   const history = root + (context.size ? '?' + context : '');
   const retry = root + '/check?' + new URLSearchParams({ ...Object.fromEntries(context), reference });
   const read = await academicView((async () => {
-    const { invoice } = await familyInvoice(token, school.id, id.data);
+    const readInvoice = () => familyInvoice(token, school.id, id.data, { requireCompleteResponse: true });
+    const { invoice } = await readInvoice();
     const receipt = await exactFamilyReceipt(token, school.id, invoice, reference);
-    return receipt ? { invoice, receipt } : null;
+    if (!receipt) return null;
+    const { invoice: current } = await readInvoice();
+    if (current.reference !== invoice.reference || current.currency !== invoice.currency ||
+        current.currencyMinorDigits !== invoice.currencyMinorDigits || current.totalMinor !== invoice.totalMinor ||
+        current.issuedAt !== invoice.issuedAt) throw new Error('Unexpected issued invoice proof');
+    return { invoice: current, receipt };
   })().catch((cause: unknown) => {
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403 || cause.status === 404)) throw cause;
     return undefined;

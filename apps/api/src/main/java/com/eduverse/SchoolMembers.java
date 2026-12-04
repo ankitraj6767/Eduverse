@@ -37,10 +37,12 @@ class SchoolMemberService {
     @Transactional(readOnly=true)
     List<MemberIdentity> list(String actor,UUID school,int limit,String after) {
         schools.require(actor,school,"schools.roles.manage");
-        return db.sql("""
+        var rows=db.sql("""
             select subject from school_membership where school_id=:school and active and subject>:after
             order by subject limit :limit
             """).param("school",school).param("after",after).param("limit",limit)
             .query(MemberIdentity.class).list();
+        schools.require(actor,school,"schools.roles.manage");
+        return rows;
     }
 }

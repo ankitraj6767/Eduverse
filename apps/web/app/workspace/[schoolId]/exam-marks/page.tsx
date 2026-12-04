@@ -7,7 +7,7 @@ import { key } from '../../../../lib/auth';
 import { markDecisionLinks } from '../../../../lib/exam-mark-decision-check';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { currentExamMark, IncompleteExamMarkRead, markRoster, markSessions } from '../../../../lib/exam-mark-api';
-import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery } from '../../../../lib/exam-mark-contracts';
+import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery, type MarkViewQuery } from '../../../../lib/exam-mark-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../exams/exam.module.css';
 import { MarkEditor } from './forms';
@@ -16,6 +16,26 @@ import { MarkPolicySetup } from './scale-picker';
 export const metadata: Metadata = { title: 'Exam marks', robots: { index: false, follow: false } };
 const statusLabel = { SCORED: 'Scored', ABSENT: 'Absent', EXEMPT: 'Exempt' };
 const stateLabel = { DRAFT: 'Draft exam', PUBLISHED: 'Published exam', CANCELLED: 'Cancelled exam' };
+
+async function markPageRead<T>(request: Promise<T>) {
+  return academicView(request).catch((error: unknown) => {
+    if (error instanceof IncompleteExamMarkRead ||
+        (error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    throw error;
+  });
+}
+
+function UnverifiedMarkPage({school, query, scope}:{
+  school:{id:string;displayName:string}; query:MarkViewQuery; scope:'sessions'|'roster';
+}) {
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption={school.displayName} title="Exam marks">
+    <section className={'panel ' + styles.panel} aria-label="Exam marks selection unavailable">
+      <p role="alert">{scope==='sessions' ? 'Could not verify the exam sessions on this page.' : 'Could not verify the roster for this exact exam.'}</p>
+      <a href={examMarksUrl(school.id, query)}>Retry this exam marks page</a>
+    </section>
+  </HomeworkFrame>;
+}
 
 export default async function ExamMarksPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -28,12 +48,14 @@ export default async function ExamMarksPage({ params, searchParams }: {
   if (!result.success) notFound();
   const query = result.data;
   if (!manager && (query.pickScale || query.scale)) notFound();
-  const records = await academicView(markSessions(token, school.id, query.sessionAfter));
+  const records = await markPageRead(markSessions(token, school.id, query.sessionAfter));
+  if (records === null) return <UnverifiedMarkPage school={school} query={query} scope="sessions" />;
   const currentSessions = records.slice(0, MARK_PAGE);
   const session = currentSessions.find(({ id }) => id === query.exam);
   if (query.exam && !session) notFound();
   const rosterAvailable = session && session.maximumPoints !== null && markGrants.length > 0;
-  const roster = rosterAvailable ? await academicView(markRoster(token, school.id, session.id, query.after)) : [];
+  const roster = rosterAvailable ? await markPageRead(markRoster(token, school.id, session.id, query.after)) : [];
+  if (roster === null) return <UnverifiedMarkPage school={school} query={query} scope="roster" />;
   const currentRoster = roster.slice(0, MARK_PAGE);
   const student = currentRoster.find(({ studentId }) => studentId === query.student);
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
@@ -47,7 +69,8 @@ export default async function ExamMarksPage({ params, searchParams }: {
   // The exact mark endpoint uses 404 for both no mark and a disappeared session/assignment.
   // Confirm this learner is still on the same authorized page before showing a first-mark state.
   if (session && student && mark === null && !markUnavailable) {
-    const current = await academicView(markRoster(token, school.id, session.id, query.after));
+    const current = await markPageRead(markRoster(token, school.id, session.id, query.after));
+    if (current === null) return <UnverifiedMarkPage school={school} query={query} scope="roster" />;
     if (!current.slice(0, MARK_PAGE).some(({ studentId }) => studentId === student.studentId)) notFound();
   }
   const lastSession = currentSessions.at(-1);

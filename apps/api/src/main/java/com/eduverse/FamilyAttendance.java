@@ -94,24 +94,35 @@ class FamilyAttendanceService {
         if(!available) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         if(after!=null&&(after.date().isBefore(from)||after.date().isAfter(to)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Attendance cursor is outside the requested dates");
+        // A single statement must distinguish a lost exact link from a
+        // current learner with no marks. Only the latter may return [].
         var sql="""
-            select concat(a.session_date,'~',a.year_id) as cursor,a.session_date as date,a.status,
-                c.label as class_label,c.section,y.label as year_label
-            from class_attendance a join academic_year y on y.school_id=a.school_id and y.id=a.year_id
-            join academic_class c on c.school_id=a.school_id and c.year_id=a.year_id and c.id=a.class_id
-            join school s on s.id=a.school_id and s.active
-            join school_membership member on member.school_id=a.school_id and member.subject=:actor and member.active
-            where a.school_id=:school and a.student_id=:student and a.session_date between :from and :to
-                and exists(select 1 from
+            with current_link as (
+                select final_link.student_id from
             """+relation+"""
-             active_link where active_link.school_id=a.school_id and active_link.student_id=a.student_id
-                    and active_link.subject=:actor and active_link.revoked_at is null)
+                 final_link join school s on s.id=final_link.school_id and s.active
+                 join school_membership member on member.school_id=final_link.school_id
+                    and member.subject=:actor and member.active
+                 where final_link.school_id=:school and final_link.student_id=:student
+                    and final_link.subject=:actor and final_link.revoked_at is null
+            )
+            select recorded.cursor,recorded.date,recorded.status,recorded.class_label,recorded.section,recorded.year_label
+            from current_link
+            left join lateral (
+                select concat(a.session_date,'~',a.year_id) as cursor,a.session_date as date,a.status,
+                    c.label as class_label,c.section,y.label as year_label,a.year_id as page_year
+                from class_attendance a join academic_year y on y.school_id=a.school_id and y.id=a.year_id
+                join academic_class c on c.school_id=a.school_id and c.year_id=a.year_id and c.id=a.class_id
+                where a.school_id=:school and a.student_id=current_link.student_id and a.session_date between :from and :to
             """;
         var query=db.sql(sql+(after==null?"":" and (a.session_date,a.year_id)<(:cursorDay,:cursorYear)")
-            +" order by a.session_date desc,a.year_id desc limit :limit")
+            +" order by a.session_date desc,a.year_id desc limit :limit"
+            +" ) recorded on true order by recorded.date desc,recorded.page_year desc")
             .param("school",school).param("actor",actor).param("student",student)
             .param("from",from).param("to",to).param("limit",limit);
         if(after!=null) query.param("cursorDay",after.date()).param("cursorYear",after.year());
-        return query.query(FamilyAttendanceEntry.class).list();
+        var entries=query.query(FamilyAttendanceEntry.class).list();
+        if(entries.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return entries.getFirst().cursor()==null?List.of():entries;
     }
 }
