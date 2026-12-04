@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { completeFamilyReceiptPoint } from './family-receipt-point';
 import { familyInvoiceSchema, familyInvoiceSummarySchema, feeInvoiceSchema, INVOICE_PAGE_SIZE, invoiceSummarySchema } from './fee-invoice-contracts';
 
 const school = (id: string) => '/api/v1/schools/' + z.uuid().parse(id);
@@ -57,8 +58,14 @@ export async function familyInvoices(token: string, schoolId: string, after?: st
   }
   return rows;
 }
-export async function familyInvoice(token: string, schoolId: string, invoiceId: string) {
-  const value = familyInvoiceSchema.parse(await (await response(item(familyBase(schoolId), invoiceId), token)).json());
+export async function familyInvoice(token: string, schoolId: string, invoiceId: string,
+    { requireCompleteResponse = false }: { requireCompleteResponse?: boolean } = {}) {
+  const result = await response(item(familyBase(schoolId), invoiceId), token);
+  if (requireCompleteResponse && !completeFamilyReceiptPoint(result)) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete issued invoice proof');
+  }
+  const value = familyInvoiceSchema.parse(await result.json());
   if (value.invoice.id !== invoiceId) throw new Error('Unexpected family invoice');
   return value;
 }

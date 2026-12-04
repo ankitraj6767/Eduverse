@@ -75,6 +75,20 @@ final class FamilyAttendanceCursorRangeContractTest {
         assertEquals(List.of("scope","link","module-lock","available"),disabled.calls);
     }
 
+    @Test void authorizedEmptyAndUnavailableFinalExactLinkAreDistinct() throws Exception {
+        for(boolean guardian:new boolean[]{false,true}) {
+            var eligible=new Fixture(guardian);
+            eligible.request(null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(0));
+            assertEquals(List.of("scope","link","module-lock","available","entries"),eligible.calls);
+
+            var unavailable=new Fixture(guardian);
+            unavailable.finalLink=false;
+            unavailable.request(null).andExpect(status().isNotFound());
+            assertEquals(List.of("scope","link","module-lock","available","entries"),unavailable.calls);
+        }
+    }
+
     @Test void exactCompositeCursorKeepsBothSameDatePlacementsAcrossPages() throws Exception {
         var sameDate=FROM.plusDays(1); // leap day
         var moreRecentCursor=sameDate+"~"+YEAR;
@@ -125,7 +139,7 @@ final class FamilyAttendanceCursorRangeContractTest {
         final List<String> calls=new ArrayList<>();
         final MockMvc mvc;
         final boolean guardian;
-        boolean linked=true,available=true;
+        boolean linked=true,available=true,finalLink=true;
         Map<String,Object> boundEntries;
         List<FamilyAttendanceEntry> fixturePages=List.of();
 
@@ -162,7 +176,7 @@ final class FamilyAttendanceCursorRangeContractTest {
             if(statement.startsWith("select scope.student_id"))kind="link";
             else if(statement.contains("pg_advisory_xact_lock_shared("))kind="module-lock";
             else if(statement.startsWith("select coalesce(setting.enabled,catalog.default_enabled)"))kind="available";
-            else if(statement.startsWith("select concat(a.session_date"))kind="entries";
+            else if(statement.startsWith("with current_link as"))kind="entries";
             else throw new AssertionError("Unexpected family read SQL: "+sql);
             return JdbcClient.StatementSpec.class.cast(Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{JdbcClient.StatementSpec.class}, (proxy,method,args)->switch(method.getName()) {
@@ -176,7 +190,11 @@ final class FamilyAttendanceCursorRangeContractTest {
                         if(kind.equals("module-lock"))assertEquals(Map.of("key","eduverse:school-module:"+SCHOOL+":attendance"),bound);
                         if(kind.equals("entries")) {
                             assertEquals(guardian,sql.contains("guardian_relationship"));
-                            assertTrue(sql.contains("a.school_id=:school and a.student_id=:student and a.session_date between :from and :to"));
+                            assertTrue(sql.contains("final_link.school_id=:school and final_link.student_id=:student"));
+                            assertTrue(sql.contains("final_link.subject=:actor and final_link.revoked_at is null"));
+                            assertTrue(sql.contains("member.subject=:actor and member.active"));
+                            assertTrue(sql.contains("left join lateral ("));
+                            assertTrue(sql.contains("a.school_id=:school and a.student_id=current_link.student_id and a.session_date between :from and :to"));
                             assertTrue(sql.contains("order by a.session_date desc,a.year_id desc limit :limit"));
                             assertEquals(bound.containsKey("cursorDay"),sql.contains("(a.session_date,a.year_id)<(:cursorDay,:cursorYear)"));
                             boundEntries=Map.copyOf(bound);
@@ -198,13 +216,14 @@ final class FamilyAttendanceCursorRangeContractTest {
                 });
         }
         List<FamilyAttendanceEntry> page() {
-            if(fixturePages.isEmpty())return List.of();
+            if(!finalLink)return List.of();
             var day=(LocalDate)boundEntries.get("cursorDay");
             var year=(UUID)boundEntries.get("cursorYear");
-            return fixturePages.stream().filter(row -> {
+            var page=fixturePages.stream().filter(row -> {
                 var exact=FamilyAttendanceCursor.parse(row.cursor());
                 return day==null||row.date().isBefore(day)||(row.date().equals(day)&&exact.year().compareTo(year)<0);
             }).limit((int)boundEntries.get("limit")).toList();
+            return page.isEmpty()?List.of(new FamilyAttendanceEntry(null,null,null,null,null,null)):page;
         }
     }
 }

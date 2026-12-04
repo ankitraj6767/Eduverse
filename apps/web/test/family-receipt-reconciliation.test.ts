@@ -27,8 +27,8 @@ const receiptApi=invoiceApi+'/recorded-payments';
 const token='synthetic-guardian',origin='http://127.0.0.1:8080';
 const denied=new Error('Synthetic not found');
 
-function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false,invoiceListReplies}:{
-  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;invoiceListReplies?:Response[];
+function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false,invoiceListReplies,exactInvoiceReplies}:{
+  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;invoiceListReplies?:Response[];exactInvoiceReplies?:Response[];
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -60,6 +60,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
     if(path===memberApi)return Response.json([{...school,permissions:[]}]);
     if(path===invoicesApi)return linked?(invoiceListReplies?.shift()??Response.json([invoice])):Response.json([]);
     if(path===invoiceApi){
+      if (linked && exactInvoiceReplies?.length) return exactInvoiceReplies.shift()!;
       if (linked && nextInvoiceError!==undefined) {
         const failure=nextInvoiceError;
         nextInvoiceError=undefined;
@@ -111,7 +112,8 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
       searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
   };
   async function renderTarget(path:string,query:Record<string,string|string[]|undefined>={}){
-    const segment=path===invoicesPath?'':path===invoicePath?'/[invoiceId]':path===receiptsPath?'/[invoiceId]/receipts':null;
+    const segment=path===invoicesPath?'':path===invoicePath?'/[invoiceId]':path===receiptsPath?'/[invoiceId]/receipts':
+      path===receiptsPath+'/check'?'/[invoiceId]/receipts/check':null;
     assert.notEqual(segment,null,path);
     const entry=load(resolve(web,'app/workspace/[schoolId]/my-invoices'+segment+'/page.tsx')) as typeof route;
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),
@@ -446,5 +448,48 @@ test('an unusable optional receipt return hint keeps the authorized invoice and 
     assert.match(detail,/Synthetic fee/);
     expectNavigation(navigation(detail,'View recorded fee receipts'),receiptsPath,{invoiceAfter});
     assert.deepEqual(f.calls.splice(0),[{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+  }
+});
+
+test('guardian exact receipt needs the same complete issued invoice on both sides of the point read',async()=>{
+  const row=receipt(11,500), point={reference:row.receiptReference,after:id(9),invoiceAfter:id(4)};
+  const route=receiptsPath+'/check';
+  const predecessor=id(10);
+  const exactCalls=[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:receiptApi,query:{limit:'1',after:predecessor}},{path:invoiceApi,query:{}}];
+  const detail=(status=200,headers:Record<string,string>={},reference=invoice.reference)=>Response.json(
+    {invoice:{...invoice,reference},lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]},
+    {status,headers},
+  );
+  const f=fixture({recordedMinor:500,payments:[row],exactInvoiceReplies:[
+    detail(206),
+    detail(),detail(200,{'Content-Range':'bytes 0-20/200'}),
+    detail(),detail(200,{},'INV-SYNTHETIC-DIFFERENT'),
+    detail(),detail(),
+  ]});
+  const hidden=new RegExp(row.receiptReference+'|'+invoice.reference+'|KWD 0\\.500');
+  for (const calls of [exactCalls.slice(0,2),exactCalls,exactCalls]) {
+    const unavailable=await f.renderTarget(route,point);
+    assert.match(unavailable,/Receipt status unavailable/);
+    assert.doesNotMatch(unavailable.replace(/href="[^"]*"/gu,''),hidden);
+    expectNavigation(navigation(unavailable,'Check again'),route,point);
+    assert.deepEqual(f.calls.splice(0),calls);
+  }
+  const current=await f.renderTarget(route,point);
+  assert.match(current,new RegExp(row.receiptReference));
+  assert.match(current,/KWD 0\.500/);
+  expectNavigation(navigation(current,'Back to receipt history'),receiptsPath,{after:point.after,invoiceAfter:point.invoiceAfter});
+  assert.deepEqual(f.calls,exactCalls);
+});
+
+test('guardian invoice denial after its exact receipt point read never renders the receipt',async()=>{
+  const row=receipt(11,500);
+  for (const status of [401,403,404]) {
+    const f=fixture({recordedMinor:500,payments:[row],exactInvoiceReplies:[
+      Response.json({invoice,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]}),
+      new Response(null,{status}),
+    ]});
+    await assert.rejects(f.renderTarget(receiptsPath+'/check',{reference:row.receiptReference}),denied);
+    assert.deepEqual(f.calls.map((call)=>call.path),[memberApi,invoiceApi,receiptApi,invoiceApi]);
   }
 });

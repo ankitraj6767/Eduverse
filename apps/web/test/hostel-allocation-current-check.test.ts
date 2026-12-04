@@ -33,8 +33,8 @@ const absent=()=>new Response(null,{status:404});
 const timeout=()=>{throw new DOMException('Synthetic private timeout detail','TimeoutError');};
 
 function fixture({permissions=['students.read','hostel.allocations.manage'],signed=true,canManage=true,studentId=student.id,
-  current=absent,write=timeout,formState,referrerOrigin=origin}:{
-  permissions?:string[];signed?:boolean;canManage?:boolean;studentId?:string;current?:()=>Response;write?:()=>Response;
+  current=absent,beds=()=>Response.json([bed]),write=timeout,formState,referrerOrigin=origin}:{
+  permissions?:string[];signed?:boolean;canManage?:boolean;studentId?:string;current?:()=>Response;beds?:()=>Response;write?:()=>Response;
   formState?:State;referrerOrigin?:string;
 }={}){
   const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[];
@@ -66,7 +66,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     if(path===currentRoute+'-options')return Response.json({eligible:true});
     if(path===api+'/available-beds'){
       assert.equal(url.searchParams.get('limit'),'21');
-      return Response.json([bed]);
+      return beds();
     }
     throw new Error('Unexpected native path '+path);
   };
@@ -103,16 +103,20 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
       importPath,module,module.exports,stubFetch,{env:{EDUVERSE_API_ORIGIN:origin}});
     return module.exports;
   }
-  async function submit(mode:'allocate'|'release',confirmed=true){
+  async function submit(mode:'allocate'|'release',confirmed=true,after?:string){
     const action=load(resolve(web,prefix,'actions.ts')) as Actions;
     const form=new FormData();
     if(confirmed)form.set('confirmed','yes');
-    return mode==='allocate'?action.allocateReviewedBed(school.id,student.id,learner,bed,undefined,form):
+    return mode==='allocate'?action.allocateReviewedBed(school.id,student.id,learner,bed,after,form):
       action.releaseReviewedBed(school.id,student.id,learner,exact,form);
   }
   async function render(query:Record<string,string|string[]|undefined>=allocateQuery,ids={schoolId:school.id,studentId:student.id}){
     const page=load(resolve(web,prefix,'allocation-check/page.tsx')) as Page;
     return renderToStaticMarkup(await page.default({params:Promise.resolve(ids),searchParams:Promise.resolve(query)}));
+  }
+  async function renderChooser(query:Record<string,string|undefined>={}){
+    const page=load(resolve(web,prefix,'page.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/page.tsx');
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,studentId:student.id}),searchParams:Promise.resolve(query)}));
   }
   function form(mode:'allocate'|'release'='release'){
     const forms=load(resolve(web,prefix,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/forms.tsx');
@@ -126,7 +130,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     if(confirmed)data.set('confirmed','yes');
     return queuedAction(previous,data);
   }
-  return {calls,invalidations,submit,render,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
+  return {calls,invalidations,submit,render,renderChooser,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
 }
 
 test('an uncertain allocation or release offers an exact manual check and never resends or automatically reads afterward',async()=>{
@@ -270,4 +274,29 @@ test('bad deep links and lost access never expose the readback; unauthorized cur
   await assert.rejects(fixture({signed:false}).render(),value=>value===signIn);
   await assert.rejects(fixture({current:()=>new Response(null,{status:401})}).render(),value=>value===signIn);
   await assert.rejects(fixture({current:()=>new Response(null,{status:403})}).render(),value=>value===notFound);
+});
+
+test('incomplete available-bed page neither claims empty nor sends a reviewed allocation',async()=>{
+  const after=id(100);
+  const envelopes:ResponseInit[]=[{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}},
+    {headers:{'Content-Type':'text/plain'}}];
+  for(const envelope of envelopes){
+    const f=fixture({beds:()=>Response.json([bed],envelope)});
+    const html=await f.renderChooser({after,bed:selection.bedId});
+    assert.match(html,/Could not verify the available beds on this page/);
+    assert.match(html,/Retry this available-bed page/);
+    assert.ok(html.includes('href="'+base+'?after='+after+'"'));
+    assert.doesNotMatch(html,/North Hall|No available beds|no longer shown as available|Review this exact allocation|Next page/);
+    const result=await f.submit('allocate',true,after);
+    assert.equal(result.kind,'stale');
+    assert.equal(result.checkHref,undefined);
+    assert.deepEqual(f.writes(),[]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+  const empty=fixture({beds:()=>Response.json([])});
+  assert.match(await empty.renderChooser({after}),/No available beds on this page/);
+  const restored=fixture({write:()=>Response.json(exact,{status:201})});
+  assert.match(await restored.renderChooser({after}),/Review this bed/);
+  assert.equal((await restored.submit('allocate',true,after)).kind,'saved');
+  assert.equal(restored.writes().length,1);
 });

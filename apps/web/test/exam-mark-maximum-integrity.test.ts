@@ -26,8 +26,9 @@ const query={exam:session.id,sessionAfter:id(21),student:learner.studentId,after
 const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
-function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows}:{
-  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];
+function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows,
+  sessionReply,rosterReply}:{
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -42,10 +43,10 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions}]);
-    if(path===sessions)return Response.json([session]);
+    if(path===sessions)return sessionReply?.()??Response.json([session]);
     if(path===roster){
       if(++readRoster>1 && confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
-      return Response.json(rosterRows??(onRoster?[learner]:[]));
+      return rosterReply?.()??Response.json(rosterRows??(onRoster?[learner]:[]));
     }
     assert.equal(path,exact);
     if(selectedStatus instanceof Error)throw selectedStatus;
@@ -233,4 +234,46 @@ test('an older release remains visible with a genuinely newer private unapproved
   assert.match(html,/Existing mark editor/);
   assert.doesNotMatch(html,/This mark’s release status could not be verified|The current version is released/);
   assert.deepEqual(f.calls,normalCalls);
+});
+
+test('unverified sessions or roster preserve the exact staff retry without names, scores, editor, or false emptiness',async()=>{
+  const sessionFaults=[
+    ()=>Response.json([session],{status:206}),
+    ()=>Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>new Response(null,{status:503}),
+  ];
+  const rosterFaults=[
+    ()=>Response.json([learner],{status:202}),
+    ()=>Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>{throw new DOMException('Internal synthetic timeout','TimeoutError');},
+  ];
+  const recover=(html:string)=>{
+    assert.doesNotMatch(html,/Synthetic learner|Synthetic exam|score|Existing mark editor|No students|No mark recorded|Internal synthetic timeout/);
+    const href=html.match(/href="([^"]+)"[^>]*>Retry this exam marks page/);
+    assert.ok(href);
+    const retry=new URL(href[1].replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,app);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+  };
+  for(const sessionReply of sessionFaults){
+    const f=fixture({sessionReply}),html=await f.render();
+    assert.match(html,/Could not verify the exam sessions/);
+    recover(html);
+    assert.deepEqual(f.calls,normalCalls.slice(0,2));
+  }
+  for(const rosterReply of rosterFaults){
+    const f=fixture({rosterReply}),html=await f.render();
+    assert.match(html,/Could not verify the roster for this exact exam/);
+    recover(html);
+    assert.deepEqual(f.calls,normalCalls.slice(0,3));
+  }
+  const reproof=fixture({markStatus:404,confirmedRoster:503});
+  const unconfirmed=await reproof.render();
+  assert.match(unconfirmed,/Could not verify the roster for this exact exam/);
+  recover(unconfirmed);
+  assert.deepEqual(reproof.paths(),[member,sessions,roster,exact,roster]);
+  const denied=fixture({rosterReply:()=>new Response(null,{status:403})});
+  await assert.rejects(denied.render(),unavailable);
+  assert.deepEqual(denied.paths(),[member,sessions,roster]);
+  assert.match(await fixture().render(),/Existing mark editor/);
 });

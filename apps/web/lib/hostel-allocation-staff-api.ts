@@ -14,10 +14,17 @@ export async function staffHostelAllocationCapability(token:string,school:string
 export async function hostelStudentEligibility(token:string,school:string,student:string){
   return hostelAllocationEligibility.parse(await(await response(learner(school,student)+'/allocation-options',token)).json());
 }
+export class IncompleteHostelBedPage extends Error {}
+
 export async function availableHostelBeds(token:string,school:string,after?:string){
   const query=new URLSearchParams({limit:String(HOSTEL_BED_PAGE+1),...(after?{after:id.parse(after)}:{})});
-  const rows=z.array(hostelAvailableBed).max(HOSTEL_BED_PAGE+1)
-    .parse(await(await response(base(school)+'/available-beds?'+query,token)).json());
+  const result=await response(base(school)+'/available-beds?'+query,token);
+  if(result.status!==200||result.headers.has('Content-Range')||
+    result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteHostelBedPage();
+  }
+  const rows=z.array(hostelAvailableBed).max(HOSTEL_BED_PAGE+1).parse(await result.json());
   if(rows.some((row,i)=>row.bedId<=(i?rows[i-1].bedId:after??'')))throw new Error('Unexpected available bed order');
   return rows;
 }
