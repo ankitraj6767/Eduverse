@@ -28,6 +28,7 @@ const _library = '/api/v1/schools/$schoolId/my-library';
 const _capability = '$_library/capability';
 const _studentProof = '/api/v1/schools/$schoolId/my-student';
 const _loans = '$_library/loans';
+String _ownPoint(int number) => '$_loans/${_loan(number)['cursor']}';
 String _linked(int number) => '$_loans/children/${child(number)['studentId']}';
 
 Map<String, Object?> _loan(int index) => {
@@ -79,8 +80,9 @@ class _LoanPointAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     final response = await super.fetch(options, data, cancel);
-    if (options.path.startsWith(_loans) &&
-        options.queryParameters['limit'] == 1) {
+    if (options.path == _ownPoint(2) ||
+        (options.path.startsWith(_loans) &&
+            options.queryParameters['limit'] == 1)) {
       if (noStore) response.headers['cache-control'] = ['no-store'];
       if (contentRange) response.headers['content-range'] = ['items 0-0/2'];
     }
@@ -457,14 +459,10 @@ void main() {
   test(
     'exact loan read accepts only full private current rows for its own borrower',
     () async {
-      Object? wire = [
-        {..._loan(2), 'returnedOn': '2028-03-01'},
-      ];
+      Object? wire = {..._loan(2), 'returnedOn': '2028-03-01'};
       var code = 200;
       final adapter = _LoanPointAdapter(
-        (r) => r.path == _loans && r.queryParameters['limit'] == 1
-            ? (code, wire)
-            : _standard(r),
+        (r) => r.path == _ownPoint(2) ? (code, wire) : _standard(r),
       );
       dio.httpClientAdapter = adapter;
       await signIn();
@@ -498,12 +496,12 @@ void main() {
       expect(adapter.requests.skip(before).map((r) => r.path), [
         _capability,
         _studentProof,
-        _loans,
+        _ownPoint(2),
         _capability,
         _studentProof,
       ]);
       final exact = adapter.requests[before + 2];
-      expect(exact.queryParameters, {'limit': 1, 'after': _loan(1)['cursor']});
+      expect(exact.queryParameters, isEmpty);
       expect(exact.followRedirects, isFalse);
 
       final invalid = failure(DirectoryFailureKind.invalidResponse);
@@ -516,12 +514,84 @@ void main() {
       adapter.contentRange = true;
       await expectLater(read(own.loans.last), invalid);
       adapter.contentRange = false;
-      wire = [_loan(2)..remove('returnedOn')];
+      wire = _loan(2)..remove('returnedOn');
+      await expectLater(read(own.loans.last), invalid);
+      wire = _loan(2);
+      await expectLater(read(verified!), invalid);
+      wire = _loan(3);
       await expectLater(read(own.loans.last), invalid);
       wire = [_loan(2)];
-      await expectLater(read(verified!), invalid);
-      wire = [_loan(3)];
-      expect(await read(own.loans.last), isNull);
+      await expectLater(read(own.loans.last), invalid);
+      wire = {..._loan(2), 'accessionCode': 'unexpected'};
+      await expectLater(read(own.loans.last), invalid);
+      code = 404;
+      wire = null;
+      await expectLater(
+        read(own.loans.last),
+        failure(DirectoryFailureKind.unavailable),
+      );
+      expect(adapter.requests.where((r) => r.path == _loans), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'own exact loan miss is neutral until deliberate retry; revoked proof hides data',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pending = Completer<(int, Object?)>();
+      var exactReads = 0;
+      var revoked = false;
+      final adapter = _LoanPointAdapter((r) {
+        if (r.path == _studentProof && revoked) return (404, null);
+        if (r.path == _loans) return (200, [_loan(2)]);
+        if (r.path == _ownPoint(2)) {
+          if (++exactReads == 1) return pending.future;
+          if (exactReads == 3) revoked = true;
+          return (200, {..._loan(2), 'returnedOn': '2028-03-01'});
+        }
+        return _standard(r);
+      });
+      await openLibrary(tester, adapter);
+      await tapList(tester, 'My library loans');
+      expect(find.text('Status: On loan'), findsOneWidget);
+      await tapList(tester, 'Check this loan', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(exactReads, 1);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      pending.complete((404, null));
+      await tester.pumpAndSettle();
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('No library loans are listed.'), findsNothing);
+      expect(find.text('This exact loan could not be verified.'), findsNothing);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      expect(exactReads, 1);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Return recorded:'), findsOneWidget);
+      expect(find.text('Recorded status: On loan'), findsNothing);
+      await tapList(tester, 'Recheck this loan');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining('Return recorded:'), findsNothing);
+      expect(find.text('Synthetic loan 2'), findsNothing);
+      expect(find.text('Back to loan history'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path.startsWith(_loans)).map(
+          (r) => r.path,
+        ),
+        [_loans, _ownPoint(2), _ownPoint(2), _ownPoint(2)],
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _ownPoint(2)).every(
+          (r) => r.queryParameters.isEmpty && !r.followRedirects,
+        ),
+        isTrue,
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 

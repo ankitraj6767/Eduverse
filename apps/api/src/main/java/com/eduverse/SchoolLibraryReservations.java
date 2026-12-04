@@ -255,11 +255,15 @@ class SchoolLibraryReservationService {
         // against eligible rows without returning any competitor details.
         String linkedTable=child==null?"student_account":"guardian_relationship";
         String linkTime=child==null?"linked_at":"verified_at";
+        // An own reservation is bound to its requesting account/link stamp.
+        // A guardian is independently bounded by the existing verified-at rule.
+        String ownRequest=child==null?" and r.actor_subject=:actor and r.linked_at=:link":"";
         var command=db.sql("""
             with page as (
                 select r.*,b.title,b.state book_state from library_reservation r join library_book b
                     on b.school_id=r.school_id and b.id=r.book_id
                 where r.school_id=:school and r.student_id=:student and r.requested_at>=:link
+            """+ownRequest+"""
                     and exists(select 1 from
             """+linkedTable+" l join school_membership m on m.school_id=l.school_id and m.subject=l.subject and m.active"+
                 " where l.school_id=r.school_id and l.student_id=r.student_id and l.subject=:actor and l.revoked_at is null"+
