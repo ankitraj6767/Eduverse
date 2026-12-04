@@ -172,6 +172,166 @@ class _FamilyRecordedFeesViewState extends State<_FamilyRecordedFeesView> {
   }
 }
 
+class _FamilyReceiptByReferenceView extends StatefulWidget {
+  const _FamilyReceiptByReferenceView({
+    required this.school,
+    required this.runtime,
+    required this.family,
+    required this.invoice,
+    required this.returnToInvoice,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final FamilyAccess family;
+  final FamilyInvoiceLink invoice;
+  final VoidCallback returnToInvoice;
+
+  @override
+  State<_FamilyReceiptByReferenceView> createState() =>
+      _FamilyReceiptByReferenceViewState();
+}
+
+class _FamilyReceiptByReferenceViewState
+    extends State<_FamilyReceiptByReferenceView> {
+  final _input = TextEditingController();
+  bool _invalidReference = false;
+  CancelToken? _cancel;
+  Future<ExactFamilyFeeReceipt?>? _result;
+  late final WorkspaceSession _session;
+  late final int _generation;
+  late final int _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.runtime.session;
+    _generation = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+  }
+
+  bool get _current =>
+      _session.phase == SessionPhase.signedIn &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch &&
+      !_session.protectedReadsSuspended;
+
+  void _check() {
+    if (!_current || _result != null) return;
+    final reference = _input.text;
+    if (!isFamilyReceiptReference(reference)) {
+      setState(() => _invalidReference = true);
+      return;
+    }
+    final cancel = _cancel = CancelToken();
+    final directory = widget.runtime.directory;
+    final result = directory
+        .checkMyRecordedReceiptReference(
+          widget.school,
+          widget.family,
+          widget.invoice,
+          reference,
+          cancel: cancel,
+        )
+        .then<ExactFamilyFeeReceipt?>(
+          (receipt) => _current && !cancel.isCancelled ? receipt : null,
+          onError: (Object _, StackTrace _) => null,
+        );
+    _input.clear();
+    FocusScope.of(context).unfocus();
+    setState(() => _result = result);
+  }
+
+  @override
+  void dispose() {
+    _cancel?.cancel();
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = _result;
+    return _List(
+      count: 3,
+      item: (context, index) {
+        if (index == 0) {
+          return _Heading('Find a recorded receipt', widget.school.displayName);
+        }
+        if (index == 1) {
+          return Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: widget.returnToInvoice,
+              child: const Text('Back to issued invoice'),
+            ),
+          );
+        }
+        if (!_current) {
+          return const Text(
+            'This exact receipt could not be verified on this invoice.',
+          );
+        }
+        if (result != null) {
+          return FutureBuilder<ExactFamilyFeeReceipt?>(
+            future: result,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const _Busy();
+              }
+              final verified = snapshot.data;
+              if (!_current || verified == null) {
+                return const Text(
+                  'This exact receipt could not be verified on this invoice.',
+                );
+              }
+              return _familyFeeReceiptCard(
+                context,
+                verified.receipt,
+                verified.formattedAmount,
+                exact: true,
+              );
+            },
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 8,
+          children: [
+            const Text(
+              'Enter the full receipt reference from the school, starting with RCPT-.',
+            ),
+            TextField(
+              controller: _input,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _check(),
+              onChanged: (_) {
+                if (_invalidReference) {
+                  setState(() => _invalidReference = false);
+                }
+              },
+              decoration: InputDecoration(
+                labelText: 'Receipt reference',
+                errorText: _invalidReference
+                    ? 'Enter a complete, valid receipt reference.'
+                    : null,
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _check,
+              child: const Text('Check recorded receipt'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 Widget _familyFeeReceiptCard(
   BuildContext context,
   FamilyFeeReceipt receipt,

@@ -159,12 +159,49 @@ extension FamilyRecordedFeesDirectory on SchoolDirectory {
     FamilyInvoiceLink invoice,
     FamilyFeeReceipt selected, {
     CancelToken? cancel,
+  }) => _readMyRecordedReceipt(
+    school,
+    family,
+    invoice,
+    receiptId: selected._receiptId,
+    reference: selected.reference,
+    selected: selected,
+    cancel: cancel,
+  );
+
+  Future<ExactFamilyFeeReceipt?> checkMyRecordedReceiptReference(
+    SchoolMembership school,
+    FamilyAccess family,
+    FamilyInvoiceLink invoice,
+    String reference, {
+    CancelToken? cancel,
+  }) async {
+    final receiptId = _familyReceiptIdFromReference(reference);
+    if (receiptId == null) throw _invalid;
+    return _readMyRecordedReceipt(
+      school,
+      family,
+      invoice,
+      receiptId: receiptId,
+      reference: reference,
+      cancel: cancel,
+    );
+  }
+
+  Future<ExactFamilyFeeReceipt?> _readMyRecordedReceipt(
+    SchoolMembership school,
+    FamilyAccess family,
+    FamilyInvoiceLink invoice, {
+    required String receiptId,
+    required String reference,
+    FamilyFeeReceipt? selected,
+    CancelToken? cancel,
   }) async {
     final scope = _familyScope(school);
     if (family._scope != scope ||
         invoice._scope != scope ||
-        selected._scope != scope ||
-        selected._invoiceId != invoice._id) {
+        (selected != null &&
+            (selected._scope != scope || selected._invoiceId != invoice._id))) {
       throw _forbidden;
     }
     final request = cancel ?? CancelToken();
@@ -189,7 +226,7 @@ extension FamilyRecordedFeesDirectory on SchoolDirectory {
     }
 
     ensureCurrent();
-    final after = _familyReceiptBefore(selected._receiptId);
+    final after = _familyReceiptBefore(receiptId);
     final FamilyRecordedFeesPage page;
     try {
       final response = await _dio.get<ResponseBody>(
@@ -254,24 +291,42 @@ extension FamilyRecordedFeesDirectory on SchoolDirectory {
       throw _invalid;
     }
     final current = page.receipts.firstOrNull;
-    if (current != null &&
-        (current._receiptId.compareTo(selected._receiptId) < 0 ||
-            (current._receiptId == selected._receiptId &&
-                (current.reference != selected.reference ||
-                    current.method != selected.method ||
-                    current.receivedOn != selected.receivedOn ||
-                    current._amount != selected._amount ||
-                    (selected.reversed &&
-                        current.reversedAt != selected.reversedAt))))) {
+    if (current != null && current._receiptId.compareTo(receiptId) < 0) {
       throw _invalid;
+    }
+    if (current != null && current._receiptId == receiptId) {
+      if (current.reference != reference ||
+          (selected != null &&
+              (current.method != selected.method ||
+                  current.receivedOn != selected.receivedOn ||
+                  current._amount != selected._amount ||
+                  (selected.reversed &&
+                      current.reversedAt != selected.reversedAt)))) {
+        throw _invalid;
+      }
     }
     await readMyFeeInvoice(school, family, invoice, cancel: request);
     ensureCurrent();
-    if (current == null || current._receiptId != selected._receiptId) {
+    if (current == null || current._receiptId != receiptId) {
       return null;
     }
     return ExactFamilyFeeReceipt._(current, page.formattedReceipt(current));
   }
+}
+
+final _fullFamilyReceiptReference = RegExp(r'^RCPT-[0-9A-F]{32}$');
+
+bool isFamilyReceiptReference(String value) =>
+    _familyReceiptIdFromReference(value) != null;
+
+String? _familyReceiptIdFromReference(String reference) {
+  if (reference.length != 37 ||
+      !_fullFamilyReceiptReference.hasMatch(reference)) {
+    return null;
+  }
+  final hex = reference.substring(5).toLowerCase();
+  if (BigInt.parse(hex, radix: 16) == BigInt.zero) return null;
+  return _familyReceiptUuid(hex);
 }
 
 // Exact point window on the existing unsigned PostgreSQL UUID order, not a
@@ -280,6 +335,10 @@ String? _familyReceiptBefore(String id) {
   final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
   if (value == BigInt.zero) return null;
   final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return _familyReceiptUuid(hex);
+}
+
+String _familyReceiptUuid(String hex) {
   return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
       '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }

@@ -89,7 +89,7 @@ class _FamilyInvoicesView extends StatelessWidget {
   );
 }
 
-class _FamilyInvoiceDetailView extends StatelessWidget {
+class _FamilyInvoiceDetailView extends StatefulWidget {
   const _FamilyInvoiceDetailView({
     required this.school,
     required this.runtime,
@@ -106,8 +106,53 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
   final VoidCallback openReceipts;
 
   @override
-  Widget build(
-    BuildContext context,
+  State<_FamilyInvoiceDetailView> createState() =>
+      _FamilyInvoiceDetailViewState();
+}
+
+class _FamilyInvoiceDetailViewState extends State<_FamilyInvoiceDetailView> {
+  bool _lookingUpReceipt = false;
+
+  bool _returnFromReceiptLookup() {
+    if (!_lookingUpReceipt) return false;
+    setState(() => _lookingUpReceipt = false);
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _FamilyInvoiceDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.school.id != widget.school.id ||
+        !identical(oldWidget.invoice, widget.invoice) ||
+        !identical(oldWidget.family, widget.family) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _lookingUpReceipt = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final family = widget.family;
+    final invoice = widget.invoice;
+    if (_lookingUpReceipt) {
+      return _FamilyReceiptByReferenceView(
+        school: school,
+        runtime: runtime,
+        family: family,
+        invoice: invoice,
+        returnToInvoice: _returnFromReceiptLookup,
+      );
+    }
+    return _issuedInvoice(school, runtime, family, invoice);
+  }
+
+  Widget _issuedInvoice(
+    SchoolMembership school,
+    WorkspaceRuntime runtime,
+    FamilyAccess family,
+    FamilyInvoiceLink invoice,
   ) => _WorkspacePager<FamilyInvoiceDetail, Never>(
     load: (_, cancel) => runtime.directory.readMyFeeInvoice(
       school,
@@ -156,13 +201,20 @@ class _FamilyInvoiceDetailView extends StatelessWidget {
           );
         }
         if (index == 3) {
-          return Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton.icon(
-              onPressed: openReceipts,
-              icon: const Icon(Icons.receipt_long_outlined),
-              label: const Text('View recorded receipts'),
-            ),
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: widget.openReceipts,
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: const Text('View recorded receipts'),
+              ),
+              OutlinedButton(
+                onPressed: () => setState(() => _lookingUpReceipt = true),
+                child: const Text('Find a receipt by reference'),
+              ),
+            ],
           );
         }
         if (index == 4) {
