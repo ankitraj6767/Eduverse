@@ -28,10 +28,14 @@ export const myStaffLeaveCategory = z.object({ id, code: z.string().regex(/^[A-Z
 export const myStaffLeaveRecord = z.object({
   id, categoryId: id, categoryLabel: name, ...period, state: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN']), revision,
 }).refine(validPeriod);
+export const myStaffLeaveReference = z.string().max(64).trim().toLowerCase()
+  .pipe(id.refine(value=>value!=='00000000-0000-0000-0000-000000000000'));
 export const myStaffLeaveQuery = z.strictObject({ selection: opaque.optional() });
 export const myStaffLeaveSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('categories'), after: id.optional() }),
   z.object({ kind: z.literal('records'), after: id.optional() }),
+  z.object({ kind: z.literal('known'), invalid: z.literal(true).optional() }),
+  z.object({ kind: z.literal('known-detail'), leave: id }),
   z.object({ kind: z.literal('category'), category: id, after: id.optional() }),
   z.object({ kind: z.literal('detail'), leave: id }),
   z.object({ kind: z.literal('withdraw'), leave: id }),
