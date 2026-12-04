@@ -120,6 +120,27 @@ class SchoolCanteenTest {
         assertThat(race(post(times),DRAFT,good,post(times),DRAFT,good)).containsExactlyInAnyOrder(201,409);
         String menu=parse(act(get(times),READ,null).andExpect(status().isOk())).get(0).get("id").asText();
         var exact=times+"/"+menu;var flags=exact+"/actions";
+        String servingLookup=CATS+"/"+group+"/current-on-date";
+        long beforeDraftRead=count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+menu+"'");
+        var knownDraft=parse(act(get(servingLookup).param("day",tomorrow.toString()),READ,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
+        assertThat(knownDraft).isEqualTo(json.readTree("""
+            {"schoolId":"%s","categoryId":"%s","servingOn":"%s","current":{"id":"%s","state":"DRAFT","revision":0}}
+            """.formatted(CEDAR,group,tomorrow,menu)));
+        assertThat(count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+menu+"'"))
+            .isEqualTo(beforeDraftRead);
+        for(String actor:List.of(CAT,DRAFT,PUBLISH,MEMBER))
+            act(get(servingLookup).param("day",tomorrow.toString()),actor,null).andExpect(status().isForbidden());
+        for(String invalidDate:List.of("2027-02-30","2027-04-01+05:30","2027-04-01Z","+10000-04-01","1899-12-31"," 2027-04-01 "))
+            act(get(servingLookup).param("day",invalidDate),READ,null).andExpect(status().isBadRequest());
+        act(get(servingLookup).param("day",tomorrow.toString(),tomorrow.toString()),READ,null)
+            .andExpect(status().isBadRequest());
+        act(get(servingLookup.replace(CEDAR.toString(),WILLOW.toString())).param("day",tomorrow.toString()),READ,null)
+            .andExpect(status().isNotFound());
+        var emptySibling=parse(act(get(CATS+"/"+groupTwo+"/current-on-date").param("day",tomorrow.toString()),READ,null)
+            .andExpect(status().isOk()));
+        assertThat(emptySibling.has("current")).isTrue();
+        assertThat(emptySibling.get("current").isNull()).isTrue();
         act(get(flags),DRAFT,null).andExpect(status().isForbidden());
         act(get(flags),READ,null).andExpect(status().isForbidden());
         act(get(flags),PUBLISH,null).andExpect(status().isForbidden());
@@ -145,6 +166,9 @@ class SchoolCanteenTest {
         act(put(exact+"/state"),PUBLISH,state("PUBLISHED",0)).andExpect(status().isConflict());
         act(put(exact+"/state"),PUBLISH,state("PUBLISHED",1)).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
         act(get(flags),DESK,null).andExpect(jsonPath("$.canWithdraw").value(true)).andExpect(jsonPath("$.canEdit").value(false));
+        act(get(servingLookup).param("day",tomorrow.toString()),READ,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.current.id").value(menu)).andExpect(jsonPath("$.current.state").value("PUBLISHED"))
+            .andExpect(jsonPath("$.current.revision").value(2));
         assertThatThrownBy(()->execute("update school_canteen_menu set state='WITHDRAWN',revision=3,foods='[\"Injected\"]'::jsonb where school_id='"+
             CEDAR+"' and id='"+menu+"'")).isInstanceOf(SQLException.class);
         act(put(exact),DRAFT,edit("11:30","12:30","[\"Changed rice\"]",2)).andExpect(status().isConflict());
@@ -178,7 +202,13 @@ class SchoolCanteenTest {
         act(put(exact+"/state"),PUBLISH,state("PUBLISHED",3)).andExpect(status().isConflict());
         act(put(times+"/"+draftId+"/state"),DRAFT,state("WITHDRAWN",0)).andExpect(status().isOk());
         act(put(CATS+"/"+group),CAT,editCategory("Renamed Lunch",true,1)).andExpect(status().isOk());
-        act(post(times),DRAFT,good).andExpect(status().isCreated());
+        var withdrawnDay=parse(act(get(servingLookup).param("day",tomorrow.toString()),READ,null).andExpect(status().isOk()));
+        assertThat(withdrawnDay.has("current")).isTrue();
+        assertThat(withdrawnDay.get("current").isNull()).isTrue();
+        String replacement=identifier(act(post(times),DRAFT,good).andExpect(status().isCreated()));
+        assertThat(replacement).isNotEqualTo(menu);
+        act(get(servingLookup).param("day",tomorrow.toString()),READ,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.current.id").value(replacement)).andExpect(jsonPath("$.current.state").value("DRAFT"));
         assertThat(count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+menu+"'")).isEqualTo(4);
         execute("update school_membership set active=false where school_id='"+CEDAR+"' and subject='"+MEMBER+"'");
         act(get(ROOT+"/my-canteen/capabilities"),MEMBER,null).andExpect(jsonPath("$.enabled").value(false))

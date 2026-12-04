@@ -14,9 +14,11 @@ const id=(n:number)=>'afd248a5-cf00-4df7-a683-'+String(n).padStart(12,'0');
 const school=id(1),categoryId=id(3),after=id(30),menuId=id(31);
 const origin='http://127.0.0.1:8080',token='synthetic-canteen-reader',member='/api/v1/me/schools';
 const api='/api/v1/schools/'+school+'/canteen',category=api+'/categories/'+categoryId;
-const items=category+'/menus',context=category+'/context';
+const items=category+'/menus',context=category+'/context',onDate=category+'/current-on-date';
 const root='/workspace/'+school+'/staff-canteen/'+categoryId,detail=root+'/'+menuId;
-const denied=new Error('Synthetic not found');
+const denied=new Error('Synthetic not found'),day='2026-12-08';
+const exactDay={schoolId:school,categoryId,servingOn:day,current:{id:menuId,state:'PUBLISHED',revision:1}};
+const privateDay=(body:unknown)=>Response.json(body,{headers:{'Cache-Control':'no-store'}});
 type Query=Record<string,string|string[]|undefined>;
 const menu={id:menuId,categoryLabel:'Synthetic meals',servingOn:'2026-12-08',startsAt:'11:00',endsAt:'13:00',
   timezone:'Asia/Kolkata',foods:['Synthetic hot lunch'],state:'PUBLISHED',revision:1};
@@ -25,6 +27,7 @@ const menus=[...Array.from({length:20},(_,i)=>({...menu,id:id(i+11),servingOn:'2
 function fixture(){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   let canRead=true,exactStatus=200,listResponse:((rows:typeof menus)=>Response)|undefined;
+  let dayResponse=()=>privateDay(exactDay);
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -43,6 +46,10 @@ function fixture(){
       const rows=menus.filter(row=>row.id>cursor).slice(0,21);
       return listResponse?listResponse(rows):Response.json(rows);
     }
+    if(url.pathname===onDate){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{day});
+      return dayResponse();
+    }
     assert.equal(url.pathname,items+'/'+menuId);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
     return exactStatus===200?Response.json(menu):new Response(null,{status:exactStatus});
@@ -59,6 +66,9 @@ function fixture(){
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
+      if(name.endsWith('/my-report-cards/print-controls'))return {
+        RevalidatePrivatePage:()=>createElement('span',{'data-revalidate-private-page':true}),
+      };
       if(name.endsWith('/forms'))return {
         CanteenMenuDraftForm:()=>assert.fail('A staff reader cannot modify a menu draft'),
         CanteenTransitionForm:()=>assert.fail('A staff reader cannot transition this menu'),
@@ -73,12 +83,14 @@ function fixture(){
   const folder=resolve(web,'app/workspace/[schoolId]/staff-canteen/[categoryId]');
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[menuId]/page.tsx')).default as Page;
+  const lookup=load(resolve(folder,'serving-date/page.tsx')).default as Page;
   return {calls,dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},
     setListResponse(response?:typeof listResponse){listResponse=response;},
-    async render(mode:'list'|'detail',search:Query={}){
+    setDayResponse(response:typeof dayResponse){dayResponse=response;},
+    async render(mode:'list'|'detail'|'lookup',search:Query={},requestedCategory=categoryId){
       calls.length=0;
-      return renderToStaticMarkup(await (mode==='list'?list:record)({
-        params:Promise.resolve({schoolId:school,categoryId,menuId}),searchParams:Promise.resolve(search),
+      return renderToStaticMarkup(await (mode==='list'?list:mode==='detail'?record:lookup)({
+        params:Promise.resolve({schoolId:school,categoryId:requestedCategory,menuId}),searchParams:Promise.resolve(search),
       }));
     }};
 }
@@ -165,4 +177,67 @@ test('a genuinely complete empty staff menu page stays empty, while denied reads
   f.setListResponse(()=>new Response(null,{status:403}));
   await assert.rejects(f.render('list',{after}),error=>error===denied);
   assert.deepEqual(f.calls,[...authorised,context,items+'?limit=21&after='+after]);
+});
+
+test('exact serving-date staff lookup reads one recorded projection and links only to that menu',async()=>{
+  const f=fixture();
+  const list=await f.render('list',{after});
+  const selector=list.match(/<form\b[^>]*>[\s\S]*?<\/form>/g)?.find(markup=>markup.includes('Check this serving date'));
+  assert.ok(selector);
+  assert.ok(selector.includes('action="'+root+'/serving-date"'));
+  assert.match(selector,/<input(?=[^>]*\bname="after")(?=[^>]*\bvalue="[^"]+")[^>]*>/);
+  assert.ok(!f.calls.some(path=>path.startsWith(onDate)), 'viewing a menu page does not do any date lookup');
+  const found=await f.render('lookup',{day,after});
+  assert.match(found,/Published to school members · Revision 1/);
+  assert.match(found,/data-revalidate-private-page="true"/);
+  assert.doesNotMatch(found,/Synthetic hot lunch|Publish reviewed menu|Draft a menu/);
+  assert.deepEqual(f.calls,[...authorised,onDate+'?day='+day]);
+  const linkToMenu=link(found,'Open this exact menu');
+  assert.equal(linkToMenu.pathname,detail);
+  assert.deepEqual(query(linkToMenu),{menuAfter:after});
+  assert.deepEqual(query(link(found,'Back to this meal category')),{after});
+  assert.match(await f.render('detail',query(linkToMenu)),/Synthetic hot lunch/);
+  assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+});
+test('only complete explicit null can say there is no current draft or publication',async()=>{
+  const f=fixture();
+  for(const failure of [
+    ()=>Response.json(exactDay,{status:202,headers:{'Cache-Control':'no-store'}}),
+    ()=>Response.json(exactDay,{status:206,headers:{'Cache-Control':'no-store'}}),
+    ()=>Response.json(exactDay,{headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/2'}}),
+    ()=>Response.json(exactDay),()=>privateDay({...exactDay,schoolId:id(96)}),()=>privateDay({...exactDay,categoryId:id(97)}),
+    ()=>privateDay({...exactDay,servingOn:'2026-12-09'}),
+    ()=>privateDay({...exactDay,current:{...exactDay.current,state:'WITHDRAWN'}}),
+    ()=>privateDay({schoolId:school,categoryId,servingOn:day}),
+    ()=>new Response('{"invalid":',{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+    ()=>new Response(null,{status:429}),()=>new Response(null,{status:503}),
+  ]){
+    f.setDayResponse(failure);
+    const result=await f.render('lookup',{day,after});
+    assert.match(result,/could not be verified/);
+    assert.doesNotMatch(result,/No draft or published menu was recorded|Open this exact menu|Published to school members|Withdrawal is permanent/);
+    const retry=link(result,'Retry this category and date');
+    assert.equal(retry.pathname,root+'/serving-date');
+    assert.deepEqual(query(retry),{day,after});
+    assert.deepEqual(f.calls,[...authorised,onDate+'?day='+day]);
+  }
+  f.setDayResponse(()=>privateDay({...exactDay,current:null}));
+  const empty=await f.render('lookup',{day,after});
+  assert.match(empty,/No draft or published menu was recorded for this category and date/);
+  assert.doesNotMatch(empty,/Open this exact menu|Retry this category and date/);
+});
+test('invalid or revoked serving-date scope never loads menu data or falls back to another category',async()=>{
+  const f=fixture();
+  for(const bad of [{day:'2026-02-29'},{day:[day,day]},{day,unexpected:'1'}]){
+    await assert.rejects(f.render('lookup',bad),denied);
+    assert.deepEqual(f.calls,[]);
+  }
+  for(const status of [401,403,404]){
+    f.setDayResponse(()=>new Response(null,{status}));
+    await assert.rejects(f.render('lookup',{day}),denied);
+    assert.deepEqual(f.calls,[...authorised,onDate+'?day='+day]);
+  }
+  f.dropRead();
+  await assert.rejects(f.render('lookup',{day}),denied);
+  assert.deepEqual(f.calls,authorised);
 });

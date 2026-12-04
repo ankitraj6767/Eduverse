@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
@@ -68,6 +69,12 @@ class SchoolCanteen {
     ResponseEntity<CanteenMenuActions> actions(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,@PathVariable UUID menu){
         return ok(service.actions(SchoolDirectory.subject(jwt),school,category,menu));
     }
+    @GetMapping(CAT+"/current-on-date")
+    ResponseEntity<CanteenServingDay> currentOnDate(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,HttpServletRequest request){
+        return ok(service.currentOnDate(SchoolDirectory.subject(jwt),school,category,
+            SchoolCanteenService.servingLookupDay(request.getParameterValues("day"))));
+    }
     @GetMapping(MENUS)
     ResponseEntity<List<CanteenStaffMenu>> menus(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,
         @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after){
@@ -118,6 +125,8 @@ record CanteenMenuActions(boolean canEdit,boolean canPublish,boolean canAbandon,
 record CanteenCategory(UUID id,String code,String label,boolean enabled,long revision) {}
 record CanteenCategoryReceipt(UUID id,long revision) {}
 record CanteenMenuReceipt(UUID id,String state,long revision) {}
+record CanteenServingDay(UUID schoolId,UUID categoryId,LocalDate servingOn,
+    @JsonInclude(JsonInclude.Include.ALWAYS) CanteenMenuReceipt current) {}
 record CanteenMenuRow(UUID id,String categoryLabel,LocalDate servingOn,String startsAt,String endsAt,String timezone,String foods,
     String state,long revision) {}
 record CanteenMenuState(String authorSubject,String editorSubject,String timezone,LocalDate servingOn,
@@ -308,6 +317,28 @@ class SchoolCanteenService {
         boolean isDraft=row.state().equals("DRAFT");
         return new CanteenMenuActions(draft&&isDraft&&editableDate(row.servingOn(),observed,zone),
             publish&&canPublish(actor,parent,row,zone,observed),draft&&isDraft,publish&&row.state().equals("PUBLISHED"));
+    }
+    static LocalDate servingLookupDay(String[] days){
+        if(days==null||days.length!=1)throw invalid();
+        String raw=days[0];
+        if(raw==null||!raw.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))throw invalid();
+        try {
+            LocalDate day=LocalDate.parse(raw);
+            if(day.getYear()<1900)throw invalid();
+            return day;
+        } catch(DateTimeException cause) {throw invalid();}
+    }
+    @Transactional
+    CanteenServingDay currentOnDate(String actor,UUID school,UUID category,LocalDate day){
+        if(day==null||day.getYear()<1900||day.getYear()>9999)throw invalid();
+        access(actor,school,READ);
+        category(school,category,"");
+        // V72 enforces one non-withdrawn menu per school, category and civil serving date.
+        var current=tenant(db.sql("select "+RECEIPT+MENUS+
+            " and category_id=:category and serving_on=:day and state<>'WITHDRAWN'"),school)
+            .param("category",category).param("day",day).query(CanteenMenuReceipt.class).optional();
+        schools.require(actor,school,READ);
+        return new CanteenServingDay(school,category,day,current.orElse(null));
     }
     @Transactional
     List<CanteenStaffMenu> menus(String actor,UUID school,UUID category,int limit,UUID after){
