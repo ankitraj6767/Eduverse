@@ -39,25 +39,31 @@ export async function getFacilityItem(token: string, school: string, target: Kno
   return result.data;
 }
 export async function getFacilityReservations(token: string, school: string, target: KnownFacility, from: string, to: string, after?: string) {
-  const rows = z.array(facilityReservation).max(FACILITY_PAGE + 1).parse(await (await response(
-    paged(reservations(school, target), after, { from, to }), token)).json());
+  const result = await response(paged(reservations(school, target), after, { from, to }), token);
+  requireCompleteFacilitySchedule(result);
+  const rows = z.array(facilityReservation).max(FACILITY_PAGE + 1).parse(await result.json());
   if (!orderedFacilities(rows, after)) throw new Error('Unexpected exact facility schedule');
   return rows;
 }
 export class FacilityReservationReadUnavailable extends Error {}
 
-/** Native timetable keeps cancelled records. No scans or inference from another booking. */
-export async function readExactFacilityReservation(token:string, school:string,
-    choice:Extract<FacilityChoice,{kind:'booked-reservation'}>){
-  const day=choice.startsAt.slice(0,10), after=facilityReservationPredecessor(choice.reservation);
-  const params=new URLSearchParams({from:day,to:day,limit:'1',...(after?{after}:{})});
-  const result=await response(reservations(school,choice)+'?'+params,token);
+function requireCompleteFacilitySchedule(result:Response){
   const type=result.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase();
   if(result.status!==200||result.headers.has('Content-Range')||type!=='application/json'||
     !result.headers.get('Cache-Control')?.split(',').some(flag=>flag.trim().toLowerCase()==='no-store')){
     void result.body?.cancel().catch(()=>{});
     throw new FacilityReservationReadUnavailable();
   }
+}
+
+/** Native timetable keeps cancelled records. No scans or inference from another booking. */
+export async function readExactFacilityReservation(token:string, school:string,
+    choice:Extract<FacilityChoice,{kind:'booked-reservation'|'schedule-reservation'}>){
+  const day=choice.startsAt.slice(0,10), after=facilityReservationPredecessor(choice.reservation);
+  const {from,to}=choice.kind==='schedule-reservation'?choice:{from:day,to:day};
+  const params=new URLSearchParams({from,to,limit:'1',...(after?{after}:{})});
+  const result=await response(reservations(school,choice)+'?'+params,token);
+  requireCompleteFacilitySchedule(result);
   const reader=result.body?.getReader();
   if(!reader)throw new FacilityReservationReadUnavailable();
   let raw:unknown;

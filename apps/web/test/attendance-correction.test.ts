@@ -63,7 +63,7 @@ function formFor(mode:Mode) {
   }
   return form;
 }
-function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Reply={kind:'idle'},lost=false){
+function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Reply={kind:'idle'},lost=false,queueAfter?:string){
   const apiCalls:unknown[][]=[],invalidate:string[]=[];
   let actionCalls=0;
   let dispatch:((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
@@ -107,7 +107,7 @@ function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Rep
   });
   const html=()=>renderToStaticMarkup(mode==='request'?forms.RequestMarkCorrection({
     scope,mark:{studentId:id,studentName:'Synthetic learner',revision:1,status:'ABSENT'},
-  }):forms.DecideMarkCorrection({scope,allow:true,correction:{...correctionView.parse(view),canDecide:true}}));
+  }):forms.DecideMarkCorrection({scope,allow:true,queueAfter,correction:{...correctionView.parse(view),canDecide:true}}));
   return {invoke,apiCalls,invalidate,actionCalls:()=>actionCalls,html,dispatch:(previous:Reply)=>{
     assert.ok(dispatch);
     return dispatch(previous,formFor(mode));
@@ -133,7 +133,7 @@ test('request and decisions confirm only the stored canonical reason, not a cont
     }
   }
 });
-test('lost correction response offers manual reload without issuing a queued duplicate',async()=>{
+test('lost request or decision response never dispatches a duplicate and offers only scoped recovery',async()=>{
   for(const mode of ['request','approve'] as const){
     const lost=fixture(mode,typedReason,{kind:'idle'},true);
     lost.html();
@@ -141,8 +141,19 @@ test('lost correction response offers manual reload without issuing a queued dup
     assert.equal(reply.kind,'unconfirmed');
     assert.deepEqual(await lost.dispatch(reply),reply);
     assert.equal(lost.actionCalls(),1);
-    const ui=fixture(mode,typedReason,reply).html();
-    assert.match(ui,/Reload current attendance/);
+    const ui=fixture(mode,typedReason,reply,false,after).html();
+    if(mode==='request'){
+      assert.match(ui,/Reload current attendance/);
+      assert.doesNotMatch(ui,/Check this exact saved correction/);
+    }else{
+      assert.doesNotMatch(ui,/Reload current attendance/);
+      assert.match(ui,/without resending the decision/);
+      const href=ui.match(/<a[^>]*href="([^"]+)">Check this exact saved correction<\/a>/)?.[1];
+      assert.ok(href);
+      const url=new URL(href.replaceAll('&amp;','&'),origin);
+      assert.equal(url.pathname,'/workspace/'+id+'/attendance/corrections/'+view.id);
+      assert.deepEqual(Object.fromEntries(url.searchParams),{year:id,class:id,date:scope.date,after});
+    }
     assert.match(ui,/<button class="button(?: secondary)?" type="submit" disabled=""/);
     assert.match(ui,/role="alert"/);
   }
@@ -156,7 +167,7 @@ const pendingNotice=/A correction for this student on this date is already await
 const denied=new Error('Synthetic not found');
 const chooserQuery={year:id,class:id,date:scope.date,student:id,after,markAfter};
 type Source = typeof correctionContracts.sourceMark._output;
-function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean;actualDecision?:boolean;source?:Source[];choice?:string}={}){
+function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean;actualDecision?:boolean;source?:Source[];choice?:string;renderedDecision?:Reply}={}){
   const canRequest=opts.canRequest??true,canDecide=opts.canDecide??false;
   const permissions=[...(canRequest?[correctionContracts.CORRECTIONS_REQUEST]:[]),
     ...(canDecide?[correctionContracts.CORRECTIONS_DECIDE]:[])];
@@ -208,7 +219,7 @@ function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boole
   const actions=opts.actualDecision?load<Actions>(root+'actions.ts',name=>name.endsWith('/attendance-correction-api')?correctionApi:deps(name)):undefined;
   const realDecision=opts.actualDecision?load<Forms>(root+'forms.tsx',name=>{
     if(name==='react')return {useSyncExternalStore:()=>true,useState:()=>[opts.choice??'REJECT',()=>{}],
-      useActionState:(callback:typeof decisionDispatch)=>{decisionDispatch=callback;return [{kind:'idle'},()=>{},false];}};
+      useActionState:(callback:typeof decisionDispatch)=>{decisionDispatch=callback;return [opts.renderedDecision??{kind:'idle'},()=>{},false];}};
     if(name==='./actions')return actions;
     return deps(name);
   }).DecideMarkCorrection:undefined;
@@ -332,4 +343,18 @@ test('same revision, unrelated or hidden source marks and decide-only scope neve
   const html=await sameActor.render();
   assert.match(html,/Another authorized staff member must review this request/);
   assert.doesNotMatch(html,/updated after this request|Approve and apply correction|Reject without changing attendance/);
+});
+
+test('the pending decision recovery uses the correction history cursor, not the source-mark cursor',async()=>{
+  const row={...view,id:other,canDecide:true};
+  const f=correctionPage([row],{canDecide:true,actualDecision:true,renderedDecision:correctionContracts.correctionUnconfirmed()});
+  const html=await f.render(chooserQuery);
+  const href=html.match(/<a[^>]*href="([^"]+)">Check this exact saved correction<\/a>/)?.[1];
+  assert.ok(href);
+  const url=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(url.pathname,'/workspace/'+id+'/attendance/corrections/'+other);
+  assert.deepEqual(Object.fromEntries(url.searchParams),{year:id,class:id,date:scope.date,after});
+  assert.doesNotMatch(html,/Reload current attendance/);
+  assert.match(html,/<button class="button secondary" type="submit" disabled="">Save decision/);
+  assert.deepEqual(f.writes,[]);
 });

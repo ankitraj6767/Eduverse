@@ -23,7 +23,7 @@ const queue=[...Array.from({length:20},(_,i)=>({...pending,id:id(i+11),staffLabe
 
 function fixture(){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
-  let canReview=true,exactStatus=200;
+  let canReview=true,exactStatus=200,queueStatus=200,queueHeaders:HeadersInit={},queuePayload:unknown;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -37,7 +37,8 @@ function fixture(){
     if(url.pathname===review){
       assert.equal(url.searchParams.get('limit'),'21');
       const cursor=url.searchParams.get('after')??'';
-      return Response.json(queue.filter(row=>row.id>cursor).slice(0,21));
+      return Response.json(queuePayload??queue.filter(row=>row.id>cursor).slice(0,21),
+        {status:queueStatus,headers:queueHeaders});
     }
     assert.equal(url.pathname,review+'/'+request);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
@@ -72,6 +73,9 @@ function fixture(){
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[leaveId]/page.tsx')).default as Page;
   return {calls,dropReview(){canReview=false;},setDetailStatus(status:number){exactStatus=status;},
+    setQueueResponse(status:number,headers:HeadersInit={},payload?:unknown){
+      queueStatus=status;queueHeaders=headers;queuePayload=payload;
+    },
     async render(mode:'list'|'detail',search:Query={}){
       calls.length=0;
       return renderToStaticMarkup(await (mode==='list'?list:record)({
@@ -129,4 +133,44 @@ test('missing, malformed, repeated, equal or later navigation hints do not block
   f.setDetailStatus(404);
   await assert.rejects(f.render('detail',{queueAfter:after}),err=>err===denied);
   assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+});
+
+test('partial staff leave queue responses expose neither absence, rows nor decision navigation',async()=>{
+  const f=fixture();
+  for(const [status,headers,payload] of [
+    [202,{},[]],
+    [206,{},[pending]],
+    [200,{'Content-Range':'items 0-0/2'},[pending]],
+    [200,{'Content-Range':'items */2'},[]],
+  ] as const){
+    f.setQueueResponse(status,headers as HeadersInit,payload);
+    const markup=await f.render('list',{after:after.toUpperCase()});
+    assert.match(markup,/Pending requests could not be verified/);
+    assert.doesNotMatch(markup,/No pending requests on this page|Synthetic reviewer row|Next page|existing decision control/);
+    assert.ok(!markup.includes(detail),'An incomplete page must not link to an exact request');
+    const retry=link(markup,'Retry this page');
+    assert.equal(retry.pathname,root);
+    assert.deepEqual(query(retry),{after});
+    assert.deepEqual(f.calls,[...authorised,review+'?limit=21&after='+after]);
+  }
+
+  f.setQueueResponse(200,{},[]);
+  const empty=await f.render('list',{after});
+  assert.match(empty,/No pending requests on this page/);
+  assert.doesNotMatch(empty,/Retry this page|could not be verified/);
+});
+
+test('the same explicit queue retry rechecks reviewer access and never changes cursor',async()=>{
+  const f=fixture();
+  f.setQueueResponse(206,{},[pending]);
+  const initial=await f.render('list');
+  assert.deepEqual(query(link(initial,'Retry this page')),{});
+  const later=await f.render('list',{after});
+  const retry=query(link(later,'Retry this page'));
+  f.setQueueResponse(200);
+  assert.match(await f.render('list',retry),/Synthetic reviewer row/);
+  assert.deepEqual(f.calls,[...authorised,review+'?limit=21&after='+after]);
+  f.dropReview();
+  await assert.rejects(f.render('list',retry),err=>err===denied);
+  assert.deepEqual(f.calls,authorised);
 });

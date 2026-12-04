@@ -2,7 +2,7 @@
 
 import { useActionState, useState, useSyncExternalStore } from 'react';
 import { attendanceStatusLabels } from '../../../../../lib/attendance-contracts';
-import { correctionUnconfirmed, type Correction, type CorrectionScope, type SourceMark } from '../../../../../lib/attendance-correction-contracts';
+import { correctionReceiptPath, correctionUnconfirmed, type Correction, type CorrectionScope, type SourceMark } from '../../../../../lib/attendance-correction-contracts';
 import { resolveCorrection, submitCorrection, type CorrectionReply } from './actions';
 import styles from '../../exams/exam.module.css';
 
@@ -13,12 +13,16 @@ const needsReload = (state: CorrectionReply) => state.kind === 'conflict' || sta
 const perform = (previous: CorrectionReply, submit: () => Promise<CorrectionReply>) =>
   needsReload(previous) ? previous : submit().catch(correctionUnconfirmed);
 
-function Message({ state }: { state: CorrectionReply }) {
+function Message({ state, decisionVerification }: { state: CorrectionReply; decisionVerification?: string }) {
+  const message = decisionVerification
+    ? 'We could not confirm whether this decision was saved. Check this exact correction without resending the decision.'
+    : state.message;
   return <>
-    {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>
-      {state.message}</p>}
+    {message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>
+      {message}</p>}
     {state.receiptPath && <p><a className="button secondary" href={state.receiptPath}>Open saved correction request</a></p>}
-    {needsReload(state) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current attendance</button>}
+    {decisionVerification ? <p><a className="button secondary" href={decisionVerification}>Check this exact saved correction</a></p>
+      : needsReload(state) && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload current attendance</button>}
   </>;
 }
 
@@ -44,8 +48,8 @@ export function RequestMarkCorrection({ scope, mark }: { scope: CorrectionScope;
   </div>;
 }
 
-export function DecideMarkCorrection({ scope, correction, allow, approvalUnavailable = false }: {
-  scope: CorrectionScope; correction: Correction; allow: boolean; approvalUnavailable?: boolean;
+export function DecideMarkCorrection({ scope, correction, allow, queueAfter, approvalUnavailable = false }: {
+  scope: CorrectionScope; correction: Correction; allow: boolean; queueAfter?: string; approvalUnavailable?: boolean;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [decision, selectDecision] = useState('');
@@ -73,6 +77,7 @@ export function DecideMarkCorrection({ scope, correction, allow, approvalUnavail
         <div className={styles.actions}><button className="button secondary" type="submit" disabled={blocked || !decisionAllowed}>
           {pending ? 'Saving…' : 'Save decision'}</button></div>
       </form>}
-    <Message state={state} />
+    <Message state={state} decisionVerification={allow && state.kind === 'unconfirmed'
+      ? correctionReceiptPath(scope, correction.id, queueAfter) : undefined} />
   </div>;
 }
