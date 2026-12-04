@@ -29,9 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_MIGRATION_USER",matches="edu_migrate")
 class ExactGuardianReportPostgresTest {
     private static final UUID SCHOOL=id(1), YEAR=id(2), TERM=id(3), CLASS=id(4), CHILD=id(5), SIBLING=id(6),
-        TEMPLATE=id(7), ROLE=id(8);
+        TEMPLATE=id(7), ROLE=id(8), EAST=id(9), WEST=id(10);
     private static final String STAFF="synthetic-exact-guardian-pg-staff", GUARDIAN="synthetic-exact-guardian-pg-reader";
-    private static final String ROOT="/api/v1/schools/"+SCHOOL, TERM_ROOT=ROOT+"/academic-years/"+YEAR+"/terms/"+TERM;
     private static final String CURSOR="X-Eduverse-Report-Cursor", VERSION="X-Eduverse-Report-Version";
 
     @Autowired MockMvc mvc;
@@ -80,14 +79,49 @@ class ExactGuardianReportPostgresTest {
         assertThat(delivered(SIBLING,other,"Separate sibling report")).isEqualTo(sibling);
     }
 
+    @Test
+    void activeGuardianInBothSchoolsCannotExchangeIdenticalScopeReportPointers()throws Exception{
+        seedLinkedSiblings(EAST,"guardian-selected-report-east");
+        seedLinkedSiblings(WEST,"guardian-selected-report-west");
+        // Each tenant has the same academic, learner, guardian and template identity except school.
+        // The positive releases also have the same version; a wrong school is not merely absent.
+        releaseFirst(EAST,CHILD,"East synthetic original");
+        releaseFirst(WEST,CHILD,"West synthetic original");
+        var east=listed(EAST,CHILD,1);
+        var west=listed(WEST,CHILD,1);
+        assertThat(east.card()).isNotEqualTo(west.card());
+        delivered(EAST,CHILD,east,"East synthetic original");
+        var westOriginal=delivered(WEST,CHILD,west,"West synthetic original");
+        refused(EAST,CHILD,west);
+        refused(WEST,CHILD,east);
+
+        draft(EAST,CHILD,1,"East synthetic replacement");
+        change(EAST,CHILD,"APPROVE",2,2).andExpect(jsonPath("$.review.releasedVersion").value(1));
+        assertThat(listed(EAST,CHILD,1)).isEqualTo(east);
+        change(EAST,CHILD,"RELEASE",3,2).andExpect(jsonPath("$.review.releasedVersion").value(2));
+        var replacement=listed(EAST,CHILD,2);
+        assertThat(replacement.card()).isEqualTo(east.card());
+        delivered(EAST,CHILD,replacement,"East synthetic replacement");
+        refused(EAST,CHILD,east);
+        refused(EAST,CHILD,new Selection(west.card(),2));
+        refused(WEST,CHILD,east);
+        refused(WEST,CHILD,replacement);
+        assertThat(listed(WEST,CHILD,1)).isEqualTo(west);
+        assertThat(delivered(WEST,CHILD,west,"West synthetic original")).isEqualTo(westOriginal);
+    }
+
     private void seedLinkedSiblings()throws Exception{
+        seedLinkedSiblings(SCHOOL,"guardian-selected-report-pg");
+    }
+
+    private void seedLinkedSiblings(UUID school,String slug)throws Exception{
         // Same isolated schema/guardian relationship and ordinary Spring credential fixture as the existing
         // availability tests, with separate school IDs. No notification policy or provider records needed.
         try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
                 System.getenv("EDU_MIGRATION_PASSWORD"));var s=c.createStatement()){
             s.execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
-                    values('%1$s','guardian-selected-report-pg','Synthetic school','#164E63','UTC','en-IN',false);
+                    values('%1$s','%11$s','Synthetic school','#164E63','UTC','en-IN',false);
                 insert into academic_year(school_id,id,label,starts_on,ends_on)
                     values('%1$s','%2$s','Synthetic year','2025-01-01','2025-12-31');
                 insert into academic_term(school_id,year_id,id,label,starts_on,ends_on)
@@ -110,14 +144,18 @@ class ExactGuardianReportPostgresTest {
                 insert into guardian_relationship(school_id,student_id,subject,verified_at)
                     values('%1$s','%5$s','%10$s','2025-01-01T00:00:00Z'),
                           ('%1$s','%6$s','%10$s','2025-01-01T00:00:00Z');
-                """.formatted(SCHOOL,YEAR,TERM,CLASS,CHILD,SIBLING,TEMPLATE,ROLE,STAFF,GUARDIAN));
+                """.formatted(school,YEAR,TERM,CLASS,CHILD,SIBLING,TEMPLATE,ROLE,STAFF,GUARDIAN,slug));
         }
     }
 
     private record Selection(UUID card,int version){}
 
     private Selection listed(UUID child,int version)throws Exception{
-        var rows=reportList(child);
+        return listed(SCHOOL,child,version);
+    }
+
+    private Selection listed(UUID school,UUID child,int version)throws Exception{
+        var rows=reportList(school,child);
         assertThat(rows.isArray()).isTrue();
         assertThat(rows.size()).isEqualTo(1);
         var row=rows.get(0);
@@ -128,41 +166,65 @@ class ExactGuardianReportPostgresTest {
     }
 
     private JsonNode reportList(UUID child)throws Exception{
-        return body(request(get(ROOT+"/my-report-cards/children/"+child),GUARDIAN,null)
+        return reportList(SCHOOL,child);
+    }
+
+    private JsonNode reportList(UUID school,UUID child)throws Exception{
+        return body(request(get(root(school)+"/my-report-cards/children/"+child),GUARDIAN,null)
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
     }
 
     private JsonNode delivered(UUID child,Selection selection,String remarks)throws Exception{
-        return body(exact(child,selection).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        return delivered(SCHOOL,child,selection,remarks);
+    }
+
+    private JsonNode delivered(UUID school,UUID child,Selection selection,String remarks)throws Exception{
+        return body(exact(school,child,selection).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(selection.version())).andExpect(jsonPath("$.teacherRemarks").value(remarks))
             .andExpect(jsonPath("$.cardId").doesNotExist()).andExpect(jsonPath("$.studentId").doesNotExist())
             .andExpect(jsonPath("$.cursor").doesNotExist()));
     }
 
     private void refused(UUID child,Selection selection)throws Exception{
-        exact(child,selection).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+        refused(SCHOOL,child,selection);
+    }
+
+    private void refused(UUID school,UUID child,Selection selection)throws Exception{
+        exact(school,child,selection).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist())
             .andExpect(jsonPath("$.studentName").doesNotExist());
     }
 
-    private ResultActions exact(UUID child,Selection selection)throws Exception{
-        return request(get(TERM_ROOT+"/my-report-card/children/"+child+"/exact")
+    private ResultActions exact(UUID school,UUID child,Selection selection)throws Exception{
+        return request(get(termRoot(school)+"/my-report-card/children/"+child+"/exact")
             .header(CURSOR,selection.card().toString()).header(VERSION,Integer.toString(selection.version())),GUARDIAN,null);
     }
 
     private void releaseFirst(UUID child,String remarks)throws Exception{
-        draft(child,0,remarks);
-        change(child,"APPROVE",0,1).andExpect(jsonPath("$.review.approvedVersion").value(1));
-        change(child,"RELEASE",1,1).andExpect(jsonPath("$.review.releasedVersion").value(1));
+        releaseFirst(SCHOOL,child,remarks);
+    }
+
+    private void releaseFirst(UUID school,UUID child,String remarks)throws Exception{
+        draft(school,child,0,remarks);
+        change(school,child,"APPROVE",0,1).andExpect(jsonPath("$.review.approvedVersion").value(1));
+        change(school,child,"RELEASE",1,1).andExpect(jsonPath("$.review.releasedVersion").value(1));
     }
 
     private void draft(UUID child,int expected,String remarks)throws Exception{
-        request(put(report(child)),STAFF,"{\"templateId\":\"%s\",\"expectedRevision\":%d,\"teacherRemarks\":\"%s\"}"
+        draft(SCHOOL,child,expected,remarks);
+    }
+
+    private void draft(UUID school,UUID child,int expected,String remarks)throws Exception{
+        request(put(report(school,child)),STAFF,"{\"templateId\":\"%s\",\"expectedRevision\":%d,\"teacherRemarks\":\"%s\"}"
             .formatted(TEMPLATE,expected,remarks)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(expected+1));
     }
 
     private ResultActions change(UUID child,String action,int revision,int version)throws Exception{
-        return request(put(report(child)+"/review"),STAFF,"{\"action\":\"%s\",\"expectedReviewRevision\":%d,\"version\":%d}"
+        return change(SCHOOL,child,action,revision,version);
+    }
+
+    private ResultActions change(UUID school,UUID child,String action,int revision,int version)throws Exception{
+        return request(put(report(school,child)+"/review"),STAFF,"{\"action\":\"%s\",\"expectedReviewRevision\":%d,\"version\":%d}"
             .formatted(action,revision,version)).andExpect(status().isOk());
     }
 
@@ -175,6 +237,8 @@ class ExactGuardianReportPostgresTest {
         return json.readTree(response.andReturn().getResponse().getContentAsString());
     }
 
-    private static String report(UUID child){return TERM_ROOT+"/students/"+child+"/report-card";}
+    private static String root(UUID school){return "/api/v1/schools/"+school;}
+    private static String termRoot(UUID school){return root(school)+"/academic-years/"+YEAR+"/terms/"+TERM;}
+    private static String report(UUID school,UUID child){return termRoot(school)+"/students/"+child+"/report-card";}
     private static UUID id(int n){return UUID.fromString("ae950000-0000-0000-0000-%012x".formatted(n));}
 }
