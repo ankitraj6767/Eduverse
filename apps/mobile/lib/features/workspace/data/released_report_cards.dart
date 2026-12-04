@@ -351,8 +351,12 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     }
     String? verifiedChildName;
     if (child == null) {
-      final student = await myStudent(school, cancel: cancel);
-      if (student._scope != _studentHomeworkScope(school)) throw _forbidden;
+      final student = await _readMyStudent(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      if (student?._scope != _studentHomeworkScope(school)) throw _forbidden;
     } else {
       final linked = await myChildren(
         school,
@@ -395,9 +399,9 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       child == null ? root : '$root/children/${child._id}',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      // A partial linked-child list cannot establish report availability or
-      // an exact selected release. This also covers the pre-detail recheck.
-      requireCompleteResponse: child != null,
+      // A partial list cannot prove a current selection or a missing report,
+      // including when rechecking the exact page before opening a release.
+      requireCompleteResponse: true,
       parse: (json) => ReportCardSelection._(
         scope,
         child?._id,

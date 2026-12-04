@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {readCanteenCategoryContext,readCanteenMenu,readCanteenMenuActions} from '../../../../../../lib/staff-canteen-api';
-import {canteenId,canteenMenuStateLabel,canteenPath,canteenScope,copyCanteenMenuPath} from '../../../../../../lib/staff-canteen-contracts';
+import {canteenArchivedDispositionPath,canteenId,canteenMenuStateLabel,canteenPath,canteenScope,canteenServingDate,copyCanteenMenuPath} from '../../../../../../lib/staff-canteen-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import {staffCanteenAccess} from '../../access';
 import {CanteenExactMenuReview,CanteenMenuDraftForm,CanteenTransitionForm} from '../../forms';
@@ -24,6 +24,7 @@ export default async function CanteenMenuDetail({params,searchParams}:{
   // The originating list cursor is navigation only, never an exact menu input.
   const hint=canteenId.safeParse((await searchParams).menuAfter);
   const menuAfter=hint.success&&hint.data<menu.id?hint.data:undefined;
+  const archiveDay=canteenServingDate.safeParse(menu.servingOn);
   const writable=menu.revision<Number.MAX_SAFE_INTEGER;
   const edit=writable&&menu.state==='DRAFT'&&grants.canDraft&&actions?.canEdit;
   const publish=writable&&menu.state==='DRAFT'&&grants.canPublish&&actions?.canPublish;
@@ -35,6 +36,8 @@ export default async function CanteenMenuDetail({params,searchParams}:{
       <p>Original school serving time: {menu.startsAt} to {menu.endsAt} ({menu.timezone})</p>
       <ul>{menu.foods.map(food=><li key={food}>{food}</li>)}</ul>
       {menu.state!=='DRAFT'&&<p>This saved snapshot cannot be edited. Renaming or disabling the category does not alter it.</p>}
+      {menu.state==='WITHDRAWN'&&archiveDay.success&&
+        <p><a className="button secondary" href={canteenArchivedDispositionPath(scope.data,menu.id,{day:archiveDay.data,menuAfter})}>Check recorded withdrawal disposition</a></p>}
       {menu.state==='PUBLISHED'&&category.enabled&&grants.canDraft&&
         <p><a className="button secondary" href={copyCanteenMenuPath(scope.data,menu.id)}>Use these foods in a new menu draft</a></p>}
       {menu.state==='DRAFT'&&menu.timezone!==caps.timezone&&<p>The school timezone changed to {caps.timezone}. Review and save a draft edit before publishing.</p>}

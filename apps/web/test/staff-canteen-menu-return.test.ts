@@ -17,6 +17,9 @@ const api='/api/v1/schools/'+school+'/canteen',category=api+'/categories/'+categ
 const items=category+'/menus',context=category+'/context',onDate=category+'/current-on-date';
 const root='/workspace/'+school+'/staff-canteen/'+categoryId,detail=root+'/'+menuId;
 const denied=new Error('Synthetic not found'),day='2026-12-08';
+const archiveApi=items+'/'+menuId+'/archived-disposition?day='+day;
+const archivePage=detail+'/archived-disposition';
+const exactArchive={schoolId:school,categoryId,menuId,servingOn:day,revision:2,disposition:'PUBLISHED_THEN_WITHDRAWN'};
 const exactDay={schoolId:school,categoryId,servingOn:day,current:{id:menuId,state:'PUBLISHED',revision:1}};
 const privateDay=(body:unknown)=>Response.json(body,{headers:{'Cache-Control':'no-store'}});
 type Query=Record<string,string|string[]|undefined>;
@@ -28,6 +31,9 @@ function fixture(){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   let canRead=true,exactStatus=200,listResponse:((rows:typeof menus)=>Response)|undefined;
   let dayResponse=()=>privateDay(exactDay);
+  let capabilitiesResponse=(body:unknown)=>privateDay(body);
+  let archiveResponse=()=>privateDay(exactArchive), menuState='PUBLISHED';
+  let membershipsResponse=()=>Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:['canteen.read']}]);
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -36,8 +42,8 @@ function fixture(){
     assert.equal(options?.body,undefined);
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
-    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:['canteen.read']}]);
-    if(url.pathname===api+'/capabilities')return Response.json({canRead,canConfigureCategories:false,canDraft:false,canPublish:false,
+    if(url.pathname===member)return membershipsResponse();
+    if(url.pathname===api+'/capabilities')return capabilitiesResponse({canRead,canConfigureCategories:false,canDraft:false,canPublish:false,
       schoolToday:'2026-12-01',timezone:'Asia/Kolkata',guidance:'Synthetic food names only'});
     if(url.pathname===context)return Response.json({id:categoryId,label:'Synthetic meals',enabled:true});
     if(url.pathname===items){
@@ -50,9 +56,13 @@ function fixture(){
       assert.deepEqual(Object.fromEntries(url.searchParams),{day});
       return dayResponse();
     }
+    if(url.pathname.endsWith('/archived-disposition')){
+      assert.equal(url.pathname+url.search,archiveApi,'No cursor or broadened query may reach the exact archive API');
+      return archiveResponse();
+    }
     assert.equal(url.pathname,items+'/'+menuId);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
-    return exactStatus===200?Response.json(menu):new Response(null,{status:exactStatus});
+    return exactStatus===200?Response.json({...menu,state:menuState}):new Response(null,{status:exactStatus});
   };
   function load(file:string):Record<string,unknown>{
     const prior=modules.get(file); if(prior)return prior;
@@ -84,12 +94,16 @@ function fixture(){
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[menuId]/page.tsx')).default as Page;
   const lookup=load(resolve(folder,'serving-date/page.tsx')).default as Page;
-  return {calls,dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},
+  const archive=load(resolve(folder,'[menuId]/archived-disposition/page.tsx')).default as Page;
+  return {calls,setArchiveResponse(response:typeof archiveResponse){archiveResponse=response;},
+    setCapResponse(response:typeof capabilitiesResponse){capabilitiesResponse=response;},
+    setMenuState(state:string){menuState=state;},setMembershipResponse(response:typeof membershipsResponse){membershipsResponse=response;},
+    dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},
     setListResponse(response?:typeof listResponse){listResponse=response;},
     setDayResponse(response:typeof dayResponse){dayResponse=response;},
-    async render(mode:'list'|'detail'|'lookup',search:Query={},requestedCategory=categoryId){
+    async render(mode:'list'|'detail'|'lookup'|'archive',search:Query={},requestedCategory=categoryId){
       calls.length=0;
-      return renderToStaticMarkup(await (mode==='list'?list:mode==='detail'?record:lookup)({
+      return renderToStaticMarkup(await (mode==='list'?list:mode==='detail'?record:mode==='archive'?archive:lookup)({
         params:Promise.resolve({schoolId:school,categoryId:requestedCategory,menuId}),searchParams:Promise.resolve(search),
       }));
     }};
@@ -240,4 +254,99 @@ test('invalid or revoked serving-date scope never loads menu data or falls back 
   f.dropRead();
   await assert.rejects(f.render('lookup',{day}),denied);
   assert.deepEqual(f.calls,authorised);
+});
+
+test('staff deliberately checks one archived disposition and does not refetch foods or use a current menu or list',async()=>{
+  const f=fixture();
+  for(const state of ['DRAFT','PUBLISHED']){
+    f.setMenuState(state);
+    assert.doesNotMatch(await f.render('detail'),/Check recorded withdrawal disposition/);
+    assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId]);
+  }
+  f.setMenuState('WITHDRAWN');
+  const exact=await f.render('detail',{menuAfter:after});
+  const archive=link(exact,'Check recorded withdrawal disposition');
+  assert.equal(archive.pathname,archivePage);
+  assert.deepEqual(query(archive),{day,menuAfter:after});
+  assert.deepEqual(f.calls,[...authorised,context,items+'/'+menuId],'The private history read is opt-in');
+  const result=await f.render('archive',query(archive));
+  assert.match(result,/Published, then withdrawn/);
+  assert.match(result,/Revision 2/);
+  assert.match(result,/does not confirm whether any meals were served or what members saw/);
+  assert.match(result,/data-revalidate-private-page/);
+  assert.doesNotMatch(result,/Synthetic hot lunch|Retry this exact menu/);
+  assert.deepEqual(f.calls,[...authorised,archiveApi]);
+  assert.deepEqual(query(link(result,'Back to this meal category')),{after});
+  f.setArchiveResponse(()=>privateDay({...exactArchive,revision:1,disposition:'ABANDONED_DRAFT'}));
+  assert.match(await f.render('archive',query(archive)),/Draft abandoned/);
+});
+
+test('archived menu verification never trusts partial, wrong-scope or extra response data; retry stays exact',async()=>{
+  const archived=(body:unknown=exactArchive,options:ResponseInit={})=>Response.json(body,{
+    ...options,headers:{'Cache-Control':'no-store',...options.headers},
+  });
+  for(const answer of [
+    ()=>archived(exactArchive,{status:206}),
+    ()=>archived(exactArchive,{headers:{'Content-Range':'bytes 0-7/900'}}),
+    ()=>Response.json(exactArchive),
+    ()=>new Response(JSON.stringify(exactArchive),{headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}}),
+    ()=>archived({...exactArchive,schoolId:id(7)}),()=>archived({...exactArchive,categoryId:id(17)}),
+    ()=>archived({...exactArchive,menuId:id(33)}),()=>archived({...exactArchive,servingOn:'2026-12-09'}),
+    ()=>archived({...exactArchive,revision:1}),
+    ()=>archived({...exactArchive,disposition:'SERVED'}),
+    ()=>archived({...exactArchive,actor:'synthetic-archive-marker'}),
+    ()=>new Response(null,{status:404}),()=>{throw new TypeError('synthetic archive connection loss');},
+  ]){
+    const f=fixture();
+    f.setArchiveResponse(answer);
+    const result=await f.render('archive',{day,menuAfter:after});
+    assert.match(result,/The withdrawal disposition for this menu could not be verified/);
+    assert.doesNotMatch(result,/Revision |Draft abandoned|Published, then withdrawn|synthetic-archive-marker|data-revalidate-private-page/);
+    assert.deepEqual(f.calls,[...authorised,archiveApi]);
+    const retry=link(result,'Retry this exact menu and date');
+    assert.equal(retry.pathname,archivePage);
+    assert.deepEqual(query(retry),{day,menuAfter:after});
+    f.setArchiveResponse(()=>privateDay(exactArchive));
+    assert.match(await f.render('archive',query(retry)),/Published, then withdrawn/);
+    assert.deepEqual(f.calls,[...authorised,archiveApi]);
+  }
+});
+
+test('fresh read authority is required before the archive endpoint and failures never expose a disposition',async()=>{
+  const f=fixture();
+  for(const input of [{day:[day,day]},{day:'2026-02-31'},{day,other:'x'}]){
+    await assert.rejects(f.render('archive',input),err=>err===denied);
+    assert.deepEqual(f.calls,[]);
+  }
+  f.setMembershipResponse(()=>Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
+    permissions:['canteen.menus.manage']}]));
+  assert.match(await f.render('archive',{day}),/could not be verified/);
+  assert.deepEqual(f.calls,[member]);
+
+  const g=fixture();
+  for(const response of [
+    (body:unknown)=>Response.json(body,{status:206,headers:{'Cache-Control':'no-store'}}),
+    (body:unknown)=>Response.json(body,{headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-7/900'}}),
+    (body:unknown)=>Response.json(body),
+  ]){
+    g.setCapResponse(response);
+    const incomplete=await g.render('archive',{day});
+    assert.match(incomplete,/could not be verified/);
+    assert.match(incomplete,/Retry this exact menu and date/);
+    assert.doesNotMatch(incomplete,/Published, then withdrawn/);
+    assert.deepEqual(g.calls,authorised);
+  }
+  g.setCapResponse(privateDay);
+  g.dropRead();
+  const disabled=await g.render('archive',{day});
+  assert.match(disabled,/could not be verified/);
+  assert.doesNotMatch(disabled,/Published, then withdrawn|Retry this exact menu/);
+  assert.deepEqual(g.calls,authorised);
+
+  const h=fixture();
+  h.setArchiveResponse(()=>new Response(null,{status:403}));
+  const revoked=await h.render('archive',{day});
+  assert.match(revoked,/could not be verified/);
+  assert.doesNotMatch(revoked,/Published, then withdrawn|Retry this exact menu/);
+  assert.deepEqual(h.calls,[...authorised,archiveApi]);
 });
