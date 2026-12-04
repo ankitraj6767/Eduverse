@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
-import { myCalendarEvents } from '../../../../lib/my-calendar-api';
+import { IncompleteMyCalendarPage, readPersonalCalendarPage } from '../../../../lib/my-calendar-api';
+import { canCheckOwnSchoolClosure, schoolClosureUrl, sealOwnSchoolClosure } from '../../../../lib/member-school-closure';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
 import { key } from '../../../../lib/auth';
@@ -33,14 +34,20 @@ export default async function MyCalendarPage({ params, searchParams }: {
   const from = calendarDay.safeParse(query.from);
   const to = calendarDay.safeParse(query.to);
   const range = selection.kind === 'valid' ? selection.range : null;
-  const received = range ? await academicView(myCalendarEvents(token, school.id, range).catch((error: unknown) => {
-    if (error instanceof ApiError && error.status === 403) return null;
-    throw error;
-  })) : [];
+  const received = range ? await academicView(readPersonalCalendarPage(token, school.id, range)
+    .then(page => ({ kind: 'received' as const, ...page }))
+    .catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' as const };
+      if (error instanceof IncompleteMyCalendarPage ||
+          (error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'unverified' as const };
+      throw error;
+    })) : { kind: 'received' as const, rows: [], explicitSchoolWideClosures: new Set<string>() };
   // The API pages by ID. Verify the full bounded page, including lookahead,
   // before presenting dates or links. Display sorting below is independent.
-  const incomplete = range && received && !advancesCalendarPage(received, range.after);
-  const result = incomplete ? null : received;
+  const incomplete = received.kind === 'unverified' ||
+    (received.kind === 'received' && !advancesCalendarPage(received.rows, range?.after));
+  const result = received.kind === 'received' && !incomplete ? received.rows : null;
   const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
   const registrationCaps = range && rows.some(({kind}) => kind === 'EVENT')
     ? await getMemberEventCaps(token, school.id).catch(() => null) : null;
@@ -48,6 +55,14 @@ export default async function MyCalendarPage({ params, searchParams }: {
     .filter((row) => mayOfferEventRegistration(row, registrationCaps))
     .map(async(row) => [row.id, memberEventUrl(school.id, await sealMemberEvent(key(), token, school.id,
       {kind:'event',event:row.id,range}))] as const)) : []);
+  const closureRows = received.kind === 'received' && !incomplete
+    ? rows.filter((row) => received.explicitSchoolWideClosures.has(row.id)) : [];
+  const ownClosureLinks = new Map(range && closureRows.length && await canCheckOwnSchoolClosure(token, school.id)
+    ? await Promise.all(closureRows.map(async (row) => [row.id, schoolClosureUrl(school.id,
+        await sealOwnSchoolClosure(key(), token, school.id, {
+          closure: row.id, startsOn: row.startsOn, endsOn: row.endsOn, range,
+        }))] as const))
+    : []);
   const last = rows.at(-1);
   const root = personalCalendarUrl(school.id);
   const unpaged = range ? { from: range.from, to: range.to } : null;
@@ -83,6 +98,9 @@ export default async function MyCalendarPage({ params, searchParams }: {
             {registrationEntries.has(row.id) && <a className="button secondary" href={registrationEntries.get(row.id)}
               aria-label={'View registration for ' + row.title}>View registration</a>}
             {row.kind === 'CLOSURE' && <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
+            {ownClosureLinks.has(row.id) && <a className="button secondary" href={ownClosureLinks.get(row.id)}>
+              Verify published closure
+            </a>}
           </li>)}</ul> : <p>No published calendar dates are available on this page.</p>}
       {result !== null && (older || newer) && <nav className="pagination" aria-label="Calendar pages">
         {older && <a className="button secondary" href={older}>First page</a>}

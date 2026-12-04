@@ -37,6 +37,7 @@ const range = { from: '2026-02-04', to: '2026-02-06' };
 const closure = { id, title: 'Fixture closure', kind: 'CLOSURE', startsOn: '2026-02-04', endsOn: '2026-02-05' };
 const signIn = new Error('fixture sign-in'), noAccess = new Error('fixture not found');
 const membership = '/api/v1/me/schools', calendar = '/api/v1/schools/' + school + '/my-calendar';
+const ownStudent = '/api/v1/schools/' + school + '/my-student';
 
 function fixture(rows: unknown[], status = 200, inSchool = true) {
   const requests: string[] = [];
@@ -50,6 +51,10 @@ function fixture(rows: unknown[], status = 200, inSchool = true) {
     requests.push(url.pathname + url.search);
     if (url.pathname === membership)
       return Response.json(inSchool ? [{ id: school, slug: 'synthetic-school', displayName: 'Synthetic school' }] : []);
+    if (url.pathname === ownStudent) {
+      assert.equal(url.search, '');
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    }
     assert.equal(url.pathname, calendar);
     return status === 200 ? Response.json(rows) : new Response(null, { status });
   };
@@ -109,10 +114,10 @@ test('a nonadvancing calendar page cannot reissue the same Next link or certify 
     const valid = await resumed.render(Object.fromEntries(target.searchParams));
     assert.match(valid, /Fixture closure 25/);
     assert.match(valid, /School-wide/);
-    assert.doesNotMatch(valid, /Fixture closure 49|Retry this calendar page/);
+    assert.doesNotMatch(valid, /Fixture closure 49|Retry this calendar page|Verify published closure|\/my-calendar\/closure\?/);
     const next = valid.match(/href="([^"]+)">Next page<[/]a>/)![1].replaceAll('&amp;', '&');
     assert.equal(next, personalCalendarUrl(school, {...range, after: rowId(48)}));
-    assert.deepEqual(resumed.requests, [membership, request]);
+    assert.deepEqual(resumed.requests, [membership, request, ownStudent]);
   }
   const denied = fixture([], 403);
   const unavailable = await denied.render(selectedRange);

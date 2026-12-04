@@ -618,6 +618,14 @@ const calendarManage = 'calendar.manage';
 const calendarCreates = [];
 const calendarChanges = [];
 const personalCalendarCalls = [];
+// Only this Ordinary Web test opts in; do not change the shared calendar rows otherwise.
+let personalClosureMode = null;
+let personalClosurePointReads = 0;
+const personalSchoolClosure = {
+  id: '23abc421-2590-4820-bb81-000000000001', tenant: school, scope: 'school', state: 'PUBLISHED',
+  title: 'Recorded school-wide closure', kind: 'CLOSURE',
+  startsOn: '2025-09-06', endsOn: '2025-09-07', classLabel: null, section: null,
+};
 const personalCalendarRows = Array.from({ length: 27 }, (_, i) => ({
   id: 'b88ac8bf-6223-4fcf-87ce-' + String(i + 1).padStart(12, '0'), tenant: school, scope: 'school', state: 'PUBLISHED',
   title: i === 0 ? 'School safety day' : 'School calendar row ' + (i + 1), kind: 'EVENT',
@@ -1823,6 +1831,15 @@ const requestHandler = async (request, response) => {
   if (path.pathname === myTimetableCoverFixture.tracePath) return myTimetableCoverFixture.health(request, read, json);
   if (await myTimetableCoverFixture.api(path, request, read, json)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
+  if (path.pathname === '/health/my-calendar-closure') {
+    if (request.method === 'POST') {
+      const { mode } = JSON.parse(await read(request));
+      if (![null, 'on', 'list-partial', 'point-partial'].includes(mode)) return json(400, {});
+      if (mode === null || personalClosureMode === null) personalClosurePointReads = 0;
+      personalClosureMode = mode;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, { mode: personalClosureMode, pointReads: personalClosurePointReads });
+  }
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
   if (path.pathname === '/health/attendance-corrections') {
@@ -2131,6 +2148,21 @@ const requestHandler = async (request, response) => {
     return json(200, page.map((entry) => ({...entry, administrativeReason: 'Unnecessary private fixture reason', studentId: fixtureStudentId})));
   }
 
+  const personalClosureRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar\/closures\/([0-9a-f-]+)$/);
+  if (personalClosureRoute && personalClosureMode !== null) {
+    response.setHeader('Cache-Control', 'no-store');
+    const [, tenant, id] = personalClosureRoute;
+    if (!student || tenant !== school || id !== personalSchoolClosure.id || path.search) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    if (request.method !== 'GET') return json(405, {});
+    personalClosurePointReads++;
+    const { startsOn, endsOn } = personalSchoolClosure;
+    if (personalClosureMode === 'point-partial') response.setHeader('Content-Range', 'items 0-0/2');
+    return json(personalClosureMode === 'point-partial' ? 206 : 200, { id, startsOn, endsOn, scope: 'SCHOOL_WIDE' });
+  }
   const personalCalendarRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar$/);
   if (personalCalendarRoute) {
     const [, tenant] = personalCalendarRoute;
@@ -2142,10 +2174,13 @@ const requestHandler = async (request, response) => {
     const after = path.searchParams.get('after') || '';
     if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 366 * 86400000) return json(400, {});
     personalCalendarCalls.push({ tenant, from, to, after });
-    const visible = personalCalendarRows.filter((row) => row.tenant === tenant && row.state === 'PUBLISHED' && row.id > after &&
+    const source = personalClosureMode === null ? personalCalendarRows : [...personalCalendarRows, personalSchoolClosure];
+    const visible = source.filter((row) => row.tenant === tenant && row.state === 'PUBLISHED' && row.id > after &&
       row.startsOn <= to && row.endsOn >= from && (row.scope === 'school' ||
         (row.scope === 'linked' && (student || family)) || (row.scope === 'assigned' && staff && tenant === instructorSchool)));
-    return json(200, visible.sort((a,b) => a.id.localeCompare(b.id)).slice(0, Number(path.searchParams.get('limit') || '50'))
+    const partial = student && personalClosureMode === 'list-partial';
+    if (partial) response.setHeader('Content-Range', 'items 0-23/25');
+    return json(partial ? 206 : 200, visible.sort((a,b) => a.id.localeCompare(b.id)).slice(0, Number(path.searchParams.get('limit') || '50'))
       .map(({ tenant: _tenant, scope: _scope, ...row }) => ({ ...row, studentEmail: 'private-calendar-fixture@example.test' })));
   }
 
