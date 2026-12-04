@@ -449,10 +449,6 @@ void main() {
       expect(find.text('Score: 8 out of 10'), findsNothing);
     },
   );
-}
-
-extension on List<RequestOptions> {
-  Iterable<RequestOptions> takeLastTwo() => skip(length - 2);
 
   String firstPageId(int number) =>
       '155a1079-aa9d-4b29-b69b-${number.toString().padLeft(12, '0')}';
@@ -562,4 +558,8 @@ extension on List<RequestOptions> {
     expect(find.text('Graph interpretation'), findsNothing);
     expect(adapter.requests.length, before);
   });
+}
+
+extension on List<RequestOptions> {
+  Iterable<RequestOptions> takeLastTwo() => skip(length - 2);
 }
