@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {CANTEEN_PAGE,canteenCategory,canteenCategoryContext,canteenCategoryReceipt,canteenCategoryUpdate,canteenId,canteenMenu,
   canteenMenuActions,canteenMenuDraft,canteenMenuEdit,canteenMenuReceipt,canteenMenuTransition,canteenNewCategory,canteenScope,
-  canteenServingDay,canteenServingDate,canteenStaffCapability,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
+  canteenArchivedDisposition,canteenServingDay,canteenServingDate,canteenStaffCapability,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
   from './staff-canteen-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+canteenId.parse(school)+'/canteen';
@@ -111,5 +111,30 @@ export async function readCanteenServingDay(token:string,rawScope:CanteenScope,r
   const parsed=canteenServingDay.safeParse(content);
   if(!parsed.success||parsed.data.schoolId!==scope.schoolId||parsed.data.categoryId!==scope.categoryId||parsed.data.servingOn!==day)
     throw new UnverifiedCanteenServingDay();
+  return parsed.data;
+}
+
+export class UnverifiedCanteenArchivedDisposition extends Error {}
+async function archivedPrivateJson(result:Response):Promise<unknown>{
+  const mime=result.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const cache=result.headers.get('cache-control')?.split(',').map(value=>value.trim().toLowerCase());
+  if(result.status!==200||result.headers.has('content-range')||mime!=='application/json'||!cache?.includes('no-store')){
+    void result.body?.cancel().catch(()=>{});
+    throw new UnverifiedCanteenArchivedDisposition();
+  }
+  try{return await result.json();}
+  catch{throw new UnverifiedCanteenArchivedDisposition();}
+}
+export async function readCanteenArchivedReadCapability(token:string,school:string){
+  const parsed=canteenStaffCapability.strict().safeParse(await archivedPrivateJson(await response(base(school)+'/capabilities',token)));
+  if(!parsed.success)throw new UnverifiedCanteenArchivedDisposition();
+  return parsed.data.canRead;
+}
+export async function readCanteenArchivedDisposition(token:string,rawScope:CanteenScope,rawMenuId:string,rawDay:string){
+  const scope=canteenScope.parse(rawScope),menuId=canteenId.parse(rawMenuId),day=canteenServingDate.parse(rawDay);
+  const result=await response(menu(scope,menuId)+'/archived-disposition?'+new URLSearchParams({day}),token);
+  const parsed=canteenArchivedDisposition.safeParse(await archivedPrivateJson(result));
+  if(!parsed.success||parsed.data.schoolId!==scope.schoolId||parsed.data.categoryId!==scope.categoryId||
+    parsed.data.menuId!==menuId||parsed.data.servingOn!==day)throw new UnverifiedCanteenArchivedDisposition();
   return parsed.data;
 }

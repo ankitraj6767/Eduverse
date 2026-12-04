@@ -90,6 +90,12 @@ class SchoolCanteen {
     ResponseEntity<CanteenStaffMenu> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,@PathVariable UUID menu){
         return ok(service.menu(SchoolDirectory.subject(jwt),school,category,menu));
     }
+    @GetMapping(MENU+"/archived-disposition")
+    ResponseEntity<CanteenArchivedMenuDisposition> archivedDisposition(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@PathVariable UUID menu,HttpServletRequest request){
+        return ok(service.archivedDisposition(SchoolDirectory.subject(jwt),school,category,menu,
+            SchoolCanteenService.servingLookupDay(request.getParameterValues("day"))));
+    }
     @PutMapping(MENU)
     ResponseEntity<CanteenMenuReceipt> edit(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,@PathVariable UUID menu,
         @RequestBody CanteenInput body){
@@ -127,6 +133,8 @@ record CanteenCategoryReceipt(UUID id,long revision) {}
 record CanteenMenuReceipt(UUID id,String state,long revision) {}
 record CanteenServingDay(UUID schoolId,UUID categoryId,LocalDate servingOn,
     @JsonInclude(JsonInclude.Include.ALWAYS) CanteenMenuReceipt current) {}
+record CanteenArchivedMenuDisposition(UUID schoolId,UUID categoryId,UUID menuId,LocalDate servingOn,long revision,String disposition) {}
+record CanteenArchivedMenuRow(long revision,String disposition) {}
 record CanteenMenuRow(UUID id,String categoryLabel,LocalDate servingOn,String startsAt,String endsAt,String timezone,String foods,
     String state,long revision) {}
 record CanteenMenuState(String authorSubject,String editorSubject,String timezone,LocalDate servingOn,
@@ -415,6 +423,24 @@ class SchoolCanteenService {
         var saved=command.query(CanteenMenuReceipt.class).single();
         audit(actor,school,saved.id(),"canteen.menu."+target.toLowerCase(Locale.ROOT));
         return saved;
+    }
+    @Transactional
+    CanteenArchivedMenuDisposition archivedDisposition(String actor,UUID school,UUID category,UUID menu,LocalDate day){
+        if(day==null||day.getYear()<1900||day.getYear()>9999)throw invalid();
+        access(actor,school,READ);
+        // On ordinary V72 writes only publication sets this marker, and terminal
+        // withdrawal keeps it unchanged. Project its meaning, not the subject.
+        var row=exact(db.sql("""
+            select revision,case when publisher_subject is null then 'ABANDONED_DRAFT'
+                else 'PUBLISHED_THEN_WITHDRAWN' end as disposition
+            from school_canteen_menu where school_id=:school
+                and category_id=:category and id=:menu and serving_on=:day and state='WITHDRAWN'
+                and revision>=case when publisher_subject is null then 1 else 2 end
+            for share
+            """),school,category,menu).param("day",day).query(CanteenArchivedMenuRow.class).optional();
+        schools.require(actor,school,READ);
+        var recorded=row.orElseThrow(SchoolCanteenService::notFound);
+        return new CanteenArchivedMenuDisposition(school,category,menu,day,recorded.revision(),recorded.disposition());
     }
     @Transactional
     List<CanteenPublishedMenu> published(String actor,UUID school,LocalDate from,LocalDate to,int limit,UUID after){

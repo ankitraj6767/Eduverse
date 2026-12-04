@@ -137,6 +137,37 @@ class _WireAdapter extends DirectoryAdapter {
   }
 }
 
+class _OwnReportProofEnvelopeAdapter extends DirectoryAdapter {
+  _OwnReportProofEnvelopeAdapter(super.reply, {required this.ranged});
+
+  final bool ranged;
+  String? incompletePath;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != incompletePath) {
+      return super.fetch(options, data, cancel);
+    }
+    requests.add(options);
+    final Object payload = options.path == _proof
+        ? {'displayName': 'Synthetic learner'}
+        : [_summary(1)];
+    return ResponseBody.fromString(
+      jsonEncode(payload),
+      ranged ? 200 : 206,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (ranged) 'content-range': ['items 0-0/2'],
+      },
+    );
+  }
+}
+
 class _GuardianListEnvelopeAdapter extends DirectoryAdapter {
   _GuardianListEnvelopeAdapter(super.reply, {required this.ranged});
 
@@ -1289,6 +1320,56 @@ void main() {
         expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
       },
     );
+  }
+
+  for (final ranged in [false, true]) {
+    for (final incompletePath in [_proof, _cards]) {
+      final gate = incompletePath == _proof ? 'learner identity' : 'summary';
+      testWidgets(
+        'own selected report rejects '
+        '${ranged ? 'ranged 200' : '206'} $gate before detail',
+        (tester) async {
+          final adapter = _OwnReportProofEnvelopeAdapter(
+            standard,
+            ranged: ranged,
+          );
+          await mount(tester, adapter);
+          await tapInList(tester, 'My report cards');
+          expect(find.text('Synthetic term 1'), findsOneWidget);
+          expect(adapter.requests.where((r) => r.path == _detail), isEmpty);
+
+          adapter.incompletePath = incompletePath;
+          final opening = adapter.requests.length;
+          await tapInList(tester, 'Synthetic term 1');
+          expect(find.text('Report card could not be verified'), findsOneWidget);
+          expect(find.text('Learning reflections'), findsNothing);
+          expect(find.text('Released report card not available'), findsNothing);
+          expect(find.text(_remarks), findsNothing);
+          expect(
+            adapter.requests.skip(opening).map((r) => r.path),
+            incompletePath == _proof ? [_proof] : [_proof, _cards],
+          );
+
+          adapter.incompletePath = null;
+          final retry = adapter.requests.length;
+          await tester.tap(find.text('Try again'));
+          await tester.pumpAndSettle();
+          expect(find.text('Learning reflections'), findsOneWidget);
+          final requests = adapter.requests.skip(retry).toList();
+          expect(requests.map((r) => r.path), [_proof, _cards, _detail]);
+          expect(requests[1].queryParameters, {'limit': 50});
+          expect(requests.last.queryParameters, isEmpty);
+          expect(requests.last.headers[_cursorHeader], _summary(1)['cursor']);
+          expect(requests.last.headers[_versionHeader], '7');
+          expect(
+            adapter.requests.where((r) => r.path == _detail),
+            hasLength(1),
+          );
+          expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
+          expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+        },
+      );
+    }
   }
 
   for (final ranged in [false, true]) {

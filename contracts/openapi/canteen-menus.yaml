@@ -401,6 +401,46 @@ paths:
           $ref: '#/components/responses/Error404'
         '409':
           $ref: '#/components/responses/Error409'
+  /api/v1/schools/{school}/canteen/categories/{category}/menus/{menu}/archived-disposition:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/category'
+    - $ref: '#/components/parameters/menu'
+    get:
+      operationId: readExactArchivedSchoolCanteenMenuDisposition
+      summary: Distinguish an abandoned draft from a previously published menu subsequently withdrawn
+      description: >
+        Requires current canteen.read in this enabled school and the exact category, terminal menu ID
+        and original school-local serving date. This reads the recorded menu state, not whether any person
+        saw the publication, why it ended, who acted, or what was served. No current or replacement menu
+        is substituted and no family visibility, write or audit is produced.
+      parameters:
+      - name: day
+        in: query
+        required: true
+        description: One canonical school-local YYYY-MM-DD with year 1900 to 9999.
+        schema:
+          type: string
+          format: date
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      responses:
+        '200':
+          description: Private no-store recorded disposition.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedMenuDisposition'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
   /api/v1/schools/{school}/my-canteen/menus:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -709,6 +749,19 @@ components:
           minimum: 0
           maximum: 9007199254740991
       additionalProperties: false
+    ArchivedMenuDisposition:
+      type: object
+      additionalProperties: false
+      required: [schoolId, categoryId, menuId, servingOn, revision, disposition]
+      properties:
+        schoolId: {type: string, format: uuid}
+        categoryId: {type: string, format: uuid}
+        menuId: {type: string, format: uuid}
+        servingOn: {type: string, format: date}
+        revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+        disposition:
+          type: string
+          enum: [ABANDONED_DRAFT, PUBLISHED_THEN_WITHDRAWN]
     MenuDraft:
       type: object
       required:

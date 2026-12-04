@@ -49,6 +49,11 @@ export const canteenServingDate=calendarDay.refine(day=>day>='1900-01-01'&&day<=
 export const canteenServingDayQuery=z.strictObject({day:canteenServingDate,after:canteenId.optional()});
 export const canteenServingDay=z.strictObject({schoolId:canteenId,categoryId:canteenId,servingOn:canteenServingDate,
   current:z.strictObject({id:canteenId,state:z.enum(['DRAFT','PUBLISHED']),revision}).nullable()});
+export const canteenArchivedDispositionQuery=z.strictObject({day:canteenServingDate,menuAfter:canteenId.optional()});
+export const canteenArchivedDisposition=z.strictObject({schoolId:canteenId,categoryId:canteenId,menuId:canteenId,
+  servingOn:canteenServingDate,revision,
+  disposition:z.enum(['ABANDONED_DRAFT','PUBLISHED_THEN_WITHDRAWN']),
+}).refine(row=>row.revision>=(row.disposition==='ABANDONED_DRAFT'?1:2));
 export const canteenMenuActions=z.object({canEdit:z.boolean(),canPublish:z.boolean(),canAbandon:z.boolean(),canWithdraw:z.boolean()});
 
 export type CanteenScope=z.output<typeof canteenScope>;
@@ -81,6 +86,11 @@ export function canteenServingDayPath(scope:CanteenScope,selection?:z.output<typ
   if(!selection)return base;
   const {day,after}=canteenServingDayQuery.parse(selection);
   return base+'?'+new URLSearchParams({day,...(after?{after}:{})});
+}
+export function canteenArchivedDispositionPath(scope:CanteenScope,rawMenuId:string,raw:z.output<typeof canteenArchivedDispositionQuery>){
+  const menuId=canteenId.parse(rawMenuId),{day,menuAfter}=canteenArchivedDispositionQuery.parse(raw);
+  return canteenPath(scope.schoolId,scope.categoryId,menuId)+'/archived-disposition?'+
+    new URLSearchParams({day,...(menuAfter&&menuAfter<menuId?{menuAfter}:{})});
 }
 export function copyCanteenMenuPath(scope:CanteenScope,menu:string){
   return canteenPath(scope.schoolId,scope.categoryId,menu)+'/copy-draft';
