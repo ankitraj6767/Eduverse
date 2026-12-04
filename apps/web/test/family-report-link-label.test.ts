@@ -34,7 +34,7 @@ const fixturePdf='%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n';
 
 
 function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true,ownReply}:{
-  pdfReply?:Response;verifiedOwn?:boolean;ownReply?:number|Error;linkedReply?:number|Error;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string|Response;
+  pdfReply?:Response;verifiedOwn?:boolean;ownReply?:number|Error;linkedReply?:number|Error|Response;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string|Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -70,6 +70,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===member)return Response.json(membership?[{...school,permissions:[]}]:[]);
     if(path===linkedApi){
       if(linkedReply instanceof Error)throw linkedReply;
+      if(linkedReply instanceof Response)return linkedReply;
       if(linkedReply!==undefined)return new Response('Private linked-child upstream reason',{status:linkedReply});
       return Response.json(linked?linkedChildren:[]);
     }
@@ -224,6 +225,46 @@ test('an unlinked child still cannot read names, reports or their released metad
 const childCursor=id(10),reportCursor=id(20);
 const childLink={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor,report:subject.cursor,version:'1'};
 const listQuery={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor};
+test('an incomplete linked-child page cannot authorize the chooser, exact report view or PDF',async()=>{
+  const expectedProof=[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}}];
+  const displayName='Incomplete upstream child canary';
+  const rows=[{...child,displayName}];
+  for(const status of [206,200]){
+    const headers=new Headers({'Cache-Control':'no-store'});
+    if(status===200)headers.set('Content-Range','bytes 0-15/256');
+    const reply=()=>Response.json(rows,{status,headers});
+    const chooser=fixture({linkedReply:reply()});
+    const html=await chooser.render({mode:'children',childAfter:childCursor});
+    assert.match(html,/Could not verify linked students/);
+    assert.doesNotMatch(html,/Incomplete upstream child canary|No linked children are available|Open report card|Download PDF/);
+    assert.ok(html.includes('childAfter='+childCursor+'">Retry this linked student page</a>'));
+    assert.deepEqual(chooser.calls,expectedProof);
+
+    const exact=fixture({linkedReply:reply()});
+    await assert.rejects(exact.render(childLink),{status:502});
+    assert.deepEqual(exact.calls,expectedProof);
+    assert.deepEqual(exact.exactSelections,[]);
+
+    const download=fixture({linkedReply:reply()});
+    const result=await download.download(childLink);
+    assert.equal(result.status,503);
+    assert.equal(result.headers.get('Cache-Control'),'private, no-store');
+    assert.equal(result.headers.get('Content-Disposition'),null);
+    assert.doesNotMatch(await result.text(),/Incomplete upstream child canary|%PDF-/);
+    assert.deepEqual(download.calls,expectedProof);
+    assert.deepEqual(download.pdfSelections,[]);
+  }
+
+  const valid=fixture({linkedReply:Response.json(rows,{headers:{'Cache-Control':'no-store'}})});
+  assert.match(await valid.render(childLink),/Private student name from the report detail/);
+  assert.deepEqual(valid.exactSelections,[{cursor:subject.cursor,version:'1'}]);
+  const validPdf=fixture({linkedReply:Response.json(rows,{headers:{'Cache-Control':'no-store'}})});
+  const pdf=await validPdf.download(childLink);
+  assert.equal(pdf.status,200);
+  assert.match(await pdf.text(),/^%PDF-/);
+  assert.deepEqual(validPdf.pdfSelections,[{cursor:subject.cursor,version:'1'}]);
+});
+
 function expectRecovery(html:string,target:Query=listQuery){
   assert.match(html,/A newer report version is available/);
   assert.match(html,/role="status">This link does not open the current released version/);
