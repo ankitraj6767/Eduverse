@@ -315,7 +315,7 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
           if (row is! Map<String, Object?> || !row.containsKey('returnedOn')) {
             throw _invalid;
           }
-          final current = MemberLibraryLoan._parse(scope, child?._student, row);
+          final current = MemberLibraryLoan._parse(scope, child._student, row);
           if (current._cursor.compareTo(selected._cursor) < 0 ||
               (current._cursor == selected._cursor &&
                   (current.issuedOn != selected.issuedOn ||
