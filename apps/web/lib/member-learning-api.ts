@@ -2,6 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import { selectOwnPublishedLesson } from './own-published-lesson';
 import {
   MEMBER_LEARNING_PAGE, memberLearningCapability, memberLearningCoursePage, memberLearningDetail, orderedMemberCourses,
 } from './member-learning-contracts';
@@ -33,4 +34,17 @@ export async function readMemberLearningCourse(token: string, school: string, co
   )).json());
   if (projection.course.id !== course) throw new Error('Unexpected learning course');
   return projection;
+}
+
+export async function readOwnPublishedLesson(token: string, school: string, course: string, lesson: string) {
+  const path = coursePath(school) + '/' + z.uuid().parse(course);
+  const result = await response(path, token);
+  if (result.status !== 200 || result.headers.has('content-range') ||
+      result.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete published course response');
+  }
+  const state = memberLearningDetail.parse(await result.json());
+  if (state.course.id !== course) throw new Error('Unexpected learning course');
+  return selectOwnPublishedLesson({ course, lesson }, state);
 }

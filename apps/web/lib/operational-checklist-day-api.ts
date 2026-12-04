@@ -14,6 +14,18 @@ function exact(school:string,kind:OperationalChecklistKind,day:string) {
 export async function getOperationalChecklistTemplates(token:string,school:string) {
   return operationalChecklistTemplates.parse(await(await response(root(school),token)).json());
 }
+export class ChecklistTemplateListUnverified extends Error {
+  constructor(){super('Incomplete operational checklist template list.');}
+}
+
+export async function getCompleteOperationalChecklistTemplates(token:string,school:string) {
+  const res=await response(root(school),token);
+  if(res.status!==200||res.headers.has('content-range')||res.headers.get('cache-control')?.trim().toLowerCase()!=='no-store')
+    throw new ChecklistTemplateListUnverified();
+  try{return operationalChecklistTemplates.parse(await res.json());}
+  catch{throw new ChecklistTemplateListUnverified();}
+}
+
 export async function getOperationalChecklistDay(token:string,school:string,kind:OperationalChecklistKind,day:string) {
   const result=operationalChecklistDay.parse(await(await response(exact(school,kind,day),token)).json());
   if(result.kind!==kind||result.day!==day)throw Error('Unexpected operational checklist day.');
