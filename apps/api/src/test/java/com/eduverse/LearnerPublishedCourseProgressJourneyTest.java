@@ -59,7 +59,9 @@ class LearnerPublishedCourseProgressJourneyTest {
             {"title":"Review the record","body":"Compare today's two measurements.","expectedRevision":1}
             """).andExpect(status().isCreated()).andExpect(jsonPath("$.position").value(2)));
         assertThat(first).isNotEqualTo(second);
+        String continuation=own+"/first-unmarked-lesson";
         call(get(own),LEARNER,null).andExpect(status().isNotFound());
+        call(get(continuation),LEARNER,null).andExpect(status().isNotFound());
         call(put(STAFF+"/"+course+"/publication"),TEACHER,"{\"state\":\"PUBLISHED\",\"expectedRevision\":2}")
             .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(3));
         call(get(own),LEARNER,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
@@ -67,6 +69,9 @@ class LearnerPublishedCourseProgressJourneyTest {
             .andExpect(jsonPath("$.lessons.length()").value(2)).andExpect(jsonPath("$.lessons[0].id").value(first.toString()))
             .andExpect(jsonPath("$.lessons[0].body").value("Measure rain in the marked container."))
             .andExpect(jsonPath("$.lessons[1].id").value(second.toString()));
+        assertFirstUnmarked(continuation,LEARNER,first,1);
+        assertFirstUnmarked(continuation,NEIGHBOR,first,1);
+        call(get(continuation),TEACHER,null).andExpect(status().isNotFound());
         assertZeroProgress(own,LEARNER);
 
         String quizRoot=STAFF+"/"+course+"/quizzes";
@@ -89,6 +94,7 @@ class LearnerPublishedCourseProgressJourneyTest {
         assertThat(ownScore(attempt)).isEqualTo(score);
         call(get(attempt),NEIGHBOR,null).andExpect(status().isNotFound());
         assertZeroProgress(own,LEARNER); // A score is not a recorded lesson completion.
+        assertFirstUnmarked(continuation,LEARNER,first,1);
         assertThat(counts(course,quiz,first)).containsExactly(1L,0L,1L,0L);
 
         var completion=body(call(put(own+"/lessons/"+first+"/completion"),LEARNER,null)
@@ -100,12 +106,34 @@ class LearnerPublishedCourseProgressJourneyTest {
         assertThat(progress.get("completed").get(0)).isEqualTo(completion);
         assertThat(ownScore(attempt)).isEqualTo(score);
         assertZeroProgress(own,NEIGHBOR);
+        assertFirstUnmarked(continuation,LEARNER,second,2);
+        assertFirstUnmarked(continuation,NEIGHBOR,first,1);
+        call(put(own+"/lessons/"+second+"/completion"),NEIGHBOR,null).andExpect(status().isOk());
+        assertFirstUnmarked(continuation,NEIGHBOR,first,1); // Position two does not imply position one was completed.
+        assertFirstUnmarked(continuation,LEARNER,second,2); // A peer's mark cannot remove this learner's next lesson.
+        call(put(own+"/lessons/"+second+"/completion"),LEARNER,null).andExpect(status().isOk());
+        var all=body(call(get(continuation),LEARNER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.state").value("ALL_MARKED_COMPLETE")));
+        assertThat(all.path("lessonId").isNull()).isTrue();
+        assertThat(all.path("position").isNull()).isTrue();
+        assertThat(all.size()).isEqualTo(3);
+        assertFirstUnmarked(continuation,NEIGHBOR,first,1);
 
         call(put(STAFF+"/"+course+"/publication"),TEACHER,"{\"state\":\"ARCHIVED\",\"expectedRevision\":3}")
             .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(4));
-        for(String path:List.of(own,own+"/progress",ownQuiz,attempt))
+        for(String path:List.of(own,own+"/progress",ownQuiz,attempt,continuation))
             call(get(path),LEARNER,null).andExpect(status().isNotFound());
         assertThat(counts(course,quiz,first)).containsExactly(1L,1L,1L,1L);
+    }
+
+    private void assertFirstUnmarked(String path,String actor,UUID lesson,int position)throws Exception{
+        var selected=body(call(get(path),actor,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.state").value("FIRST_NOT_MARKED"))
+            .andExpect(jsonPath("$.lessonId").value(lesson.toString()))
+            .andExpect(jsonPath("$.position").value(position)));
+        assertThat(selected.size()).isEqualTo(3);
     }
 
     private void assertZeroProgress(String own,String actor)throws Exception{

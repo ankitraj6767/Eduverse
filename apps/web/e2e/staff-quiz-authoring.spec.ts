@@ -79,6 +79,32 @@ test('authorized teacher appends ordered choices, stale paper cannot publish, th
   await expect(stale.getByRole('alert')).toContainText('quiz or course changed');
   await old.close();
 
+  const paperUrl=page.url();
+  await page.getByRole('link',{name:'Preview questions without the answer key'}).click();
+  const preview=page.getByRole('region',{name:'Preview questions'});
+  const first=preview.getByRole('group',{name:'1. Which state <b>flows</b>?'});
+  const second=preview.getByRole('group',{name:'2. What is brighter?'});
+  await expect(first.getByRole('radio',{name:'Solid',exact:true})).toBeVisible();
+  await first.getByRole('radio',{name:'Liquid',exact:true}).check();
+  await second.getByRole('radio',{name:'Moon',exact:true}).check();
+  await expect(first.getByRole('radio',{name:'Liquid',exact:true})).toBeChecked();
+  await first.getByRole('radio',{name:'Solid',exact:true}).check();
+  await expect(first.getByRole('radio',{name:'Liquid',exact:true})).not.toBeChecked();
+  await expect(second.getByRole('radio',{name:'Moon',exact:true})).toBeChecked();
+  await expect(preview.locator('form,input:checked[form],button')).toHaveCount(0);
+  await expect(preview.locator('b')).toHaveCount(0);
+  await expect(page.getByText('Correct answer',{exact:false})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Publish and freeze quiz'})).toHaveCount(0);
+  expect(await page.content()).not.toContain('correctIndex');
+  const rejected=new URL(page.url());
+  rejected.searchParams.set('class',sibling);
+  const denied=await context.newPage();
+  expect((await denied.goto(rejected.href))?.status()).toBe(404);
+  await expect(denied.getByRole('region',{name:'Preview questions'})).toHaveCount(0);
+  await denied.close();
+  await page.getByRole('link',{name:'Back to this staff quiz paper'}).click();
+  await expect(page).toHaveURL(paperUrl);
+
   const publish=page.getByRole('form',{name:'Review and publish exact quiz'});
   await expect(publish.getByText('2 questions · Draft revision 2',{exact:false})).toBeVisible();
   await expect(publish.getByRole('button',{name:'Publish and freeze quiz'})).toBeDisabled();

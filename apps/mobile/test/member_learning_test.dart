@@ -877,6 +877,172 @@ void main() {
   );
 
   testWidgets(
+    'normal own course progress opens read-only focus and returns to fresh progress',
+    (tester) async {
+      var completedElsewhere = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == '$ownDetail/progress' && completedElsewhere) {
+          return (
+            200,
+            {
+              'lessonCount': 2,
+              'completed': [
+                {'lessonId': _lesson(1)['id'], 'completedOn': '2028-02-29'},
+              ],
+            },
+          );
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      expect(find.text('0 of 2 lessons completed'), findsOneWidget);
+      expect(find.text('Read published lessons'), findsNothing);
+      await tapList(tester, 'Lesson 1: Synthetic lesson 1');
+
+      final before = adapter.requests.length;
+      await tapList(tester, 'Open focused lesson reader');
+      expect(
+        find.text('Read-only lesson. Reading does not change completion.'),
+        findsOneWidget,
+      );
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text(_lessonBody), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+
+      await tapList(tester, 'Next lesson');
+      expect(find.text(_lessonBody), findsNothing);
+      expect(find.text('Second lesson body'), findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        for (var read = 0; read < 2; read++) ...[
+          _student,
+          ownDetail,
+          _student,
+          _cap,
+        ],
+      ]);
+
+      completedElsewhere = true;
+      await tapList(tester, 'Back to course progress');
+      expect(find.text('1 of 2 lessons completed'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == '$ownDetail/progress'),
+        hasLength(2),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'next lesson needs an explicit own read and freshly matched published content',
+    (tester) async {
+      final lookup = '$ownDetail/first-unmarked-lesson';
+      var status = 206;
+      var ranged = false;
+      var denyFreshCourse = false;
+      var candidate = <String, Object?>{
+        'state': 'FIRST_NOT_MARKED',
+        'lessonId': _lesson(2)['id'],
+        'position': 2,
+      };
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == lookup) return (status, candidate);
+        if (r.path == ownDetail && denyFreshCourse) return (404, null);
+        return _standard(r);
+      });
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (ranged && response.requestOptions.path == lookup) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      expect(adapter.requests.where((r) => r.path == lookup), isEmpty);
+
+      var start = adapter.requests.length;
+      await tapList(tester, 'Find next lesson');
+      expect(find.text('Next lesson could not be verified'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), [_student, lookup]);
+
+      status = 200;
+      ranged = true;
+      start = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Next lesson could not be verified'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), [_student, lookup]);
+
+      ranged = false;
+      candidate = {...candidate, 'position': 1};
+      final verified = [_student, lookup, _student, ownDetail, _student, _cap];
+      start = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Next lesson could not be verified'), findsOneWidget);
+      expect(find.text(_lessonBody), findsNothing);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), verified);
+
+      candidate = {...candidate, 'position': 2};
+      start = adapter.requests.length;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lesson 2: Synthetic lesson 2'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsOneWidget);
+      expect(find.text(_lessonBody), findsNothing);
+      expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text('View course quizzes'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), verified);
+
+      await tester.tap(find.text('Back to course progress'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.path == lookup), hasLength(4));
+
+      candidate = {
+        'state': 'ALL_MARKED_COMPLETE',
+        'lessonId': null,
+        'position': null,
+      };
+      start = adapter.requests.length;
+      await tapList(tester, 'Find next lesson');
+      expect(find.text('All lessons are marked complete'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), verified);
+
+      await tester.tap(find.text('Back to course progress'));
+      await tester.pumpAndSettle();
+      candidate = {
+        'state': 'FIRST_NOT_MARKED',
+        'lessonId': _lesson(2)['id'],
+        'position': 2,
+      };
+      denyFreshCourse = true;
+      start = adapter.requests.length;
+      await tapList(tester, 'Find next lesson');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Second lesson body'), findsNothing);
+      expect(find.text('All lessons are marked complete'), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => r.path), verified.take(4));
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(
+        adapter.requests.where((r) => r.path.contains('/children/')),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
     'small-screen learner can open the focused reader before a long lesson',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 640));
@@ -1115,6 +1281,12 @@ void main() {
       expect(find.text('1 of 2 lessons completed'), findsOneWidget);
       await tapList(tester, 'Lesson 2: Synthetic lesson 2');
       expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text('Open focused lesson reader'), findsNothing);
+      expect(find.text('Find next lesson'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/first-unmarked-lesson')),
+        isEmpty,
+      );
       expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
     },
   );

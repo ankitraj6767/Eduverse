@@ -24,6 +24,62 @@ class LearningCompletionFailure implements Exception {
 }
 
 extension MemberLearningProgressDirectory on SchoolDirectory {
+  Future<PublishedLearningLesson?> firstUnmarkedLearningLesson(
+    SchoolMembership school,
+    LearningAccess access,
+    PublishedLearningCourse selected, {
+    CancelToken? cancel,
+  }) async {
+    final scope = _learningScope(school);
+    if (access._scope != scope ||
+        selected._scope != scope ||
+        selected._child != null) {
+      throw _forbidden;
+    }
+    await _verifyLearningAudience(school, scope, null, cancel);
+    final candidate = await _read<(String, int)?>(
+      '${_learningPath(school, null)}/${selected._courseId}/first-unmarked-lesson',
+      cancel: cancel,
+      requireCompleteResponse: true,
+      parse: (wire) {
+        if (wire is! Map<String, Object?> ||
+            wire.length != 3 ||
+            !wire.containsKey('lessonId') ||
+            !wire.containsKey('position')) {
+          throw _invalid;
+        }
+        final position = wire['position'];
+        switch (wire['state']) {
+          case 'FIRST_NOT_MARKED':
+            if (position is! int || position < 1 || position > 200) {
+              throw _invalid;
+            }
+            return (_id(wire, 'lessonId'), position);
+          case 'ALL_MARKED_COMPLETE':
+            if (wire['lessonId'] != null || position != null) throw _invalid;
+            return null;
+          default:
+            throw _invalid;
+        }
+      },
+    );
+    final detail = await learningCourseDetail(
+      school,
+      access,
+      selected,
+      cancel: cancel,
+      readOwnLessonsOnly: true,
+    );
+    if (scope != _learningScope(school)) throw _forbidden;
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    if (candidate == null) return null;
+    final (id, position) = candidate;
+    if (position > detail.lessons.length) throw _invalid;
+    final lesson = detail.lessons[position - 1];
+    if (lesson._id != id || lesson.position != position) throw _invalid;
+    return lesson;
+  }
+
   Future<LearningProgress> learningProgress(
     SchoolMembership school,
     LearningAccess access,

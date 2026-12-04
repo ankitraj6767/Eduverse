@@ -25,6 +25,21 @@ export async function exactStaffQuiz(token:string,scope:StaffQuizCourseScope,id:
   if(result.quiz.id!==id)throw new Error('Unexpected staff quiz identity');
   return result;
 }
+export async function exactStaffQuizPreview(token:string,scope:StaffQuizCourseScope,id:string){
+  const reply=await response(item(scope,id),token);
+  const mime=reply.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  if(reply.status!==200||reply.headers.has('content-range')||mime!=='application/json'){
+    void reply.body?.cancel().catch(()=>{});
+    return null;
+  }
+  const body:unknown=await reply.json().catch((cause:unknown)=>{
+    if(cause instanceof SyntaxError)return null;
+    throw cause;
+  });
+  const paper=staffQuizPaper.safeParse(body);
+  if(!paper.success||paper.data.quiz.id!==id)return null;
+  return {quiz:paper.data.quiz,questions:paper.data.questions.map(({position,prompt,choices})=>({position,prompt,choices}))};
+}
 export async function createStaffQuiz(token:string,scope:StaffQuizCourseScope,title:string){
   const result=await response(root(scope),token,{title},'POST');
   const row=staffQuizSummary.parse(await result.json());

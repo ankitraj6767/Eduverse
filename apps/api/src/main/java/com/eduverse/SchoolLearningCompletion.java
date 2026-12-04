@@ -24,6 +24,11 @@ class SchoolLearningCompletion {
         @PathVariable(required=false) UUID child,@PathVariable UUID course) {
         return privateBody(completion.progress(SchoolDirectory.subject(jwt),school,child,course));
     }
+    @GetMapping("/courses/{course}/first-unmarked-lesson")
+    ResponseEntity<LearningContinuation> firstUnmarked(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID course) {
+        return privateBody(completion.firstUnmarked(SchoolDirectory.subject(jwt),school,course));
+    }
     @PutMapping("/courses/{course}/lessons/{lesson}/completion")
     ResponseEntity<LearningCompletionItem> complete(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID course,@PathVariable UUID lesson) {
@@ -36,6 +41,9 @@ class SchoolLearningCompletion {
 record LearningProgress(int lessonCount,List<LearningCompletionItem> completed) {}
 record LearningCompletionItem(UUID lessonId,LocalDate completedOn) {}
 record LearningProgressAccess(UUID studentId,LocalDate schoolToday) {}
+enum LearningContinuationState { FIRST_NOT_MARKED, ALL_MARKED_COMPLETE }
+record LearningFirstUnmarked(UUID lessonId,Integer position) {}
+record LearningContinuation(LearningContinuationState state,UUID lessonId,Integer position) {}
 
 @Service
 class SchoolLearningCompletionService {
@@ -56,6 +64,33 @@ class SchoolLearningCompletionService {
             """).param("school",school).param("course",course).param("student",access.studentId())
               .query(LearningCompletionItem.class).list();
         return new LearningProgress(total,items);
+    }
+
+    @Transactional
+    LearningContinuation firstUnmarked(String actor,UUID school,UUID course) {
+        var basis=access(actor,school,null,course);
+        // A missing lesson source is unavailable, not a completed course. Both conclusions use one lesson snapshot.
+        var read=db.sql("""
+            with course_lessons as (
+                select l.id,l.position from learning_lesson l where l.school_id=:school and l.course_id=:course
+            ), first_unmarked as (
+                select l.id,l.position from course_lessons l
+                where not exists (
+                    select 1 from learning_completion done where done.school_id=:school and done.course_id=:course
+                        and done.student_id=:student and done.lesson_id=l.id
+                )
+                order by l.position limit 1
+            )
+            select next_lesson.id as lesson_id,next_lesson.position
+            from (select 1 from course_lessons limit 1) available
+            left join first_unmarked next_lesson on true
+            """).param("school",school).param("course",course).param("student",basis.studentId())
+            .query(LearningFirstUnmarked.class).optional().orElseThrow(SchoolLearningCompletionService::notFound);
+        // Course/link are held by access(); reread current placement, active school, and actor scope before disclosure.
+        if(!basis.equals(access(actor,school,null,course))) throw notFound();
+        return read.lessonId()==null
+            ? new LearningContinuation(LearningContinuationState.ALL_MARKED_COMPLETE,null,null)
+            : new LearningContinuation(LearningContinuationState.FIRST_NOT_MARKED,read.lessonId(),read.position());
     }
 
     @Transactional

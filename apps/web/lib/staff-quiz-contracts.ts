@@ -34,6 +34,11 @@ export function staffQuizPath(raw:StaffQuizCourseScope,quiz?:string,after?:strin
   return '/workspace/'+schoolId+'/learning-courses/'+courseId+'/quizzes'+(quiz?'/'+learningId.parse(quiz):'')+
     '?'+new URLSearchParams({year:yearId,class:classId,...(after?{after:learningId.parse(after)}:{})});
 }
+
+export function staffQuizPreviewPath(scope:StaffQuizCourseScope,quiz:string){
+  const paper=staffQuizPath(scope,learningId.parse(quiz));
+  return paper.replace('?', '/preview?');
+}
 export function canAppendQuiz(paper:StaffQuizPaper){
   return paper.quiz.state==='DRAFT'&&paper.quiz.revision<Number.MAX_SAFE_INTEGER&&paper.questions.length<MAX_QUIZ_QUESTIONS;
 }

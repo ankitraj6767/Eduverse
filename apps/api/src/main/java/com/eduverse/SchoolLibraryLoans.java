@@ -42,6 +42,12 @@ class SchoolLibraryLoans {
     ResponseEntity<StaffLibraryLoan> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID loan) {
         return privateBody(loans.exact(SchoolDirectory.subject(jwt),school,loan));
     }
+    @GetMapping("/library/books/{book}/copies/{copy}/current-loan")
+    ResponseEntity<StaffCopyLoanPointer> currentCopyLoan(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID book,@PathVariable UUID copy) {
+        return loans.currentCopyLoan(SchoolDirectory.subject(jwt),school,book,copy).map(SchoolLibraryLoans::privateBody)
+            .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+    }
     @GetMapping("/library/borrowers")
     ResponseEntity<List<LibraryBorrower>> eligible(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after,
@@ -81,6 +87,7 @@ class SchoolLibraryLoans {
 record IssueLibraryLoan(@NotNull UUID operationId,@NotNull UUID studentId,@NotNull LocalDate dueOn) {}
 record StaffLibraryLoan(UUID id,UUID bookId,UUID copyId,UUID studentId,String title,String accessionCode,
                         String studentName,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
+record StaffCopyLoanPointer(UUID loanId) {}
 record MemberLibraryLoan(UUID cursor,String title,String author,LocalDate issuedOn,LocalDate dueOn,LocalDate returnedOn) {}
 record LibraryLoanCapabilities(boolean canIssue,boolean canRead,LocalDate schoolToday) {}
 record LendableLibraryCopy(UUID bookId,UUID copyId,String title,String accessionCode) {}
@@ -142,6 +149,33 @@ class SchoolLibraryLoanService {
     StaffLibraryLoan exact(String actor,UUID school,UUID loan) {
         staffAccess(actor,school,false);
         return staffLoan(school,loan);
+    }
+
+    @Transactional(readOnly=true)
+    Optional<StaffCopyLoanPointer> currentCopyLoan(String actor,UUID school,UUID book,UUID copy) {
+        schools.scope(school);
+        // Both existing permission families and the exact recorded loan must coexist in this snapshot.
+        // V45's exact-edition FK and one-open-copy unique index bind the copy without reading borrower data.
+        var matches=db.sql("""
+            select l.id as loan_id from library_loan l
+            join school s on s.id=l.school_id and s.active
+            join school_module_catalog module on module.module_key='library'
+            left join school_module_setting setting on setting.school_id=s.id and setting.module_key=module.module_key
+            where l.school_id=:school and l.book_id=:book and l.copy_id=:copy and l.returned_at is null
+                and coalesce(setting.enabled,module.default_enabled)
+                and exists(
+                    select 1 from school_membership m
+                    join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where m.school_id=l.school_id and m.subject=:actor and m.active
+                    group by m.school_id
+                    having bool_or(rp.permission in ('library.read','library.manage'))
+                       and bool_or(rp.permission in ('library.loans.read','library.loans.manage'))
+                )
+            limit 2
+            """).param("school",school).param("book",book).param("copy",copy).param("actor",actor)
+            .query(StaffCopyLoanPointer.class).list();
+        return matches.size()==1?Optional.of(matches.getFirst()):Optional.empty();
     }
 
     @Transactional

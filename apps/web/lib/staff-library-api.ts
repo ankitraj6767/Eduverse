@@ -36,8 +36,18 @@ export async function updateStaffLibraryBook(token: string, school: string, book
   return value;
 }
 export async function staffLibraryCopies(token: string, school: string, book: string, after?: string) {
-  return z.array(staffLibraryCopy).max(LIBRARY_BATCH + 1)
-    .parse(await (await response(copyPath(school, book) + '?' + query(after), token)).json());
+  return (await staffLibraryCopyPage(token,school,book,after)).rows;
+}
+export async function staffLibraryCopyPage(token:string,school:string,book:string,after?:string) {
+  const reply=await response(copyPath(school,book)+'?'+query(after),token);
+  const rows=z.array(staffLibraryCopy).max(LIBRARY_BATCH+1).parse(await reply.json());
+  const mime=reply.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const cache=reply.headers.get('cache-control')?.split(',').map(v=>v.trim().toLowerCase());
+  // Existing inventory reads keep their behavior; only a complete ordered page may mint a loan handoff.
+  const verified=reply.status===200&&!reply.headers.has('content-range')&&mime==='application/json'&&cache?.includes('no-store')===true&&
+    (!after||after===after.toLowerCase())&&rows.every((row,i)=>row.id===row.id.toLowerCase()&&
+      row.id!=='00000000-0000-0000-0000-000000000000'&&row.id>(i===0?(after??''):rows[i-1]!.id));
+  return {rows,verified};
 }
 export async function addStaffLibraryCopy(token: string, school: string, book: string, accessionCode: string) {
   const result = await response(copyPath(school, book), token, {accessionCode}, 'POST');
