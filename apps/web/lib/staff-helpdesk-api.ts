@@ -72,3 +72,28 @@ export async function actOnStaffHelpdeskTicket(token:string,school:string,id:str
     throw new Error('Exact helpdesk operation not confirmed');
   return receipt;
 }
+
+export class UnverifiedHelpdeskClaim extends Error {}
+export async function readHelpdeskClaimTicket(token:string,school:string,id:string){
+  const res=await response(ticket(school,id),token).catch((error:unknown)=>{
+    if(error instanceof TypeError)throw new UnverifiedHelpdeskClaim();
+    throw error;
+  });
+  const mime=res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const cache=res.headers.get('cache-control');
+  // The native exact response uses a bare directive; a quoted comma is not a separator.
+  const noStore=cache!==null&&!cache.includes('"')&&
+    cache.split(',').some(value=>value.trim().toLowerCase()==='no-store');
+  if(res.status!==200||res.headers.has('content-range')||mime!=='application/json'||!noStore){
+    void res.body?.cancel().catch(()=>{});
+    throw new UnverifiedHelpdeskClaim();
+  }
+  const raw:unknown=await res.json().catch((error:unknown)=>{
+    if(error instanceof SyntaxError||error instanceof TypeError)throw new UnverifiedHelpdeskClaim();
+    throw error;
+  });
+  const row=staffHelpdeskTicket.safeParse(raw);
+  if(!row.success||row.data.id!==id||row.data.closedAt&&Date.parse(row.data.closedAt)<Date.parse(row.data.createdAt))
+    throw new UnverifiedHelpdeskClaim();
+  return row.data;
+}

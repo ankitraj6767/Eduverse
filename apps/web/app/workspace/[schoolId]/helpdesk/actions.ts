@@ -3,15 +3,16 @@ import {revalidatePath} from 'next/cache';
 import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
 import {appOrigin,key} from '../../../../lib/auth';
+import {helpdeskClaimPath,sealHelpdeskClaimCheck} from '../../../../lib/helpdesk-claim-review';
 import {helpdeskResolutionPath,sealHelpdeskResolutionCheck} from '../../../../lib/helpdesk-resolution-review';
-import {actOnStaffHelpdeskTicket,editStaffHelpdeskCategory,exactStaffHelpdeskTicket,listStaffHelpdeskCategories,openStaffHelpdeskCategory}
+import {actOnStaffHelpdeskTicket,editStaffHelpdeskCategory,exactStaffHelpdeskTicket,listStaffHelpdeskCategories,openStaffHelpdeskCategory,readHelpdeskClaimTicket}
   from '../../../../lib/staff-helpdesk-api';
 import {HELPDESK_PAGE,allowedHelpdeskOperation,helpdeskOperation,helpdeskRevision,newStaffCategory,saveStaffCategory,
   staffHelpdeskId,staffHelpdeskPath,staffHelpdeskResolution,type HelpdeskReceipt}
   from '../../../../lib/staff-helpdesk-contracts';
 import {staffHelpdeskAccess} from './access';
 
-export type HelpdeskSave={kind:'idle'|'saved'|'error'|'stale';message?:string;receipt?:HelpdeskReceipt;resolutionCheck?:string};
+export type HelpdeskSave={kind:'idle'|'saved'|'error'|'stale';message?:string;receipt?:HelpdeskReceipt;resolutionCheck?:string;claimCheck?:string};
 const stale:HelpdeskSave={kind:'stale',message:'The exact record or revision changed. Verify the current details before trying again.'};
 const denied:HelpdeskSave={kind:'error',message:'This exact helpdesk action is unavailable to your account.'};
 const confirmed=async(form:FormData)=>(await headers()).get('origin')===appOrigin()&&form.get('confirmed')==='yes';
@@ -63,8 +64,10 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
   let writeStarted=false;
   try{
     if(guided){
-      const row=await exactStaffHelpdeskTicket(token,current.id,id.data);
-      if(row.revision!==revision.data||allowedHelpdeskOperation(row)!==action.data)return stale;
+      const row=action.data==='claim'?await readHelpdeskClaimTicket(token,current.id,id.data):
+        await exactStaffHelpdeskTicket(token,current.id,id.data);
+      if(row.revision!==revision.data||allowedHelpdeskOperation(row)!==action.data||
+         action.data==='claim'&&(row.assignedToMe||row.closedAt!==null||row.resolution!==null))return stale;
     }
     writeStarted=true;
     const receipt=await actOnStaffHelpdeskTicket(token,current.id,id.data,action.data,revision.data,note?.data);
@@ -77,6 +80,13 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
   }catch(error){
     const result=failed(error);
     const possiblyCommitted=!(error instanceof ApiError)||[500,502,503,504].includes(error.status);
+    if(writeStarted&&guided&&action.data==='claim'&&possiblyCommitted){
+      const scope={school:current.id,ticket:id.data};
+      try{
+        const review=await sealHelpdeskClaimCheck(key(),token,scope,revision.data);
+        return {...result,claimCheck:helpdeskClaimPath(scope,review)};
+      }catch{/* The ordinary exact reload remains available when a check cannot be prepared. */}
+    }
     if(writeStarted&&guided&&action.data==='resolution'&&note?.success&&possiblyCommitted){
       const scope={school:current.id,ticket:id.data};
       try{
