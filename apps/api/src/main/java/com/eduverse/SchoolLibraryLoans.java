@@ -5,6 +5,7 @@ import jakarta.validation.constraints.*;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -61,6 +62,12 @@ class SchoolLibraryLoans {
     ResponseEntity<List<MemberLibraryLoan>> mine(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return privateBody(loans.member(SchoolDirectory.subject(jwt),school,null,limit,after));
+    }
+    @GetMapping("/my-library/loans/{loan}")
+    ResponseEntity<MemberLibraryLoan> ownLoan(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID loan) {
+        return loans.ownLoan(SchoolDirectory.subject(jwt),school,loan).map(SchoolLibraryLoans::privateBody)
+            .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
     }
     @GetMapping("/my-library/loans/children/{child}")
     ResponseEntity<List<MemberLibraryLoan>> child(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID child,
@@ -234,6 +241,24 @@ class SchoolLibraryLoanService {
             """+linked+" and link.student_id=l.student_id)", "l.id",school,limit,after).param("student",student).param("actor",actor);
         if(child!=null) query.param("child",child);
         return query.query(MemberLibraryLoan.class).list();
+    }
+
+    @Transactional(readOnly=true)
+    Optional<MemberLibraryLoan> ownLoan(String actor,UUID school,UUID loan) {
+        schools.scope(school);
+        // The exact loan, current own relationship, and module must coexist in the same read snapshot.
+        return db.sql("""
+            select l.id as cursor,b.title,b.author,l.issued_on,l.due_on,l.returned_on
+            from library_loan l join library_book b on b.school_id=l.school_id and b.id=l.book_id
+            join student_account link on link.school_id=l.school_id and link.student_id=l.student_id
+                and link.subject=:actor and link.revoked_at is null
+            join school_membership m on m.school_id=link.school_id and m.subject=link.subject and m.active
+            join school s on s.id=m.school_id and s.active
+            join school_module_catalog module on module.module_key='library'
+            left join school_module_setting setting on setting.school_id=s.id and setting.module_key=module.module_key
+            where l.school_id=:school and l.id=:loan and coalesce(setting.enabled,module.default_enabled)
+            """).param("school",school).param("actor",actor).param("loan",loan)
+            .query(MemberLibraryLoan.class).optional();
     }
 
     private StaffLibraryLoan staffLoan(UUID school,UUID loan) {

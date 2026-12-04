@@ -1,0 +1,50 @@
+openapi: 3.1.0
+info:
+  title: Exact own library loan
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/my-library/loans/{loan}:
+    get:
+      operationId: readExactOwnLibraryLoan
+      description: >-
+        Read one previously recorded loan for the learner currently linked to the signed-in account.
+        Use the cursor from the selected row of the own loan list in the same school.
+        The read never selects another loan, falls back to a linked child, or modifies a loan.
+        A null returnedOn means no return date was recorded in the verified snapshot.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: loan, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current authorized snapshot of the selected loan.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnLoan'
+        '400':
+          description: Malformed path identifier.
+        '401':
+          description: Missing or invalid authentication.
+        '404':
+          description: Empty response. The exact selection could not be verified; this does not establish that the loan never existed.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    OwnLoan:
+      type: object
+      additionalProperties: false
+      required: [cursor, title, author, issuedOn, dueOn, returnedOn]
+      properties:
+        cursor: { type: string, format: uuid }
+        title: { type: string }
+        author: { type: [string, 'null'] }
+        issuedOn: { type: string, format: date }
+        dueOn: { type: string, format: date }
+        returnedOn: { type: [string, 'null'], format: date }
