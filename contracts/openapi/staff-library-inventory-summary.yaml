@@ -1,0 +1,47 @@
+openapi: 3.1.0
+info:
+  title: Staff school library inventory summary
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/library/inventory-summary:
+    get:
+      operationId: readStaffLibraryInventorySummary
+      description: >-
+        Read whole-school catalogue and physical-copy counts from one database snapshot. Requires
+        an active school and membership, Library enabled, and the existing library.read or
+        library.manage permission. Counts include all publication states and are not filtered by a
+        catalogue search or page. Active means recorded as active, not available to borrow. This
+        does not include digital resources, loans, holds, borrower identity, or circulation totals.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The school's five verified counts. Zero is a valid recorded count.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventorySummary'
+        '400':
+          description: Malformed school identifier.
+        '401':
+          description: Missing or invalid authentication.
+        '403':
+          description: School inventory access is unavailable. No counts are returned.
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    InventorySummary:
+      type: object
+      additionalProperties: false
+      required: [draftTitles, publishedTitles, archivedTitles, activeCopies, retiredCopies]
+      properties:
+        draftTitles: { type: integer, format: int64, minimum: 0 }
+        publishedTitles: { type: integer, format: int64, minimum: 0 }
+        archivedTitles: { type: integer, format: int64, minimum: 0 }
+        activeCopies: { type: integer, format: int64, minimum: 0 }
+        retiredCopies: { type: integer, format: int64, minimum: 0 }
