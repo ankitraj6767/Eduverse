@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
-import { getMyStaffLeaveCapability, listMyStaffLeave, listMyStaffLeaveCategories, readMyStaffLeave } from '../../../../lib/my-staff-leave-api';
+import { getMyStaffLeaveCapability, listMyStaffLeave, listMyStaffLeaveCategories, readKnownOwnLeave, readMyStaffLeave } from '../../../../lib/my-staff-leave-api';
 import {
   canWithdrawMyStaffLeave, MY_STAFF_LEAVE_PAGE, myStaffLeaveQuery, myStaffLeaveStates, myStaffLeaveUrl,
   staffLeaveDayCount, type MyStaffLeaveRecord, type MyStaffLeaveSelection,
@@ -11,6 +11,7 @@ import { openMyStaffLeave, sealMyStaffLeave } from '../../../../lib/my-staff-lea
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { StaffLeaveDraftForm, StaffLeaveWithdrawalForm } from './forms';
+import { openKnownOwnLeave } from './reference-action';
 import styles from './staff-leave.module.css';
 
 export const metadata: Metadata = {
@@ -45,12 +46,15 @@ export default async function MyStaffLeave({ params, searchParams }: {
   const sign = (choice: MyStaffLeaveSelection) => sealMyStaffLeave(key(), token, school.id, choice);
   const link = async (choice: MyStaffLeaveSelection) => myStaffLeaveUrl(school.id, await sign(choice));
   const root = myStaffLeaveUrl(school.id);
-  const [categoriesUrl, recordsUrl] = await Promise.all([link({ kind: 'categories' }), link({ kind: 'records' })]);
+  const [categoriesUrl, recordsUrl, knownUrl] = await Promise.all([
+    link({ kind: 'categories' }), link({ kind: 'records' }), link({ kind: 'known' }),
+  ]);
   const categories = view?.kind === 'categories' || view?.kind === 'category'
     ? await academicView(listMyStaffLeaveCategories(token, school.id, view.after)) : [];
   const records = view?.kind === 'records' ? await academicView(listMyStaffLeave(token, school.id, view.after)) : [];
-  const item = view?.kind === 'detail' || view?.kind === 'withdraw'
-    ? await academicView(readMyStaffLeave(token, school.id, view.leave)) : null;
+  const item = view?.kind === 'known-detail' ? await academicView(readKnownOwnLeave(token, school.id, view.leave))
+    : view?.kind === 'detail' || view?.kind === 'withdraw'
+      ? await academicView(readMyStaffLeave(token, school.id, view.leave)) : null;
   const pageCategories = categories.slice(0, MY_STAFF_LEAVE_PAGE);
   const pageRecords = records.slice(0, MY_STAFF_LEAVE_PAGE);
   const chosen = view?.kind === 'category' ? pageCategories.find(({ id }) => id === view.category) : null;
@@ -81,7 +85,23 @@ export default async function MyStaffLeave({ params, searchParams }: {
         {view && <a href={root}>Staff leave home</a>}
         <a className="button secondary" href={categoriesUrl}>Request leave</a>
         <a className="button secondary" href={recordsUrl}>View my requests</a>
+        <a className="button secondary" href={knownUrl}>Check a known request reference</a>
       </nav>
+      {view?.kind === 'known' && <section className="panel" aria-labelledby="known-own-leave">
+        <h2 id="known-own-leave">Check a known request reference</h2>
+        <p id="known-own-leave-guide">Enter a reference from the details of one of your own leave requests. This does not change any request.</p>
+        {view.invalid && <p role="alert">Enter one full request reference. No request was opened.</p>}
+        <form action={openKnownOwnLeave.bind(null,school.id)} aria-label="Check my exact leave reference">
+          <label>Request reference<input name="reference" type="text" maxLength={64} autoComplete="off" spellCheck={false} required
+            aria-describedby="known-own-leave-guide" aria-invalid={view.invalid || undefined}/></label>
+          <p><button className="button secondary" type="submit">Check this reference</button></p>
+        </form>
+      </section>}
+      {view?.kind === 'known-detail' && !item && <section className="panel" aria-labelledby="known-own-leave-unavailable">
+        <h2 id="known-own-leave-unavailable">Request not verified</h2>
+        <p role="status">This reference could not be verified in your current workspace. No leave request was changed.</p>
+        <p><a className="button secondary" href={myStaffLeaveUrl(school.id,selection)}>Check this reference again</a></p>
+      </section>}
       {view?.kind === 'categories' && <section className="panel" aria-labelledby="staff-leave-categories">
         <h2 id="staff-leave-categories">Choose a leave category</h2>
         {categoryLinks.length ? <ul className="academic-list">{categoryLinks.map(({ label, url }) =>
@@ -113,6 +133,7 @@ export default async function MyStaffLeave({ params, searchParams }: {
       {item && <section className="panel" aria-labelledby="staff-leave-exact">
         <h2 id="staff-leave-exact">{view?.kind === 'withdraw' ? 'Review withdrawal' : 'Leave request details'}</h2>
         <LeaveDetail item={item} />
+        {view?.kind === 'known-detail' && <p><a href={knownUrl}>Check another reference</a></p>}
         {withdrawUrl && <a className="button secondary" href={withdrawUrl}>Review withdrawal</a>}
         {detailUrl && <p><a href={detailUrl}>Back to current request</a></p>}
         {view?.kind === 'withdraw' && (review ? <StaffLeaveWithdrawalForm school={school.id} selection={review} />

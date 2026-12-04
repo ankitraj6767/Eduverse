@@ -6,7 +6,7 @@ import { key } from '../../../../lib/auth';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import {
-  memberCertificateCapability, proveCertificateOwner, readMemberCertificate, readMemberCertificates,
+  IncompleteMemberCertificatePage, memberCertificateCapability, proveCertificateOwner, readMemberCertificate, readMemberCertificates,
 } from '../../../../lib/member-certificate-api';
 import { MEMBER_CERTIFICATE_PAGE, certificateQuery, memberCertificateUrl, type CertificateSelection } from '../../../../lib/member-certificate-contracts';
 import { openCertificateSelection, sealCertificateSelection } from '../../../../lib/member-certificate-ticket';
@@ -61,23 +61,40 @@ export default async function MyCertificates({ params, searchParams }: {
   const nextChild = childLast && children.length > childRecords.length
     ? await link({ kind: 'choose-child', after: childLast.studentId }) : null;
 
-  if (view?.kind === 'list' || view?.kind === 'detail') await academicView(proveCertificateOwner(token, school.id, view.owner));
-  const loaded = view?.kind === 'list' ? await academicView(readMemberCertificates(token, school.id, view.owner, view.after)) : [];
-  const visible = loaded.slice(0, MEMBER_CERTIFICATE_PAGE);
+  if (view?.kind === 'detail') await academicView(proveCertificateOwner(token, school.id, view.owner));
+  const loaded = view?.kind === 'list' ? await academicView((async () => {
+    await proveCertificateOwner(token, school.id, view.owner, true);
+    const rows = await readMemberCertificates(token, school.id, view.owner, view.after);
+    if (view.owner.mode === 'child') {
+      // Reprove the same child link in the original chooser page before displaying the returned list.
+      await proveCertificateOwner(token, school.id, view.owner, true);
+    }
+    return rows;
+  })()).catch((cause: unknown) => {
+    if (cause instanceof IncompleteMemberCertificatePage ||
+        (cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+    throw cause;
+  }) : [];
+  const visible = loaded?.slice(0, MEMBER_CERTIFICATE_PAGE) ?? [];
   const last = visible.at(-1);
   const items = view?.kind === 'list' ? await Promise.all(visible.map(async ({ id, reference, issuedOn, academicYearLabel, classLabel, section }) => ({
-    reference, issuedOn, academicYearLabel, classLabel, section, url: await link({ kind: 'detail', owner: view.owner, certificate: id }),
+    reference, issuedOn, academicYearLabel, classLabel, section,
+    url: await link({ kind: 'detail', owner: view.owner, certificate: id,
+      ...(view.after ? { returnAfter: view.after } : {}) }),
   }))) : [];
-  const first = view?.kind === 'list' && view.after ? await link({ kind: 'list', owner: view.owner }) : null;
-  const next = view?.kind === 'list' && last && loaded.length > visible.length ? await link({ ...view, after: last.id }) : null;
-  // Only the exact certificate read can recover here, after the owner was freshly verified.
+  const first = view?.kind === 'list' && loaded && view.after ? await link({ kind: 'list', owner: view.owner }) : null;
+  const next = view?.kind === 'list' && loaded && last && loaded.length > visible.length ? await link({ ...view, after: last.id }) : null;
+  // Exact detail uses its independent existing recovery, separate from the list.
   const detail = view?.kind === 'detail' ? await academicView(readMemberCertificate(token, school.id, view.owner, view.certificate))
     .catch((cause: unknown) => {
       if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
           (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
       throw cause;
     }) : null;
-  const list = view?.kind === 'detail' ? await link({ kind: 'list', owner: view.owner }) : null;
+  // The same sealed detail selection carries this navigation hint only; exact reads and PDF still use owner + certificate.
+  const list = view?.kind === 'detail' ? await link({ kind: 'list', owner: view.owner,
+    ...(view.returnAfter ? { after: view.returnAfter } : {}) }) : null;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="My certificates">
     <RevalidatePrivatePage />
@@ -106,7 +123,10 @@ export default async function MyCertificates({ params, searchParams }: {
       <p><a href={view.owner.mode === 'child' && chooser ? chooser : root}>
         {view.owner.mode === 'child' ? 'Choose another linked child' : 'Back to certificate choices'}
       </a></p>
-      {items.length ? <ul className="academic-list">{items.map(({ reference, issuedOn, academicYearLabel, classLabel, section, url }, index) =>
+      {loaded === null && selection ? <>
+        <p role="status">The released certificate list could not be verified. No certificate or download was opened.</p>
+        <p><a href={memberCertificateUrl(school.id, 'page', selection)}>Retry this certificate page</a></p>
+      </> : items.length ? <ul className="academic-list">{items.map(({ reference, issuedOn, academicYearLabel, classLabel, section, url }, index) =>
         <li key={url}><div><strong>Bonafide certificate</strong><p>Reference: {reference}</p>
           <p id={'certificate-snapshot-' + index}>Academic year: {academicYearLabel} · {classLabel} · Section {section}</p>
           <p>Issued <time dateTime={issuedOn}>{issuedOn}</time></p></div>

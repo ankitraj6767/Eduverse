@@ -40,6 +40,24 @@ export async function readMyStaffLeave(token: string, school: string, leave: str
   if (item.id !== leave) throw new Error('Unexpected private leave request');
   return item;
 }
+export async function readKnownOwnLeave(token:string,school:string,leave:string) {
+  try {
+    const reply=await response(exact(school,leave),token);
+    const mime=reply.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    const cache=reply.headers.get('cache-control')?.split(',').map(value=>value.trim().toLowerCase());
+    if(reply.status!==200||reply.headers.has('content-range')||mime!=='application/json'||!cache?.includes('no-store')){
+      void reply.body?.cancel().catch(()=>{});
+      return null;
+    }
+    const checked=myStaffLeaveRecord.safeParse(await reply.json());
+    return checked.success&&checked.data.id===leave?checked.data:null;
+  }catch(cause){
+    if(cause instanceof ApiError&&[404,429,502,503,504].includes(cause.status)||
+      cause instanceof SyntaxError||cause instanceof TypeError||
+      (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+    throw cause;
+  }
+}
 export async function submitMyStaffLeaveReview(token: string, school: string, review: MyStaffLeaveReview) {
   if (review.kind === 'submit-review') {
     const receipt = await response(root(school) + '/requests', token,

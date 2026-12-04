@@ -39,6 +39,16 @@ test('opaque detail binds exact account/tenant and download rejects raw, duplica
   assert.equal(parseCertificateDownload(new URLSearchParams({ selection: ticket })), ticket);
   assert.equal(parseCertificateDownload(new URLSearchParams('selection=' + ticket + '&selection=' + ticket)), null);
   assert.equal(parseCertificateDownload(new URLSearchParams({ selection: ticket, child: id(4) })), null);
+  const laterScope = { ...scope, returnAfter: id(6) };
+  const laterTicket = await sealCertificateSelection(key, token, id(1), laterScope);
+  assert.ok(!laterTicket.includes(id(6)));
+  assert.deepEqual(await openCertificateSelection(key, laterTicket, token, id(1)), laterScope);
+  assert.equal(await openCertificateSelection(key, laterTicket, token+'x', id(1)), null);
+  assert.equal(await openCertificateSelection(key, laterTicket, token, id(2)), null);
+  assert.equal(parseCertificateDownload(new URLSearchParams({ selection: laterTicket })), laterTicket);
+  assert.ok(!certificateQuery.safeParse({ selection: laterTicket, returnAfter: id(6) }).success);
+  await assert.rejects(sealCertificateSelection(key, token, id(1), { ...laterScope, returnAfter: id(7) }));
+  await assert.rejects(sealCertificateSelection(key, token, id(1), { ...laterScope, returnAfter: id(8) }));
 });
 
 
@@ -50,7 +60,8 @@ test('a linked guardian can choose the correct released school-year certificate 
   const older={...row,id:id(100),reference:'FIX-OLD',academicYearLabel:'2025–26',classLabel:'Grade 5',section:'B'};
   const recent={...row,id:id(101),reference:'FIX-NEW',academicYearLabel:'2026–27',classLabel:'Grade 6',section:'A'};
   const calls:string[]=[];
-  let currentLink=true, pdfAvailable=false;
+  let currentLink=true, pdfAvailable=false,revokeAfterList=false, linkedEnvelope:ResponseInit|undefined;
+  let listResponse=()=>Response.json([older,recent]);
   let exactResponse=()=>Response.json(older);
   const denied=new Error('synthetic not found');
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -65,11 +76,14 @@ test('a linked guardian can choose the correct released school-year certificate 
     if(url.pathname===caps)return Response.json({enabled:true,pdfAvailable});
     if(url.pathname===linked){
       assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'25',after:childAfter});
-      return Response.json(currentLink?[{studentId:child,displayName:'Current learner label not shown'}]:[]);
+      return Response.json(currentLink?[{studentId:child,displayName:'Current learner label not shown'}]:
+        [{studentId:id(51),displayName:'Still linked sibling'}],linkedEnvelope);
     }
     if(url.pathname===list){
-      assert.equal(url.search,'?limit=25');
-      return Response.json([older,recent]);
+      const after=url.searchParams.get('after');
+      assert.equal(url.search,after?'?limit=25&after='+id(98):'?limit=25');
+      if(revokeAfterList)currentLink=false;
+      return listResponse();
     }
     assert.equal(url.pathname,list+'/'+older.id);
     return exactResponse();
@@ -123,13 +137,14 @@ test('a linked guardian can choose the correct released school-year certificate 
     if(certificate===older)openOlder=selection;
   }
   const parents=[member,caps,linked+'?limit=25&after='+childAfter];
-  assert.deepEqual(calls,[...parents,list+'?limit=25']);
+  const listReads=[...parents,list+'?limit=25',parents[2]];
+  assert.deepEqual(calls.splice(0),listReads);
   assert.doesNotMatch(html,/Current learner label not shown|Fixture learner|Download PDF/);
   assert.match(await render(openOlder),/<dt>Academic year<[/]dt><dd>2025–26<[/]dd>.*<dt>Class and section<[/]dt><dd>Grade 5 · B<[/]dd>/);
-  assert.deepEqual(calls.slice(4),[...parents,list+'/'+older.id]);
+  assert.deepEqual(calls.splice(0),[...parents,list+'/'+older.id]);
   currentLink=false;
   await assert.rejects(render(entry),denied);
-  assert.deepEqual(calls.slice(8),parents);
+  assert.deepEqual(calls.splice(0),parents);
 
   const exactReads=[...parents,list+'/'+older.id];
   const target=(markup:string,label:string)=>{
@@ -158,7 +173,7 @@ test('a linked guardian can choose the correct released school-year certificate 
     const back=target(unavailable,'Back to released certificates');
     assert.deepEqual(await openCertificateSelection(key,back,token,school),{kind:'list',owner});
     assert.match(await render(back),/FIX-OLD/);
-    assert.deepEqual(calls.splice(0),[...parents,list+'?limit=25']);
+    assert.deepEqual(calls.splice(0),listReads);
   }
   pdfAvailable=false;
   exactResponse=()=>Response.json(older);
@@ -175,5 +190,72 @@ test('a linked guardian can choose the correct released school-year certificate 
   exactResponse=()=>new Response(null,{status:503});
   currentLink=false;
   await assert.rejects(render(openOlder),denied);
-  assert.deepEqual(calls,parents);
+  assert.deepEqual(calls.splice(0),parents);
+
+  currentLink=true;
+  const later=await sealCertificateSelection(key,token,school,{kind:'list',owner,after:id(98)});
+  const laterPath=list+'?limit=25&after='+id(98);
+  const envelopes:ResponseInit[]=[{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}},
+    {headers:{'Content-Type':'text/plain'}}];
+  for(const response of [...envelopes.flatMap(init=>[()=>Response.json([],init),()=>Response.json([older],init)]),
+    ()=>new Response(null,{status:503})]){
+    listResponse=response;
+    const markup=await render(later);
+    assert.match(markup,/The released certificate list could not be verified/);
+    assert.doesNotMatch(markup,/FIX-OLD|FIX-NEW|No released certificates|Open certificate|Download PDF|Still linked sibling/);
+    assert.equal(target(markup,'Retry this certificate page'),later);
+    assert.deepEqual(calls.splice(0),[...parents,laterPath]);
+  }
+  linkedEnvelope={status:206};
+  assert.match(await render(entry),/The released certificate list could not be verified/);
+  assert.deepEqual(calls.splice(0),parents);
+  linkedEnvelope=undefined;
+  listResponse=()=>Response.json([]);
+  assert.match(await render(entry),/No released certificates/);
+  assert.deepEqual(calls.splice(0),listReads);
+  listResponse=()=>Response.json([older]);
+  revokeAfterList=true;
+  await assert.rejects(render(entry),denied);
+  assert.deepEqual(calls.splice(0),listReads);
+
+  // Follow the actual Next and Open links before checking the explicit Back from both detail states.
+  revokeAfterList=false;
+  currentLink=true;
+  exactResponse=()=>Response.json(older);
+  const firstPage=Array.from({length:24},(_,i)=>({...older,id:id(75+i),reference:'FIX-PAGE-ONE-'+i}));
+  listResponse=()=>Response.json([...firstPage,older]);
+  const nextPage=target(await render(entry),'Next page');
+  assert.deepEqual(await openCertificateSelection(key,nextPage,token,school),{kind:'list',owner,after:id(98)});
+  assert.deepEqual(calls.splice(0),listReads);
+  listResponse=()=>Response.json([older]);
+  const laterListReads=[...parents,laterPath,parents[2]];
+  const laterList=await render(nextPage);
+  assert.deepEqual(calls.splice(0),laterListReads);
+  const laterHref=laterList.match(/href="([^"]+)" aria-label="Open certificate FIX-OLD"/)?.[1];
+  assert.ok(laterHref&&!laterHref.includes(id(98)));
+  const laterDetail=new URL(laterHref,'https://fixture.example').searchParams.get('selection')!;
+  assert.deepEqual(await openCertificateSelection(key,laterDetail,token,school),
+    {kind:'detail',owner,certificate:older.id,returnAfter:id(98)});
+
+  for(const available of [true,false]){
+    exactResponse=()=>available?Response.json(older):new Response(null,{status:503});
+    const detail=await render(laterDetail);
+    assert.deepEqual(calls.splice(0),exactReads);
+    if(available)assert.match(detail,/FIX-OLD/);
+    else {
+      assert.match(detail,/Certificate details are temporarily unavailable/);
+      assert.doesNotMatch(detail,/FIX-OLD|Still linked sibling/);
+      assert.equal(target(detail,'Retry this certificate'),laterDetail);
+    }
+    const back=target(detail,'Back to released certificates');
+    assert.deepEqual(await openCertificateSelection(key,back,token,school),{kind:'list',owner,after:id(98)});
+    const restored=await render(back);
+    assert.match(restored,/FIX-OLD/);
+    assert.doesNotMatch(restored,/FIX-PAGE-ONE|Still linked sibling/);
+    assert.deepEqual(calls.splice(0),laterListReads);
+    currentLink=false;
+    await assert.rejects(render(back),denied);
+    assert.deepEqual(calls.splice(0),parents);
+    currentLink=true;
+  }
 });

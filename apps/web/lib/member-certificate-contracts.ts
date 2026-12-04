@@ -15,8 +15,9 @@ export const certificateIdentity = z.discriminatedUnion('mode', [
 export const certificateSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('choose-child'), after: id.optional() }),
   z.object({ kind: z.literal('list'), owner: certificateIdentity, after: id.optional() }),
-  z.object({ kind: z.literal('detail'), owner: certificateIdentity, certificate: id }),
-]);
+  z.object({ kind: z.literal('detail'), owner: certificateIdentity, certificate: id, returnAfter: id.optional() }),
+]).refine((selection) => selection.kind !== 'detail' || selection.returnAfter === undefined ||
+  selection.returnAfter < selection.certificate);
 export const privateCertificate = z.object({
   id, reference: z.string().regex(/^[A-Z0-9][A-Z0-9./_-]{0,39}$/), kind: z.literal('BONAFIDE'),
   schoolLabel: text(160), studentLabel: text(160), academicYearLabel: text(100), classLabel: text(100), section: text(80),
