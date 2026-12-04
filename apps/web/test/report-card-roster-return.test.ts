@@ -46,6 +46,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
   const received:Array<{path:string; query:Record<string,string>}>=[];
   const modules=new Map<string,Record<string,unknown>>();
   let sourceReply=sourceStatus, scheduleReply=scheduleStatus;
+  let cohortReply:(()=>Response)|undefined, rosterReply:(()=>Response)|undefined;
   const fetchFixture:typeof fetch=async(input, init)=>{
     assert.ok(input instanceof URL);
     assert.equal(input.origin,origin);
@@ -56,8 +57,8 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     const path=input.pathname, query=Object.fromEntries(input.searchParams);
     received.push({path,query});
     if(path==='/api/v1/me/schools')return Response.json(membership?[{...school,permissions}]:[]);
-    if(path===cohortApi)return Response.json(cohorts);
-    if(path===rosterApi)return Response.json([{studentId:learner,studentName:target.studentName}]);
+    if(path===cohortApi)return cohortReply?.()??Response.json(cohorts);
+    if(path===rosterApi)return rosterReply?.()??Response.json([{studentId:learner,studentName:target.studentName}]);
     if(path===draftApi+'/context')return contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus});
     const version=query.version&&!wrongSnapshot?Number(query.version):scheduleContext?.version??latestVersion;
     const current={id:id(58),templateId:currentTemplate.id,version,cardRevision:scheduleContext?.version??latestVersion,
@@ -149,7 +150,8 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     };
     return proof.openReportReviewReturn(new Uint8Array(32).fill(21),session,scope,ticket);
   };
-  return {received,inspectReturn,setScheduleStatus:(status:number)=>{scheduleReply=status;},setSourceStatus:(status:number)=>{sourceReply=status;},paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
+  return {received,inspectReturn,setCohortReply:(reply?:()=>Response)=>{cohortReply=reply;},setRosterReply:(reply?:()=>Response)=>{rosterReply=reply;},
+    setScheduleStatus:(status:number)=>{scheduleReply=status;},setSourceStatus:(status:number)=>{sourceReply=status;},paths:()=>received.map(({path})=>path),list:(query:Query=discovered)=>render('',query),
     compose:(query:Query)=>render('[yearId]/[termId]/[studentId]',query),review:(query:Query)=>render('[yearId]/[termId]/[studentId]/review',query),
     sources:(query:Query)=>render('[yearId]/[termId]/[studentId]/review/released-sources',query),
     schedule:(query:Query={})=>render('[yearId]/[termId]/[studentId]/review/schedule',query)};
@@ -916,4 +918,75 @@ test('incomplete explicit attendance comparisons cannot establish a match, diffe
       assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}});
     });
   }
+});
+
+test('a partial ordinary report cohort cannot expose a choice or load a roster, and retry retains exactly both cursors', async () => {
+  const exactReads = [{path:'/api/v1/me/schools',query:{}},{path:cohortApi,query:{limit:'25',after:cohortAfter}}];
+  for (const faulty of [
+    () => Response.json([],{status:206}),
+    () => Response.json([defaultCohort],{status:202}),
+    () => Response.json([defaultCohort],{headers:{'Content-Range':'items 0-0/2'}}),
+    () => Response.json([{...defaultCohort,cursor:learner}]),
+    () => new Response(null,{status:503}),
+  ]) {
+    const f=fixture();
+    f.setCohortReply(faulty);
+    const unavailable=await f.list();
+    assert.match(unavailable,/Class and term choices could not be verified/);
+    assert.doesNotMatch(unavailable,/Grade 5|Synthetic learner|View class roster|Open private report draft|No available classes|First page|Next page/);
+    assert.deepEqual(f.received.splice(0),exactReads);
+    const retry=link(unavailable,'Retry this exact report-card page');
+    assert.deepEqual(retry,{path:base,query:discovered});
+    f.setCohortReply();
+    const restored=await f.list(retry.query);
+    assert.match(restored,/Synthetic learner/);
+    assert.deepEqual(f.received,[...exactReads,{path:rosterApi,query:{limit:'25',after}}]);
+  }
+  const initial=fixture();
+  initial.setCohortReply(()=>Response.json([],{status:206}));
+  assert.deepEqual(link(await initial.list({cohortAfter}),'Retry this exact report-card page'),{path:base,query:{cohortAfter}});
+  assert.deepEqual(initial.received,exactReads);
+});
+
+test('a partial exact class report roster hides student controls without claiming absence; complete empty still means empty', async () => {
+  const privateRow = {studentId:learner,studentName:target.studentName};
+  const exactReads = [{path:'/api/v1/me/schools',query:{}},{path:cohortApi,query:{limit:'25',after:cohortAfter}},
+    {path:rosterApi,query:{limit:'25',after}}];
+  for (const faulty of [
+    () => Response.json([privateRow],{status:206}),
+    () => Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+    () => new Response('{',{headers:{'Content-Type':'application/json'}}),
+  ]) {
+    const f=fixture({permissions:['reports.cards.publish']});
+    f.setRosterReply(faulty);
+    const unavailable=await f.list();
+    assert.match(unavailable,/Class report roster could not be verified/);
+    assert.doesNotMatch(unavailable,/Grade 5|Synthetic learner|Review report card|No private drafts|First page|Next page/);
+    assert.deepEqual(f.received.splice(0),exactReads);
+    f.setRosterReply(()=>Response.json([]));
+    const retry=link(unavailable,'Retry this exact report-card page');
+    assert.deepEqual(retry,{path:base,query:discovered});
+    assert.match(await f.list(retry.query),/No private drafts are available for review on this page/);
+    assert.deepEqual(f.received,exactReads);
+  }
+  const empty=fixture();
+  empty.setCohortReply(()=>Response.json([]));
+  assert.match(await empty.list({cohortAfter}),/No available classes and terms are listed on this page/);
+  await assert.rejects(empty.list(discovered),(error)=>error===denied);
+});
+
+test('reason-specific staff permission denial is preserved before or during scoped report discovery', async () => {
+  const membershipPath='/api/v1/me/schools';
+  for (const status of [401,403,404]) {
+    for (const stage of ['cohort','roster'] as const) {
+      const f=fixture();
+      const response=()=>new Response(null,{status});
+      if (stage==='cohort') f.setCohortReply(response); else f.setRosterReply(response);
+      await assert.rejects(f.list(),(error)=>error===(status===401?redirect:denied));
+      assert.deepEqual(f.paths(),stage==='cohort'?[membershipPath,cohortApi]:[membershipPath,cohortApi,rosterApi]);
+    }
+  }
+  const noPermission=fixture({permissions:['academics.read']});
+  await assert.rejects(noPermission.list(),(error)=>error===denied);
+  assert.deepEqual(noPermission.paths(),[membershipPath]);
 });

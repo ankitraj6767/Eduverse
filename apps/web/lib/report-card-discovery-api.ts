@@ -20,18 +20,36 @@ function advancesPage(keys: readonly string[], after?: string) {
   return true;
 }
 
+export class UnverifiedStaffReportPage extends Error {
+  constructor() { super('The exact staff report-card page could not be verified'); }
+}
+async function completeStaffReportPage(token: string, path: string): Promise<unknown> {
+  const reply = await response(path, token);
+  const mime = reply.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  if (reply.status !== 200 || reply.headers.has('Content-Range') || mime !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw new UnverifiedStaffReportPage();
+  }
+  try { return await reply.json(); }
+  catch { throw new UnverifiedStaffReportPage(); }
+}
+
 export async function reportCardCohorts(token: string, school: string, after?: string) {
   const path = schoolPath(school) + '/report-card-cohorts?' + pageParams(REPORT_CARD_COHORT_PAGE, after);
-  return z.array(reportCardCohortSchema).max(REPORT_CARD_COHORT_PAGE + 1)
+  const page = z.array(reportCardCohortSchema).max(REPORT_CARD_COHORT_PAGE + 1)
     .refine((items) => advancesPage(items.map(({ cursor }) => cursor), after))
-    .parse(await (await response(path, token)).json());
+    .safeParse(await completeStaffReportPage(token, path));
+  if (!page.success) throw new UnverifiedStaffReportPage();
+  return page.data;
 }
 
 export async function reportCardRoster(token: string, school: string, cohort: ReportCardCohort, after?: string) {
   const { yearId, termId, classId } = reportCardCohortSchema.parse(cohort);
   const path = schoolPath(school) + '/academic-years/' + yearId + '/terms/' + termId + '/classes/' + classId +
     '/report-card-roster?' + pageParams(REPORT_CARD_ROSTER_PAGE, after);
-  return z.array(reportCardRosterRowSchema).max(REPORT_CARD_ROSTER_PAGE + 1)
+  const page = z.array(reportCardRosterRowSchema).max(REPORT_CARD_ROSTER_PAGE + 1)
     .refine((items) => advancesPage(items.map(({ studentId }) => studentId), after))
-    .parse(await (await response(path, token)).json());
+    .safeParse(await completeStaffReportPage(token, path));
+  if (!page.success) throw new UnverifiedStaffReportPage();
+  return page.data;
 }
