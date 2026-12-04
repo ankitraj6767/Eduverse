@@ -19,7 +19,18 @@ const signIn = new Error('Synthetic Next sign-in redirect');
 const token = 'synthetic-member-session';
 type Query = Record<string, string | string[] | undefined>;
 
-function fixture({ signedIn = true, status = 200 }: { signedIn?: boolean; status?: number } = {}) {
+const closure={id:'b88ac8bf-6223-4fcf-87ce-000000000001',kind:'CLOSURE',title:'Synthetic school closure',
+  startsOn:'2025-09-04',endsOn:'2025-09-04',classLabel:null,section:null};
+const ownPath='/api/v1/schools/'+school+'/my-student';
+const closurePath=calendarPath+'/closures/'+closure.id;
+const verifiedClosure={id:closure.id,scope:'SCHOOL_WIDE',startsOn:closure.startsOn,endsOn:closure.endsOn};
+const ownerProof=()=>Response.json({displayName:'Synthetic private learner label'});
+function fixture({
+  signedIn = true, session = token, status = 200, calendar, own = () => new Response(null,{status:404}),
+  exact = () => new Response(null,{status:404}),
+}: {
+  signedIn?:boolean; session?:string; status?:number; calendar?:()=>Response; own?:()=>Response; exact?:()=>Response;
+} = {}) {
   const requests: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (input, init) => {
@@ -28,13 +39,20 @@ function fixture({ signedIn = true, status = 200 }: { signedIn?: boolean; status
     assert.ok(init);
     assert.equal(init.method, 'GET');
     assert.equal(init.cache, 'no-store');
-    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + token);
+    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer ' + session);
     requests.push(input.pathname + input.search);
     if (input.pathname === '/api/v1/me/schools') return Response.json([{id:school,slug:'orchard',displayName:'Synthetic school',permissions:[]}]);
+    if (input.pathname === ownPath) {
+      assert.equal(input.search,'');
+      return own();
+    }
+    if (input.pathname === closurePath) {
+      assert.equal(input.search,'');
+      return exact();
+    }
     assert.equal(input.pathname, calendarPath);
     if (status !== 200) return new Response(null,{status});
-    return Response.json([{id:'b88ac8bf-6223-4fcf-87ce-000000000001',kind:'CLOSURE',title:'Synthetic school closure',
-      startsOn:'2025-09-04',endsOn:'2025-09-04',classLabel:null,section:null}]);
+    return calendar?.()??Response.json([closure]);
   };
 
   // Actual calendar route, frame, signedSchool membership check, API paths and
@@ -61,8 +79,8 @@ function fixture({ signedIn = true, status = 200 }: { signedIn?: boolean; status
       if (!path.startsWith('.')) return requireExternal(path);
       const resolved = resolve(dirname(file),path);
       if (resolved === resolve(web,'lib/auth')) return {
-        sessionToken: async () => signedIn ? token : null,
-        key: () => { throw new Error('Unexpected event registration'); },
+        sessionToken: async () => signedIn ? session : null,
+        key: () => Buffer.alloc(32,47),
       };
       return load([resolved,resolved + '.ts',resolved + '.tsx'].find(existsSync) ?? resolved);
     };
@@ -79,6 +97,10 @@ function fixture({ signedIn = true, status = 200 }: { signedIn?: boolean; status
     requests,
     async render(query:Query, schoolId = school) {
       return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+    },
+    async renderClosure(query:Query, schoolId = school) {
+      const point = load(resolve(web,'app/workspace/[schoolId]/my-calendar/closure/page.tsx')) as typeof route;
+      return renderToStaticMarkup(await point.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
     },
   };
 }
@@ -134,7 +156,8 @@ test('an exact chosen range makes one scoped no-store request and preserves disa
     assert.equal(field(html,'to'),'2025-09-30');
     if (status === 200) assert.match(html,/Synthetic school closure/);
     else assert.match(html,/role="status">The school calendar is not available/);
-    assert.deepEqual(requests,['/api/v1/me/schools',calendarPath + '?from=2025-09-03&to=2025-09-30&limit=25']);
+    assert.deepEqual(requests,['/api/v1/me/schools',calendarPath + '?from=2025-09-03&to=2025-09-30&limit=25',
+      ...(status === 200 ? [ownPath] : [])]);
   }
 });
 
@@ -146,4 +169,106 @@ test('anonymous and foreign-school requests cannot reach calendar data or the re
   const foreign = fixture();
   await assert.rejects(foreign.render(dates,otherSchool),(error) => error === noSchool);
   assert.deepEqual(foreign.requests,['/api/v1/me/schools']);
+});
+
+test('an incomplete or temporary published calendar page reveals no closure or event and retries the same date/cursor',async()=>{
+  const after='b88ac8bf-6223-4fcf-87ce-000000000000';
+  const dates={from:'2025-09-03',to:'2025-09-30',after};
+  const variants:ResponseInit[]=[{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}},
+    {headers:{'Content-Type':'text/plain'}}];
+  for(const calendar of [...variants.flatMap(init=>[()=>Response.json([],init),()=>Response.json([closure],init),
+    ()=>Response.json([{...closure,kind:'EVENT',title:'Synthetic event'}],init)]),
+    ()=>new Response(null,{status:503}),()=>new Response(null,{status:429})]){
+    const f=fixture({calendar});
+    const html=await f.render(dates);
+    assert.match(html,/Published calendar dates could not be verified/);
+    assert.doesNotMatch(html,/Synthetic school closure|Synthetic event|No published calendar dates|View registration|Verify published closure|Next page/);
+    const href=html.match(/href="([^"]+)"[^>]*>Retry this calendar page/);
+    assert.ok(href);
+    const retry=new URL(href[1].replaceAll('&amp;','&'),'http://127.0.0.1:8080');
+    assert.equal(retry.pathname,'/workspace/'+school+'/my-calendar');
+    assert.deepEqual(Object.fromEntries(retry.searchParams),dates);
+    assert.deepEqual(f.requests,['/api/v1/me/schools',calendarPath+'?from='+dates.from+'&to='+dates.to+'&limit=25&after='+after]);
+  }
+  assert.match(await fixture().render(dates),/Synthetic school closure/);
+  assert.match(await fixture({calendar:()=>Response.json([])}).render(dates),/No published calendar dates are available/);
+});
+
+test('closure selector requires explicit school-wide provenance and complete separate self proof',async()=>{
+  const dates={from:'2025-09-03',to:'2025-09-30'};
+  for(const row of [{...closure,classLabel:'Fixture class',section:'A'},{...closure,classLabel:undefined}]) {
+    const f=fixture({own:ownerProof,calendar:()=>Response.json([row])});
+    assert.doesNotMatch(await f.render(dates),/Verify published closure/);
+    assert.ok(!f.requests.includes(ownPath));
+  }
+  for(const own of [()=>new Response(null,{status:404}),()=>Response.json({displayName:'Partial'},{status:206}),
+    ()=>Response.json({displayName:'Ranged'},{headers:{'Content-Range':'items 0-0/2'}})]) {
+    const f=fixture({own});
+    const html=await f.render(dates);
+    assert.match(html,/Synthetic school closure/);
+    assert.doesNotMatch(html,/Verify published closure/);
+    assert.ok(f.requests.includes(ownPath));
+    assert.ok(!f.requests.includes(closurePath));
+  }
+});
+
+test('exact self closure click retains scope, rejects mismatched or partial evidence, and never says the school is open',async()=>{
+  const dates={from:'2025-09-03',to:'2025-09-30',after:'b88ac8bf-6223-4fcf-87ce-000000000000'};
+  const parent='/api/v1/me/schools';
+  const noStore={'Cache-Control':'no-store'};
+  let proof=ownerProof;
+  let exact=()=>Response.json(verifiedClosure,{headers:noStore});
+  const f=fixture({own:()=>proof(),exact:()=>exact()});
+  const list=await f.render(dates);
+  const href=list.match(/href="([^"]+)">\s*Verify published closure\s*<[/]a>/)?.[1];
+  assert.ok(href&&!href.includes(closure.id));
+  assert.doesNotMatch(list,/Synthetic private learner label/);
+  assert.deepEqual(f.requests.splice(0),[parent,calendarPath+'?from='+dates.from+'&to='+dates.to+'&limit=25&after='+dates.after,ownPath]);
+  const point=new URL(href,'https://fixture.example');
+  assert.equal(point.pathname,'/workspace/'+school+'/my-calendar/closure');
+  assert.deepEqual([...point.searchParams.keys()],['selection']);
+  const query={selection:point.searchParams.get('selection')!};
+
+  const result=await f.renderClosure(query);
+  assert.match(result,/School-wide closure verified/);
+  assert.match(result,/<time dateTime="2025-09-04">2025-09-04<\/time>/i);
+  assert.doesNotMatch(result,/Synthetic school closure|Synthetic private learner label|Download|Register/);
+  assert.ok(!result.includes(closure.id));
+  assert.deepEqual(f.requests.splice(0),[parent,ownPath,closurePath,ownPath]);
+  const back=result.match(/href="([^"]+)">Back to school calendar<[/]a>/)?.[1];
+  assert.ok(back);
+  assert.deepEqual(Object.fromEntries(new URL(back.replaceAll('&amp;','&'),'https://fixture.example').searchParams),dates);
+
+  for(const reply of [()=>new Response(null,{status:404}),
+    ()=>Response.json(verifiedClosure,{status:206,headers:noStore}),
+    ()=>Response.json(verifiedClosure,{headers:{...noStore,'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json({...verifiedClosure,scope:'RECORDED_CLASS'},{headers:noStore}),
+    ()=>Response.json({...verifiedClosure,id:dates.after},{headers:noStore}),
+    ()=>Response.json({...verifiedClosure,endsOn:'2025-09-05'},{headers:noStore}),
+    ()=>Response.json(verifiedClosure)]) {
+    exact=reply;
+    const blocked=await f.renderClosure(query);
+    assert.match(blocked,/Closure record could not be verified/);
+    assert.match(blocked,/does not tell you whether the school is open/);
+    assert.doesNotMatch(blocked,/<time|School-wide closure verified|Synthetic private learner label/);
+    const retry=blocked.match(/href="([^"]+)">Retry this closure<[/]a>/)?.[1];
+    assert.equal(retry,href);
+    assert.deepEqual(f.requests.splice(0),[parent,ownPath,closurePath]);
+  }
+
+  exact=()=>Response.json(verifiedClosure,{headers:noStore});
+  assert.match(await f.renderClosure(query),/School-wide closure verified/);
+  assert.deepEqual(f.requests.splice(0),[parent,ownPath,closurePath,ownPath]);
+  let active=0;
+  proof=()=>++active===1?ownerProof():new Response(null,{status:404});
+  await assert.rejects(f.renderClosure(query),noSchool);
+  assert.deepEqual(f.requests.splice(0),[parent,ownPath,closurePath,ownPath]);
+  proof=ownerProof;
+  await assert.rejects(f.renderClosure({selection:closure.id}),noSchool);
+  assert.deepEqual(f.requests.splice(0),[]);
+  await assert.rejects(f.renderClosure(query,otherSchool),noSchool);
+  assert.deepEqual(f.requests,[parent]);
+  const other=fixture({session:'synthetic-other-learner-session',own:ownerProof});
+  await assert.rejects(other.renderClosure(query),noSchool);
+  assert.deepEqual(other.requests,[parent]);
 });

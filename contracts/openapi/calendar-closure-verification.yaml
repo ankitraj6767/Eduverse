@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private school closure verification
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/my-calendar/closures/{closure}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Closure'
+    get:
+      operationId: verifyOwnCurrentPublishedClosure
+      summary: Check one current published closure as the verified learner
+      description: Uses the school's current civil date and recorded current-year placement for class-scoped records. Does not prove attendance or opening.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Verified'
+        '401':
+          description: Authentication required
+        '404':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/schools/{school}/my-calendar/children/{child}/closures/{closure}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Closure'
+    - in: path
+      name: child
+      schema:
+        type: string
+        format: uuid
+      required: true
+    get:
+      operationId: verifySelectedChildCurrentPublishedClosure
+      summary: Check one current published closure for the exactly selected linked child
+      description: Does not substitute another child or expose personal data. It checks published records, not attendance or campus opening.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Verified'
+        '401':
+          description: Authentication required
+        '404':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    School:
+      in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Closure:
+      in: path
+      name: closure
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    PrivateCache:
+      schema:
+        type: string
+        const: no-store
+  responses:
+    Verified:
+      description: Exact live published closure record; no history, attendee or contact information
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/PrivateCache'
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [id, startsOn, endsOn, scope]
+            properties:
+              id:
+                type: string
+                format: uuid
+              startsOn:
+                type: string
+                format: date
+              endsOn:
+                type: string
+                format: date
+              scope:
+                type: string
+                enum: [SCHOOL_WIDE, RECORDED_CLASS]
+    Unavailable:
+      description: No verified result for this selection. This does not mean the school is open.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/PrivateCache'

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 const orchard = '/workspace/4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const instructor = '/workspace/8554818c-eb0d-41af-8c34-e89ed704ac82';
@@ -63,4 +63,99 @@ test('assigned staff see exact class dates, while ordinary members see only scho
   await page.goto(disabled + '/my-calendar' + dates);
   await expect(page.getByRole('status').filter({ hasText: 'The school calendar is not available' })).toBeVisible();
   expect((await page.goto(unknown + '/my-calendar' + dates))?.status()).toBe(404);
+});
+
+const closureStats = 'http://127.0.0.1:8024/health/my-calendar-closure';
+type ClosureFixtureMode = 'on' | 'list-partial' | 'point-partial' | null;
+const ownClosureTitle = 'Recorded school-wide closure';
+const ownClosureId = '23abc421-2590-4820-bb81-000000000001';
+
+test.describe('exact own school-wide closure', () => {
+  async function setMode(request: APIRequestContext, mode: ClosureFixtureMode) {
+    const result = await request.post(closureStats, { data: { mode } });
+    expect(result.ok()).toBe(true);
+    expect((await result.json()).mode).toBe(mode);
+  }
+
+  test.afterEach(async ({ request }) => {
+    await setMode(request, null);
+  });
+
+  test('a learner verifies only the exact school-wide closure and refuses partial or cross-scope proof', async ({ page, context, browser, request }) => {
+    const trace = async () => {
+      const result = await request.get(closureStats);
+      expect(result.ok()).toBe(true);
+      return await result.json() as { mode: ClosureFixtureMode; pointReads: number };
+    };
+    await setMode(request, 'on');
+    await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    await login(page);
+    await page.goto(orchard);
+    await page.getByRole('link', { name: 'My school calendar' }).click();
+    const datesForm = page.getByRole('form', { name: 'Choose school calendar dates' });
+    await datesForm.getByLabel('From date').fill('2025-09-03');
+    await datesForm.getByLabel('To date').fill('2025-09-30');
+    await datesForm.getByRole('button', { name: 'Show calendar dates' }).click();
+
+    const verify = page.getByRole('link', { name: 'Verify published closure', exact: true });
+    const ownRow = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: ownClosureTitle, exact: true }) });
+    const classRow = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Linked class closure', exact: true }) });
+    await expect(ownRow.getByRole('link', { name: 'Verify published closure', exact: true })).toBeVisible();
+    await expect(classRow).toBeVisible();
+    await expect(classRow.getByRole('link', { name: 'Verify published closure' })).toHaveCount(0);
+    await expect(verify).toHaveCount(1);
+    expect((await trace()).pointReads).toBe(0);
+    const href = await verify.getAttribute('href');
+    if (!href) throw new Error('Expected a private closure selection.');
+    const selected = new URL(href, page.url());
+    expect(selected.origin === new URL(page.url()).origin && selected.pathname === base + '/closure' &&
+      selected.searchParams.size === 1 && !!selected.searchParams.get('selection') && !href.includes(ownClosureId)).toBe(true);
+
+    await verify.click();
+    const result = page.getByRole('region', { name: 'School-wide closure verified', exact: true });
+    await expect(result.locator('time')).toHaveText(['2025-09-06', '2025-09-07']);
+    await expect(result).toContainText('This check does not verify campus opening or anyone’s attendance.');
+    await expect(result).not.toContainText(ownClosureTitle);
+    await expect(result).not.toContainText('Fixture Student');
+    await expect(result).not.toContainText(ownClosureId);
+    await expect(page.getByText(/^School is open[.!]?$/i)).toHaveCount(0);
+    expect((await trace()).pointReads).toBe(1);
+    await page.getByRole('link', { name: 'Back to school calendar', exact: true }).click();
+    await expect(ownRow).toBeVisible();
+    expect(new URL(page.url()).pathname === base && new URL(page.url()).search === dates).toBe(true);
+    expect((await trace()).pointReads).toBe(1);
+
+    const guardian = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    try {
+      await guardian.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+      const family = await guardian.newPage();
+      await login(family);
+      await family.goto(base + dates);
+      await expect(family.getByRole('heading', { name: ownClosureTitle, exact: true })).toBeVisible();
+      await expect(family.getByRole('link', { name: 'Verify published closure', exact: true })).toHaveCount(0);
+      expect((await family.goto(selected.href))?.status()).toBe(404);
+      await expect(family.getByRole('heading', { name: 'School-wide closure verified', exact: true })).toHaveCount(0);
+    } finally { await guardian.close(); }
+    const wrongSchool = new URL(selected);
+    wrongSchool.pathname = instructor + '/my-calendar/closure';
+    expect((await page.goto(wrongSchool.href))?.status()).toBe(404);
+    expect((await trace()).pointReads).toBe(1);
+
+    await setMode(request, 'point-partial');
+    await page.goto(selected.href);
+    const unverified = page.getByRole('region', { name: 'Closure record could not be verified', exact: true });
+    await expect(unverified).toContainText('An unavailable record does not tell you whether the school is open.');
+    await expect(unverified.locator('time')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'School-wide closure verified', exact: true })).toHaveCount(0);
+    const retry = await unverified.getByRole('link', { name: 'Retry this closure', exact: true }).getAttribute('href');
+    expect(!!retry && new URL(retry, selected).href === selected.href).toBe(true);
+    expect((await trace()).pointReads).toBe(2);
+
+    await setMode(request, 'list-partial');
+    await page.goto(base + dates);
+    await expect(page.getByRole('status').filter({ hasText: 'could not be verified' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: ownClosureTitle, exact: true })).toHaveCount(0);
+    await expect(verify).toHaveCount(0);
+    expect((await trace()).pointReads).toBe(2);
+  });
 });
