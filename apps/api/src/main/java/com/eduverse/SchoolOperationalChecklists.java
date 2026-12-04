@@ -12,6 +12,7 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +26,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -57,6 +59,12 @@ class SchoolOperationalChecklists {
     ResponseEntity<OperationalChecklistDay> day(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable OperationalChecklistKind kind,@PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate day){
         return ok(service.day(SchoolDirectory.subject(jwt),school,kind,day));
+    }
+    @GetMapping(DAY+"/history")
+    ResponseEntity<OperationalChecklistHistory> history(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable OperationalChecklistKind kind,@PathVariable String day,@RequestParam MultiValueMap<String,String> query){
+        return ok(service.history(SchoolDirectory.subject(jwt),school,kind,
+            OperationalChecklistHistorySelection.canonicalDay(day),OperationalChecklistHistorySelection.parse(query)));
     }
     @PutMapping(DAY+"/start")
     ResponseEntity<OperationalChecklistReceipt> start(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
@@ -93,6 +101,34 @@ record OperationalChecklistDailyRow(UUID id,long templateVersion,String state,lo
 }
 record OperationalChecklistDay(UUID id,String kind,LocalDate day,long templateVersion,String state,long revision,List<OperationalChecklistItem> items){}
 record OperationalChecklistItem(String code,boolean checked){}
+record OperationalChecklistHistorySelection(UUID run,long revision,Long after){
+    static LocalDate canonicalDay(String input){
+        if(!input.matches("(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        try{return LocalDate.parse(input);}
+        catch(DateTimeParseException invalid){throw new ResponseStatusException(HttpStatus.BAD_REQUEST);}
+    }
+    static OperationalChecklistHistorySelection parse(MultiValueMap<String,String> query){
+        if(!query.containsKey("run")||!query.containsKey("revision")||
+                query.keySet().stream().anyMatch(k->!k.equals("run")&&!k.equals("revision")&&!k.equals("after"))||
+                query.values().stream().anyMatch(v->v.size()!=1))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var id=query.getFirst("run");
+        if(id==null||!id.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        Long after=query.containsKey("after")?number(query.getFirst("after"),2):null;
+        return new OperationalChecklistHistorySelection(UUID.fromString(id),number(query.getFirst("revision"),1),after);
+    }
+    private static long number(String input,long minimum){
+        if(input==null||!input.matches("[1-9][0-9]{0,15}"))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        long value=Long.parseLong(input);
+        if(value<minimum||value>9007199254740990L)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return value;
+    }
+}
+record OperationalChecklistHistory(UUID id,String kind,LocalDate day,long templateVersion,String state,long revision,
+    List<OperationalChecklistHistoryItem> changes,Long nextAfter){}
+record OperationalChecklistHistoryItem(long revision,String code,boolean checked){}
 record OperationalChecklistReceipt(UUID id,long revision,String state){}
 record OperationalChecklistConfiguration(
     @JsonDeserialize(using=OperationalChecklistRevisionToken.class) @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision,
@@ -122,6 +158,7 @@ class OperationalChecklistService {
     private static final String MODULE="operational_checklists", READ=MODULE+".read", CONFIGURE=MODULE+".configure",
         COMPLETE=MODULE+".complete", CLOSE=MODULE+".close";
     private static final long MAX=9007199254740990L;
+    private static final int HISTORY_PAGE=12;
     private static final String HEADERS="select id,kind,revision,version,state from school_checklist_template where school_id=:school";
     private static final String DAILY="""
         select id,template_version,state,revision from school_checklist_day
@@ -213,6 +250,46 @@ class OperationalChecklistService {
         var items=items(school,head.id(),day,row);
         schools.require(actor,school,READ);
         return new OperationalChecklistDay(row.id(),head.kind(),day,row.templateVersion(),row.state(),row.revision(),items);
+    }
+
+    @Transactional
+    OperationalChecklistHistory history(String actor,UUID school,OperationalChecklistKind kind,LocalDate day,
+            OperationalChecklistHistorySelection selection){
+        access(actor,school,READ);
+        var head=header(school,kind,false).orElseThrow(OperationalChecklistService::notFound);
+        // Hold only the exact current run. The final authorization holds no additional domain locks.
+        var run=dayScope(DAILY+" and id=:run for share",school,head.id(),day).param("run",selection.run())
+            .query(OperationalChecklistDailyRow.class).optional().orElseThrow(OperationalChecklistService::notFound);
+        schools.require(actor,school,READ);
+        assertRevision(run.revision(),selection.revision());
+        long lastChange=run.revision()-(run.state().equals("CLOSED")?1:0);
+        long after=selection.after()==null?1:selection.after();
+        if(selection.after()!=null){
+            if(after>=lastChange)throw notFound();
+            if(!dayScope("""
+                select exists(select 1 from school_checklist_change where school_id=:school and template_id=:template
+                    and on_day=:day and template_version=:version and revision=:after)
+                """,school,head.id(),day).param("version",run.templateVersion()).param("after",after)
+                .query(Boolean.class).single())throw historyUnavailable();
+        }
+        var rows=dayScope("""
+            select revision,code,checked from school_checklist_change
+            where school_id=:school and template_id=:template and on_day=:day and template_version=:version
+                and revision>:after and revision<=:last
+            order by revision limit :limit
+            """,school,head.id(),day).param("version",run.templateVersion()).param("after",after)
+            .param("last",lastChange).param("limit",HISTORY_PAGE+1).query(OperationalChecklistHistoryItem.class).list();
+        schools.require(actor,school,READ);
+        // Start is revision one and closing has no item transition. Missing or noncontiguous evidence
+        // is not an empty history; only a bounded verified page receives a continuation.
+        if(rows.size()!=Math.min(HISTORY_PAGE+1,lastChange-after))throw historyUnavailable();
+        for(int i=0;i<rows.size();i++)if(rows.get(i).revision()!=after+i+1)throw historyUnavailable();
+        Long nextAfter=rows.size()>HISTORY_PAGE?rows.get(HISTORY_PAGE-1).revision():null;
+        return new OperationalChecklistHistory(run.id(),head.kind(),day,run.templateVersion(),run.state(),run.revision(),
+            List.copyOf(rows.subList(0,Math.min(rows.size(),HISTORY_PAGE))),nextAfter);
+    }
+    private static ResponseStatusException historyUnavailable(){
+        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Recorded item changes could not be verified");
     }
 
     @Transactional

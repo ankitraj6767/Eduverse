@@ -40,8 +40,8 @@ const statusError=(status:number)=>(error:unknown)=>
 const pickerMessage=/Academic year or class options could not be loaded/;
 const exactSection=/Exact class preview|Source cohort size|Check one known learner/;
 
-function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],statuses={},body={},signedIn=true,origin='https://synthetic.example.test'}:{
-  permissions?:string[];statuses?:Record<string,number>;body?:Record<string,unknown>;signedIn?:boolean;origin?:string;
+function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],statuses={},body={},wire={},signedIn=true,origin='https://synthetic.example.test'}:{
+  permissions?:string[];statuses?:Record<string,number>;body?:Record<string,unknown>;wire?:Record<string,()=>Response>;signedIn?:boolean;origin?:string;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -54,6 +54,7 @@ function fixture({permissions=[...ACADEMIC_ROLLOVER_GRANTS,'academics.read'],sta
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
+    if(path in wire) return wire[path]!();
     if(statuses[path]!==undefined) return new Response(null,{status:statuses[path]});
     if(path in body)return Response.json(body[path]);
     if(path===memberApi)return Response.json([{...school,permissions}]);
@@ -327,3 +328,75 @@ test('the known learner check passes the displayed school day and does not rerea
   assert.equal((await malformed.diagnose('not-a-date')).kind,'invalid');
   assert.deepEqual(malformed.paths(),[]);
 });
+
+
+test('an incomplete rollover capability stops the exact page and both deliberate actions before dependent reads',async()=>{
+  for(const wire of incompleteReplies({enabled:true})){
+    const page=fixture({wire:{[cap]:wire}});
+    await assert.rejects(page.render(),statusError(502));
+    assert.deepEqual(page.paths(),[memberApi,cap]);
+    const diagnostic=fixture({wire:{[cap]:wire}});
+    const result=await diagnostic.diagnose();
+    assert.equal(result.kind,'invalid');
+    assert.equal(result.reason,undefined);
+    assert.deepEqual(diagnostic.paths(),[memberApi,cap]);
+    const review=fixture({wire:{[cap]:wire}});
+    assert.equal(await review.review(),'unavailable');
+    assert.deepEqual(review.paths(),[memberApi,cap]);
+  }
+});
+
+test('incomplete cohorts keep the exact manual retry without exposing counts or either composer',async()=>{
+  for(const wire of incompleteReplies(summary)){
+    let attempts=0;
+    const f=fixture({wire:{[preview]:()=>++attempts===1?wire():Response.json(summary)}});
+    const html=await f.render();
+    assert.match(html,/Preview temporarily unavailable/);
+    assert.match(html,/Submit the same exact class IDs again to retry/);
+    const form=html.match(/<form\b[^>]*aria-label="Preview known exact class IDs"[^>]*>(.*?)<\/form>/s)?.[1];
+    assert.ok(form);
+    for(const key of Object.keys(choice) as (keyof typeof choice)[])
+      assert.match(form,new RegExp('<input(?=[^>]*name="'+key+'")(?=[^>]*value="'+choice[key]+'")[^>]*/?>'));
+    assert.doesNotMatch(html,/Exact class preview|Source cohort size|Source from exact preview|Review this cohort snapshot|Exact learner diagnostic control|exceeds 1,000/);
+    assert.equal(attempts,1);
+    assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+    f.calls.length=0;
+    assert.match(await f.render(choice),/Source cohort size/);
+    assert.equal(attempts,2);
+    assert.deepEqual(f.paths(),[memberApi,cap,years,sourceClasses,targetClasses,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+  }
+});
+
+test('an incomplete deliberate cohort recheck or exact learner reason never renders an affirmative observation',async()=>{
+  const reason={reason:'ALREADY_PROMOTED',canUseManualPromotion:true,snapshot:summary.snapshot};
+  for(const wire of incompleteReplies(summary)){
+    const f=fixture({wire:{[preview]:wire}});
+    assert.equal(await f.review({prior:'individual-review'}),'unavailable');
+    assert.deepEqual(f.paths(),[memberApi,cap,preview]);
+    assert.deepEqual(f.calls.at(-1),exactRequest);
+  }
+  for(const wire of incompleteReplies(reason)){
+    const f=fixture({wire:{[diagnosticPath]:wire}});
+    const result=await f.diagnose();
+    assert.equal(result.kind,'invalid');
+    assert.equal(result.reason,undefined);
+    assert.match(result.message??'',/could not be checked/);
+    assert.deepEqual(f.paths(),[memberApi,cap,diagnosticPath]);
+    assert.deepEqual(f.calls.at(-1),{path:diagnosticPath,query:{targetYearId,targetClassId,
+      expectedSnapshot:summary.snapshot,expectedSchoolDay:summary.schoolToday}});
+  }
+});
+
+function incompleteReplies(payload:unknown){
+  return [
+    ()=>Response.json(payload,{status:206}),
+    ()=>Response.json(payload,{headers:{'Content-Range':'bytes 0-15/256'}}),
+    ()=>Response.json(payload,{status:202}),
+    ()=>new Response(JSON.stringify(payload),{headers:{'Content-Type':'text/plain'}}),
+    ()=>new Response(new ReadableStream({start(controller){
+      controller.error(new TypeError('Private synthetic partial stream'));
+    }}),{headers:{'Content-Type':'application/json'}}),
+  ];
+}
