@@ -25,8 +25,8 @@ function selected(operation:Operation){
   return form;
 }
 
-function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false,browserLoss,lookup}:{
-  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;browserLoss?:'fetch'|'timeout'|'abort';lookup?:()=>Response;
+function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=false,browserLoss,lookup,preflight}:{
+  action?:Operation;guided?:boolean;status?:number;ranged?:boolean;uncertain?:boolean;browserLoss?:'fetch'|'timeout'|'abort';lookup?:()=>Response;preflight?:()=>Response;
 }={}){
   const permissions=guided?['helpdesk.queue.read','helpdesk.queue.manage']:['helpdesk.queue.manage'];
   let permitted=true,readable=true,seen=0,session='synthetic-ticket-actor';
@@ -45,9 +45,11 @@ function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=
     if(url.pathname===ticket){
       assert.ok(guided);assert.equal(method,'GET');
       if(seen&&lookup)return lookup();
+      if(!seen&&preflight)return preflight();
       return Response.json({id:ticketId,categoryId:schoolId,categoryLabel:'Category',title:'Synthetic ticket',body:'Synthetic body',
         state:seen||action==='resolution'?'IN_PROGRESS':'OPEN',revision:seen||action==='resolution'?1:0,
-        assignedToMe:Boolean(seen)||action==='resolution',resolution:null,createdAt:'2026-11-29T04:30:00Z',closedAt:null});
+        assignedToMe:Boolean(seen)||action==='resolution',resolution:null,createdAt:'2026-11-29T04:30:00Z',closedAt:null},
+        {headers:{'Cache-Control':'no-store'}});
     }
     assert.equal(url.pathname,ticket+'/'+action);assert.equal(method,'PUT');
     if(++seen>1)return new Response(null,{status:409});
@@ -101,7 +103,8 @@ function fixture({action='claim',guided=false,status=200,ranged=false,uncertain=
   return {events,paths,render,revokeRead:()=>{readable=false;},switchSession:()=>{session='another-synthetic-staff';},
     async check(href:string,replacementTicket=ticketId){
       const url=new URL(href,origin);
-      const route=load(resolve(web,'app/workspace/[schoolId]/helpdesk/queue/[ticketId]/resolution-check/page.tsx')) as
+      const checkPage=url.pathname.endsWith('/claim-check')?'claim-check':'resolution-check';
+      const route=load(resolve(web,'app/workspace/[schoolId]/helpdesk/queue/[ticketId]',checkPage,'page.tsx')) as
         typeof import('../app/workspace/[schoolId]/helpdesk/queue/[ticketId]/resolution-check/page.tsx');
       const query:Record<string,string|string[]>={};
       for(const [key,value] of url.searchParams){
@@ -290,4 +293,90 @@ test('a manage-only browser response failure does not acquire an exact read or g
     ['GET',membership],['GET',api+'/capabilities'],['PUT',ticket+'/claim'],
   ]);
   assert.doesNotMatch(f.render(),/Reload exact helpdesk work|Check whether this resolution was recorded/);
+});
+
+const claimRow={id:ticketId,categoryId:schoolId,categoryLabel:'Do not render this category',title:'Unshown ticket title',
+  body:'Unshown private ticket text',createdAt:'2026-11-29T04:30:00Z',state:'IN_PROGRESS',revision:1,
+  assignedToMe:true,closedAt:null,resolution:null};
+const privateClaim=(body:unknown)=>Response.json(body,{headers:{'Cache-Control':'no-store'}});
+const openClaim={...claimRow,state:'OPEN',revision:0,assignedToMe:false};
+
+test('one guided claim with a lost receipt gets only an explicit exact assignment check, never a second write',async()=>{
+  const f=fixture({guided:true,uncertain:true,lookup:()=>privateClaim(claimRow)});
+  const result=await f.submit();
+  assert.equal(result.kind,'stale');assert.ok(result.claimCheck);assert.equal(result.resolutionCheck,undefined);
+  assert.match(f.render(),/Check the current assignment for this claim/);
+  assert.match(f.render(),/Reload exact helpdesk work/);
+  assert.equal(await f.submit(),result);
+  assert.deepEqual(f.events.map(({method,path})=>[method,path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],['PUT',ticket+'/claim'],
+  ]);
+  const url=new URL(result.claimCheck,origin);
+  assert.equal(url.pathname,'/workspace/'+schoolId+'/helpdesk/queue/'+ticketId+'/claim-check');
+  assert.deepEqual([...url.searchParams.keys()],['review']);
+  const checked=await f.check(result.claimCheck);
+  assert.match(checked,/assigned to your account at the next revision/);
+  assert.match(checked,/does not identify which request changed that record/);
+  assert.doesNotMatch(checked,/Unshown|Claim reviewed ticket|In-app resolution note|<textarea/);
+  assert.deepEqual(f.events.slice(4).map(({method,path})=>[method,path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['GET',ticket],
+  ]);
+});
+
+test('claim recheck distinguishes unchanged, later revision and uncertain rows without private ticket contents',async()=>{
+  for(const [lookup,expected] of [
+    [()=>privateClaim(openClaim),/still open and unassigned at the reviewed revision/],
+    [()=>privateClaim({...claimRow,assignedToMe:false}),/differs from the reviewed claim/],
+    [()=>privateClaim({...claimRow,revision:3}),/differs from the reviewed claim/],
+    [()=>privateClaim({...claimRow,state:'RESOLVED',resolution:'Unshown private resolution',closedAt:'2026-11-30T04:30:00Z'}),/differs from the reviewed claim/],
+    [()=>Response.json(claimRow),/assignment could not be verified/],
+    [()=>Response.json(claimRow,{headers:{'Cache-Control':'private="x,no-store,y"'}}),/assignment could not be verified/],
+    [()=>Response.json(claimRow,{headers:{'Cache-Control':'private="x", no-store'}}),/assignment could not be verified/],
+    [()=>{throw new TypeError('Unshown request failure');},/assignment could not be verified/],
+    [()=>Response.json(claimRow,{status:206,headers:{'Cache-Control':'no-store'}}),/assignment could not be verified/],
+    [()=>Response.json(claimRow,{headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/2'}}),/assignment could not be verified/],
+    [()=>new Response('bad JSON private contents',{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),/assignment could not be verified/],
+  ] as const){
+    const f=fixture({guided:true,status:503,lookup});
+    const review=(await f.submit()).claimCheck;
+    assert.ok(review);
+    const html=await f.check(review);
+    assert.match(html,expected);
+    assert.doesNotMatch(html,/assigned to your account at the next revision|Unshown|bad JSON private contents/);
+    const retry=html.match(/href="([^"]+)">Check this exact claim again<\/a>/)?.[1];
+    assert.equal(retry,expected.source.includes('could not be verified')?review:undefined);
+    assert.equal(f.events.filter(({method})=>method==='PUT').length,1);
+  }
+});
+
+test('no claim check is issued from an unproved prior state, a definite conflict, or write-only permission',async()=>{
+  for(const setup of [
+    {guided:true,preflight:()=>Response.json(openClaim,{status:206,headers:{'Cache-Control':'no-store'}})},
+    {guided:true,preflight:()=>privateClaim({...openClaim,assignedToMe:true})},
+    {guided:true,preflight:()=>Response.json(openClaim)},
+    {guided:true,preflight:()=>Response.json(openClaim,{headers:{'Cache-Control':'private="x,no-store,y"'}})},
+    {guided:true,preflight:()=>{throw new TypeError('Unshown request failure');}},
+  ]){
+    const f=fixture(setup);
+    assert.equal((await f.submit()).claimCheck,undefined);
+    assert.ok(f.events.every(({method})=>method==='GET'));
+  }
+  const conflict=fixture({guided:true,status:409}), blind=fixture({status:503});
+  assert.equal((await conflict.submit()).claimCheck,undefined);
+  assert.equal((await blind.submit()).claimCheck,undefined);
+});
+
+test('claim comparison cannot be replayed with another bearer, ticket or revoked manage/read grant',async()=>{
+  for(const change of ['ticket','session','manage','read','duplicate-query','extra-query'] as const){
+    const f=fixture({guided:true,uncertain:true,lookup:()=>assert.fail('No exact read after failed binding')});
+    const review=(await f.submit()).claimCheck;
+    assert.ok(review);
+    if(change==='session')f.switchSession();
+    if(change==='manage')f.deny();
+    if(change==='read')f.revokeRead();
+    const href=change==='duplicate-query'?review+'&review=another':change==='extra-query'?review+'&ticket=another':review;
+    await assert.rejects(f.check(href,change==='ticket'?schoolId:ticketId),notFound);
+    assert.deepEqual(f.events.slice(4).map(({method,path})=>[method,path]),
+      change==='duplicate-query'||change==='extra-query'?[]:[['GET',membership],['GET',api+'/capabilities']]);
+  }
 });

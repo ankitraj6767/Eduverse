@@ -14,6 +14,7 @@ function Result({state,url}:{state:HelpdeskSave;url:string}){
   return <>
     {state.message&&<p role={state.kind==='saved'?'status':'alert'}>{state.message}</p>}
     {state.receipt&&<p><strong>Receipt:</strong> {HELPDESK_LABELS[state.receipt.state]} · Revision {state.receipt.revision} · Assigned to your account.</p>}
+    {state.claimCheck&&<p><a href={state.claimCheck}>Check the current assignment for this claim</a></p>}
     {state.resolutionCheck&&<p><a href={state.resolutionCheck}>Check whether this resolution was recorded</a></p>}
     {stopped(state)&&<p><a href={url}>{state.kind==='stale'?'Reload exact helpdesk work':'Refresh helpdesk work'}</a></p>}
   </>;

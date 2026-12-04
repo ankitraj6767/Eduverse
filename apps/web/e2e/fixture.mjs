@@ -193,6 +193,9 @@ const fixtureHelpdeskStaffSchools=[fixtureHelpdeskFull,fixtureHelpdeskRead,fixtu
 const fixtureHelpdeskTicket='b4c7274b-5dea-4239-a878-d646570955dd';
 const fixtureHelpdeskOther='dcc87656-d5fa-4f7d-873c-7c7d9022795d';
 const fixtureHelpdeskLostResolution='f6775203-436b-4f06-9802-7636cffc99ee';
+const fixtureHelpdeskLostClaim='11be65a6-5ab6-47e4-8896-a692cdaab12a';
+const fixtureHelpdeskClaimCalls=[];
+let fixtureHelpdeskClaimArmed=false;
 const fixtureHelpdeskCategory='11286635-08ba-45f0-8b7f-3c69369ec6c1';
 const fixtureHelpdeskRows=new Map(),fixtureHelpdeskCategories=new Map(),fixtureHelpdeskStaffCalls=[];
 for(const id of fixtureHelpdeskStaffSchools){
@@ -1006,6 +1009,22 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
   if(path.pathname==='/health/staff-certificates')return json(200,fixtureCertificateEvents);
   if(path.pathname==='/health/staff-helpdesk')return json(200,fixtureHelpdeskStaffCalls);
+  if(path.pathname==='/health/staff-helpdesk-claim-check'){
+    if(request.method==='PUT'||request.method==='DELETE'){
+      const rows=fixtureHelpdeskRows.get(fixtureHelpdeskFull);
+      fixtureHelpdeskClaimCalls.length=0;
+      fixtureHelpdeskClaimArmed=request.method==='PUT';
+      if(fixtureHelpdeskClaimArmed)rows.set(fixtureHelpdeskLostClaim,{
+        id:fixtureHelpdeskLostClaim,categoryId:fixtureHelpdeskCategory,categoryLabel:'Fictional recovery category',
+        title:'Fictional uncertain claim ticket',body:'Synthetic private claim verification text.',state:'OPEN',
+        resolution:null,createdAt:'2026-11-27T09:00:00Z',closedAt:null,revision:0,assignedToMe:false,
+      });
+      else rows.delete(fixtureHelpdeskLostClaim);
+    }else if(request.method!=='GET')return json(405,{});
+    const row=fixtureHelpdeskRows.get(fixtureHelpdeskFull).get(fixtureHelpdeskLostClaim);
+    return json(200,{armed:fixtureHelpdeskClaimArmed,calls:fixtureHelpdeskClaimCalls,
+      recorded:row?{state:row.state,revision:row.revision,assignedToMe:row.assignedToMe}:null});
+  }
   if(path.pathname==='/health/staff-helpdesk-messages'){
     if(request.method==='POST'){
       const {mode}=JSON.parse(await read(request));
@@ -2648,7 +2667,10 @@ const requestHandler = async (request, response) => {
     const method=request.method,permissions=fixtureHelpdeskPermissions(tenant),after=path.searchParams.get('after')??'';
     const canRead=permissions.includes('helpdesk.queue.read'),canManage=permissions.includes('helpdesk.queue.manage'),
       canConfigure=permissions.includes('helpdesk.categories.manage');
-    fixtureHelpdeskStaffCalls.push({tenant,resource,id:id??null,operation:operation??null,method});
+    const claimFixture=tenant===fixtureHelpdeskFull&&resource==='queue'&&id===fixtureHelpdeskLostClaim;
+    // Keep the arm's dedicated, code-only trace isolated from existing queue-write assertions.
+    if(claimFixture)fixtureHelpdeskClaimCalls.push({method,operation:operation??null});
+    else fixtureHelpdeskStaffCalls.push({tenant,resource,id:id??null,operation:operation??null,method});
     const page=rows=>[...rows].filter(row=>row.id>after).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,Number(path.searchParams.get('limit')??30));
     response.setHeader('Cache-Control','no-store');
     if(resource==='capabilities')return json(200,{canRead,canManage,canConfigure});
@@ -2681,7 +2703,12 @@ const requestHandler = async (request, response) => {
       Object.assign(row,{state:'RESOLVED',resolution,closedAt:'2026-11-27T09:30:00Z'});
     else return json(403,{});
     row.revision++;
-    // Only this synthetic full-scope ticket changes state while withholding its normal write receipt.
+    // The dedicated arm withholds its response only after the normal claim CAS has succeeded.
+    if(claimFixture&&fixtureHelpdeskClaimArmed&&operation==='claim'){
+      fixtureHelpdeskClaimArmed=false;
+      return json(503,{});
+    }
+    // Only this synthetic full-scope ticket withholds its resolution receipt.
     if(tenant===fixtureHelpdeskFull&&id===fixtureHelpdeskLostResolution&&operation==='resolution')
       return json(503,{});
     return json(200,{id:row.id,state:row.state,revision:row.revision,assignedToMe:row.assignedToMe});
