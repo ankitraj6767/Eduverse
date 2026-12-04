@@ -79,9 +79,7 @@ class AdmissionEnrollmentService {
 
     @Transactional
     AdmissionEnrollment enroll(String actor,UUID school,UUID id,EnrollAdmission body) {
-        schools.require(actor,school,"admissions.read");
-        schools.require(actor,school,"admissions.enroll");
-        schools.require(actor,school,"students.create");
+        requireEnrollment(actor,school);
         schools.scope(school);
         var candidate=db.sql("""
             select a.applicant_name,a.revision,s.outcome
@@ -90,6 +88,8 @@ class AdmissionEnrollmentService {
             where a.school_id=:school and a.id=:id for update of a
             """).param("school",school).param("id",id).query(EnrollmentCandidate.class).optional()
             .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // The exact case read can wait. Reauthorize before using its state or returning a receipt.
+        requireEnrollment(actor,school);
         if (candidate.revision()!=body.expectedRevision()) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if (!candidate.outcome().equals("ADMITTED")) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         var prior=existing(school,id);
@@ -113,6 +113,12 @@ class AdmissionEnrollmentService {
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("case",id).param("student",student.id()).update();
         return new AdmissionEnrollment(id,student.id(),student.studentNumber(),enrolled);
+    }
+
+    private void requireEnrollment(String actor,UUID school) {
+        schools.require(actor,school,"admissions.read");
+        schools.require(actor,school,"admissions.enroll");
+        schools.require(actor,school,"students.create");
     }
 
     private java.util.Optional<AdmissionEnrollment> existing(UUID school,UUID id) {
