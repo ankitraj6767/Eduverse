@@ -23,6 +23,7 @@ const browsePage = { slotsAfter: id.optional(), ownAfter: id.optional() };
 export const memberConferenceSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('children'), after: id }),
   z.object({ kind: z.literal('child'), ...child, ...browsePage }),
+  z.strictObject({ kind: z.literal('reservation-status'), ...child, ...browsePage, booking: id }),
   z.object({ kind: z.literal('review'), ...child, ...browsePage, operation: z.enum(['book', 'cancel']), item: memberConferenceSlot }),
 ]);
 

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { response } from './api';
 import { linkedChildren } from './guardian-api';
 import { CHILD_PAGE_SIZE } from './guardian-contracts';
+import { ownActiveConferenceReservation, ownConferenceReservationQuery, readConferenceReservationBody } from './member-conference-reservation-read';
 import {
   MEMBER_CONFERENCE_PAGE, memberConferenceBooking, memberConferenceBookingPage, memberConferenceCapability, memberConferenceSlotPage,
   matchesConferenceOutcome, orderedConferencePage, type MemberConferenceReview,
@@ -11,11 +12,13 @@ import {
 
 const root = (school: string) => '/api/v1/schools/' + z.uuid().parse(school) + '/my-conferences';
 const forChild = (school: string, child: string) => root(school) + '/children/' + z.uuid().parse(child);
-export async function memberConferencesEnabled(token: string, school: string) {
-  return memberConferenceCapability.parse(await (await response(root(school) + '/capabilities', token)).json()).enabled;
+export async function memberConferencesEnabled(token: string, school: string, requireComplete = false) {
+  const result = await response(root(school) + '/capabilities', token);
+  if (requireComplete) return readConferenceReservationBody(result, (raw) => memberConferenceCapability.parse(raw).enabled);
+  return memberConferenceCapability.parse(await result.json()).enabled;
 }
-export async function memberConferenceChildren(token: string, school: string, after?: string) {
-  return linkedChildren(token, school, after, CHILD_PAGE_SIZE + 1);
+export async function memberConferenceChildren(token: string, school: string, after?: string, requireComplete = false) {
+  return linkedChildren(token, school, after, CHILD_PAGE_SIZE + 1, requireComplete ? { requireCompleteResponse: true } : undefined);
 }
 export class IncompleteMemberConferencePage extends Error {
   constructor() { super('Incomplete member conference page'); }
@@ -34,6 +37,12 @@ export async function memberConferenceList(token: string, school: string, child:
   const rows = kind === 'slots' ? memberConferenceSlotPage.parse(body) : memberConferenceBookingPage.parse(body);
   if (!orderedConferencePage(rows, after)) throw new Error('Unexpected private conference page');
   return rows;
+}
+export async function exactActiveMemberConferenceReservation(token:string,school:string,child:string,booking:string){
+  const query=ownConferenceReservationQuery(booking);
+  const result=await response(forChild(school,child)+'/reservations?'+query,token);
+  return readConferenceReservationBody(result,(raw)=>
+    ownActiveConferenceReservation(booking,memberConferenceBookingPage.max(1).parse(raw)));
 }
 export async function submitMemberConference(token: string, school: string, review: MemberConferenceReview) {
   const path = forChild(school, review.child) + (review.operation === 'book'
