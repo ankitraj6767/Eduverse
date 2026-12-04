@@ -87,7 +87,17 @@ class ReportCardDraftService {
     @Transactional
     ReportCardDraft read(String actor,UUID school,UUID year,UUID term,UUID student,Long version) {
         scope(actor,school,year,term,student,DRAFT);
-        return version(school,card(school,year,term,student,false),version);
+        final ReportCardDraft selected;
+        try {
+            selected=version(school,card(school,year,term,student,false),version);
+        } catch (ResponseStatusException unavailable) {
+            if(unavailable.getStatusCode()==HttpStatus.NOT_FOUND) scope(actor,school,year,term,student,DRAFT);
+            throw unavailable;
+        }
+        // The class-scoped lock or snapshot read may have waited after the
+        // original grant check. Reprove before returning the same selection.
+        scope(actor,school,year,term,student,DRAFT);
+        return selected;
     }
 
     @Transactional

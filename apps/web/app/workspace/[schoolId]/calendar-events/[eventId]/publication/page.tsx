@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {exactEventPublication} from '../../../../../../lib/calendar-event-api';
-import {CALENDAR_MANAGE,CALENDAR_READ,calendarAudience,calendarDay,calendarEventUrl} from '../../../../../../lib/calendar-event-contracts';
+import {CALENDAR_MANAGE,CALENDAR_READ,calendarAudience,calendarDay,calendarEventPublicationUrl,calendarEventUrl,calendarPublicationReturn} from '../../../../../../lib/calendar-event-contracts';
 import {schoolIdSchema} from '../../../../../../lib/contracts';
 import {eventPublicationRevision,UnverifiedEventPublication} from '../../../../../../lib/event-publication-check';
 import {getEventCapacityCapability} from '../../../../../../lib/event-capacity-api';
@@ -12,6 +12,7 @@ import {HomeworkFrame} from '../../../homework/frame';
 
 export const metadata:Metadata={title:'Check calendar event publication',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
+const publicationQueryKeys=new Set(['on','revision','calendarFrom','calendarTo','calendarAfter']);
 
 export default async function EventPublication({params,searchParams}:{
   params:Promise<{schoolId:string;eventId:string}>;
@@ -23,7 +24,7 @@ export default async function EventPublication({params,searchParams}:{
   const on=calendarDay.safeParse(query.on);
   const revision=eventPublicationRevision(query.revision);
   if(!event.success||event.data!==event.data.toLowerCase()||!on.success||revision===null||
-    Object.keys(query).some(k=>k!=='on'&&k!=='revision'))notFound();
+    Object.keys(query).some(k=>!publicationQueryKeys.has(k)))notFound();
   const {school,token}=await signedSchool(schoolId);
   if(![CALENDAR_MANAGE,CALENDAR_READ].some(grant=>school.permissions.includes(grant)))notFound();
 
@@ -44,10 +45,13 @@ export default async function EventPublication({params,searchParams}:{
     publicationOn:on.data,publicationRevision:String(revision),
   }):null;
 
-  const back=calendarEventUrl(school.id,{from:on.data,to:on.data});
-  const retry=calendarEventUrl(school.id)+'/'+event.data+'/publication?'+new URLSearchParams({on:on.data,revision:String(revision)});
+  // Source dates/cursor are only same-school navigation, never exact native read inputs.
+  const hint=calendarPublicationReturn(event.data,{from:query.calendarFrom,to:query.calendarTo,after:query.calendarAfter});
+  const source=hint && (verdict?.kind!=='published'||(hint.from<=verdict.event.endsOn&&hint.to>=verdict.event.startsOn))?hint:undefined;
+  const back=calendarEventUrl(school.id,source??{from:on.data,to:on.data});
+  const retry=calendarEventPublicationUrl(school.id,event.data,on.data,revision,source);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Check calendar event publication">
-    <p><a href={back}>Back to calendar for this date</a></p>
+    <p><a href={back}>{source?'Back to previous calendar view':'Back to calendar for this date'}</a></p>
     {verdict?.kind==='published'?<section className="panel" aria-labelledby="event-publication-title">
       <h2 id="event-publication-title">{verdict.event.title}</h2>
       <p role="status">Published at revision {verdict.event.revision}</p>
