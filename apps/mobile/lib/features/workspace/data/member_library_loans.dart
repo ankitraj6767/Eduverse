@@ -236,12 +236,14 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
     }
 
     ensureCurrent();
-    final after = _memberLoanPredecessor(selected._cursor);
+    final exactOwn = child == null;
+    final path = _memberLibraryLoanPath(school, child);
+    final after = exactOwn ? null : _memberLoanPredecessor(selected._cursor);
     final MemberLibraryLoan? observed;
     try {
       final response = await _dio.get<ResponseBody>(
-        _memberLibraryLoanPath(school, child),
-        queryParameters: {'limit': 1, 'after': ?after},
+        exactOwn ? '$path/${selected._cursor}' : path,
+        queryParameters: exactOwn ? null : {'limit': 1, 'after': ?after},
         cancelToken: cancel,
         options: Options(
           followRedirects: false,
@@ -271,6 +273,9 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
           !cache.expand((value) => value.split(',')).any(
             (value) => value.trim().toLowerCase() == 'no-store',
           ) ||
+          (exactOwn &&
+              (cache.length != 1 ||
+                  cache.single.trim().toLowerCase() != 'no-store')) ||
           body == null) {
         cancel.cancel();
         throw _invalid;
@@ -285,29 +290,50 @@ extension MemberLibraryLoansDirectory on SchoolDirectory {
       );
       ensureCurrent();
       final wire = jsonDecode(raw);
-      if (wire is! List || wire.length > 1) throw _invalid;
-      if (wire.isEmpty) {
-        observed = null;
-      } else {
-        final row = wire.single;
-        if (row is! Map<String, Object?> || !row.containsKey('returnedOn')) {
+      if (exactOwn) {
+        if (wire is! Map<String, Object?> ||
+            wire.length != 6 ||
+            !wire.containsKey('author') ||
+            !wire.containsKey('returnedOn')) {
           throw _invalid;
         }
-        final current = MemberLibraryLoan._parse(scope, child?._student, row);
-        if (current._cursor.compareTo(selected._cursor) < 0 ||
-            (current._cursor == selected._cursor &&
-                (current.issuedOn != selected.issuedOn ||
-                    current.dueOn != selected.dueOn ||
-                    (selected.returnedOn != null &&
-                        current.returnedOn != selected.returnedOn)))) {
+        final current = MemberLibraryLoan._parse(scope, null, wire);
+        if (current._cursor != selected._cursor ||
+            current.issuedOn != selected.issuedOn ||
+            current.dueOn != selected.dueOn ||
+            (selected.returnedOn != null &&
+                current.returnedOn != selected.returnedOn)) {
           throw _invalid;
         }
         observed = current;
+      } else {
+        if (wire is! List || wire.length > 1) throw _invalid;
+        if (wire.isEmpty) {
+          observed = null;
+        } else {
+          final row = wire.single;
+          if (row is! Map<String, Object?> || !row.containsKey('returnedOn')) {
+            throw _invalid;
+          }
+          final current = MemberLibraryLoan._parse(scope, child._student, row);
+          if (current._cursor.compareTo(selected._cursor) < 0 ||
+              (current._cursor == selected._cursor &&
+                  (current.issuedOn != selected.issuedOn ||
+                      current.dueOn != selected.dueOn ||
+                      (selected.returnedOn != null &&
+                          current.returnedOn != selected.returnedOn)))) {
+            throw _invalid;
+          }
+          observed = current;
+        }
       }
     } on DioException catch (error) {
       ensureCurrent();
       final status = error.response?.statusCode;
       if (status == 401) throw _signedOut;
+      // An older deployment and a neutral point miss have the same 404.
+      // Neither proves absence or authorizes a wider history read.
+      if (exactOwn && status == 404) throw _unavailable;
       if (status == 403 || status == 404) throw _forbidden;
       throw _unavailable;
     } on FormatException {
