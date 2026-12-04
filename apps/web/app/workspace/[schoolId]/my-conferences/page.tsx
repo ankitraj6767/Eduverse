@@ -1,14 +1,16 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ZodError } from 'zod';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
-import { IncompleteMemberConferencePage, memberConferencesEnabled, memberConferenceChildren, memberConferenceList } from '../../../../lib/member-conference-api';
+import { exactActiveMemberConferenceReservation, IncompleteMemberConferencePage, memberConferencesEnabled, memberConferenceChildren, memberConferenceList } from '../../../../lib/member-conference-api';
 import {
   MEMBER_CONFERENCE_PAGE, memberConferenceQuery, memberConferenceUrl, showConferenceTime,
   type MemberConferenceSelection, type MemberConferenceItem,
 } from '../../../../lib/member-conference-contracts';
+import { UnverifiedConferenceReservation } from '../../../../lib/member-conference-reservation-read';
 import { openMemberConference, sealMemberConference } from '../../../../lib/member-conference-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
@@ -51,15 +53,55 @@ async function readConferencePages(token: string, school: string, child: string,
   return null;
 }
 
+async function activeReservationProof<T>(step: Promise<T>) {
+  try { return await academicView(step); }
+  catch (cause) {
+    if (cause instanceof UnverifiedConferenceReservation || cause instanceof ZodError ||
+        cause instanceof SyntaxError || cause instanceof TypeError ||
+        (cause instanceof ApiError && (cause.status === 429 || cause.status >= 500 && cause.status <= 599)) ||
+        (cause instanceof DOMException && ['TimeoutError', 'AbortError'].includes(cause.name))) return undefined;
+    throw cause;
+  }
+}
+
 export default async function MemberConferences({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const raw = memberConferenceQuery.safeParse(await searchParams);
   if (!raw.success) notFound();
   const { school, token } = await signedSchool((await params).schoolId);
-  if (!await academicView(memberConferencesEnabled(token, school.id))) notFound();
   const selection = raw.data.selection;
   const opened = selection ? await openMemberConference(key(), selection, token, school.id) : null;
+  if (selection && opened?.kind === 'reservation-status') {
+    const enabled = await activeReservationProof(memberConferencesEnabled(token, school.id, true));
+    if (enabled === false) notFound();
+    const roster = enabled === true ? await activeReservationProof(memberConferenceChildren(token, school.id, opened.childAfter, true)) : undefined;
+    const child = roster?.slice(0, CHILD_PAGE_SIZE).find(({ studentId }) => studentId === opened.child);
+    if (roster && !child) notFound();
+    const ownStatus = child
+      ? await activeReservationProof(exactActiveMemberConferenceReservation(token, school.id, child.studentId, opened.booking))
+      : undefined;
+    const childHome = memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id, {
+      kind: 'child', child: opened.child, childAfter: opened.childAfter, slotsAfter: opened.slotsAfter, ownAfter: opened.ownAfter,
+    }));
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Parent–teacher conferences">
+    <RevalidatePrivatePage />
+    <section className="panel" aria-labelledby="selected-reservation-status">
+      <h2 id="selected-reservation-status">Check active conference reservation</h2>
+      {ownStatus ? <>
+        <p role="status">This reservation is in your current active list for {child?.displayName}.</p>
+        <h3>{ownStatus.label}</h3><Details item={ownStatus} />
+        <p>{ownStatus.canCancel?'Cancellation can be reviewed separately from your reservations.':'This reservation cannot currently be cancelled here.'}</p>
+      </> : <p role="status">{ownStatus===null?
+        'This reservation is not in your current active list. This check cannot tell whether it ended, was cancelled, or was attended.':
+        'This reservation could not be verified. No reservation details are shown.'}</p>}
+      <p>This check does not change a reservation or send a notification.</p>
+      {ownStatus!==null&&<p><a className="button secondary" href={memberConferenceUrl(school.id,selection)}>Check this reservation again</a></p>}
+      <p><a href={childHome}>Back to this child’s conferences</a></p>
+    </section>
+    </HomeworkFrame>;
+  }
+  if (!await academicView(memberConferencesEnabled(token, school.id))) notFound();
   if (selection && !opened) notFound();
   const cursor = opened?.kind === 'children' ? opened.after : opened?.childAfter;
   const roster = await academicView(memberConferenceChildren(token, school.id, cursor));
@@ -108,6 +150,8 @@ export default async function MemberConferences({ params, searchParams }: {
     const rows = await Promise.all(visible.map(async (item) => ({
       item, href: operation === 'book' || ('canCancel' in item && item.canCancel === true)
         ? await seal({ ...showingList, kind: 'review', slotsAfter, ownAfter, operation, item }) : null,
+      statusHref: operation === 'cancel'
+        ? await seal({ ...showingList, kind: 'reservation-status', slotsAfter, ownAfter, booking: item.id }) : null,
     })));
     return { operation, label, rows, first, next };
   })) : [];
@@ -131,8 +175,12 @@ export default async function MemberConferences({ params, searchParams }: {
       <p className="hint">Cancellations must be confirmed before the conference starts.</p>
       {lists.map(({ operation, label, rows, first, next }) => <section className="panel" aria-labelledby={'conference-' + operation} key={operation}>
         <h3 id={'conference-' + operation}>{label}</h3>
-        {rows.length ? <ul className={styles.events} role="list">{rows.map(({ item, href }, index) => <li key={href ?? index}>
+        {rows.length ? <ul className={styles.events} role="list">{rows.map(({ item, href, statusHref }, index) => <li key={href ?? statusHref ?? index}>
           <h4>{item.label}</h4><Details item={item} />
+          {statusHref && <p><a className="text-link" href={statusHref} aria-label={
+            'Check active reservation for ' + item.label + ' starting ' + showConferenceTime(item.startsAt,item.timezone)}>
+            Check active reservation
+          </a></p>}
           {href ? <a className="button secondary" href={href} aria-label={
             (operation === 'book' ? 'Review reservation for ' : 'Review cancellation for ') + item.label + ' starting ' +
             showConferenceTime(item.startsAt, item.timezone)}>
