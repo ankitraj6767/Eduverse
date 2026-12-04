@@ -251,6 +251,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showFamilyReceipts = false;
   _ClassTool? _classTool;
   _StudentWorkSelection? _studentWork;
+  _StudentHomeworkReturnPage? _studentHomeworkReturnPage;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
   AttendanceChild? _attendanceChild;
@@ -516,6 +517,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_area != null) {
         if (_memberLibrary.currentState?._returnToSearch() ?? false) return;
         if (_schoolCalendar.currentState?._returnToRange() ?? false) return;
+        if (_area == _WorkspaceArea.studentHomework) {
+          _studentHomeworkReturnPage = null;
+        }
         _area = null;
         _reportReturnPage = null;
         _reportChildReturnPage = null;
@@ -790,8 +794,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     () => _area = _WorkspaceArea.staffAdmissionPipelines,
                   ),
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
-                  studentHomework: () =>
-                      setState(() => _area = _WorkspaceArea.studentHomework),
+                  studentHomework: () => setState(() {
+                    _studentHomeworkReturnPage = null;
+                    _area = _WorkspaceArea.studentHomework;
+                  }),
                   examinations: () =>
                       setState(() => _area = _WorkspaceArea.personalExams),
                   staffExamSchedule: () =>
@@ -1281,7 +1287,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         key: ValueKey(('my-student-homework', school.id)),
         school: school,
         runtime: widget.runtime,
-        select: (selection) => setState(() => _studentWork = selection),
+        returnPage: _studentHomeworkReturnPage,
+        select: (selection, position) => setState(() {
+          _studentHomeworkReturnPage = position;
+          _studentWork = selection;
+        }),
       );
     }
     return _StudentHomeworkSubmissionView(

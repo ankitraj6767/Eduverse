@@ -87,7 +87,10 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> openTask(WidgetTester tester, DirectoryAdapter adapter) async {
+  Future<void> openHomeworkList(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
     dio.httpClientAdapter = adapter;
     await signIn();
     await tester.pumpWidget(
@@ -104,6 +107,10 @@ void main() {
     await tester.tap(find.text('Oak Grove'));
     await tester.pumpAndSettle();
     await tapInList(tester, 'My homework');
+  }
+
+  Future<void> openTask(WidgetTester tester, DirectoryAdapter adapter) async {
+    await openHomeworkList(tester, adapter);
     await tapInList(tester, 'Graph interpretation');
   }
 
@@ -442,6 +449,132 @@ void main() {
       expect(find.text('Score: 8 out of 10'), findsNothing);
     },
   );
+
+  String firstPageId(int number) =>
+      '155a1079-aa9d-4b29-b69b-${number.toString().padLeft(12, '0')}';
+  final firstPageCursor = firstPageId(SchoolDirectory.pageSize);
+  final firstPage = List.generate(
+    SchoolDirectory.pageSize,
+    (index) => {
+      ..._task,
+      'id': firstPageId(index + 1),
+      'title': 'Earlier assignment ${index + 1}',
+      'submissionRevision': null,
+    },
+  );
+
+  (int, Object?) pagedHomework(RequestOptions r) {
+    if (r.path != _tasks) return standard(r);
+    final after = r.queryParameters['after'];
+    if (after == null) return (200, firstPage);
+    expect(after, firstPageCursor);
+    return (200, [_task]);
+  }
+
+  Future<void> openLaterFeedback(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    await openHomeworkList(tester, adapter);
+    expect(find.text('Earlier assignment 1'), findsOneWidget);
+    expect(
+      adapter.requests.where((r) => r.path == _tasks).single.queryParameters,
+      {'limit': SchoolDirectory.pageSize},
+    );
+
+    // The first page lazily builds 50 assignment cards before its footer.
+    // Find the footer in the sliver with bounded real drags, then tap it only
+    // after it has been brought into the viewport and is hit-testable.
+    final list = find.byType(Scrollable);
+    expect(list, findsOneWidget);
+    final next = find.text('Next page');
+    await tester.scrollUntilVisible(next, 320, scrollable: list);
+    await tester.pumpAndSettle();
+    final visibleNext = next.hitTestable();
+    expect(visibleNext, findsOneWidget);
+    await tester.tap(visibleNext);
+    await tester.pumpAndSettle();
+    expect(adapter.requests.last.queryParameters['after'], firstPageCursor);
+    expect(adapter.requests.where((r) => r.path == _submit), isEmpty);
+    expect(adapter.requests.where((r) => r.path == _feedback), isEmpty);
+    await tapInList(tester, 'Graph interpretation');
+    expect(adapter.requests.where((r) => r.path == _feedback), isEmpty);
+    await tapInList(tester, 'Check feedback');
+    expect(find.text(_comment), findsOneWidget);
+  }
+
+  for (final systemBack in [false, true]) {
+    testWidgets(
+      'returning from read feedback restores the fresh later page (system: $systemBack)',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var returning = false;
+        final adapter = DirectoryAdapter((r) {
+          if (returning && r.path == _tasks) return pending.future;
+          return pagedHomework(r);
+        });
+        await openLaterFeedback(tester, adapter);
+        final before = adapter.requests.length;
+        returning = true;
+        if (systemBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          final back = find.text('Return to my homework').hitTestable();
+          await tester.scrollUntilVisible(back, 100);
+          await tester.tap(back);
+        }
+        await tester.pump();
+        expect(find.text(_comment), findsNothing);
+        expect(find.text('Score: 8 out of 10'), findsNothing);
+        pending.complete((200, [_task]));
+        await tester.pumpAndSettle();
+        expect(find.text('Graph interpretation'), findsOneWidget);
+        expect(find.text('Page 2'), findsOneWidget);
+        expect(find.text('Earlier assignment 1'), findsNothing);
+        final requests = adapter.requests.skip(before).toList();
+        expect(requests.map((r) => r.path), [_student, _tasks]);
+        expect(requests.last.queryParameters, {
+          'limit': SchoolDirectory.pageSize,
+          'after': firstPageCursor,
+        });
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
+
+  testWidgets('revoked own link denies later-page return before a list read', (
+    tester,
+  ) async {
+    var revoked = false;
+    final adapter = DirectoryAdapter((r) {
+      if (revoked && r.path == _student) return (403, null);
+      return pagedHomework(r);
+    });
+    await openLaterFeedback(tester, adapter);
+    final before = adapter.requests.length;
+    revoked = true;
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(_comment), findsNothing);
+    expect(find.text('Graph interpretation'), findsNothing);
+    expect(adapter.requests.skip(before).map((r) => r.path), [_student]);
+  });
+
+  testWidgets('stale return epoch cannot request even a first homework page', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(pagedHomework);
+    await openLaterFeedback(tester, adapter);
+    final before = adapter.requests.length;
+    session.suspendProtectedReads();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Homework page could not be verified'), findsOneWidget);
+    expect(find.text(_comment), findsNothing);
+    expect(find.text('Graph interpretation'), findsNothing);
+    expect(adapter.requests.length, before);
+  });
 }
 
 extension on List<RequestOptions> {

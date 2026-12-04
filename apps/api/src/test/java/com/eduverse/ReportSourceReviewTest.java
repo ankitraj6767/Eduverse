@@ -37,7 +37,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class ReportSourceReviewTest {
-    private static final UUID MAIN=id(1), WILLOW=id(2), GATES=id(3), EMPTY=id(4), ATTEND=id(5), RACE=id(6), INTEGRITY=id(7);
+    private static final UUID MAIN=id(1), WILLOW=id(2), GATES=id(3), EMPTY=id(4), ATTEND=id(5), RACE=id(6), INTEGRITY=id(7),
+        STALE_CAPTURE=id(18);
     private static final UUID YEAR=id(8), TERM=id(9), CLASS=id(10), STUDENT=id(11), SUBJECT=id(12), EXAM=id(13), TEMPLATE=id(14);
     private static final UUID REPORT_ROLE=id(15), EXAM_ROLE=id(16), APPROVAL_ROLE=id(17);
     private static final String OP="synthetic-source-review-operator", REPORT_ONLY="synthetic-source-report-only",
@@ -54,7 +55,7 @@ class ReportSourceReviewTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(MAIN,WILLOW,GATES,EMPTY,ATTEND,RACE,INTEGRITY)){
+        for(var school:List.of(MAIN,WILLOW,GATES,EMPTY,ATTEND,RACE,INTEGRITY,STALE_CAPTURE)){
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                 values('%1$s','report-source-%2$s','Synthetic release school','#164E63','UTC','en-IN',false);
@@ -128,6 +129,79 @@ class ReportSourceReviewTest {
         review(MAIN,"WITHDRAW",2,1);
         req(get(source(MAIN)).param("version","1"),OP,null).andExpect(status().isNotFound());
         req(get(source(MAIN)).param("version","2"),OP,null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void approvedReportCannotReleaseAfterItsCapturedMarkIsSuperseded()throws Exception{
+        var school=STALE_CAPTURE;
+        var reviewPath=report(school)+"/review";
+        var listPath=school(school)+"/my-report-cards";
+        var exactPath=family(school)+"/exact";
+        releaseMarkOne(school);
+        req(get(mark(school)),OP,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(3))
+            .andExpect(jsonPath("$.releasedVersion").value(1));
+
+        draftReport(school,0);
+        var original=req(get(report(school)).param("version","1"),OP,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.cardRevision").value(1)).andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.content.exams.length()").value(1))
+            .andExpect(jsonPath("$.content.exams[0].examId").value(EXAM.toString()))
+            .andExpect(jsonPath("$.content.exams[0].markVersion").value(1))
+            .andExpect(jsonPath("$.content.exams[0].points").value(71))
+            .andReturn().getResponse().getContentAsString();
+        String card=json.readTree(original).path("id").asText();
+        assertThat(UUID.fromString(card).toString()).isEqualTo(card);
+        review(school,"APPROVE",0,1);
+
+        req(put(mark(school)),OP,"{\"status\":\"SCORED\",\"points\":88,\"expectedRevision\":3}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.revision").value(4)).andExpect(jsonPath("$.releasedVersion").value(1));
+        markState(school,"APPROVE",4,2);
+        markState(school,"RELEASE",5,2);
+        req(get(mark(school)),OP,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(6))
+            .andExpect(jsonPath("$.releasedVersion").value(2));
+        // V1 is superseded, not withdrawn: stale source selection alone must block publication.
+        long beforeRefusal=auditCount(school);
+        req(put(reviewPath),OP,"{\"action\":\"RELEASE\",\"expectedReviewRevision\":1,\"version\":1}")
+            .andExpect(status().isConflict());
+        req(get(reviewPath),OP,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.review.reviewRevision").value(1))
+            .andExpect(jsonPath("$.review.approvedVersion").value(1))
+            .andExpect(jsonPath("$.review.releasedVersion").doesNotExist());
+        req(get(listPath),FAMILY,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        req(get(exactPath).header("X-Eduverse-Report-Cursor",card)
+            .header("X-Eduverse-Report-Version","1"),FAMILY,null)
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.exams").doesNotExist());
+        assertThat(auditCount(school)).isEqualTo(beforeRefusal);
+
+        draftReport(school,1);
+        req(get(report(school)).param("version","2"),OP,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(card)).andExpect(jsonPath("$.cardRevision").value(2))
+            .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.content.exams.length()").value(1))
+            .andExpect(jsonPath("$.content.exams[0].examId").value(EXAM.toString()))
+            .andExpect(jsonPath("$.content.exams[0].markVersion").value(2))
+            .andExpect(jsonPath("$.content.exams[0].points").value(88));
+        review(school,"APPROVE",1,2);
+        review(school,"RELEASE",2,2);
+        req(get(listPath),FAMILY,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].cursor").value(card)).andExpect(jsonPath("$[0].yearId").value(YEAR.toString()))
+            .andExpect(jsonPath("$[0].termId").value(TERM.toString())).andExpect(jsonPath("$[0].version").value(2));
+        req(get(exactPath).header("X-Eduverse-Report-Cursor",card)
+            .header("X-Eduverse-Report-Version","2"),FAMILY,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.exams.length()").value(1))
+            .andExpect(jsonPath("$.exams[0].points").value(88))
+            .andExpect(jsonPath("$.exams[0].examId").doesNotExist())
+            .andExpect(jsonPath("$.exams[0].markVersion").doesNotExist())
+            .andExpect(jsonPath("$.studentId").doesNotExist()).andExpect(jsonPath("$.cardId").doesNotExist());
+        req(get(exactPath).header("X-Eduverse-Report-Cursor",card)
+            .header("X-Eduverse-Report-Version","1"),FAMILY,null)
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.exams").doesNotExist());
     }
 
     @Test

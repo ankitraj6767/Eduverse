@@ -11,6 +11,15 @@ export function createFacilitiesFixture({ school, accessToken }) {
   const calls = [];
   let mode = null, today = '2027-10-01', rows = [{ ...seed }], operations = new Map();
   const tracePath = '/health/facilities';
+  const catalogueGrants = () => mode === 'catalog' ? ['facilities.catalog.read'] : null;
+  function observe(path, request) {
+    if (mode !== 'catalog' || request.headers.authorization !== 'Bearer ' + accessToken() ||
+        !path.pathname.startsWith('/api/v1/schools/')) return;
+    const route = path.pathname.split('/').slice(5);
+    if (route.some((segment) => segment.includes('calendar'))) calls.push({ action:'calendar-request' });
+    if (route[0] === 'facilities' && route.includes('reservations')) calls.push({ action:'reservation-request' });
+    if (route[0] === 'facilities' && request.method !== 'GET') calls.push({ action:'facility-write-request' });
+  }
   async function health(request, read, json) {
     if (request.method === 'GET') return json(200,calls);
     if (request.method !== 'POST') return json(405,{});
@@ -21,16 +30,22 @@ export function createFacilitiesFixture({ school, accessToken }) {
     mode = body.mode;
     return json(200,{ mode });
   }
-  async function api(path, request, read, json) {
+  async function api(path, request, read, json, response) {
     const match = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/(capabilities|categories)(?:\/([0-9a-f-]+)\/items(?:\/([0-9a-f-]+)(?:\/reservations(?:\/([0-9a-f-]+)\/(cancellation))?)?)?)?$/);
     if (!match || mode === null || match[1] !== school) return false;
     const [, , type, cat, facility, resv, cancellation] = match;
     const isSchedule = path.pathname.includes('/reservations');
     const reply = (status, body = {}) => { json(status, body); return true; };
     if (request.headers.authorization !== 'Bearer ' + accessToken() || mode === 'off') return reply(403);
-    if (type === 'capabilities') return reply(200,{ canReadCatalogue:mode==='catalog', canManageCatalogue:false,
-      canReadReservations:['schedule','scheduler'].includes(mode), canBook:mode==='book', canManageReservations:mode==='scheduler',
-      schoolToday:today, timezone });
+    if (type === 'capabilities') {
+      if (mode === 'catalog' && request.method === 'GET') {
+        response.setHeader('Cache-Control','no-store');
+        calls.push({ action:'capabilities' });
+      }
+      return reply(200,{ canReadCatalogue:mode==='catalog', canManageCatalogue:false,
+        canReadReservations:['schedule','scheduler'].includes(mode), canBook:mode==='book', canManageReservations:mode==='scheduler',
+        schoolToday:today, timezone });
+    }
     if (cat && cat !== category || facility && facility !== room) return reply(404);
     if (request.method === 'GET') {
       calls.push({ action:isSchedule?'schedule':facility?'detail':cat?'items':'categories' });
@@ -40,6 +55,7 @@ export function createFacilitiesFixture({ school, accessToken }) {
         return reply(200,rows);
       }
       if (mode !== 'catalog') return reply(403);
+      if (facility) response.setHeader('Cache-Control','no-store');
       const item = { id:room, categoryId:category, code:'SYNTH-CONF', label:'Synthetic conference room', capacity:8, state:'AVAILABLE', revision:0 };
       return !cat ? reply(200,[{id:category, code:'SYNTH', label:'Synthetic rooms', enabled:true, revision:0}])
         : facility ? reply(200,item) : reply(200,[item]);
@@ -64,5 +80,5 @@ export function createFacilitiesFixture({ school, accessToken }) {
     }
     return reply(405);
   }
-  return { tracePath, health, api };
+  return { tracePath, health, api, catalogueGrants, observe };
 }

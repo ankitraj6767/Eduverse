@@ -112,3 +112,57 @@ test('independent schedule reader manually selects exact dates and only a manage
     expect((await page.goto(root))?.status()).toBe(404);
   } finally { await request.post(trace, { data:{ mode:null } }); }
 });
+
+test('catalogue-only staff can check the exact facility’s repeated local start without consulting calendar or reservations', async ({ page, request }, testInfo) => {
+  await login(page);
+  let completed = false;
+  try {
+    expect((await request.post(trace, { data:{ mode:'catalog', schoolToday:'2027-10-01', reset:true } })).ok()).toBe(true);
+    await page.goto(root);
+    await page.getByRole('link', { name:'Browse facility categories', exact:true }).click();
+    await page.getByRole('link', { name:'Synthetic rooms (SYNTH)', exact:true }).click();
+    await page.getByRole('link', { name:'Synthetic conference room (SYNTH-CONF)', exact:true }).click();
+
+    const detail = page.getByRole('region', { name:'Facility details', exact:true });
+    await expect(detail.getByText('Synthetic conference room (SYNTH-CONF)', { exact:true })).toBeVisible();
+    await expect(detail.locator('code').filter({ hasText:room })).toHaveCount(1);
+    const proposal = detail.getByRole('region', { name:'Check a proposed local start time', exact:true });
+    const form = proposal.getByRole('form', { name:'Check a proposed facility start time', exact:true });
+    const check = form.getByRole('button', { name:'Check local time', exact:true });
+    await expect(check).toBeEnabled();
+    const before = (await (await request.get(trace)).json()) as {action:string}[];
+    await expect(proposal.getByRole('status')).toHaveCount(0);
+
+    const detailUrl = page.url();
+    await form.getByLabel('Date', { exact:true }).fill('2027-11-07');
+    await form.getByLabel('Start time', { exact:true }).fill('01:15');
+    await check.click();
+    const result = proposal.getByRole('status');
+    await expect(result.getByText('2027-11-07 at 01:15 in America/New_York.', { exact:true })).toBeVisible();
+    await expect(result.getByText('This local time occurs twice: UTC-04:00 or UTC-05:00. Specify which offset you intend.', { exact:true })).toBeVisible();
+    await expect(proposal.getByText(/does not check the calendar or availability, reserve this facility, or save a plan/)).toBeVisible();
+    expect(page.url() === detailUrl).toBe(true);
+
+    for (const name of ['Manage facility catalogue','View a schedule','Book a known facility','Book this facility','Cancel a known reservation'])
+      await expect(page.getByRole('link', { name, exact:true })).toHaveCount(0);
+    const calls = (await (await request.get(trace)).json()) as {action:string}[];
+    // These are server-to-fixture observations, not browser request events.
+    expect(calls.slice(before.length, before.length + 3).map(({action})=>action))
+      .toEqual(['capabilities','detail','capabilities']);
+    expect(calls.every(({action})=>['categories','items','capabilities','detail'].includes(action))).toBe(true);
+    completed = true;
+  } finally {
+    const restored = await request.post(trace, { data:{ mode:null, reset:true } }).then(async response => {
+      if (!response.ok()) return false;
+      const payload:unknown = await response.json();
+      return typeof payload === 'object' && payload !== null && !Array.isArray(payload) &&
+        Object.keys(payload).length === 1 && 'mode' in payload && payload.mode === null;
+    }).catch(() => false);
+    if (!restored) {
+      const message = 'Synthetic Facilities fixture cleanup was not confirmed.';
+      if (completed) throw new Error(message);
+      // A cleanup failure must not replace an existing scenario failure.
+      testInfo.annotations.push({ type:'fixture-cleanup', description:message });
+    }
+  }
+});
