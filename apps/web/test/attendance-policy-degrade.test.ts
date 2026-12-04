@@ -10,6 +10,7 @@ import * as marks from '../lib/attendance-contracts.ts';
 import * as corrections from '../lib/attendance-correction-contracts.ts';
 import * as batch from '../lib/attendance-batch-contracts.ts';
 import * as homework from '../lib/homework-contracts.ts';
+import { ownRegularTimetablePath } from '../lib/own-regular-timetable.ts';
 import { cursorSchema, schoolIdSchema } from '../lib/contracts.ts';
 
 const external = createRequire(import.meta.url);
@@ -134,6 +135,7 @@ function fixture(route: Route, options: Options = {}) {
     },
     '../../../../lib/assigned-class-api': assignedApi,
     '../../../../lib/homework-contracts': homework,
+    '../../../../lib/own-regular-timetable': {ownRegularTimetablePath},
     '../homework/homework.module.css': {},
     '../../../mark': {EduverseMark: () => null},
   };

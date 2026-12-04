@@ -9,7 +9,7 @@ const today='2026-11-27',earliest='2026-10-28',oldDay='2026-11-01';
 
 export function createHostelAttendanceFixture({manager,building,room}){
   const tenants=[manager,reader,writer];
-  const requests=[],rosters=new Map(),marks=new Map();
+  const requests=[],rosters=new Map(),marks=new Map(),operations=new Map();
   let mode='normal';
   for(const tenant of tenants){
     rosters.set(tenant,[
@@ -28,18 +28,18 @@ export function createHostelAttendanceFixture({manager,building,room}){
   async function health(request,read,json){
     if(request.method==='POST'){
       const input=JSON.parse(await read(request));
-      if(['normal','lost','clock'].includes(input.mode))mode=input.mode;
+      if(['normal','lost','clock','verify-partial','verify-missing'].includes(input.mode))mode=input.mode;
     }
     return json(200,requests);
   }
   async function api(path,request,response,read,json){
-    const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/buildings\/([0-9a-f-]+)\/rooms\/([0-9a-f-]+)\/attendance(?:\/(capabilities|roster|allocations\/([0-9a-f-]+)))?$/);
+    const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/buildings\/([0-9a-f-]+)\/rooms\/([0-9a-f-]+)\/attendance(?:\/(capabilities|roster|allocations\/([0-9a-f-]+)(\/recorded-operation)?))?$/);
     if(!match)return false;
-    const [,tenant,selectedBuilding,selectedRoom,operation,allocation]=match;
+    const [,tenant,selectedBuilding,selectedRoom,operation,allocation,recovery]=match;
     const answer=(status,body)=>{json(status,body);return true;};
     if(!tenants.includes(tenant))return answer(403,{});
     if(selectedBuilding!==building||selectedRoom!==room)return answer(404,{});
-    const method=request.method,event={tenant,operation:operation??'history',method};
+    const method=request.method,event={tenant,operation:recovery?'verify-original':operation??'history',method};
     requests.push(event);
     const canRead=tenant!==writer,canManage=tenant!==reader;
     response.setHeader('Cache-Control','no-store');
@@ -50,6 +50,15 @@ export function createHostelAttendanceFixture({manager,building,room}){
       const after=path.searchParams.get('after')??'',limit=Number(path.searchParams.get('limit')??20);
       return rows.filter(row=>row.allocationId>after).sort((a,b)=>a.allocationId.localeCompare(b.allocationId)).slice(0,limit);
     };
+    if(recovery){
+      if(!canManage||method!=='POST'||path.search)return answer(403,{});
+      const input=JSON.parse(await read(request));
+      Object.assign(event,{allocation,input});
+      const committed=operations.get([tenant,allocation,input.operationId].join('/'));
+      if(!committed||mode==='verify-missing'||committed.status!==input.status||committed.attendanceDay!==input.expectedDay)
+        return answer(404,{});
+      return answer(mode==='verify-partial'?206:200,{id:committed.id,attendanceDay:committed.attendanceDay});
+    }
     if(method==='GET'){
       if(!canRead)return answer(403,{});
       if(operation==='roster')return answer(200,page(roster));
@@ -67,6 +76,7 @@ export function createHostelAttendanceFixture({manager,building,room}){
     entry.status=input.status;
     const id=crypto.randomUUID(),attendanceDay=today;
     history.push({id,allocationId:allocation,bedCode:entry.bedCode,attendanceDay,status:input.status,recordedAt:'2026-11-27T10:00:00Z'});
+    operations.set([tenant,allocation,input.operationId].join('/'),{id,attendanceDay,status:input.status});
     return mode==='lost'?answer(503,{}):answer(201,{id,attendanceDay});
   }
   return {memberSchools,extraPermissions,health,api};
