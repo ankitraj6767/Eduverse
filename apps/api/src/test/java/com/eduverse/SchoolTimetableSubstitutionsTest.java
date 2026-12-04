@@ -93,6 +93,9 @@ class SchoolTimetableSubstitutionsTest {
     void exactCoverDoesNotWidenOtherGrantsAndClashesAreAtomic()throws Exception{
         mvc.perform(get(CAP)).andExpect(status().isUnauthorized());
         act(get(CAP),COVER,null).andExpect(status().isForbidden());
+        var disabledPoint=ownOccurrence(CEDAR,X,ADJ,first,id(34).toString());
+        mvc.perform(get(disabledPoint)).andExpect(status().isUnauthorized());
+        act(get(disabledPoint),COVER,null).andExpect(status().isForbidden());
         // Old timetable scheduling is still available before the default-off feature is enabled.
         act(post(timetable(W)),ACADEMICS,recurring(first,"10:00","11:00",LEGACY)).andExpect(status().isCreated())
             .andExpect(jsonPath("$.teacherSubject").doesNotExist());
@@ -156,6 +159,8 @@ class SchoolTimetableSubstitutionsTest {
         act(put(state(p,a)),REVIEW,change("ASSIGNED",1)).andExpect(status().isConflict());
         String adjacentPath=path(X,ADJ,first);
         String adjacent=idOf(act(post(adjacentPath),DRAFTER,draft(candidate)).andExpect(status().isCreated()));
+        String adjacentPoint=ownOccurrence(CEDAR,X,ADJ,first,adjacent);
+        unavailableCover(adjacentPoint,COVER); // a proposal is not an appointment
         act(put(state(adjacentPath,adjacent)),REVIEW,change("ASSIGNED",0)).andExpect(status().isOk());
         var two=race(put(state(p,a)),REVIEW,change("ASSIGNED",0),put(state(q,b)),REVIEW,change("ASSIGNED",0));
         assertThat(two).containsExactlyInAnyOrder(200,409);
@@ -169,6 +174,35 @@ class SchoolTimetableSubstitutionsTest {
         assertThat(shifts.toString()).contains(winner,adjacent,"10:00","11:00","12:00").doesNotContain(OLD,COVER,"teacherSubject");
         var fields=new ArrayList<String>();shifts.get(0).fieldNames().forEachRemaining(fields::add);
         assertThat(fields).containsExactlyInAnyOrder("id","yearId","classId","termId","periodId","coverOn","startsAt","endsAt","timezone","subjectLabel","classLabel");
+        long exactAudit=count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+adjacent+"'");
+        assertThat(parse(act(get(adjacentPoint),COVER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")))).isEqualTo(coverRow(shifts,adjacent));
+        unavailableCover(adjacentPoint,OLD); // assigned and opted-in class peer is not this recipient
+        unavailableCover(ownOccurrence(WILLOW,X,ADJ,first,adjacent),COVER);
+        unavailableCover(ownOccurrence(CEDAR,Y,ADJ,first,adjacent),COVER);
+        unavailableCover(ownOccurrence(CEDAR,X,PX,first,adjacent),COVER);
+        unavailableCover(ownOccurrence(CEDAR,X,ADJ,first.plusDays(7),adjacent),COVER);
+        unavailableCover(ownOccurrence(CEDAR,X,ADJ,first.plusDays(70),adjacent),COVER);
+        unavailableCover(adjacentPoint.replace("/"+TERM+"/","/"+id(92)+"/"),COVER);
+        unavailableCover(adjacentPoint.replace("/"+YEAR+"/","/"+id(93)+"/"),COVER);
+        act(get(adjacentPoint),READ,null).andExpect(status().isForbidden()); // desk read is not COVER
+        act(get(adjacentPoint).param("after",adjacent),COVER,null).andExpect(status().isBadRequest());
+        act(get(adjacentPoint.replace(first.toString(),first+"+01:00")),COVER,null).andExpect(status().isBadRequest());
+        execute("insert into school_calendar_event(school_id,id,year_id,class_id,title,event_kind,starts_on,ends_on,state,revision) values ('"+
+            CEDAR+"','"+id(33)+"','"+YEAR+"','"+X+"','Synthetic exact closure','CLOSURE','"+first+"','"+first+"','PUBLISHED',1)");
+        unavailableCover(adjacentPoint,COVER);
+        execute("update school_calendar_event set state='CANCELLED',revision=2 where school_id='"+CEDAR+"' and id='"+id(33)+"'");
+        String assigned=" where school_id='"+CEDAR+"' and year_id='"+YEAR+"' and class_id='"+X+"' and subject='"+COVER+"'";
+        execute("delete from class_staff"+assigned);
+        unavailableCover(adjacentPoint,COVER);
+        try(var c=db();var stmt=c.createStatement()){assign(stmt,CEDAR,X,COVER);}
+        String ownRole="select school_id,id,'timetable_substitutions.cover' from school_role where school_id='"+CEDAR+"' and label='"+COVER+"'";
+        execute("delete from role_permission where school_id='"+CEDAR+"' and permission='timetable_substitutions.cover' and role_id in "+
+            "(select id from school_role where school_id='"+CEDAR+"' and label='"+COVER+"')");
+        act(get(adjacentPoint),COVER,null).andExpect(status().isForbidden());
+        execute("insert into role_permission(school_id,role_id,permission) "+ownRole);
+        assertThat(parse(act(get(adjacentPoint),COVER,null).andExpect(status().isOk()))).isEqualTo(coverRow(shifts,adjacent));
+        assertThat(count("select count(*) from audit_event where school_id='"+CEDAR+"' and resource_id='"+adjacent+"'")).isEqualTo(exactAudit);
         act(get(OWN).param("from",first.toString()).param("to",first.toString()),FAMILY,null).andExpect(status().isForbidden());
         // A dated cover does not mint timetable access for an unrelated class or any attendance capability.
         act(get(timetable(W)),COVER,null).andExpect(status().isForbidden());
@@ -195,6 +229,7 @@ class SchoolTimetableSubstitutionsTest {
         var adjacentBefore=coverRow(shifts,adjacent);
         var afterCancellation=ownCover(COVER,first);
         assertThat(coverIds(afterCancellation)).containsExactly(adjacent);
+        unavailableCover(ownOccurrence(CEDAR,two.get(0)==200?X:Y,two.get(0)==200?PX:PY,first,winner),COVER);
         assertThat(coverRow(afterCancellation,adjacent)).isEqualTo(adjacentBefore);
         String replacement=idOf(act(post(ownPath),DRAFTER,draft(candidate)).andExpect(status().isCreated()));
         assertThat(replacement).isNotEqualTo(winner);
@@ -226,6 +261,7 @@ class SchoolTimetableSubstitutionsTest {
         act(get(CAP),COVER,null).andExpect(status().isForbidden());
         execute("update school_module_setting set enabled=true where school_id='"+CEDAR+"' and module_key='timetable_substitutions'");
         act(put(OWN+"/profile"),COVER,"{\"enabled\":false}").andExpect(status().isOk());
+        unavailableCover(adjacentPoint,COVER);
         act(get(OWN).param("from",first.toString()).param("to",first.toString()),COVER,null).andExpect(jsonPath("$.length()").value(0));
         act(get(p+"/candidates"),DRAFTER,null).andExpect(jsonPath("$.length()").value(0));
         act(put(state(adjacentPath,adjacent)),REVIEW,change("CANCELLED",1)).andExpect(status().isOk());
@@ -254,6 +290,13 @@ class SchoolTimetableSubstitutionsTest {
         assertThatThrownBy(()->SchoolTimetableSubstitutionService.window(LocalDate.of(2030,3,10),150,240,ny)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(()->SchoolTimetableSubstitutionService.window(LocalDate.of(2030,11,3),90,180,ny)).isInstanceOf(ResponseStatusException.class);
         assertThat(SchoolTimetableSubstitutionService.window(LocalDate.of(2030,3,10),210,240,ny).start().getOffset().toString()).isEqualTo("-04:00");
+    }
+    private static String ownOccurrence(UUID school,UUID cls,UUID period,LocalDate date,String id){
+        return "/api/v1/schools/"+school+"/my-timetable-substitutions/occurrences/"+YEAR+"/"+cls+"/"+TERM+"/"+period+"/"+date+"/"+id;
+    }
+    private void unavailableCover(String path,String actor)throws Exception{
+        act(get(path),actor,null).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().string(""));
     }
     private JsonNode ownCover(String actor,LocalDate day)throws Exception{
         return parse(act(get(OWN).param("from",day.toString()).param("to",day.toString()),actor,null)

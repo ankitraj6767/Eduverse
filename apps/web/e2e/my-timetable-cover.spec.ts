@@ -80,3 +80,53 @@ test('stale consent is rechecked, opt-out does not cancel assignments, and no co
     await expect(page.getByRole('link',{name:'My timetable cover',exact:true})).toHaveCount(0);
   }finally{await request.post(trace,{data:{mode:null}});}
 });
+
+test('an opted-in recipient deliberately verifies one exact confirmed cover without revealing a private locator',async({page,request})=>{
+  await login(page);
+  await request.post(trace,{data:{mode:'on',enabled:true,reset:true,strict:true}});
+  try{
+    const list=root+'?from=2026-11-27&to=2026-11-27';
+    await page.goto(list);
+    const overlay=page.getByRole('region',{name:'My confirmed cover'});
+    const row=overlay.getByRole('listitem').filter({hasText:'Synthetic mathematics 02'});
+    const verify=row.getByRole('link',{name:'Verify this cover'});
+    await expect(verify).toBeVisible();
+    await verify.focus();
+    expect((await(await request.get(trace)).json()).filter(({action}:{action:string})=>action==='point')).toEqual([]);
+    const ticket=await verify.getAttribute('href');
+    expect(ticket).toMatch(/^\/workspace\/[0-9a-f-]+\/my-timetable-substitutions\?selection=[\w.-]+$/);
+    expect(ticket).not.toContain('770d154f');
+    await verify.press('Enter');
+    const result=page.getByRole('region',{name:'Selected cover'});
+    await expect(result.getByText('Synthetic mathematics 02',{exact:true})).toBeVisible();
+    await expect(result.getByText('08:35',{exact:true})).toBeVisible();
+    await expect(page.getByRole('region',{name:'My confirmed cover'})).toHaveCount(0);
+    expect(await page.content()).not.toContain('fixture-cover-profile-person');
+    for(const pointMode of ['range','partial','mismatch','absent']){
+      await request.post(trace,{data:{mode:'on',pointMode}});
+      await page.goto(ticket!);
+      await expect(result.getByRole('status')).toHaveText('This exact assignment could not be verified. No change has been made.');
+      await expect(result.getByText('Synthetic mathematics 02',{exact:true})).toHaveCount(0);
+    }
+    type Call={action:string;id?:string;yearId?:string;classId?:string;termId?:string;periodId?:string;coverOn?:string};
+    const before=(await(await request.get(trace)).json()) as Call[];
+    const exactId=(n:number)=>'770d154f-abbc-4fd5-b908-'+String(n).padStart(12,'0');
+    expect(before.filter(({action})=>action==='point')).toEqual(Array.from({length:5},()=>({
+      action:'point',id:exactId(2),yearId:exactId(51),classId:exactId(52),termId:exactId(53),periodId:exactId(54),coverOn:'2026-11-27',
+    })));
+    expect(before.filter(({action})=>action==='overlay')).toHaveLength(1);
+    expect(before.filter(({action})=>action==='write')).toEqual([]);
+    await request.post(trace,{data:{mode:'on',enabled:false,pointMode:'ok'}});
+    await page.goto(ticket!);
+    await expect(result.getByRole('status')).toBeVisible();
+    expect(((await(await request.get(trace)).json()) as Call[]).filter(({action})=>action==='point')).toHaveLength(5);
+    await request.post(trace,{data:{mode:'on',enabled:true,pointMode:'legacy'}});
+    await page.goto(list);
+    await expect(overlay.getByText('Synthetic mathematics 02',{exact:true})).toBeVisible();
+    await expect(overlay.getByRole('link',{name:'Verify this cover'})).toHaveCount(0);
+    await request.post(trace,{data:{mode:'staff-only'}});
+    await page.goto(ticket!);
+    await expect(result.getByText('Synthetic mathematics 02',{exact:true})).toHaveCount(0);
+    expect(((await(await request.get(trace)).json()) as Call[]).filter(({action})=>action==='point')).toHaveLength(5);
+  }finally{await request.post(trace,{data:{mode:null}});}
+});
