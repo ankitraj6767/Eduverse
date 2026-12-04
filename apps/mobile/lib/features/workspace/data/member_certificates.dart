@@ -265,6 +265,7 @@ extension MemberCertificatesDirectory on SchoolDirectory {
       _memberCertificatePath(school, child),
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
+      requireCompleteResponse: child == null,
       parse: (row) => ReleasedBonafide._parse(scope, child?._student, row),
     );
     if (scope != _certificateScope(school)) throw _forbidden;
@@ -303,10 +304,14 @@ extension MemberCertificatesDirectory on SchoolDirectory {
       throw _forbidden;
     }
     await _verifyCertificateAudience(school, scope, child, cancel);
-    final record = await _getObject(
+    final record = await _read<ReleasedBonafide>(
       '${_memberCertificatePath(school, child)}/${selected._certificateId}',
       cancel: cancel,
-      parse: (row) => ReleasedBonafide._parse(scope, child?._student, row),
+      requireCompleteResponse: child == null,
+      parse: (row) {
+        if (row is! Map<String, Object?>) throw _invalid;
+        return ReleasedBonafide._parse(scope, child?._student, row);
+      },
     );
     if (scope != _certificateScope(school) || !record._sameRelease(selected)) {
       throw _forbidden;

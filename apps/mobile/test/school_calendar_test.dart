@@ -17,6 +17,8 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
 const _calendar = '/api/v1/schools/$schoolId/my-calendar';
+const _eventAccess =
+    '/api/v1/schools/$schoolId/calendar-event-registration/capabilities';
 const _start = '2028-02-28';
 const _end = '2028-03-02';
 
@@ -376,6 +378,113 @@ void main() {
       );
     },
   );
+
+  for (final revoked in [false, true]) {
+    testWidgets(
+      'Back from a later calendar event rechecks that exact page '
+      '(school access revoked: $revoked)',
+      (tester) async {
+        const freshTitle = 'Fresh later calendar event';
+        final cursor = _event(50)['id'];
+        var returning = false;
+        final adapter = DirectoryAdapter((request) {
+          if (returning && revoked && request.path == _membership) {
+            return (200, [otherMember]);
+          }
+          if (request.path == _eventAccess) {
+            return (
+              200,
+              {
+                'canReadCapacity': false,
+                'canManageCapacity': false,
+                'canRegisterSelf': true,
+                'canReadLinkedChildren': false,
+                'schoolToday': _start,
+              },
+            );
+          }
+          if (request.path != _calendar) return standard(request);
+          final after = request.queryParameters['after'];
+          if (after == null) {
+            return (200, List.generate(50, (i) => _event(i + 1)));
+          }
+          expect(after, cursor);
+          return (
+            200,
+            [
+              if (returning) {..._event(51), 'title': freshTitle} else _event(51),
+            ],
+          );
+        });
+
+        await mountCalendar(tester, adapter);
+        await fillDates(tester, _start, _end);
+        await tapInList(tester, 'Show published calendar');
+        expect(find.text('Synthetic calendar entry 1'), findsOneWidget);
+        final next = find.text('Next page');
+        final scrollable = find.byType(Scrollable);
+        expect(scrollable, findsOneWidget);
+        await tester.scrollUntilVisible(next, 400, scrollable: scrollable);
+        await tester.pumpAndSettle();
+        expect(next.hitTestable(), findsOneWidget);
+        await tester.tap(next.hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.text('Synthetic calendar entry 51'), findsOneWidget);
+        expect(adapter.requests.last.queryParameters, {
+          'from': _start,
+          'to': _end,
+          'limit': 50,
+          'after': cursor,
+        });
+
+        final beforeOpen = adapter.requests.length;
+        await tapInList(tester, 'View event registration');
+        expect(find.text('My event registration'), findsOneWidget);
+        expect(adapter.requests.skip(beforeOpen).map((r) => r.path), [
+          _eventAccess,
+        ]);
+
+        returning = true;
+        final beforeBack = adapter.requests.length;
+        if (revoked) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.tap(find.byTooltip('Back'));
+        }
+        await tester.pumpAndSettle();
+        final reads = adapter.requests.skip(beforeBack).toList();
+        expect(find.text('My event registration'), findsNothing);
+        expect(find.text('Synthetic calendar entry 51'), findsNothing);
+        expect(find.text('Synthetic calendar entry 1'), findsNothing);
+        if (revoked) {
+          expect(reads.map((r) => r.path), [_membership]);
+          expect(find.text('Access no longer available'), findsOneWidget);
+          expect(find.text(freshTitle), findsNothing);
+          expect(find.text('Page 2'), findsNothing);
+        } else {
+          expect(reads.map((r) => r.path), [_membership, _calendar]);
+          expect(reads.last.queryParameters, {
+            'from': _start,
+            'to': _end,
+            'limit': 50,
+            'after': cursor,
+          });
+          expect(find.text(freshTitle), findsOneWidget);
+          expect(find.text('Page 2'), findsOneWidget);
+        }
+        expect(
+          adapter.requests.every(
+            (r) =>
+                r.method == 'GET' &&
+                r.data == null &&
+                r.headers['Authorization'] == 'Bearer access-initial',
+          ),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'refresh hides old published data and distinguishes empty from revoked',

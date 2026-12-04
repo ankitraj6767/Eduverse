@@ -57,6 +57,9 @@ class PublishedCalendarEvent {
   final String? classLabel;
   final String? section;
 
+  /// Opaque origin for returning to this event's verified calendar page.
+  SchoolCalendarCursor? get sourcePageCursor => _registration?.before;
+
   static PublishedCalendarEvent _parse(
     SchoolCalendarRange range,
     Map<String, Object?> data,
