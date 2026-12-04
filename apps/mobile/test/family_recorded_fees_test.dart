@@ -1044,29 +1044,38 @@ void main() {
       (tester) async {
         final receipt = _receipt(31, reversed: true);
         final pending = Completer<(int, Object?)>();
+        final started = Completer<RequestOptions>();
         final adapter = _PointReceiptAdapter((r) {
           if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+            started.complete(r);
             return pending.future;
           }
           return _standard(r);
         });
         await openInvoice(tester, adapter);
         await tapList(tester, 'Find a receipt by reference');
+        final beforeLookup = adapter.requests.length;
         await tester.enterText(
           find.byType(TextField),
           receipt['receiptReference'] as String,
         );
-        await tester.tap(find.text('Check recorded receipt'));
-        for (
-          var attempt = 0;
-          attempt < 5 && !adapter.requests.any((r) => r.path == _ledger);
-          attempt++
-        ) {
-          await tester.pump();
+        final check = find.text('Check recorded receipt').hitTestable();
+        expect(check, findsOneWidget);
+        await tester.tap(check);
+        // The exact invoice GET must finish before the paused receipt GET begins.
+        // Advance virtual time for its transport, without completing the receipt.
+        for (var frame = 0; frame < 20 && !started.isCompleted; frame++) {
+          await tester.pump(const Duration(milliseconds: 50));
         }
-        final point = adapter.requests.singleWhere((r) => r.path == _ledger);
+        expect(started.isCompleted, isTrue, reason: 'Exact receipt GET started');
+        final point = await started.future;
+        expect(adapter.requests.skip(beforeLookup).map((r) => r.path), [
+          _detail,
+          _ledger,
+        ]);
         expect(point.path, _ledger);
         expect(point.queryParameters['limit'], 1);
+        expect(point.cancelToken?.isCancelled, isFalse);
         final before = adapter.requests.length;
         if (systemBack) {
           await tester.binding.handlePopRoute();
