@@ -5,8 +5,8 @@ import { headers } from 'next/headers';
 import { ApiError } from '../../../../lib/api';
 import { appOrigin } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
-import { addStaffLibraryCopy, createStaffLibraryBook, retireStaffLibraryCopy, staffLibraryBookById, staffLibraryCopies, updateStaffLibraryBook } from '../../../../lib/staff-library-api';
-import { LIBRARY_BATCH, changeStaffBook, newStaffBook, newStaffCopy, retireStaffCopy, staffBookTransitions } from '../../../../lib/staff-library-contracts';
+import { addStaffLibraryCopy, createStaffLibraryBook, inspectStaffLibraryCopy, retireStaffLibraryCopy, staffLibraryBookById, staffLibraryCopies, updateStaffLibraryBook } from '../../../../lib/staff-library-api';
+import { LIBRARY_BATCH, changeStaffBook, newStaffBook, newStaffCopy, retireStaffCopy, staffBookTransitions, type LibraryAccessionRecord } from '../../../../lib/staff-library-contracts';
 import { libraryAccess } from './access';
 
 export type LibraryChange = {kind: 'idle' | 'error' | 'conflict' | 'success'; message?: string; created?: string};
@@ -88,4 +88,25 @@ export async function retireLibraryCopy(rawSchool: string, rawBook: string, rawC
     revalidatePath(access.base + '/' + book.data);
     return {kind:'success', message:'Physical copy retired permanently. Its accession record remains in the staff inventory.'};
   } catch (error) { return failed(error); }
+}
+
+export type LibraryAccessionLookup =
+  | {kind:'found';copy:Omit<LibraryAccessionRecord,'bookId'>}
+  | {kind:'invalid'|'unavailable'};
+
+export async function inspectLibraryCopy(rawSchool:string,rawBook:string,form:FormData):Promise<LibraryAccessionLookup> {
+  if(!await originAuthorized())return {kind:'unavailable'};
+  const id=schoolIdSchema.safeParse(rawBook);
+  const fields=form.getAll('accessionCode');
+  const code=newStaffCopy.safeParse(fields.length===1?fields[0]:undefined);
+  if(!id.success||!code.success)return {kind:'invalid'};
+  const access=await libraryAccess(rawSchool);
+  try {
+    const checked=await inspectStaffLibraryCopy(access.token,access.school.id,id.data,code.data);
+    return {kind:'found',copy:{accessionCode:checked.accessionCode,status:checked.status,revision:checked.revision}};
+  } catch (error) {
+    if(error instanceof ApiError||(error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name)))
+      return {kind:'unavailable'};
+    throw error;
+  }
 }

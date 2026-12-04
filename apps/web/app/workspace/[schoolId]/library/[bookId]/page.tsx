@@ -12,7 +12,7 @@ import { HomeworkFrame } from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import { libraryAccess } from '../access';
 import { LibraryBookMetadata } from '../projection';
-import { AddCopyForm, LibraryBookStateForm, RetireCopyForm } from './forms';
+import { AddCopyForm, LibraryBookStateForm, LibraryCopyLookupForm, RetireCopyForm } from './forms';
 
 export const metadata: Metadata = {title: 'Staff library book', robots: {index: false, follow: false}};
 export default async function StaffLibraryBookPage({params, searchParams}: {
@@ -64,6 +64,7 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
     <section className={'panel attendance-roster ' + styles.panel} aria-labelledby="book-copies">
       <h2 id="book-copies">Physical copies</h2>
       <p className="hint">Accession codes and retirement history are staff-only. Retiring a copy preserves its record.</p>
+      <LibraryCopyLookupForm key={school.id+':'+book.id} school={school.id} book={book.id}/>
       {records === null ? <>
         <p role="status">Physical copies could not be checked. The verified book record is shown above.</p>
         <a className="button secondary" href={url}>Reload this copy page</a>

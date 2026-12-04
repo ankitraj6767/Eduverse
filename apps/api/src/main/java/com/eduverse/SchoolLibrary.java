@@ -51,6 +51,13 @@ class SchoolLibrary {
         return ok(library.copies(SchoolDirectory.subject(jwt),school,book,limit,after));
     }
 
+    // Read-only POST: the staff-only accession stays out of URL/query logs.
+    @PostMapping("/library/books/{book}/copies/lookup")
+    ResponseEntity<LibraryAccessionRecord> lookupCopy(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID book,@Valid @RequestBody LookupLibraryCopy input) {
+        return ok(library.byAccession(SchoolDirectory.subject(jwt),school,book,input.accessionCode()));
+    }
+
     @PostMapping("/library/books/{book}/copies")
     ResponseEntity<LibraryCopy> copy(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID book,
         @Valid @RequestBody AddLibraryCopy input) {
@@ -85,6 +92,8 @@ record LibraryCopy(UUID id,String accessionCode,String status,long revision) {}
 record NewLibraryBook(@NotBlank @Size(max=180) String title,@Size(max=160) String author,@Size(max=24) String isbn) {}
 record LibraryBookState(@NotBlank @Pattern(regexp="DRAFT|PUBLISHED|ARCHIVED") String state,
                         @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+record LibraryAccessionRecord(UUID bookId,String accessionCode,String status,long revision) {}
+record LookupLibraryCopy(@NotBlank @Pattern(regexp="^[A-Z0-9][A-Z0-9.-]{0,39}$") String accessionCode) {}
 record AddLibraryCopy(@NotBlank @Size(max=40) String accessionCode) {}
 record RetireLibraryCopy(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 
@@ -186,6 +195,20 @@ class SchoolLibraryService {
     }
 
     @Transactional
+    LibraryAccessionRecord byAccession(String actor,UUID school,UUID book,String code) {
+        if(code==null||!code.matches("^[A-Z0-9][A-Z0-9.-]{0,39}$"))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        access(actor,school,false);
+        var copy=key("""
+            select book_id,accession_code,status,revision from library_copy
+            where school_id=:school and book_id=:book and accession_code=:code
+            """,school,book).param("code",code).query(LibraryAccessionRecord.class).optional();
+        // Retired inventory is still readable; no borrower, loan or availability is consulted.
+        requireInventory(actor,school);
+        return copy.orElseThrow(SchoolLibraryService::notFound);
+    }
+
+    @Transactional
     LibraryCopy addCopy(String actor,UUID school,UUID book,AddLibraryCopy input) {
         access(actor,school,true);
         boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
@@ -249,7 +272,11 @@ class SchoolLibraryService {
         schools.scope(school);
         SchoolModuleService.lock(db,school,MODULE,true);
         if(write) schools.require(actor,school,MANAGE);
-        else if(!schools.hasPermission(actor,school,MANAGE)&&!schools.hasPermission(actor,school,"library.read"))
+        else requireInventory(actor,school);
+    }
+
+    private void requireInventory(String actor,UUID school) {
+        if(!schools.hasPermission(actor,school,MANAGE)&&!schools.hasPermission(actor,school,"library.read"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 

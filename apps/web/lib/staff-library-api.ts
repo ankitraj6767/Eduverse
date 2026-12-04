@@ -1,8 +1,8 @@
 import 'server-only';
 import { z } from 'zod';
-import { response } from './api';
+import { ApiError, response } from './api';
 import {
-  LIBRARY_BATCH, librarySearchParams, librarySearchTerm, staffLibraryBook, staffLibraryCopy,
+  LIBRARY_BATCH, libraryAccessionRecord, librarySearchParams, librarySearchTerm, staffLibraryBook, staffLibraryCopy,
   type newStaffBook, type StaffLibraryQuery, type changeStaffBook,
 } from './staff-library-contracts';
 
@@ -52,4 +52,22 @@ export async function retireStaffLibraryCopy(token: string, school: string, book
   if (value.id !== copy || value.status !== 'RETIRED' || value.revision !== expectedRevision + 1)
     throw new Error('Copy retirement not confirmed');
   return value;
+}
+
+export async function inspectStaffLibraryCopy(token:string,school:string,book:string,accessionCode:string) {
+  // A deliberately read-only lookup; the private code is sent only in the body.
+  const result=await response(copyPath(school,book)+'/lookup',token,{accessionCode},'POST');
+  const mime=result.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const cache=result.headers.get('cache-control')?.split(',').map(part=>part.trim().toLowerCase());
+  if(result.status!==200||result.headers.has('content-range')||mime!=='application/json'||!cache?.includes('no-store')){
+    void result.body?.cancel().catch(()=>{});
+    throw new ApiError(502);
+  }
+  const body:unknown=await result.json().catch((error:unknown)=>{
+    if(error instanceof SyntaxError)throw new ApiError(502);
+    throw error;
+  });
+  const matched=libraryAccessionRecord.safeParse(body);
+  if(!matched.success||matched.data.bookId!==book||matched.data.accessionCode!==accessionCode)throw new ApiError(502);
+  return matched.data;
 }
