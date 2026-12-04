@@ -24,13 +24,29 @@ export function createFacilitiesFixture({ school, accessToken }) {
     if (request.method === 'GET') return json(200,calls);
     if (request.method !== 'POST') return json(405,{});
     const body = JSON.parse(await read(request));
-    if (![null,'off','book','schedule','scheduler','catalog'].includes(body.mode)) return json(400,{});
+    if (![null,'off','book','schedule','scheduler','catalog','own-receipt','own-receipt-partial'].includes(body.mode)) return json(400,{});
     if (body.reset) { calls.length = 0; rows = [{ ...seed }]; operations = new Map(); }
     if (body.schoolToday) today = body.schoolToday;
     mode = body.mode;
     return json(200,{ mode });
   }
   async function api(path, request, read, json, response) {
+    const ownMatch = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/reservations\/([0-9a-f-]+)\/own-cancellation$/);
+    if (ownMatch && ['own-receipt','own-receipt-partial'].includes(mode)) {
+      const [, tenant, cat, facility, target] = ownMatch;
+      const exact = tenant === school && cat === category && facility === room && target === reservation;
+      calls.push({ action:'own-cancellation', method:request.method, exact });
+      response.setHeader('Cache-Control','no-store');
+      if (!exact || request.method !== 'GET' || path.search ||
+          request.headers.authorization !== 'Bearer ' + accessToken()) {
+        response.writeHead(404);
+        response.end();
+        return true;
+      }
+      if (mode === 'own-receipt-partial') response.setHeader('Content-Range','bytes 0-10/70');
+      json(mode === 'own-receipt-partial' ? 206 : 200, { id:target, state:'CANCELLED', revision:1 });
+      return true;
+    }
     const match = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/(capabilities|categories)(?:\/([0-9a-f-]+)\/items(?:\/([0-9a-f-]+)(?:\/reservations(?:\/([0-9a-f-]+)\/(cancellation))?)?)?)?$/);
     if (!match || mode === null || match[1] !== school) return false;
     const [, , type, cat, facility, resv, cancellation] = match;
@@ -38,12 +54,14 @@ export function createFacilitiesFixture({ school, accessToken }) {
     const reply = (status, body = {}) => { json(status, body); return true; };
     if (request.headers.authorization !== 'Bearer ' + accessToken() || mode === 'off') return reply(403);
     if (type === 'capabilities') {
+      if (['own-receipt','own-receipt-partial'].includes(mode) && request.method === 'GET')
+        response.setHeader('Cache-Control','no-store');
       if (mode === 'catalog' && request.method === 'GET') {
         response.setHeader('Cache-Control','no-store');
         calls.push({ action:'capabilities' });
       }
       return reply(200,{ canReadCatalogue:mode==='catalog', canManageCatalogue:false,
-        canReadReservations:['schedule','scheduler'].includes(mode), canBook:mode==='book', canManageReservations:mode==='scheduler',
+        canReadReservations:['schedule','scheduler'].includes(mode), canBook:['book','own-receipt','own-receipt-partial'].includes(mode), canManageReservations:mode==='scheduler',
         schoolToday:today, timezone });
     }
     if (cat && cat !== category || facility && facility !== room) return reply(404);

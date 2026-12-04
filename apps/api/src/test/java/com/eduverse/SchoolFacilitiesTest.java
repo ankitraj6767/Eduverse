@@ -156,10 +156,38 @@ class SchoolFacilitiesTest {
         act(schedule(slots,scheduled,scheduled).param("after",first),LIST,null).andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(first.equals(saved)?adjacent:saved));
         act(put(base+"/state"),CAT_EDIT,state("UNAVAILABLE",1)).andExpect(status().isConflict());
+        String ownCancellation=slots+"/"+saved+"/own-cancellation";
+        act(get(ownCancellation),BOOKER,null).andExpect(status().isNotFound()).andExpect(content().string(""));
         act(put(cancellation(slots,saved)),OTHER,revision(0)).andExpect(status().isNotFound());
         act(put(cancellation(slots,saved)),BOOKER,revision(0)).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
         act(put(cancellation(slots,saved)),BOOKER,revision(0)).andExpect(status().isConflict());
         act(put(cancellation(slots,adjacent)),MANAGER,revision(0)).andExpect(status().isOk());
+        long events=countFacilityAudit();
+        assertThat(events).isGreaterThanOrEqualTo(2);
+        var receipt=parse(act(get(ownCancellation),BOOKER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(3)));
+        assertThat(receipt.path("id").asText()).isEqualTo(saved);
+        assertThat(receipt.path("state").asText()).isEqualTo("CANCELLED");
+        assertThat(receipt.path("revision").asInt()).isEqualTo(1);
+        for(String peer:List.of(OTHER,LIST,MANAGER))
+            act(get(ownCancellation),peer,null).andExpect(status().isNotFound()).andExpect(content().string(""))
+                .andExpect(header().string("Cache-Control","no-store"));
+        for(String wrong:List.of(other(ownCancellation),ownCancellation.replace(facility,id(900).toString()),
+            slots+"/"+adjacent+"/own-cancellation"))
+            act(get(wrong),BOOKER,null).andExpect(status().isNotFound()).andExpect(content().string(""));
+        String roleGrant=" where school_id='"+CEDAR+"' and subject='"+BOOKER+"'";
+        execute("update school_membership set active=false"+roleGrant);
+        try {
+            act(get(ownCancellation),BOOKER,null).andExpect(status().isNotFound()).andExpect(content().string(""));
+        } finally {execute("update school_membership set active=true"+roleGrant);}
+        act(get(ownCancellation),BOOKER,null).andExpect(status().isOk());
+        String module=" where school_id='"+CEDAR+"' and module_key='facilities'";
+        execute("update school_module_setting set enabled=false"+module);
+        try {
+            act(get(ownCancellation),BOOKER,null).andExpect(status().isNotFound()).andExpect(content().string(""));
+        } finally {execute("update school_module_setting set enabled=true"+module);}
+        act(get(ownCancellation),BOOKER,null).andExpect(status().isOk());
+        assertThat(countFacilityAudit()).isEqualTo(events);
         act(post(slots),BOOKER,firstBooking).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(0));
         act(put(base+"/state"),CAT_EDIT,state("RETIRED",1)).andExpect(status().isConflict());
         act(put(base+"/state"),CAT_EDIT,state("UNAVAILABLE",1)).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
@@ -249,6 +277,15 @@ class SchoolFacilitiesTest {
         return DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
     }
     private static void execute(String sql)throws Exception{try(var c=db();var s=c.createStatement()){s.executeUpdate(sql);}}
+    private static long countFacilityAudit()throws Exception {
+        try(var c=db();var s=c.createStatement()) {
+            c.setAutoCommit(false);
+            s.execute("select set_config('eduverse.school_id','"+CEDAR+"',true)");
+            try(var r=s.executeQuery("select count(*) from audit_event where school_id='"+CEDAR+"'")) {
+                if(!r.next())throw new AssertionError("No audit count");return r.getLong(1);
+            }
+        }
+    }
     private static LocalDate schoolDay()throws Exception {
         try(var c=db();var s=c.createStatement();var r=s.executeQuery("select (clock_timestamp() at time zone '"+TZ+"')::date")) {
             if(!r.next())throw new AssertionError("No clock");return r.getObject(1,LocalDate.class);

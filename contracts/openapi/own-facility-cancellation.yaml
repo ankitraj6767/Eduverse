@@ -1,0 +1,50 @@
+openapi: 3.1.0
+info:
+  title: Owner check of a recorded facility cancellation
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/{reservation}/own-cancellation:
+    get:
+      operationId: readOwnRecordedFacilityCancellation
+      summary: Verify an exact owned reservation is recorded cancelled
+      description: Requires current facilities.reservations.book and exact recorded ownership. No other reservation or cancellation authorship, time or request outcome is returned.
+      parameters:
+        - name: school
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: category
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: facility
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: reservation
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: The selected owned reservation is recorded cancelled.
+          headers:
+            Cache-Control:
+              schema: { const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, state, revision]
+                properties:
+                  id: { type: string, format: uuid }
+                  state: { const: CANCELLED }
+                  revision: { const: 1 }
+        '401':
+          description: Not authenticated.
+        '404':
+          description: No verified owner cancellation is available. Empty private response; no suggestion that the reservation exists or remains booked.
+          headers:
+            Cache-Control:
+              schema: { const: no-store }
