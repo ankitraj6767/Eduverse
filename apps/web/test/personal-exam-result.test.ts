@@ -68,7 +68,7 @@ class FixtureApiError extends Error {
 const missingPage = new Error('Synthetic unavailable fixture route');
 async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
-  resultFailure?:Error; route?:Record<string,string>; payload?:unknown;
+  resultFailure?:Error; resultEnvelope?:ResponseInit; route?:Record<string,string>; payload?:unknown;
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -79,7 +79,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
       calls.push(['result',path,key]);
       if(options.resultFailure)throw options.resultFailure;
       if(!available)throw new FixtureApiError(404);
-      return Response.json(options.payload??{...scored,gradeLabel:'Fixture grade'});
+      return Response.json(options.payload??{...scored,gradeLabel:'Fixture grade'},options.resultEnvelope);
     }},
   });
   const page=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')>(source,{
@@ -171,13 +171,20 @@ test('an empty family chooser never recovers a selected, fully revoked, unlisted
 for(const [view,reason,failure] of [
   ['self','503',new FixtureApiError(503)],
   ['family','timeout',new DOMException('Synthetic private timeout','TimeoutError')],
+  ...(['self','family'] as const).flatMap(view=>[
+    [view,'accepted without a synchronous result',{status:202}],
+    [view,'partial content',{status:206}],
+    [view,'ranged 200',{status:200,headers:{'Content-Range':'bytes 0-40/81'}}],
+  ] as const),
 ] as const){
   test('exact '+view+' result '+reason+' has a neutral manual retry on the same authorized published exam selection',async()=>{
     const selected=view==='family';
-    const unavailable=await renderResult(view,selected,true,{resultFailure:failure});
+    const unavailable=await renderResult(view,selected,true,
+      failure instanceof Error?{resultFailure:failure}:{resultEnvelope:failure});
     assert.match(unavailable.html,/<h2 id="released-exam-title">Could not check this released result<[/]h2>/);
     assert.doesNotMatch(unavailable.html,/Synthetic exact exam title|Synthetic selected child|Synthetic own learner|Synthetic exam subject|Synthetic private timeout|Fixture grade|No released result is available/);
     assert.ok(!unavailable.html.includes(examDate));
+    assert.doesNotMatch(unavailable.html,/8\.10|Percentage of exam points|Open print view/);
     assert.ok(unavailable.html.includes('href="/workspace/'+id+'/my-exams?after='+after+'">Back to exam calendar</a>'));
     const href=unavailable.html.match(/href="([^"]+)">Retry this result<[/]a>/)?.[1];
     assert.ok(href);
