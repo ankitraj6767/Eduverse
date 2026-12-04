@@ -9,14 +9,13 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Delayed;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -30,7 +29,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties={"eduverse.scheduled-report-release=true","eduverse.scheduled-report-release-delay-ms=3600000"})
+@SpringBootTest(properties="eduverse.scheduled-report-release=true")
 @AutoConfigureMockMvc
 @Import(AdmissionPlacementExamReleaseTest.SyntheticJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -47,20 +46,20 @@ class AdmissionPlacementExamReleaseTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ReportCardScheduleService scheduler;
-    @Autowired ReportScheduledExamSourceGuardianTest.FixtureScheduler timer;
+    @Autowired ApplicationContext context;
+    @Autowired ReportScheduledExamSourceGuardianTest.FixtureWorkerControl workerControl;
 
     @TestConfiguration(proxyBeanMethods=false)
     static class SyntheticJwt {
         @Bean JwtDecoder decoder(){return token->{throw new JwtException("Synthetic injected principal only");};}
-        @Bean ReportScheduledExamSourceGuardianTest.FixtureScheduler taskScheduler(){
-            return new ReportScheduledExamSourceGuardianTest.FixtureScheduler();
+        @Bean static ReportScheduledExamSourceGuardianTest.FixtureWorkerControl fixtureWorkerControl(){
+            return new ReportScheduledExamSourceGuardianTest.FixtureWorkerControl();
         }
     }
 
     @Test
     void admittedLearnerIsReleasedOnlyFromTheExactPlacedSection()throws Exception{
-        assertThat(timer.getScheduledThreadPoolExecutor().getQueue()).anyMatch(
-            runnable->runnable instanceof Delayed task&&task.getDelay(TimeUnit.HOURS)>=1);
+        workerControl.assertDeterministic(context);
         seedSchool();
         String pipeline=opaqueId(call(post(ROOT+"/admission-pipelines"),REGISTRAR,"""
             {"label":"Synthetic native placement flow","stages":[

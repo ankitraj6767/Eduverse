@@ -4,24 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
-import java.time.Duration;
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
-import java.util.concurrent.ScheduledFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
-import org.springframework.scheduling.support.ScheduledMethodRunnable;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
@@ -33,7 +32,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties={"eduverse.scheduled-report-release=true","eduverse.scheduled-report-release-delay-ms=3600000"})
+@SpringBootTest(properties="eduverse.scheduled-report-release=true")
 @AutoConfigureMockMvc
 @Import(ReportScheduledExamSourceGuardianTest.SyntheticJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
@@ -52,41 +51,46 @@ class ReportScheduledExamSourceGuardianTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ReportCardScheduleService scheduler;
-    @Autowired FixtureScheduler timer;
+    @Autowired ApplicationContext context;
+    @Autowired FixtureWorkerControl workerControl;
 
     @TestConfiguration(proxyBeanMethods=false)
     static class SyntheticJwt {
         @Bean JwtDecoder decoder(){return token->{throw new JwtException("Synthetic injected principal only");};}
-        @Bean FixtureScheduler taskScheduler(){return new FixtureScheduler();}
+        @Bean static FixtureWorkerControl fixtureWorkerControl(){return new FixtureWorkerControl();}
     }
 
-    static final class FixtureScheduler extends ThreadPoolTaskScheduler {
-        private volatile boolean reportWorkerDeferred;
+    /**
+     * Keep the real schedule controller and services active, but do not register a
+     * background poller in these fixtures. Each test controls the exact per-school tick.
+     */
+    static final class FixtureWorkerControl implements BeanFactoryPostProcessor {
+        private boolean workerRemoved;
 
-        @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task,Duration delay) {
-            if(isReportWorker(task))return super.scheduleWithFixedDelay(task,defer(),delay);
-            return super.scheduleWithFixedDelay(task,delay);
+        @Override public void postProcessBeanFactory(ConfigurableListableBeanFactory factory) {
+            if(!(factory instanceof BeanDefinitionRegistry registry))
+                throw new IllegalStateException("Fixture requires a bean definition registry");
+            var workers=java.util.Arrays.stream(registry.getBeanDefinitionNames())
+                .filter(name->ReportScheduleWorker.class.getName().equals(registry.getBeanDefinition(name).getBeanClassName()))
+                .toList();
+            if(workers.size()!=1)
+                throw new IllegalStateException("Expected one exact background report worker definition in fixture");
+            registry.removeBeanDefinition(workers.getFirst());
+            workerRemoved=true;
         }
 
-        @Override public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task,Instant start,Duration delay) {
-            return super.scheduleWithFixedDelay(task,isReportWorker(task)?defer():start,delay);
-        }
-
-        private boolean isReportWorker(Runnable task){
-            return task instanceof ScheduledMethodRunnable scheduled
-                && scheduled.getTarget() instanceof ReportScheduleWorker;
-        }
-
-        private Instant defer(){
-            reportWorkerDeferred=true;
-            return getClock().instant().plus(Duration.ofHours(12));
+        void assertDeterministic(ApplicationContext context) {
+            assertThat(workerRemoved).isTrue();
+            assertThat(context.getBeansOfType(ReportScheduleWorker.class)).isEmpty();
+            assertThat(context.getBeansOfType(ReportCardSchedules.class)).hasSize(1);
+            assertThat(context.getBeansOfType(ReportCardScheduleService.class)).hasSize(1);
         }
     }
 
     @Test
     void dueStaleExamCaptureDoesNotPublishUntilExplicitReviewedReschedule()throws Exception{
         // The background worker must not consume the deliberately made-due fixture before the single-school tick.
-        assertThat(timer.reportWorkerDeferred).isTrue();
+        workerControl.assertDeterministic(context);
         seed();
         mark(71,0,1);
         var first=draft(0,1,1,71);
