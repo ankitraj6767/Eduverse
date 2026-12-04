@@ -47,6 +47,7 @@ part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
 part 'member_announcements_view.dart';
 part 'member_canteen_view.dart';
+part 'staff_canteen_view.dart';
 part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
@@ -60,6 +61,7 @@ part 'staff_library_circulation_view.dart';
 part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
+part 'staff_library_catalog_view.dart';
 part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
@@ -292,11 +294,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       GlobalKey<_AssignedTransportRoutesViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
-  final _canteen = GlobalKey<_MemberCanteenViewState>();
+  final _canteen = GlobalKey<_CanteenWorkspaceEntryState>();
   final _teacherCover = GlobalKey<_OwnTeacherCoverViewState>();
   final _academicRollover = GlobalKey<_AcademicRolloverViewState>();
   final _curriculumObjectives = GlobalKey<_CurriculumObjectivesViewState>();
-  final _memberLibrary = GlobalKey<_MemberLibraryViewState>();
+  final _memberLibrary = GlobalKey<_LibraryWorkspaceEntryState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
@@ -429,7 +431,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_transportAudience != null) {
         _transportAudience = null;
       } else if (_learningCourse != null) {
-        if (_learningDetail.currentState?._closeQuizzes() ?? false) return;
+        if (_learningDetail.currentState?._backInsideCourse() ?? false) return;
         _learningCourse = null;
       } else if (_learningChild != null) {
         _learningChild = null;
@@ -713,7 +715,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
-                _WorkspaceArea.canteen => _MemberCanteenView(
+                _WorkspaceArea.canteen => _CanteenWorkspaceEntry(
                   key: _canteen,
                   school: school,
                   runtime: widget.runtime,
@@ -1101,7 +1103,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final loans = _libraryLoans;
     final child = _libraryLoanChild;
     if (loans == null) {
-      return _MemberLibraryView(
+      return _LibraryWorkspaceEntry(
         key: _memberLibrary,
         school: school,
         runtime: widget.runtime,
