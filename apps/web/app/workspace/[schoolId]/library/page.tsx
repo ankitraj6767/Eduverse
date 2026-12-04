@@ -22,6 +22,7 @@ export default async function StaffLibrary({params, searchParams}: {
   const hasMore = !!last && (values?.length ?? 0) > LIBRARY_BATCH;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Staff library" caption="School inventory">
     <p className="lead">Browse book drafts, published titles, and archived books. Accession codes are only visible in the physical-copy inventory. This does not lend, reserve, or assign books to people.</p>
+    <p><Link className="button secondary" prefetch={false} href={base + '/inventory-summary'}>Open inventory summary</Link></p>
     {canManage && parsed.success && <p><Link className="button primary" prefetch={false} href={base + '/new'}>Create a book draft</Link></p>}
     <section className={'panel ' + styles.panel} aria-labelledby="catalogue-filter">
       <h2 id="catalogue-filter">Find a book</h2>

@@ -29,6 +29,11 @@ class SchoolLibrary {
         return ok(library.inventory(SchoolDirectory.subject(jwt),school,search,limit,after));
     }
 
+    @GetMapping("/library/inventory-summary")
+    ResponseEntity<LibraryInventorySummary> inventorySummary(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ok(library.inventorySummary(SchoolDirectory.subject(jwt),school));
+    }
+
     @PostMapping("/library/books")
     ResponseEntity<StaffLibraryBook> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewLibraryBook input) {
         return created(library.create(SchoolDirectory.subject(jwt),school,input));
@@ -86,6 +91,7 @@ class SchoolLibrary {
     private static <T> ResponseEntity<T> created(T body) { return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(body); }
 }
 record StaffLibraryBook(UUID id,String title,String author,String isbn,String state,long revision,long activeCopies,long availableCopies) {}
+record LibraryInventorySummary(long draftTitles,long publishedTitles,long archivedTitles,long activeCopies,long retiredCopies) {}
 record LibraryCatalogAvailable(boolean enabled) {}
 record MemberLibraryBook(UUID cursor,String title,String author,String isbn,long activeCopies,long availableCopies) {}
 record LibraryCopy(UUID id,String accessionCode,String status,long revision) {}
@@ -117,6 +123,30 @@ class SchoolLibraryService {
         access(actor,school,false);
         return listing("select "+STAFF_FIELDS+","+COUNT+" from library_book b where b.school_id=:school",
             school,search,limit,after).query(StaffLibraryBook.class).list();
+    }
+
+    @Transactional(readOnly=true)
+    LibraryInventorySummary inventorySummary(String actor,UUID school) {
+        access(actor,school,false);
+        // Both counts use one snapshot; copying or joining title rows would multiply inventory counts.
+        var summary=db.sql("""
+            select titles.draft_titles,titles.published_titles,titles.archived_titles,
+                   copies.active_copies,copies.retired_copies
+            from (
+                select count(*) filter (where state='DRAFT') as draft_titles,
+                       count(*) filter (where state='PUBLISHED') as published_titles,
+                       count(*) filter (where state='ARCHIVED') as archived_titles
+                from library_book where school_id=:school
+            ) titles
+            cross join (
+                select count(*) filter (where status='ACTIVE') as active_copies,
+                       count(*) filter (where status='RETIRED') as retired_copies
+                from library_copy where school_id=:school
+            ) copies
+            """).param("school",school).query(LibraryInventorySummary.class).single();
+        // The module lock stays held; discard the read if a concurrent grant or membership change removed access.
+        requireInventory(actor,school);
+        return summary;
     }
 
     @Transactional
