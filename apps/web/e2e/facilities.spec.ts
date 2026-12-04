@@ -93,6 +93,18 @@ test('independent schedule reader manually selects exact dates and only a manage
     await request.post(trace, { data:{ mode:'schedule' } });
     await page.reload();
     await expect(schedule.getByRole('link', { name:'Review cancellation' })).toHaveCount(0);
+    const statusLink = schedule.getByRole('link', { name:'View reservation status' });
+    const statusHref = (await statusLink.getAttribute('href'))!;
+    await statusLink.click();
+    const status = page.getByRole('region', { name:'Current status of this reservation' });
+    await expect(status.getByRole('status')).toHaveText('Booked in Eduverse');
+    await expect(status.getByText('2027-11-07 01:15 UTC-05:00 (America/New_York)')).toBeVisible();
+    await expect(status.getByRole('button')).toHaveCount(0);
+    expect(await status.textContent()).not.toContain('private-fixture-booker');
+    expect(page.url()).not.toContain(room);
+    await status.getByRole('link', { name:'Back to schedule' }).click();
+    await expect(schedule.getByText('Requested school-local dates: 2027-11-07 to 2027-11-07.',{exact:false})).toBeVisible();
+    await expect(schedule.getByRole('link', { name:'Review cancellation' })).toHaveCount(0);
     expect((await page.goto(href))?.status()).toBe(404);
     await request.post(trace, { data:{ mode:'scheduler' } });
     await page.goto(href);
@@ -105,10 +117,18 @@ test('independent schedule reader manually selects exact dates and only a manage
     await expect(review.getByRole('status')).toContainText('Reservation cancelled.');
     await page.getByRole('link', { name:'Back to schedule' }).click();
     await expect(schedule.getByText('Cancelled', {exact:true})).toBeVisible();
+    // Reopen the original signed status link after state changes; no new cancellation.
+    expect((await page.goto(statusHref))?.status()).toBe(200);
+    await expect(status.getByRole('status')).toHaveText('Cancelled in Eduverse');
     const events = await (await request.get(trace)).json();
-    expect(events.every(({action}:{action:string}) => ['schedule','cancel'].includes(action))).toBe(true);
+    expect(events.every(({action}:{action:string}) => ['schedule','schedule-exact','cancel'].includes(action))).toBe(true);
+    expect(events.filter(({action}:{action:string}) => action === 'schedule-exact')).toEqual([
+      {action:'schedule-exact',after:'ae1bc2fe-a268-4f89-840c-000000000000'},
+      {action:'schedule-exact',after:'ae1bc2fe-a268-4f89-840c-000000000000'},
+    ]);
     expect(events.filter(({action}:{action:string}) => action === 'cancel')).toEqual([{action:'cancel',input:{expectedRevision:0}}]);
     await request.post(trace, { data:{ mode:'off' } });
+    expect((await page.goto(statusHref))?.status()).toBe(404);
     expect((await page.goto(root))?.status()).toBe(404);
   } finally { await request.post(trace, { data:{ mode:null } }); }
 });

@@ -52,7 +52,11 @@ export function createFacilitiesFixture({ school, accessToken }) {
       if (isSchedule) {
         if (!['schedule','scheduler'].includes(mode)) return reply(403);
         if (path.searchParams.get('from') !== fallDay || path.searchParams.get('to') !== fallDay) return reply(400);
-        return reply(200,rows);
+        const limit=Number(path.searchParams.get('limit')), after=path.searchParams.get('after');
+        if (!Number.isInteger(limit) || limit<1 || limit>100 || (after && !/^[0-9a-f-]{36}$/.test(after))) return reply(400);
+        response.setHeader('Cache-Control','no-store');
+        if (limit===1) calls.push({action:'schedule-exact',after});
+        return reply(200,rows.filter(row=>!after||row.id>after).sort((a,b)=>a.id.localeCompare(b.id)).slice(0,limit));
       }
       if (mode !== 'catalog') return reply(403);
       if (facility) response.setHeader('Cache-Control','no-store');

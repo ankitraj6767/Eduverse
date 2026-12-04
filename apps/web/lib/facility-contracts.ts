@@ -68,6 +68,10 @@ export const facilitySelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reservation-form'), action: z.enum(['book','cancel']), exact: knownFacility.optional() }),
   z.object({ kind: z.literal('cancel-row'), ...room, ...period, after: facilityId.optional(), reservation: facilityId }),
   z.strictObject({ kind: z.literal('booked-reservation'), ...reservationNew, reservation:facilityId, recordedZone:zone }),
+  // Native stored offsets can serialize UTC as Z, unlike explicit booking input.
+  z.strictObject({kind:z.literal('schedule-reservation'),...room,...period,after:facilityId.optional(),reservation:facilityId,
+    startsAt:z.iso.datetime({offset:true}),endsAt:z.iso.datetime({offset:true}),recordedZone:zone})
+    .refine(row=>row.from<=row.to&&(!row.after||row.after<row.reservation)&&Date.parse(row.startsAt)<Date.parse(row.endsAt)),
   z.object({ kind: z.literal('review'), change: facilityReview, bookingZone:zone.optional() }),
 ]);
 export const facilityQuery = z.strictObject({ selection: opaque.optional() });

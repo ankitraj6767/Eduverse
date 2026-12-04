@@ -40,15 +40,20 @@ export default async function SchoolFacilities({ params, searchParams }: {
   if (selection && (!view || view.kind === 'review')) notFound();
   if ((view?.kind === 'categories' || view?.kind === 'catalog' || view?.kind === 'detail') && !caps.canReadCatalogue) notFound();
   if (view?.kind === 'manage' && !caps.canManageCatalogue) notFound();
-  if ((view?.kind === 'schedule' || view?.kind === 'schedule-form' || view?.kind === 'booked-reservation') && !caps.canReadReservations) notFound();
+  if ((view?.kind === 'schedule' || view?.kind === 'schedule-form' ||
+    view?.kind === 'booked-reservation' || view?.kind === 'schedule-reservation') && !caps.canReadReservations) notFound();
   if (view?.kind === 'cancel-row' && !(caps.canReadReservations && caps.canManageReservations)) notFound();
   if (view?.kind === 'reservation-form' && (view.action === 'book' ? !caps.canBook : !(caps.canBook || caps.canManageReservations))) notFound();
 
   const sign = (choice: FacilityChoice) => sealFacility(key(), token, school.id, choice);
   const link = async (choice: FacilityChoice) => facilityUrl(school.id, await sign(choice));
   const root = facilityUrl(school.id);
-  if(view?.kind==='booked-reservation'){
-    const day=view.startsAt.slice(0,10), eligible=validFacilitySchedule(caps.schoolToday,day,day);
+  if(view?.kind==='booked-reservation'||view?.kind==='schedule-reservation'){
+    const day=view.startsAt.slice(0,10), {from,to}=view.kind==='schedule-reservation'?view:{from:day,to:day};
+    const eligible=validFacilitySchedule(caps.schoolToday,from,to);
+    const back=view.kind==='schedule-reservation'&&eligible?await link({
+      kind:'schedule',category:view.category,facility:view.facility,from,to,after:view.after,
+    }):null;
     const exact=eligible?await academicView(readExactFacilityReservation(token,school.id,view).catch((error:unknown)=>{
       if(error instanceof FacilityReservationReadUnavailable||
         (error instanceof ApiError&&[400,502,503,504].includes(error.status))||
@@ -64,6 +69,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
           :exact===undefined?<p role="alert">The current status could not be checked. No booking or cancellation was sent.</p>
           :<p role="status">This exact reservation was not returned. This does not establish that it was cancelled.</p>}
         {eligible&&<p><a href={facilityUrl(school.id,selection)}>Recheck this exact reservation</a></p>}
+        {back&&<p><a href={back}>Back to schedule</a></p>}
         <p><a href={root}>Facilities home</a></p>
       </section>
     </HomeworkFrame>;
@@ -102,7 +108,18 @@ export default async function SchoolFacilities({ params, searchParams }: {
     ? staffMaintenancePath({school:school.id,category:detail.categoryId,facility:detail.id}) : null;
   const inScope = (view?.kind === 'schedule' || view?.kind === 'cancel-row') && validFacilitySchedule(caps.schoolToday, view.from, view.to);
   if (view?.kind === 'cancel-row' && !inScope) notFound();
-  const rows = inScope ? await academicView(getFacilityReservations(token, school.id, view, view.from, view.to, view.after)) : [];
+  const rows = inScope ? await academicView(getFacilityReservations(token, school.id, view, view.from, view.to, view.after))
+    .catch((cause: unknown) => {
+      if (cause instanceof FacilityReservationReadUnavailable) return null;
+      throw cause;
+    }) : [];
+  if (rows === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    caption="Private staff workspace" title="Private facility schedule">
+    <RevalidatePrivatePage />
+    <p role="alert">This schedule page could not be verified. No reservation or cancellation control is shown.</p>
+    <p><a href={facilityUrl(school.id,selection)}>Retry this exact selection</a></p>
+    <p><a href={root}>Facilities home</a></p>
+  </HomeworkFrame>;
   const pageCategories = categories.slice(0,FACILITY_PAGE);
   const pageFacilities = facilities.slice(0,FACILITY_PAGE);
   const pageRows = rows.slice(0,FACILITY_PAGE);
@@ -120,7 +137,10 @@ export default async function SchoolFacilities({ params, searchParams }: {
   }))) : [];
   const scheduleRows = view?.kind === 'schedule' ? await Promise.all([...pageRows]
     .sort((a,b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)).map(async (item) => ({
-      ...item, canCancel: caps.canManageReservations && item.state === 'BOOKED' && Date.parse(item.startsAt) > observedTime
+      ...item, status: await link({
+        ...view,kind:'schedule-reservation',reservation:item.id,startsAt:item.startsAt,endsAt:item.endsAt,recordedZone:item.timezone,
+      }),
+      canCancel: caps.canManageReservations && item.state === 'BOOKED' && Date.parse(item.startsAt) > observedTime
         ? await link({ ...view, kind:'cancel-row', reservation:item.id }) : null,
     }))) : [];
   const [nextCategory, nextFacility, firstFacility, nextRow, firstRow, exactSchedule, exactBook, backToSchedule, backToCatalogue] = await Promise.all([
@@ -208,6 +228,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
         {!inScope ? <p>This date range no longer fits the school’s schedule window. Choose new dates.</p> :
           scheduleRows.length ? <ol className={styles.schedule}>{scheduleRows.map((item) =>
             <li key={item.id}><strong>{item.state === 'BOOKED' ? 'Booked' : 'Cancelled'}</strong><BookingTimes item={item} />
+              <a href={item.status}>View reservation status</a>
               {item.canCancel && <a href={item.canCancel}>Review cancellation</a>}</li>)}</ol> :
             <p>No reservations appear on this page.</p>}
         {(firstRow || nextRow) && <nav className="pagination" aria-label="Facility schedule pages">

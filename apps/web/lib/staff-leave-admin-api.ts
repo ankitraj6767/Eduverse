@@ -36,8 +36,16 @@ export async function saveStaffLeaveAdminCategory(token:string,school:string,bef
     row.revision!==input.expectedRevision+1)throw new Error('Exact leave category change not confirmed');
   return row;
 }
+export class IncompleteStaffLeaveQueue extends Error {
+  constructor(){super('Incomplete staff leave review queue');}
+}
 export async function listStaffLeaveReview(token:string,school:string,after?:string){
-  const rows=z.array(staffLeaveReviewItem).max(LEAVE_ADMIN_PAGE+1).parse(await(await response(review(school)+page(after),token)).json());
+  const res=await response(review(school)+page(after),token);
+  if(res.status!==200||res.headers.has('Content-Range')){
+    void res.body?.cancel().catch(()=>{});
+    throw new IncompleteStaffLeaveQueue();
+  }
+  const rows=z.array(staffLeaveReviewItem).max(LEAVE_ADMIN_PAGE+1).parse(await res.json());
   if(rows.some(row=>row.state!=='PENDING'))throw new Error('Staff leave review must be pending only');
   return ordered(rows,after);
 }

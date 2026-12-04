@@ -107,7 +107,7 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
           {row.state === 'PENDING' && !row.canDecide && <p className="hint">Another authorized staff member must review this request.</p>}
           <p><a className="button secondary" aria-label={'Check saved correction for ' + row.studentName}
             href={correctionReceiptPath(scope, row.id, after)}>Check saved correction</a></p>
-          <DecideMarkCorrection scope={scope} correction={row} allow={mayDecide}
+          <DecideMarkCorrection scope={scope} correction={row} allow={mayDecide} queueAfter={after}
             approvalUnavailable={(visibleMarkRevisions.get(row.studentId.toLowerCase()) ?? 0) > row.originalRevision} />
         </li>)}</ul> : <p>No correction requests are available on this page.</p>}
         <Pages label="Correction requests pages" first={after && correctionsUrl(scope, { markAfter, student })}
