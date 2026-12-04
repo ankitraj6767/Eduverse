@@ -12,7 +12,10 @@ const today='2090-06-01', accession='FIFO-HANDOFF-1', title='Synthetic one-copy 
 const firstName='Synthetic first handoff learner', nextName='Synthetic next handoff learner';
 const exactCopy={bookId:book,copyId:copy,title,accessionCode:accession};
 
-export function createStaffLibraryHoldHandoffFixture(events){
+export function createStaffLibraryHoldHandoffFixture(){
+  const events=[];
+  const tracePath='/health/staff-library-hold-handoff';
+  const health=json=>json(200,events);
   const memberSchool={id:school,slug:'fictional-library-hold-handoff',displayName:'Fictional Hold Handoff School',
     permissions:['library_reservations.staff.read','library.loans.manage']};
   const holds=new Map([
@@ -75,5 +78,5 @@ export function createStaffLibraryHoldHandoffFixture(events){
     if(method!=='GET')write('unexpected-write',{});
     return result(404,{});
   }
-  return {memberSchool,api};
+  return {memberSchool,api,tracePath,health};
 }

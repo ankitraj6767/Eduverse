@@ -1044,6 +1044,7 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/hostel-roll-call')return hostelAttendanceFixture.health(request,read,json);
   if (path.pathname === '/health/stock-alerts') return stockAlertsFixture.health(json);
   if (path.pathname === '/health/staff-library-reservations') return staffLibraryReservationsFixture.health(json);
+  if (path.pathname === staffLibraryReservationsFixture.handoffTracePath) return staffLibraryReservationsFixture.handoffHealth(json);
   if (path.pathname === '/health/staff-facility-maintenance') return staffMaintenanceFixture.health(json);
   if (path.pathname === '/health/staff-event-capacity') return staffEventCapacityFixture.health(json);
   if (path.pathname === '/health/staff-survey-admin') return staffSurveyAdminFixture.health(json);

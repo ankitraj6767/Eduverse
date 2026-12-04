@@ -15,7 +15,7 @@ const scopes=[full,reader,writer,libraryOnly,off];
 
 export function createStaffLibraryReservationsFixture(){
   const all=new Map(),events=[];
-  const handoff=createStaffLibraryHoldHandoffFixture(events);
+  const handoff=createStaffLibraryHoldHandoffFixture();
   for(const school of scopes)all.set(school,new Map([
     [book,Array.from({length:23},(_,i)=>({
       id:i===0?first:'e9108801-9476-43fa-967f-'+String(i).padStart(12,'0'),
@@ -74,5 +74,5 @@ export function createStaffLibraryReservationsFixture(){
     }
     return result(405,{});
   }
-  return {memberSchools,health,api};
+  return {memberSchools,health,api,handoffTracePath:handoff.tracePath,handoffHealth:handoff.health};
 }

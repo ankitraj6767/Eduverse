@@ -8,11 +8,11 @@ const firstLoan='98a6f9ac-637b-45c8-83d3-b4ff011e9301';
 const nextLoan='98a6f9ac-637b-45c8-83d3-b4ff011e9302';
 const circulation='/workspace/'+school+'/library-circulation';
 const queue='/workspace/'+school+'/library-reservations/'+book;
-const health='http://127.0.0.1:8024/health/staff-library-reservations';
+const health='http://127.0.0.1:8024/health/staff-library-hold-handoff';
 
 test('physical return frees one copy for the exact next hold but only explicit reviewed issue creates the next loan',async({page,request})=>{
   test.setTimeout(120_000);
-  const changes=async()=> (await (await request.get(health)).json()).filter(({tenant}:{tenant:string})=>tenant===school);
+  const changes=async()=> (await request.get(health)).json();
   await page.goto('/workspace');
   await page.getByRole('button',{name:'Continue to school sign-in'}).click();
   await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
@@ -29,7 +29,14 @@ test('physical return frees one copy for the exact next hold but only explicit r
   const form=page.getByRole('form',{name:'Record this physical return'});
   await form.getByRole('checkbox').check();
   await form.getByRole('button',{name:'Record physical return'}).click();
-  await expect(form.getByRole('status')).toContainText('Return recorded for FIFO-HANDOFF-1');
+  await expect(page).toHaveURL(circulation+'/'+firstLoan);
+  const exactReturned=page.getByRole('region',{name:'Exact loan record'});
+  await expect(exactReturned.getByText(/^Borrower:\s*Synthetic first handoff learner$/)).toBeVisible();
+  await expect(exactReturned.getByText(/^Returned:\s*2090-06-01$/)).toBeVisible();
+  await expect(form).toHaveCount(0);
+  expect(await changes()).toMatchObject([
+    {action:'return',method:'PUT',loan:firstLoan,history:{loanCount:1,returned:'2090-06-01',oldHoldLoan:firstLoan,nextHoldLoan:null}},
+  ]);
 
   await page.goto(queue);
   await expect(page.getByRole('heading',{name:'Position 1 · Ready'})).toBeVisible();
