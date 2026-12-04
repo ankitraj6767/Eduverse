@@ -16,6 +16,9 @@ const isbn13 = z.string().regex(/^97[89]\d{10}$/);
 export const staffLibraryBook = z.object({id: z.uuid(), title: safeTitle, author: safeAuthor.nullable(), isbn: isbn13.nullable(),
   state, revision, activeCopies: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)});
 export const staffLibraryCopy = z.object({id: z.uuid(), accessionCode, status: z.enum(['ACTIVE','RETIRED']), revision});
+export const libraryAccessionRecord=z.strictObject({bookId:z.uuid(),accessionCode,
+  status:staffLibraryCopy.shape.status,revision});
+export type LibraryAccessionRecord=z.output<typeof libraryAccessionRecord>;
 export type StaffLibraryBook = z.output<typeof staffLibraryBook>;
 export type StaffLibraryCopy = z.output<typeof staffLibraryCopy>;
 export const newStaffBook = z.object({
