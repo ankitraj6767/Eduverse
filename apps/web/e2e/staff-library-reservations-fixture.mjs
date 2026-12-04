@@ -1,4 +1,5 @@
-// TEST ONLY: synthetic library-reservation staff queue, disjoint from member and circulation fixtures.
+// TEST ONLY: synthetic library-reservation staff queue. A separate tenant observes circulation hand-off.
+import { createStaffLibraryHoldHandoffFixture } from './staff-library-hold-handoff-fixture.mjs';
 const full='ad810dfb-13af-4292-91df-6737e247156e';
 const reader='bb132b93-837b-4705-898a-e9634a98b6df';
 const writer='d4e0ccbe-3865-4336-8c1d-8dd59c2cbef7';
@@ -14,6 +15,7 @@ const scopes=[full,reader,writer,libraryOnly,off];
 
 export function createStaffLibraryReservationsFixture(){
   const all=new Map(),events=[];
+  const handoff=createStaffLibraryHoldHandoffFixture();
   for(const school of scopes)all.set(school,new Map([
     [book,Array.from({length:23},(_,i)=>({
       id:i===0?first:'e9108801-9476-43fa-967f-'+String(i).padStart(12,'0'),
@@ -29,8 +31,10 @@ export function createStaffLibraryReservationsFixture(){
       ...(id!==writer?['library_reservations.staff.read']:[]),...(id!==reader?['library_reservations.staff.manage']:[]),
     ],
   }));
+  memberSchools.push(handoff.memberSchool);
   function health(json){return json(200,events);}
   async function api(path,request,response,read,json){
+    if(await handoff.api(path,request,response,read,json))return true;
     const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/library\/(reservation-capabilities|books\/([0-9a-f-]+)\/reservations(?:\/([0-9a-f-]+)\/cancellation)?)$/);
     if(!match||!scopes.includes(match[1]))return false;
     const [,tenant,route,exactBook,reservation]=match,method=request.method,event={tenant,route,method};
@@ -70,5 +74,5 @@ export function createStaffLibraryReservationsFixture(){
     }
     return result(405,{});
   }
-  return {memberSchools,health,api};
+  return {memberSchools,health,api,handoffTracePath:handoff.tracePath,handoffHealth:handoff.health};
 }
