@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {listCanteenMenus,readCanteenCategoryContext,UnverifiedStaffCanteenMenuPage} from '../../../../../lib/staff-canteen-api';
-import {CANTEEN_PAGE,canteenId,canteenMenuStateLabel,canteenPath,canteenScope} from '../../../../../lib/staff-canteen-contracts';
+import {CANTEEN_PAGE,canteenId,canteenMenuStateLabel,canteenServingDayPath,canteenPath,canteenScope} from '../../../../../lib/staff-canteen-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
 import {staffCanteenAccess} from '../access';
@@ -31,6 +31,12 @@ export default async function CanteenCategory({params,searchParams}:{
     <section className="panel" aria-labelledby="category-context">
       <h2 id="category-context">{category.label}</h2>
       <p>{category.enabled?'Enabled for new drafts and publication':'Disabled for new drafts and publication'}</p>
+      {grants.canRead&&<form action={canteenServingDayPath(scope)} method="get" className={styles.form}>
+        {after.data&&<input type="hidden" name="after" value={after.data}/>}
+        <label>Recorded menu date <input type="date" name="day" min="1900-01-01" max="9999-12-31"
+          defaultValue={caps.schoolToday} required/></label>
+        <button type="submit" className="button secondary">Check this serving date</button>
+      </form>}
       {grants.canRead&&(rows===null?<section aria-labelledby="canteen-menu-page-unverified">
         <h3 id="canteen-menu-page-unverified">Menu page could not be verified</h3>
         <p role="status">No serving dates or menu statuses are confirmed for this page.</p>

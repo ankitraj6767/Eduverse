@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {CANTEEN_PAGE,canteenCategory,canteenCategoryContext,canteenCategoryReceipt,canteenCategoryUpdate,canteenId,canteenMenu,
   canteenMenuActions,canteenMenuDraft,canteenMenuEdit,canteenMenuReceipt,canteenMenuTransition,canteenNewCategory,canteenScope,
-  canteenStaffCapability,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
+  canteenServingDay,canteenServingDate,canteenStaffCapability,type CanteenCategoryUpdate,type CanteenDraft,type CanteenEdit,type CanteenNewCategory,type CanteenScope,type CanteenTransition}
   from './staff-canteen-contracts';
 
 const base=(school:string)=>'/api/v1/schools/'+canteenId.parse(school)+'/canteen';
@@ -92,4 +92,24 @@ export async function moveCanteenMenu(token:string,scope:CanteenScope,id:string,
   if(res.status!==200||receipt.id!==id||receipt.state!==input.state||receipt.revision!==input.expectedRevision+1)
     throw Error('Exact canteen menu transition was not confirmed');
   return receipt;
+}
+
+export class UnverifiedCanteenServingDay extends Error {}
+export async function readCanteenServingDay(token:string,rawScope:CanteenScope,rawDay:string){
+  const scope=canteenScope.parse(rawScope),day=canteenServingDate.parse(rawDay);
+  const result=await response(category(scope)+'/current-on-date?'+new URLSearchParams({day}),token);
+  const mime=result.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const cache=result.headers.get('cache-control')?.split(',').map(value=>value.trim().toLowerCase());
+  if(result.status!==200||result.headers.has('content-range')||mime!=='application/json'||!cache?.includes('no-store')){
+    void result.body?.cancel().catch(()=>{});
+    throw new UnverifiedCanteenServingDay();
+  }
+  const content:unknown=await result.json().catch((error:unknown)=>{
+    if(error instanceof SyntaxError)throw new UnverifiedCanteenServingDay();
+    throw error;
+  });
+  const parsed=canteenServingDay.safeParse(content);
+  if(!parsed.success||parsed.data.schoolId!==scope.schoolId||parsed.data.categoryId!==scope.categoryId||parsed.data.servingOn!==day)
+    throw new UnverifiedCanteenServingDay();
+  return parsed.data;
 }
