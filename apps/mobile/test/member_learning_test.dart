@@ -914,7 +914,7 @@ void main() {
       await tester.tap(cta);
       await tester.pumpAndSettle();
 
-      final paragraph = find.text(body);
+      final paragraph = find.text(lessonBody);
       final viewport = find.byType(Scrollable).first;
       expect(paragraph, findsOneWidget);
       expect(find.text('Next lesson').hitTestable(), findsOneWidget);

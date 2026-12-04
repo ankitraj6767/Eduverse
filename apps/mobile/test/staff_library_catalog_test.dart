@@ -5,6 +5,7 @@ import 'dart:ui' show Size;
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/library_navigation_capability.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -223,7 +224,15 @@ void main() {
       });
       await signIn(adapter);
       await tester.pumpWidget(ProviderScope(
-        overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory))],
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(
+              session,
+              directory,
+              libraryNavigation: LibraryNavigationCapabilityGateway(dio, session),
+            ),
+          ),
+        ],
         child: const EduverseApp(initialLocation: '/workspace'),
       ));
       await tester.pumpAndSettle();
@@ -241,6 +250,15 @@ void main() {
       await tap('Library catalog');
       expect(tester.takeException(), isNull);
       expect(find.text('Search or browse catalog'), findsOneWidget);
+      final memberChecks = adapter.requests.where((r) => r.path == _member);
+      expect(
+        memberChecks.map((r) => r.responseType),
+        containsAll([ResponseType.stream, ResponseType.json]),
+      );
+      expect(
+        memberChecks.every((r) => r.headers['Cache-Control'] == 'no-store'),
+        isTrue,
+      );
       expect(adapter.requests.where((r) => r.path.startsWith(_books)), isEmpty);
       expect(find.text(_review), allowed ? findsOneWidget : findsNothing);
       if (allowed) {
