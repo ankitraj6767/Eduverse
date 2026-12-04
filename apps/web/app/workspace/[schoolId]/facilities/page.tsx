@@ -14,6 +14,7 @@ import { sealMyMaintenance } from '../../../../lib/my-facility-maintenance-ticke
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { BookingControls, CancellationControls, CatalogueControls, ScheduleControls } from './controls';
+import { ProposedStartTime } from './proposed-start-form';
 import styles from './facilities.module.css';
 
 export const metadata: Metadata = {
@@ -186,6 +187,9 @@ export default async function SchoolFacilities({ params, searchParams }: {
           {exactSchedule && <a className="button secondary" href={exactSchedule}>Choose dates for this facility</a>}
           {exactBook && <a className="button secondary" href={exactBook}>Book this facility</a>}
         </p>
+        {selection && caps.canReadCatalogue && school.permissions.includes('facilities.catalog.read') &&
+          <ProposedStartTime key={selection + ':' + detail.revision + ':' + caps.timezone} school={school.id}
+            selection={selection} shownRevision={detail.revision} shownZone={caps.timezone} schoolToday={caps.schoolToday} />}
       </section>}
       {view?.kind === 'manage' && <section className="panel" aria-labelledby="manage-facilities"><h2 id="manage-facilities">Manage facility catalogue</h2>
         <CatalogueControls key={selection} school={school.id} />

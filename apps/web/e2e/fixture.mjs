@@ -973,6 +973,8 @@ const requestHandler = async (request, response) => {
   const path = new URL(request.url, issuer);
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
+  // Observe native calls only while the separate synthetic Facilities catalogue lane is active.
+  facilitiesFixture.observe(path, request);
   if (await admissionPlacementFixture?.route(path, request, response, read, json)) return;
   if (path.pathname === '/health/timetable-print') return timetablePrintFixture.health(request, read, json);
   if (path.pathname === '/health/timetable-assignment') return timetablePrintFixture.assignmentHealth(request, read, json);
@@ -1786,7 +1788,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === assetRegisterFixture.tracePath) return assetRegisterFixture.health(request, read, json);
   if (await assetRegisterFixture.api(path, request, read, json)) return;
   if (path.pathname === facilitiesFixture.tracePath) return facilitiesFixture.health(request, read, json);
-  if (await facilitiesFixture.api(path, request, read, json)) return;
+  if (await facilitiesFixture.api(path, request, read, json, response)) return;
   if (path.pathname === myFacilityMaintenanceFixture.tracePath) return myFacilityMaintenanceFixture.health(request, read, json);
   if (await myFacilityMaintenanceFixture.api(path, request, read, json)) return;
   if (path.pathname === memberEventRegistrationFixture.tracePath) return memberEventRegistrationFixture.health(request, read, json);
@@ -2739,7 +2741,7 @@ const requestHandler = async (request, response) => {
   if (await campusDirectoryFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/api/v1/me/schools') return json(200, [
     // Keep the default staff persona’s primary school ahead of feature test tenants.
-    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
+    { id: school, slug: 'orchard', displayName: orchard.displayName, permissions: facilitiesFixture.catalogueGrants() ?? [...myTimetableCoverFixture.grants(), ...myStaffSurveyFixture.grants(), reportTemplateConfigure, calendarRead, calendarManage, draftPermission, reportApproverPermission, reportPublishPermission, 'fees.manage','fees.read','fees.issue','fees.payments.record','fees.payments.reverse','students.read','students.create','students.update','students.guardians.manage','students.accounts.manage','schools.brand.configure', 'academics.read', 'academics.manage', 'attendance.read', 'attendance.manage', correctionsRequest, correctionsDecide, homeworkRead, homeworkManage, submissionRead, submissionGrade, examRead, examManage, marksEnter, marksApprove, marksPublish, management] },
     ...reportCardSourceReviewFixture.memberSchools,
     ...subjectGroupFixture.memberSchools,
     ...campusDirectoryFixture.memberSchools,

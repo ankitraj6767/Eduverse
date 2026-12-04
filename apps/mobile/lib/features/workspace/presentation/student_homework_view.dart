@@ -1,24 +1,59 @@
 part of 'workspace_screen.dart';
 
 typedef _StudentWorkSelection = (MyStudentAccess, StudentHomework);
-typedef _VerifiedHomeworkPage = (MyStudentAccess, StudentHomeworkPage);
+typedef _StudentHomeworkReturnPage = ({
+  StudentHomeworkCursor after,
+  int page,
+  String schoolId,
+  int account,
+  int epoch,
+});
+typedef _VerifiedHomeworkPage = ({
+  MyStudentAccess student,
+  StudentHomeworkPage result,
+  StudentHomeworkCursor? after,
+  int account,
+  int epoch,
+});
 
 class _StudentHomeworkView extends StatelessWidget {
   const _StudentHomeworkView({
     required this.school,
     required this.runtime,
+    required this.returnPage,
     required this.select,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final ValueChanged<_StudentWorkSelection> select;
+  final _StudentHomeworkReturnPage? returnPage;
+  final void Function(_StudentWorkSelection, _StudentHomeworkReturnPage?) select;
+
+  bool _scopeCurrent(int account, int epoch) {
+    final session = runtime.session;
+    return session.phase == SessionPhase.signedIn &&
+        session.generation == account &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+  }
+
+  bool _positionCurrent(_StudentHomeworkReturnPage position) =>
+      position.schoolId == school.id &&
+      _scopeCurrent(position.account, position.epoch);
 
   Future<_VerifiedHomeworkPage> _load(
     StudentHomeworkCursor? after,
     CancelToken cancel,
   ) async {
+    final session = runtime.session;
+    final account = session.generation;
+    final epoch = session.protectedReadEpoch;
+    final returning = returnPage;
+    if (!_scopeCurrent(account, epoch) ||
+        (after != null && returning != null && !_positionCurrent(returning))) {
+      throw const DirectoryFailure(DirectoryFailureKind.forbidden);
+    }
     final student = await runtime.directory.myStudent(school, cancel: cancel);
     final page = await runtime.directory.myStudentHomework(
       school,
@@ -26,17 +61,49 @@ class _StudentHomeworkView extends StatelessWidget {
       after: after,
       cancel: cancel,
     );
-    return (student, page);
+    if (!_scopeCurrent(account, epoch) || cancel.isCancelled) {
+      throw const DirectoryFailure(DirectoryFailureKind.forbidden);
+    }
+    return (
+      student: student,
+      result: page,
+      after: after,
+      account: account,
+      epoch: epoch,
+    );
   }
 
   @override
-  Widget build(BuildContext context) =>
+  Widget build(BuildContext context) {
+    final returning = returnPage;
+    if (returning != null && !_positionCurrent(returning)) {
+      return const _Notice(
+        'Homework page could not be verified',
+        'Return to school tools and reopen My homework to start a new check.',
+      );
+    }
+    return _pager(returning);
+  }
+
+  Widget _pager(_StudentHomeworkReturnPage? returning) =>
       _WorkspacePager<_VerifiedHomeworkPage, StudentHomeworkCursor>(
+        initialPosition: returning == null
+            ? null
+            : (after: returning.after, page: returning.page),
         load: _load,
         signOut: runtime.session.signOut,
         errorTitle: 'Student homework could not be loaded',
         content: (data, page, first, next) {
-          final (student, result) = data;
+          final (:student, :result, :after, :account, :epoch) = data;
+          final origin = after == null
+              ? null
+              : (
+                  after: after,
+                  page: page,
+                  schoolId: school.id,
+                  account: account,
+                  epoch: epoch,
+                );
           return _List(
             count: result.tasks.length + 3,
             item: (context, index) {
@@ -77,7 +144,11 @@ class _StudentHomeworkView extends StatelessWidget {
                     '${task.wasSubmitted ? 'Submitted' : 'Not submitted'}',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => select((student, task)),
+                  onTap: () {
+                    if (_scopeCurrent(account, epoch)) {
+                      select((student, task), origin);
+                    }
+                  },
                 ),
               );
             },
