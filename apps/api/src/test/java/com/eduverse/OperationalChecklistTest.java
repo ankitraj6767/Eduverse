@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class OperationalChecklistTest {
-    private static final UUID CEDAR=id(1),WILLOW=id(2),EDGE=id(3),RACE=id(4),WAIT=id(5),LIFE=id(6);
+    private static final UUID CEDAR=id(1),WILLOW=id(2),EDGE=id(3),RACE=id(4),WAIT=id(5),LIFE=id(6),HISTORY=id(7);
     private static final String READER="checklist-synth-reader", CONFIG="checklist-synth-config",
         STAFF="checklist-synth-staff", CLOSE="checklist-synth-close", NOBODY="checklist-synth-nobody";
     private static final String A="SHARED_AREAS_READY", B="PRINT_MATERIALS_READY", C="ROOM_BOOKINGS_REVIEWED", D="NEXT_DAY_SETUP_READY";
@@ -46,7 +46,7 @@ class OperationalChecklistTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(CEDAR,WILLOW,EDGE,RACE,WAIT,LIFE)){
+        for(var school:List.of(CEDAR,WILLOW,EDGE,RACE,WAIT,LIFE,HISTORY)){
             execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values('%s','checklist-%s','Synthetic school','#123456','%s','en-IN',false)"
                 .formatted(school,school.toString().substring(32),school.equals(EDGE)?"Etc/GMT+12":"Asia/Kolkata"));
             grant(school,READER,"read",1);grant(school,CONFIG,"configure",2);
@@ -57,6 +57,65 @@ class OperationalChecklistTest {
                 values('%s','operational_checklists',true,1)
                 """.formatted(school));
         }
+    }
+
+    @Test
+    void historyReadsOnlyExactFrozenItemChangesAtOneAuthorizedRunRevision()throws Exception{
+        var date=today(HISTORY);
+        String route=day(HISTORY,"OPENING",date);
+        create(HISTORY,"OPENING",CONFIG,0,A).andExpect(status().isOk());
+        var started=json.readTree(start(route,STAFF,1).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        String run=started.path("id").asText();
+        act(history(route,run,1),READER).andExpect(status().isOk()).andExpect(jsonPath("$.changes.length()").value(0))
+            .andExpect(jsonPath("$.nextAfter").value(org.hamcrest.Matchers.nullValue()));
+        mark(route,STAFF,A,1,"CHECKED").andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+        mark(route,STAFF,A,2,"CHECKED").andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+        for(int i=2;i<=13;i++)mark(route,STAFF,A,i,i%2==0?"UNCHECKED":"CHECKED")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(i+1));
+        close(route,CLOSE,14).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(15));
+        create(HISTORY,"OPENING",CONFIG,1,C).andExpect(status().isOk());
+        long before=audit(HISTORY);
+        act(history(route,run,14),READER).andExpect(status().isConflict());
+        var page=json.readTree(act(history(route,run,15),READER).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.id").value(run))
+            .andExpect(jsonPath("$.day").value(date.toString())).andExpect(jsonPath("$.templateVersion").value(1))
+            .andExpect(jsonPath("$.state").value("CLOSED")).andExpect(jsonPath("$.revision").value(15))
+            .andExpect(jsonPath("$.nextAfter").value(13)).andReturn().getResponse().getContentAsString()).path("changes");
+        assertThat(page.size()).isEqualTo(12);
+        for(int i=0;i<12;i++){
+            var transition=page.get(i);
+            assertThat(transition.size()).isEqualTo(3);
+            assertThat(transition.path("revision").asInt()).isEqualTo(i+2);
+            assertThat(transition.path("code").asText()).isEqualTo(A);
+            assertThat(transition.path("checked").asBoolean()).isEqualTo(i%2==0);
+        }
+        act(history(route,run,15).param("after","13"),READER).andExpect(status().isOk())
+            .andExpect(jsonPath("$.changes.length()").value(1)).andExpect(jsonPath("$.changes[0].revision").value(14))
+            .andExpect(jsonPath("$.changes[0].checked").value(true))
+            .andExpect(jsonPath("$.nextAfter").value(org.hamcrest.Matchers.nullValue()));
+        for(String alias:List.of(date+"+00:00",date+"Z","2090-02-30","0000-01-01"))
+            act(history(route.replace(date.toString(),alias),run,15),READER).andExpect(status().isBadRequest())
+                .andExpect(result->assertThat(result.getResponse().getContentAsString()).doesNotContain("\"changes\"",A));
+        act(history(route,run,15).param("after","14"),READER).andExpect(status().isNotFound());
+        act(history(route,run,15).param("after","13","14"),READER).andExpect(status().isBadRequest());
+        act(history(route,id(99).toString(),15),READER).andExpect(status().isNotFound());
+        act(history(day(HISTORY,"OPENING",date.minusDays(1)),run,15),READER).andExpect(status().isNotFound());
+        act(history(day(CEDAR,"OPENING",date),run,15),READER).andExpect(status().isNotFound());
+        act(history(route,run,15),STAFF).andExpect(status().isForbidden());
+        String member=" where school_id='"+HISTORY+"' and subject='"+READER+"'";
+        execute("update school_membership set active=false"+member);
+        try{act(history(route,run,15),READER).andExpect(status().isForbidden());}
+        finally{execute("update school_membership set active=true"+member);}
+        String module=" where school_id='"+HISTORY+"' and module_key='operational_checklists'";
+        execute("update school_module_setting set enabled=false"+module);
+        try{act(history(route,run,15),READER).andExpect(status().isForbidden());}
+        finally{execute("update school_module_setting set enabled=true"+module);}
+        act(history(route,run,15).param("after","13"),READER).andExpect(status().isOk());
+        assertThat(audit(HISTORY)).isEqualTo(before);
+    }
+
+    private static MockHttpServletRequestBuilder history(String route,String run,long revision){
+        return get(route+"/history").param("run",run).param("revision",Long.toString(revision));
     }
 
     @Test

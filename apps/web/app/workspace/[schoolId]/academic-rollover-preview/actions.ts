@@ -2,10 +2,17 @@
 import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
 import {appOrigin} from '../../../../lib/auth';
-import {explainRolloverLearner,getRolloverPreview} from '../../../../lib/academic-rollover-api';
+import {explainRolloverLearner,getRolloverPreview,IncompleteAcademicRolloverRead} from '../../../../lib/academic-rollover-api';
 import {rolloverId,rolloverScope,rolloverSnapshot,type RolloverReason} from '../../../../lib/academic-rollover-contracts';
 import {calendarDay} from '../../../../lib/calendar-event-contracts';
 import {academicRolloverAccess} from './access';
+
+async function actionRolloverAccess(school:string){
+  return academicRolloverAccess(school).catch((cause:unknown)=>{
+    if(cause instanceof IncompleteAcademicRolloverRead)return null;
+    throw cause;
+  });
+}
 
 export type RolloverDiagnostic={kind:'idle'|'invalid'|'stale'|'shown';message?:string;reason?:RolloverReason};
 export async function runRolloverDiagnostic(rawScope:unknown,rawSnapshot:unknown,rawSchoolDay:unknown,_prior:RolloverDiagnostic,form:FormData):Promise<RolloverDiagnostic>{
@@ -14,9 +21,10 @@ export async function runRolloverDiagnostic(rawScope:unknown,rawSnapshot:unknown
   const scope=rolloverScope.safeParse(rawScope),snapshot=rolloverSnapshot.safeParse(rawSnapshot),student=rolloverId.safeParse(form.get('learner'));
   const day=calendarDay.safeParse(rawSchoolDay);
   if(!scope.success||!snapshot.success||!student.success||!day.success)return {kind:'invalid',message:'Enter one known learner UUID and a current class preview.'};
-  const {token}=await academicRolloverAccess(scope.data.school);
+  const access=await actionRolloverAccess(scope.data.school);
+  if(!access)return {kind:'invalid',message:'The exact diagnostic could not be checked. No student or enrollment record was changed.'};
   try{
-    const reason=await explainRolloverLearner(token,scope.data,student.data,snapshot.data,day.data);
+    const reason=await explainRolloverLearner(access.token,scope.data,student.data,snapshot.data,day.data);
     return {kind:'shown',reason};
   }catch(cause){
     if(cause instanceof ApiError){
@@ -36,9 +44,10 @@ export async function checkRolloverReview(
   if((await headers()).get('origin')!==appOrigin()||confirmed.length!==1||confirmed[0]!=='yes')return 'invalid';
   const scope=rolloverScope.safeParse(rawScope),snapshot=rolloverSnapshot.safeParse(rawSnapshot),day=calendarDay.safeParse(rawSchoolDay);
   if(!scope.success||!snapshot.success||!day.success)return 'invalid';
-  const {token}=await academicRolloverAccess(scope.data.school);
+  const access=await actionRolloverAccess(scope.data.school);
+  if(!access)return 'unavailable';
   try{
-    const fresh=await getRolloverPreview(token,scope.data);
+    const fresh=await getRolloverPreview(access.token,scope.data);
     // School day is displayed independently; V74's snapshot excludes it.
     if(fresh.snapshot!==snapshot.data||fresh.schoolToday!==day.data)return 'changed';
     if(!fresh.targetIsNextYear)return 'target-not-next';
