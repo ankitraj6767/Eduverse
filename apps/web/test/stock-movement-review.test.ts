@@ -289,3 +289,80 @@ test('management-only gets no read link and restored strict receipt access does 
   await assert.rejects(both.receiptPage(shown.movementUrl),denied);
   assert.equal(both.movementReads.length,0);
 });
+
+test('a read-only later history row opens a fresh exact movement and returns to the same cursor',async()=>{
+  const f=fixture({canManage:false});
+  const url=async (choice:Parameters<typeof sealStockRegister>[3],owner=token,tenant=school)=>
+    '/workspace/'+school+'/inventory-stock?'+new URLSearchParams({selection:await sealStockRegister(key,owner,tenant,choice)});
+  const history=await url({kind:'ledger',item,after:5});
+  const selection=(path:string)=>new URL(path,origin).searchParams.get('selection')!;
+  const href=(html:string,label:string)=>{
+    const value=html.match(new RegExp('href="([^"]+)"(?: [^>]+)?>'+label+'<[/]a>'))?.[1];
+    assert.ok(value,'missing exact '+label+' link');
+    return value;
+  };
+  const row={id:movement,itemRevision:7,direction:'USED',amount:4,
+    previousQuantity:4,resultingQuantity:0,movedOn:'2026-11-27',movedAt:'2026-11-26T20:20:00Z'};
+  const reply=(rows:typeof row[],status=200,ranged=false)=>Response.json(rows,{status,headers:{
+    'Cache-Control':'no-store',...(ranged?{'Content-Range':'items 0-0/2'}:{}),
+  }});
+
+  for(const status of [206,200]){
+    f.customMovement(reply([row],status,true));
+    const markup=await f.receiptPage(history);
+    assert.match(markup,/This movement history page could not be verified/);
+    assert.doesNotMatch(markup,/Check recorded movement|Revision 7|Balance: 4/);
+    assert.equal(selection(href(markup,'Check this history page again')),selection(history));
+  }
+  f.customMovement(reply([row]));
+  const initial=await f.receiptPage(history);
+  assert.match(initial,/Balance: 4 → 0 · Revision 7/);
+  const target=href(initial,'Check recorded movement');
+  assert.ok(!target.includes(item)&&!target.includes(movement));
+  const selected=await openStockRegister(key,selection(target),token,school);
+  assert.deepEqual(selected,{kind:'history-movement',item,movement,itemRevision:7,
+    direction:'USED',amount:4,historyAfter:5});
+  assert.deepEqual(f.movementReads.map((read)=>Object.fromEntries(read.searchParams)),
+    Array.from({length:3},()=>({limit:'25',after:'5'})));
+
+  for(const status of [206,200]){
+    f.customMovement(reply([row],status,true));
+    const invalid=await f.receiptPage(target);
+    assert.match(invalid,/The exact recorded movement could not be checked/);
+    assert.doesNotMatch(invalid,/Recorded revision|Balance at this movement|No change was resent/);
+    assert.equal(selection(href(invalid,'Recheck this exact movement')),selection(target));
+  }
+  f.customMovement(reply([{...row,id:id(9),itemRevision:8}]));
+  const missing=await f.receiptPage(target);
+  assert.match(missing,/The selected movement was not found in this exact read/);
+  assert.doesNotMatch(missing,/Recorded revision|Balance at this movement/);
+
+  const before=f.calls.length;
+  f.customMovement(reply([row]));
+  const verified=await f.receiptPage(target);
+  assert.match(verified,/<dt>Balance at this movement<[/]dt><dd>4 → 0<[/]dd>/);
+  assert.match(verified,/These are the balances at this recorded movement, not current stock/);
+  assert.doesNotMatch(verified,/Confirm change|Stock movement recorded|Open current item|hidden stock actor/);
+  assert.deepEqual(f.calls.slice(before).map((c)=>[c.method,c.path]),[
+    ['GET',membership],['GET',api+'/capabilities'],['GET',exact+'/movements'],
+  ]);
+  assert.deepEqual(Object.fromEntries(f.movementReads.at(-1)!.searchParams),{limit:'1',after:'6'});
+  const back=href(verified,'Back to movement history');
+  assert.deepEqual(await openStockRegister(key,selection(back),token,school),{kind:'ledger',item,after:5});
+  f.customMovement(reply([row]));
+  assert.match(await f.receiptPage(back),/Balance: 4 → 0 · Revision 7/);
+  assert.deepEqual(Object.fromEntries(f.movementReads.at(-1)!.searchParams),{limit:'25',after:'5'});
+
+  assert.ok(selected?.kind==='history-movement');
+  const [protectedHeader, encryptedKey, iv, ciphertext, tag]=selection(target).split('.');
+  const tampered=[protectedHeader,encryptedKey,iv,(ciphertext[0]==='A'?'B':'A')+ciphertext.slice(1),tag].join('.');
+  const count=f.movementReads.length;
+  await assert.rejects(f.receiptPage(await url(selected,'other-session')),denied);
+  await assert.rejects(f.receiptPage(await url(selected,token,otherSchool)),denied);
+  await assert.rejects(f.receiptPage('/workspace/'+school+'/inventory-stock?selection='+tampered),denied);
+  await assert.rejects(()=>url({...selected,historyAfter:7}));
+  f.revokeRead();
+  await assert.rejects(f.receiptPage(target),denied);
+  assert.equal(f.movementReads.length,count);
+  assert.deepEqual(f.posts(),[]);
+});

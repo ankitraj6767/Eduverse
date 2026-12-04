@@ -9,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState, Card, Scrollable;
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Card, Scrollable, TextField;
 
 import 'my_children_test.dart'
     show activeMember, child, childrenPath, membershipPath, otherMember;
@@ -79,6 +80,7 @@ class _PointReceiptAdapter extends DirectoryAdapter {
   _PointReceiptAdapter(super.reply);
 
   bool noStore = true;
+  bool ranged = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -87,10 +89,11 @@ class _PointReceiptAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     final reply = await super.fetch(options, data, cancel);
-    if (noStore &&
-        options.path == _ledger &&
+    if (options.path.startsWith('$_invoices/') &&
+        options.path.endsWith('/recorded-payments') &&
         options.queryParameters['limit'] == 1) {
-      reply.headers['cache-control'] = ['no-store'];
+      if (noStore) reply.headers['cache-control'] = ['no-store'];
+      if (ranged) reply.headers['content-range'] = ['bytes 0-63/90'];
     }
     return reply;
   }
@@ -838,4 +841,265 @@ void main() {
       expect(pointReads, 2);
     },
   );
+
+  test(
+    'full reference point proves the same issued invoice before and after the only ledger read',
+    () async {
+      final requested = _receipt(31, reversed: true);
+      final reference = requested['receiptReference'] as String;
+      var wire = _page([requested]);
+      var status = 200;
+      var authorizedInvoice = true;
+      var revokeDuringPoint = false;
+      final adapter = _PointReceiptAdapter((r) {
+        if (r.path == _detail && !authorizedInvoice) return (404, null);
+        if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+          if (revokeDuringPoint) authorizedInvoice = false;
+          return (status, wire);
+        }
+        if (r.path == '$_otherDetail/recorded-payments') return (200, _page([]));
+        return _standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      final (family, invoices) = await authorized();
+      final invoice = invoices.first.link;
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      final forbidden = failure(DirectoryFailureKind.forbidden);
+      Future<ExactFamilyFeeReceipt?> check() =>
+          directory.checkMyRecordedReceiptReference(
+            school,
+            family,
+            invoice,
+            reference,
+          );
+
+      final before = adapter.requests.length;
+      for (final bad in [
+        '',
+        'RCPT-00000000000000000000000000000000',
+        reference.toLowerCase(),
+        '$reference!',
+        '$reference\n',
+      ]) {
+        expect(isFamilyReceiptReference(bad), isFalse);
+        await expectLater(
+          directory.checkMyRecordedReceiptReference(school, family, invoice, bad),
+          invalid,
+        );
+      }
+      await expectLater(
+        directory.checkMyRecordedReceiptReference(
+          SchoolMembership.fromJson(otherMember),
+          family,
+          invoice,
+          reference,
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.length, before);
+
+      final result = await check();
+      expect(result?.receipt.reference, reference);
+      expect(result?.receipt.reversed, isTrue);
+      expect(result?.formattedAmount, 'KWD 0.001');
+      final exact = adapter.requests.skip(before).toList();
+      expect(exact.map((r) => (r.method, r.path)), [
+        ('GET', _detail),
+        ('GET', _ledger),
+        ('GET', _detail),
+      ]);
+      expect(exact[1].queryParameters, {
+        'limit': 1,
+        'after': 'c32255c2-b489-4a79-96ee-000000000030',
+      });
+      expect(exact[1].headers['Cache-Control'], 'no-store');
+      expect(exact[1].followRedirects, isFalse);
+
+      final siblingStart = adapter.requests.length;
+      expect(
+        await directory.checkMyRecordedReceiptReference(
+          school,
+          family,
+          invoices.last.link,
+          reference,
+        ),
+        isNull,
+      );
+      expect(adapter.requests.skip(siblingStart).map((r) => r.path), [
+        _otherDetail,
+        '$_otherDetail/recorded-payments',
+        _otherDetail,
+      ]);
+
+      wire = _page([_receipt(32)]);
+      expect(await check(), isNull);
+      wire = _page([]);
+      expect(await check(), isNull);
+      wire = _page([requested]);
+      status = 206;
+      await expectLater(check(), invalid);
+      status = 200;
+      adapter.ranged = true;
+      await expectLater(check(), invalid);
+      adapter.ranged = false;
+      authorizedInvoice = false;
+      final beforeDenied = adapter.requests.length;
+      await expectLater(check(), forbidden);
+      expect(adapter.requests.skip(beforeDenied).map((r) => r.path), [_detail]);
+      authorizedInvoice = true;
+      revokeDuringPoint = true;
+      await expectLater(check(), forbidden);
+      expect(
+        adapter.requests.where((r) => r.path == _ledger).every(
+          (r) => r.method == 'GET' && r.queryParameters['limit'] == 1,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test('a privacy epoch change drops a pending exact reference result', () async {
+    final started = Completer<void>();
+    final pending = Completer<(int, Object?)>();
+    final receipt = _receipt(31, reversed: true);
+    final adapter = _PointReceiptAdapter((r) {
+      if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+        started.complete();
+        return pending.future;
+      }
+      return _standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    final (family, invoices) = await authorized();
+    final before = adapter.requests.length;
+    final result = directory.checkMyRecordedReceiptReference(
+      school,
+      family,
+      invoices.first.link,
+      receipt['receiptReference'] as String,
+    );
+    final observed = expectLater(
+      result,
+      failure(DirectoryFailureKind.signInRequired),
+    );
+    await started.future;
+    session.suspendProtectedReads();
+    pending.complete((200, _page([receipt])));
+    await observed;
+    expect(adapter.requests.skip(before).map((r) => r.path), [_detail, _ledger]);
+  });
+
+  testWidgets(
+    'find by full receipt reference from the issued invoice without loading history',
+    (tester) async {
+      final receipt = _receipt(31, reversed: true);
+      final reference = receipt['receiptReference'] as String;
+      final pending = Completer<(int, Object?)>();
+      final adapter = _PointReceiptAdapter((r) {
+        if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+          return pending.future;
+        }
+        return _standard(r);
+      });
+      await openInvoice(tester, adapter);
+      final before = adapter.requests.length;
+      await tapList(tester, 'Find a receipt by reference');
+      expect(find.text('Find a recorded receipt'), findsOneWidget);
+      expect(find.text('Invoice total: KWD 10.001'), findsNothing);
+      final input = find.byType(TextField);
+      final check = find.text('Check recorded receipt');
+      await tester.enterText(input, 'RCPT-00000000000000000000000000000000');
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a complete, valid receipt reference.'), findsOneWidget);
+      expect(adapter.requests.length, before);
+      await tester.enterText(input, reference);
+      await tester.tap(check);
+      await tester.pump();
+      expect(find.text(reference), findsNothing);
+      expect(find.text('Status: Reversed'), findsNothing);
+      pending.complete((200, _page([receipt])));
+      await tester.pumpAndSettle();
+      expect(find.text(reference), findsOneWidget);
+      expect(find.text('Status: Reversed'), findsOneWidget);
+      expect(find.text('Amount: KWD 0.001'), findsOneWidget);
+      expect(find.textContaining('Remaining on this invoice:'), findsNothing);
+      expect(find.text('Check recorded receipt'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _detail,
+        _ledger,
+        _detail,
+      ]);
+      await tapList(tester, 'Back to issued invoice');
+      expect(find.text('Issued invoice'), findsOneWidget);
+      expect(find.text('Status: Reversed'), findsNothing);
+      expect(adapter.requests.last.path, _detail);
+      expect(adapter.requests.where((r) => r.path == _ledger).length, 1);
+    },
+  );
+
+  for (final systemBack in [false, true]) {
+    testWidgets(
+      'receipt lookup Back reloads the same issued invoice (system: $systemBack)',
+      (tester) async {
+        final receipt = _receipt(31, reversed: true);
+        final pending = Completer<(int, Object?)>();
+        final started = Completer<RequestOptions>();
+        final adapter = _PointReceiptAdapter((r) {
+          if (r.path == _ledger && r.queryParameters['limit'] == 1) {
+            started.complete(r);
+            return pending.future;
+          }
+          return _standard(r);
+        });
+        await openInvoice(tester, adapter);
+        await tapList(tester, 'Find a receipt by reference');
+        final beforeLookup = adapter.requests.length;
+        await tester.enterText(
+          find.byType(TextField),
+          receipt['receiptReference'] as String,
+        );
+        final check = find.text('Check recorded receipt').hitTestable();
+        expect(check, findsOneWidget);
+        await tester.tap(check);
+        // The exact invoice GET must finish before the paused receipt GET begins.
+        // Advance virtual time for its transport, without completing the receipt.
+        for (var frame = 0; frame < 20 && !started.isCompleted; frame++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(started.isCompleted, isTrue, reason: 'Exact receipt GET started');
+        final point = await started.future;
+        expect(adapter.requests.skip(beforeLookup).map((r) => r.path), [
+          _detail,
+          _ledger,
+        ]);
+        expect(point.path, _ledger);
+        expect(point.queryParameters['limit'], 1);
+        expect(point.cancelToken?.isCancelled, isFalse);
+        final before = adapter.requests.length;
+        if (systemBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.tap(find.byTooltip('Back'));
+        }
+        await tester.pumpAndSettle();
+
+        expect(point.cancelToken?.isCancelled, isTrue);
+        expect(find.text('Issued invoice'), findsOneWidget);
+        expect(
+          find.text('Synthetic linked student 1 · Oak Grove'),
+          findsOneWidget,
+        );
+        expect(find.text('Family invoices'), findsNothing);
+        expect(find.text('Status: Reversed'), findsNothing);
+        expect(adapter.requests.skip(before).map((r) => r.path), [_detail]);
+        pending.complete((200, _page([receipt])));
+        await tester.pumpAndSettle();
+        expect(find.text('Status: Reversed'), findsNothing);
+        expect(adapter.requests.skip(before).map((r) => r.path), [_detail]);
+        expect(adapter.requests.where((r) => r.path == _ledger).length, 1);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 }

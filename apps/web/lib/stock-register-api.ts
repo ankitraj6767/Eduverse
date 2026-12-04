@@ -24,22 +24,28 @@ export async function getStockItem(token: string, school: string, reference: str
   if (item.id !== reference) throw new Error('Unexpected private stock item');
   return item;
 }
-export async function getStockLedger(token: string, school: string, item: string, after = 0) {
-  const rows = z.array(stockMovement).max(STOCK_REGISTER_PAGE + 1)
-    .parse(await (await response(page(itemPath(school, item) + '/movements', String(after)), token)).json());
-  if (!orderedStockLedger(rows, after)) throw new Error('Unexpected private stock ledger');
-  return rows;
-}
 export class StockMovementReadUnavailable extends Error {}
-export async function getExactStockMovement(token: string, school: string, choice: Extract<StockRegisterChoice, {kind:'movement-receipt'}>) {
-  const params = new URLSearchParams({ limit: '1', after: String(choice.itemRevision - 1) });
-  const reply = await response(itemPath(school, choice.item) + '/movements?' + params, token);
+function requireCompleteMovementRead(reply: Response) {
   if (reply.status !== 200 || reply.headers.has('Content-Range') ||
       !reply.headers.get('Cache-Control')?.toLowerCase().split(',').some(part => part.trim() === 'no-store') ||
       reply.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
     void reply.body?.cancel().catch(() => {});
     throw new StockMovementReadUnavailable();
   }
+}
+export async function getStockLedger(token: string, school: string, item: string, after = 0) {
+  const reply = await response(page(itemPath(school, item) + '/movements', String(after)), token);
+  requireCompleteMovementRead(reply);
+  const rows = z.array(stockMovement).max(STOCK_REGISTER_PAGE + 1).safeParse(await reply.json().catch(() => null));
+  if (!rows.success || !orderedStockLedger(rows.data, after)) throw new StockMovementReadUnavailable();
+  return rows.data;
+}
+export async function getExactStockMovement(
+  token: string, school: string, choice: Extract<StockRegisterChoice, { kind: 'movement-receipt' | 'history-movement' }>,
+) {
+  const params = new URLSearchParams({ limit: '1', after: String(choice.itemRevision - 1) });
+  const reply = await response(itemPath(school, choice.item) + '/movements?' + params, token);
+  requireCompleteMovementRead(reply);
   const rows = z.array(stockMovement).max(1).safeParse(await reply.json().catch(() => null));
   if (!rows.success || !orderedStockLedger(rows.data, choice.itemRevision - 1)) throw new StockMovementReadUnavailable();
   const row = rows.data[0];

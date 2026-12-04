@@ -19,6 +19,13 @@ export const metadata: Metadata = {
 };
 export const dynamic = 'force-dynamic';
 
+function movementReadUnavailable(error: unknown) {
+  if (error instanceof StockMovementReadUnavailable ||
+      (error instanceof ApiError && [502,503,504].includes(error.status)) ||
+      (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+  throw error;
+}
+
 export default async function StockRegisterPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -30,7 +37,8 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const { selection } = query.data;
   const view = selection ? await openStockRegister(key(), selection, token, school.id) : null;
   if (selection && (!view || view.kind === 'review' || view.kind === 'exact')) notFound();
-  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger' || view?.kind === 'movement-receipt') && !permissions.canRead) notFound();
+  const movement = view?.kind === 'movement-receipt' || view?.kind === 'history-movement' ? view : null;
+  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger' || movement) && !permissions.canRead) notFound();
   if (view?.kind === 'write' && !permissions.canManage) notFound();
   const sign = (choice: StockRegisterChoice) => sealStockRegister(key(), token, school.id, choice);
   const link = async (choice: StockRegisterChoice) => stockRegisterUrl(school.id, await sign(choice));
@@ -46,21 +54,26 @@ export default async function StockRegisterPage({ params, searchParams }: {
     ? await schoolStockAlertCapability(token, school.id).then((caps) => caps.canManage
       ? stockAlertPath(school.id, item.id) + (item.active ? '' : '?view=read-only') : null).catch(() => null)
     : null;
-  const ledger = item && view?.kind === 'ledger' ? await academicView(getStockLedger(token, school.id, item.id, view.after)) : [];
-  const recorded = view?.kind === 'movement-receipt'
-    ? await academicView(getExactStockMovement(token, school.id, view).catch((error: unknown) => {
-      if (error instanceof StockMovementReadUnavailable ||
-          (error instanceof ApiError && [502,503,504].includes(error.status)) ||
-          (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
-      throw error;
-    })) : null;
-  const recordedBack = view?.kind === 'movement-receipt' ? await link({ kind:'item', item:view.item }) : null;
+  const ledger = item && view?.kind === 'ledger'
+    ? await academicView(getStockLedger(token, school.id, item.id, view.after).catch(movementReadUnavailable)) : [];
+  const recorded = movement
+    ? await academicView(getExactStockMovement(token, school.id, movement).catch(movementReadUnavailable)) : null;
+  const recordedBack = movement?.kind === 'history-movement'
+    ? await link({ kind: 'ledger', item: movement.item, after: movement.historyAfter })
+    : movement ? await link({ kind:'item', item:movement.item }) : null;
   const itemPage = items.slice(0, STOCK_REGISTER_PAGE);
-  const ledgerPage = ledger.slice(0, STOCK_REGISTER_PAGE);
+  const ledgerPage = ledger?.slice(0, STOCK_REGISTER_PAGE) ?? [];
+  const ledgerEntries = item && view?.kind === 'ledger' ? await Promise.all(ledgerPage.map(async row => ({
+    ...row,
+    url: await link({
+      kind: 'history-movement', item: item.id, movement: row.id, itemRevision: row.itemRevision,
+      direction: row.direction, amount: row.amount, historyAfter: view.after,
+    }),
+  }))) : [];
   const entries = await Promise.all(itemPage.map(async (entry) => ({ ...entry, url: await link({ kind: 'item', item: entry.id }) })));
   const [nextItems, nextLedger, detail, history, target] = await Promise.all([
     items.length > itemPage.length ? link({ kind: 'list', after: itemPage.at(-1)!.id }) : null,
-    item && ledger.length > ledgerPage.length ? link({ kind: 'ledger', item: item.id, after: ledgerPage.at(-1)!.itemRevision }) : null,
+    item && ledger && ledger.length > ledgerPage.length ? link({ kind: 'ledger', item: item.id, after: ledgerPage.at(-1)!.itemRevision }) : null,
     item && view?.kind === 'ledger' ? link({ kind: 'item', item: item.id }) : null,
     item ? link({ kind: 'ledger', item: item.id }) : null,
     item && view?.kind === 'item' && item.active && permissions.canManage && item.revision < Number.MAX_SAFE_INTEGER
@@ -104,7 +117,7 @@ export default async function StockRegisterPage({ params, searchParams }: {
         {target && <StockWriteForm key={selection} school={school.id} mode="known"
           target={{ item: item.id, revision: item.revision, retirementAvailable: item.quantity === 0, selection: target }} />}
       </section>}
-      {view?.kind === 'movement-receipt' && <section className="panel" aria-labelledby="recorded-stock-movement">
+      {movement && <section className="panel" aria-labelledby="recorded-stock-movement">
         <h2 id="recorded-stock-movement">Exact recorded stock movement</h2>
         {recorded ? <>
           <dl>
@@ -114,21 +127,25 @@ export default async function StockRegisterPage({ params, searchParams }: {
             <dt>Recorded revision</dt><dd>{recorded.itemRevision}</dd>
           </dl>
           <p>These are the balances at this recorded movement, not current stock.</p>
-        </> : recorded === undefined ? <p role="alert">The exact recorded movement could not be checked. No change was resent.</p>
-          : <p role="status">The confirmed movement was not found in this exact read. This does not mean it was never recorded.</p>}
+        </> : recorded === undefined ? <p role="alert">The exact recorded movement could not be checked.{movement.kind === 'movement-receipt' ? ' No change was resent.' : ''}</p>
+          : <p role="status">{movement.kind === 'movement-receipt' ? 'The confirmed movement was not found in this exact read.' : 'The selected movement was not found in this exact read.'} This does not mean it was never recorded.</p>}
         {recorded === undefined && <p><a href={stockRegisterUrl(school.id, selection)}>Recheck this exact movement</a></p>}
-        {recordedBack && <p><a href={recordedBack}>Open current item</a></p>}
+        {recordedBack && <p><a href={recordedBack}>{movement.kind === 'history-movement' ? 'Back to movement history' : 'Open current item'}</a></p>}
       </section>}
       {item && view?.kind === 'ledger' && <section className="panel" aria-labelledby="stock-ledger">
         <h2 id="stock-ledger">Movement history</h2>
         <p>{item.label} ({item.code})</p>
         {detail && <p><a href={detail}>Back to item details</a></p>}
-        {ledgerPage.length ? <ol className={styles.ledger}>{ledgerPage.map(({ itemRevision, direction, amount, previousQuantity, resultingQuantity, movedOn }) =>
+        {ledger === undefined ? <>
+          <p role="alert">This movement history page could not be verified. No movements are shown.</p>
+          <p><a href={stockRegisterUrl(school.id, selection)}>Check this history page again</a></p>
+        </> : ledgerEntries.length ? <ol className={styles.ledger}>{ledgerEntries.map(({ itemRevision, direction, amount, previousQuantity, resultingQuantity, movedOn, url }) =>
           <li key={itemRevision}><strong>{stockDirectionLabels[direction]} · {amount} {item.unitLabel}</strong>
             <p>School-local date: <time dateTime={movedOn}>{movedOn}</time></p>
-            <p>Balance: {previousQuantity} → {resultingQuantity} · Revision {itemRevision}</p></li>)}</ol>
+            <p>Balance: {previousQuantity} → {resultingQuantity} · Revision {itemRevision}</p>
+            <a href={url} aria-label={'Check recorded movement, revision ' + itemRevision}>Check recorded movement</a></li>)}</ol>
           : <p>No movements are available on this page.</p>}
-        {(view.after || nextLedger) && <nav aria-label="Stock movement pages" className="pagination">
+        {ledger && (view.after || nextLedger) && <nav aria-label="Stock movement pages" className="pagination">
           {view.after && history && <a href={history}>First page</a>}
           {nextLedger && <a href={nextLedger}>Next page</a>}
         </nav>}

@@ -1738,7 +1738,12 @@ const requestHandler = async (request, response) => {
       if (!id) return json(200, stockRegisterItems.filter((row) => row.id > after).slice(0, limit));
       if (!item) return json(404, {});
       if (!operation) return json(200, item);
-      if (operation === 'movements') return json(200, (stockRegisterMoves.get(id) || []).filter((row) => row.itemRevision > Number(after)).slice(0, limit));
+      if (operation === 'movements') {
+        const rows = (stockRegisterMoves.get(id) || []).filter((row) => row.itemRevision > Number(after)).slice(0, limit);
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(rows));
+        return;
+      }
       return json(404, {});
     }
     if (!canManage) return json(403, {});

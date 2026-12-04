@@ -245,6 +245,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showStudentGraduation = false;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
+  final _familyInvoiceDetail = GlobalKey<_FamilyInvoiceDetailViewState>();
   FamilyInvoiceLink? _familyInvoice;
   _FamilyInvoiceListPosition? _familyInvoiceReturnPage;
   bool _showFamilyReceipts = false;
@@ -463,6 +464,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showFamilyReceipts) {
         _showFamilyReceipts = false;
       } else if (_familyInvoice != null) {
+        if (_familyInvoiceDetail.currentState?._returnFromReceiptLookup() ??
+            false) {
+          return;
+        }
         _familyInvoice = null;
       } else if (_familyFees != null) {
         _familyFees = null;
@@ -1371,13 +1376,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         returnToInvoice: () => setState(() => _showFamilyReceipts = false),
       );
     }
-    return _FamilyInvoiceDetailView(
+    return KeyedSubtree(
       key: ObjectKey(invoice),
-      school: school,
-      runtime: widget.runtime,
-      family: access,
-      invoice: invoice,
-      openReceipts: () => setState(() => _showFamilyReceipts = true),
+      child: _FamilyInvoiceDetailView(
+        key: _familyInvoiceDetail,
+        school: school,
+        runtime: widget.runtime,
+        family: access,
+        invoice: invoice,
+        openReceipts: () => setState(() => _showFamilyReceipts = true),
+      ),
     );
   }
 
