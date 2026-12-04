@@ -460,10 +460,19 @@ test('initial released-list retry does not catch denials, throttling or programm
     await assert.rejects(f.render(childLink),typeof rawList==='number' && rawList!==429?denied:undefined);
     assert.deepEqual(f.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId]);
   }
-  const recheck=fixture({rows:[subject],detail:404,refreshedList:503});
-  await assert.rejects(recheck.render(ownLink),(error:unknown)=>
-    typeof error==='object'&&error!==null&&'status' in error&&error.status===503);
+});
+
+test('temporary release reproof offers only the same authorized report retry',async()=>{
+  const recheck=fixture({rows:[subject],detail:404,refreshedList:503,availability:true});
+  const html=await recheck.render(ownLink);
+  assert.match(html,/Could not verify this released report/);
+  assert.doesNotMatch(html,/A newer report version is available|Private record pointer|Synthetic private remark|Download PDF|Print report card|Check report availability/);
   assert.deepEqual(recheck.paths(),[...ownRead,reportsApi]);
+  const href=html.match(/href="([^"]+)">Retry this report<\/a>/)?.[1];
+  assert.ok(href);
+  const target=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(target.pathname,app);
+  assert.deepEqual(Object.fromEntries(target.searchParams),ownLink);
 });
 
 test('unreadable list JSON shows the scoped recovery without reading or revealing its body',async()=>{
