@@ -9,6 +9,7 @@ import {
 } from '../../../../lib/member-learning-api';
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
+import { ownPublishedLessonUrl } from '../../../../lib/own-published-lesson';
 import { readLearningProgress } from '../../../../lib/member-learning-progress-api';
 import { matchesLearningProgress } from '../../../../lib/member-learning-progress-contracts';
 import { HomeworkFrame } from '../homework/frame';
@@ -107,6 +108,8 @@ export default async function MemberLearning({ params, searchParams }: {
         <ol className={styles.lessons} aria-label="Ordered lessons">
           {lessons.map((item) => <li value={item.position} key={item.id}>
             <h4 id={view === 'self' ? item.anchor : undefined} tabIndex={view === 'self' ? -1 : undefined}>{item.title}</h4>
+            {view === 'self' && <p><a className="text-link" href={ownPublishedLessonUrl(school.id, detail.course.id, item.id, after)}
+              aria-label={'Open focused lesson ' + item.position + ': ' + item.title}>Open focused lesson</a></p>}
             <p className={styles.plain}>{item.body}</p><LessonCompletion id={item.id} title={item.title} />
           </li>)}
         </ol>

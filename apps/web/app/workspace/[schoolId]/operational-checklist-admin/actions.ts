@@ -5,7 +5,7 @@ import {appOrigin} from '../../../../lib/auth';
 import {closeChecklistDay,retireChecklistTemplate,writeChecklistTemplate} from '../../../../lib/operational-checklist-admin-api';
 import {checklistAdminConfiguration,checklistAdminDayScope,checklistAdminKnownRevision,checklistAdminRevision,checklistAdminTemplateScope,
   isClosableChecklistDay,sameChecklistCodes,sameChecklistDay,sameChecklistTemplate} from '../../../../lib/operational-checklist-admin-contracts';
-import {getOperationalChecklistDay,getOperationalChecklistTemplates} from '../../../../lib/operational-checklist-day-api';
+import {getOperationalChecklistDay,getCompleteOperationalChecklistTemplates} from '../../../../lib/operational-checklist-day-api';
 import {operationalChecklistDay,operationalChecklistReceipt,operationalChecklistTemplate} from '../../../../lib/operational-checklist-day-contracts';
 import type {z} from 'zod';
 import {checklistAdminAccess} from './access';
@@ -40,7 +40,7 @@ export async function configureReviewedChecklist(rawScope:unknown,rawBefore:unkn
   if(access.grants.canRead){
     if(!prior&&revision.data!==0)return invalid;
     try{
-      const current=(await getOperationalChecklistTemplates(access.token,scope.data.school)).find(row=>row.kind===scope.data.kind);
+      const current=(await getCompleteOperationalChecklistTemplates(access.token,scope.data.school)).find(row=>row.kind===scope.data.kind);
       if(prior?(!current||!sameChecklistTemplate(prior,current)):!!current)return stale;
     }catch(cause){return problem(cause,false);}
   }
@@ -61,7 +61,7 @@ export async function retireReviewedChecklist(rawScope:unknown,rawPrior:unknown,
   const access=await checklistAdminAccess(scope.data.school,'canConfigure');
   if(!access.grants.canRead)return invalid;
   try{
-    const current=(await getOperationalChecklistTemplates(access.token,scope.data.school)).find(row=>row.kind===scope.data.kind);
+    const current=(await getCompleteOperationalChecklistTemplates(access.token,scope.data.school)).find(row=>row.kind===scope.data.kind);
     if(!current||!sameChecklistTemplate(current,prior.data))return stale;
   }catch(cause){return problem(cause,false);}
   try{

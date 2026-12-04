@@ -91,3 +91,50 @@ test('a student sees only the current placement; disabled, archived, malformed a
     await expect(page.getByRole('heading', { name: 'Own synthetic course' })).toBeVisible();
   } finally { await request.post(trace, { data: { mode: null } }); }
 });
+
+test('student opens just the selected published lesson, then deliberately moves to another without carrying its body', async ({ page, context, request, browser, baseURL }) => {
+  const course = id(40), first = id(96), second = id(97);
+  const focus = (lesson: string) => base + '/courses/' + course + '/lessons/' + lesson;
+  const catalog = base + '?' + new URLSearchParams({ view: 'self', after: id(39), course });
+  const read = () => request.get(trace).then(r => r.json());
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  const guardian = await browser.newContext({ baseURL });
+  try {
+    await request.post(trace, { data: { mode: 'normal', reset: true } });
+    await page.goto(catalog);
+    const open = page.getByRole('link', { name: 'Open focused lesson 1: First synthetic lesson' });
+    await expect(open).toBeVisible();
+    await open.focus();
+    expect(await read()).toEqual([{ child: null, course, after: '', limit: 30 }]);
+    await open.press('Enter');
+    await expect(page).toHaveURL(focus(first) + '?after=' + id(39));
+    const article = page.getByRole('article', { name: 'First synthetic lesson' });
+    await expect(article.getByText('<em>Plain literal</em>', { exact: false })).toBeVisible();
+    await expect(article.locator('em, iframe, img')).toHaveCount(0);
+    expect(await page.content()).not.toMatch(/Plain material\.|Second synthetic lesson|private-staff-only-fixture-learning/);
+    await expect(page.getByRole('link', { name: 'Back to my course' })).toHaveAttribute('href', catalog);
+    expect(await read()).toEqual(Array(2).fill({ child: null, course, after: '', limit: 30 }));
+    await page.getByRole('link', { name: 'Next lesson' }).click();
+    await expect(page.getByRole('article', { name: 'Second synthetic lesson' }).getByText('Plain material.')).toBeVisible();
+    await expect(page.getByText('First synthetic lesson', { exact: true })).toHaveCount(0);
+    expect(await page.content()).not.toContain('Next line with https://example.test/');
+    await expect(page.getByRole('button', { name: /mark.*complete/i })).toHaveCount(0);
+    expect((await page.goto(focus(second)))?.headers()['cache-control']).toContain('no-store');
+    expect((await page.goto(focus(id(999))))?.status()).toBe(404);
+    const noChild = await read();
+    expect((await page.goto(focus(first) + '?child=' + child))?.status()).toBe(404);
+    expect(await read()).toEqual(noChild);
+    await guardian.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const family = await guardian.newPage();
+    await login(family);
+    expect((await family.goto(focus(first)))?.status()).toBe(404);
+    expect(await read()).toEqual(noChild);
+    await request.post(trace, { data: { mode: 'revoked' } });
+    expect((await page.goto(focus(first)))?.status()).toBe(404);
+    await expect(page.getByRole('article')).toHaveCount(0);
+  } finally {
+    await request.post(trace, { data: { mode: null } });
+    await guardian.close();
+  }
+});
