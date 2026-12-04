@@ -104,7 +104,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     // Missing can also mean withdrawal, lost access, or an older backend.
     // Recovery needs positive proof from the same authorized list.
     const fresh = await loadReportPage().catch((error: unknown) => {
-      if (mode === 'student' || !isTemporaryReportReadFailure(error)) throw error;
+      if (!isTemporaryReportReadFailure(error)) throw error;
       return undefined;
     });
     if (fresh === undefined) {

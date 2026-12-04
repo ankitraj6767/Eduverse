@@ -8,7 +8,13 @@ export async function releasedExamResult(token: string, school: string, exam: st
   const base = '/api/v1/schools/' + z.uuid().parse(school) + '/my-exams/' + z.uuid().parse(exam);
   const path = child ? base + '/children/' + z.uuid().parse(child) + '/result' : base + '/result';
   try {
-    return releasedExamResultSchema.parse(await (await response(path, token)).json());
+    const result = await response(path, token);
+    // A native released grade is one complete, synchronous result.
+    if (result.status !== 200 || result.headers.has('Content-Range')) {
+      await result.body?.cancel().catch(() => {});
+      throw new ApiError(502);
+    }
+    return releasedExamResultSchema.parse(await result.json());
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404) return null;
     throw cause;

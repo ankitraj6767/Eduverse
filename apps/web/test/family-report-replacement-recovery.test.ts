@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web = fileURLToPath(new URL('../', import.meta.url));
+const external = createRequire(import.meta.url);
+const id = (n: number) => '4ccd92a0-4f86-4ecb-8d34-' + String(n).padStart(12, '0');
+const school = { id: id(1), slug: 'synthetic', displayName: 'Synthetic school', permissions: [] };
+const after = id(10);
+const card = id(11);
+const year = id(12);
+const term = id(13);
+const token = 'synthetic-own-token';
+const base = '/workspace/' + school.id + '/my-report-cards';
+const root = '/api/v1/schools/' + school.id;
+const list = root + '/my-report-cards';
+const exact = root + '/academic-years/' + year + '/terms/' + term + '/my-report-card/exact';
+const origin = 'http://127.0.0.1:8080';
+const denied = new Error('Synthetic scope no longer available');
+
+function scenario(reproof: 403 | 503 | 'timeout') {
+  const calls: string[] = [];
+  let listReads = 0;
+  let availabilityReads = 0;
+  const summary = (version: number) => ({
+    cursor: card, yearId: year, termId: term,
+    termLabel: 'Synthetic term', templateLabel: 'Synthetic private template', version,
+  });
+  const fetchFixture: typeof fetch = async (target, options) => {
+    assert.ok(target instanceof URL);
+    assert.equal(target.origin, origin);
+    assert.equal(options?.method, 'GET');
+    assert.equal(options?.cache, 'no-store');
+    assert.equal(options?.body, undefined);
+    assert.equal(new Headers(options?.headers).get('authorization'), 'Bearer ' + token);
+    const path = target.pathname;
+    calls.push(path);
+    if (path === '/api/v1/me/schools') return Response.json([school]);
+    if (path === root + '/my-student') return Response.json({ displayName: 'Synthetic private learner' });
+    if (path === list) {
+      assert.deepEqual(Object.fromEntries(target.searchParams), { limit: '21', after });
+      listReads++;
+      if (listReads === 2) {
+        if (reproof === 'timeout') throw new DOMException('Internal synthetic cause', 'TimeoutError');
+        return new Response('Internal synthetic cause', { status: reproof });
+      }
+      return Response.json([summary(listReads === 1 ? 2 : 3)]);
+    }
+    assert.equal(path, exact);
+    const version = new Headers(options?.headers).get('X-Eduverse-Report-Version');
+    assert.equal(new Headers(options?.headers).get('X-Eduverse-Report-Cursor'), card);
+    if (listReads === 1) { assert.equal(version, '2'); return new Response(null, { status: 404 }); }
+    assert.equal(version, '3');
+    return Response.json({
+      version: 3, studentName: 'Synthetic private learner', classLabel: 'Class A', section: 'A',
+      termLabel: 'Synthetic term', templateLabel: 'Synthetic private template',
+      sections: [{ kind: 'TEACHER_REMARKS', heading: 'Remarks' }], exams: [], attendance: [],
+      teacherRemarks: 'Synthetic private remark', principalRemarks: null,
+    });
+  };
+  const cache = new Map<string, Record<string, unknown>>();
+  function load(file: string): Record<string, unknown> {
+    const existing = cache.get(file);
+    if (existing) return existing;
+    const { outputText, diagnostics } = ts.transpileModule(readFileSync(file, 'utf8'), {
+      fileName: file, reportDiagnostics: true, compilerOptions: {
+        module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true, ignoreDeprecations: '6.0',
+      },
+    });
+    assert.deepEqual(diagnostics, []);
+    const module = { exports: {} };
+    cache.set(file, module.exports);
+    const imports = (name: string): unknown => {
+      if (name === 'server-only') return {};
+      if (name === 'next/navigation') return { notFound: () => { throw denied; }, redirect: () => { throw denied; } };
+      if (name.endsWith('.module.css')) return {};
+      if (!name.startsWith('.')) return external(name);
+      const path = resolve(dirname(file), name);
+      if (path === resolve(web, 'lib/auth')) return { sessionToken: async () => token, key: () => new Uint8Array(32) };
+      if (path === resolve(web, 'lib/family-report-availability-session'))
+        return { reportAvailabilitySession: async () => { availabilityReads++; return null; } };
+      if (path === resolve(web, 'lib/family-report-availability-ticket')) return {};
+      if (name === './print-controls')
+        return { RevalidatePrivatePage: () => null, PrintReport: () => createElement('button', null, 'Print report card') };
+      if (name === './availability-check') return { ReportAvailabilityCheck: () => createElement('b', null, 'Availability control') };
+      if (name === './pdf-button') return { ReportPdfButton: () => createElement('button', null, 'Download PDF') };
+      if (name === '../../../mark') return { EduverseMark: () => null };
+      return load([path, path + '.ts', path + '.tsx'].find(existsSync) ?? path);
+    };
+    compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })(
+      imports, module, module.exports, fetchFixture, { env: { EDUVERSE_API_ORIGIN: origin } },
+    );
+    return module.exports;
+  }
+  const entry = load(resolve(web, 'app/workspace/[schoolId]/my-report-cards/page.tsx')) as {
+    default: (props: { params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string>> }) => Promise<ReactNode>;
+  };
+  return {
+    calls,
+    availabilityReads: () => availabilityReads,
+    async render(version: string) {
+      return renderToStaticMarkup(await entry.default({
+        params: Promise.resolve({ schoolId: school.id }),
+        searchParams: Promise.resolve({ mode: 'student', after, report: card, version }),
+      }));
+    },
+  };
+}
+
+const firstSequence = ['/api/v1/me/schools', root + '/my-student', list, exact, list];
+function assertPrivateReadWasWithheld(html: string) {
+  assert.doesNotMatch(html, /Synthetic private (learner|template|remark)|Internal synthetic cause/);
+  assert.doesNotMatch(html, /Released report card|Print report card|Download PDF|Availability control|Open report card/);
+}
+function expectQuery(html: string, label: string, query: Record<string, string>) {
+  const href = [...html.matchAll(/href="([^"]+)">([^<]+)<\/a>/g)].find((m) => m[2] === label)?.[1];
+  assert.ok(href, label);
+  const url = new URL(href.replaceAll('&amp;', '&'), origin);
+  assert.equal(url.pathname, base);
+  assert.deepEqual(Object.fromEntries(url.searchParams), query);
+}
+for (const unavailable of [503, 'timeout'] as const) {
+  test('own release reproof ' + unavailable + ' preserves the exact retry and manually selected replacement', async () => {
+    const f = scenario(unavailable);
+    const failed = await f.render('2');
+    assert.match(failed, /Could not verify this released report/);
+    assert.doesNotMatch(failed, /A newer report version is available/);
+    assertPrivateReadWasWithheld(failed);
+    expectQuery(failed, 'Retry this report', { mode: 'student', after, report: card, version: '2' });
+    expectQuery(failed, 'Back to released reports', { mode: 'student', after });
+    assert.deepEqual(f.calls, firstSequence);
+
+    const recovered = await f.render('2');
+    assert.match(recovered, /A newer report version is available/);
+    assertPrivateReadWasWithheld(recovered);
+    expectQuery(recovered, 'Back to released reports', { mode: 'student', after });
+    const afterRetry = [...firstSequence, ...firstSequence.slice(0, 3)];
+    assert.deepEqual(f.calls, afterRetry);
+    assert.equal(f.availabilityReads(), 0);
+
+    const current = await f.render('3'); // explicit selection, not an automatic fallback
+    assert.match(current, /Synthetic private remark/);
+    assert.deepEqual(f.calls, [...afterRetry, ...firstSequence.slice(0, 4)]);
+  });
+}
+test('own release reproof does not treat revoked access as a temporary outage', async () => {
+  const f = scenario(403);
+  await assert.rejects(f.render('2'), (cause: unknown) => cause === denied);
+  assert.deepEqual(f.calls, firstSequence);
+  assert.equal(f.availabilityReads(), 0);
+});
