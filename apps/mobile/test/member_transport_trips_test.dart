@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -57,6 +58,23 @@ String _childTrips(int n) => '$_root/children/${child(n)['studentId']}/trips';
   _ when r.path == _childTrips(1) => (200, [_trip]),
   _ => (404, null), // No current assignment. Prior service still exists.
 };
+
+class _TripAudienceEnvelopeAdapter extends DirectoryAdapter {
+  _TripAudienceEnvelopeAdapter(super.reply, this.ranged);
+
+  final bool Function(RequestOptions) ranged;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final reply = await super.fetch(options, data, cancel);
+    if (ranged(options)) reply.headers['content-range'] = ['bytes 0-63/90'];
+    return reply;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -423,6 +441,91 @@ void main() {
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  for (final proofPath in [_cap, childrenPath]) {
+    for (final afterTrip in [false, true]) {
+      test(
+        'linked school-today rejects partial $proofPath proof (final: $afterTrip)',
+        () async {
+          var inject = false;
+          var exactTripSeen = false;
+          bool corrupts(RequestOptions request) =>
+              inject && request.path == proofPath && exactTripSeen == afterTrip;
+          final target = _childTrips(1);
+          final adapter = _TripAudienceEnvelopeAdapter((request) {
+            if (request.path == target) {
+              exactTripSeen = true;
+              return (
+                200,
+                [
+                  {
+                    ..._trip,
+                    'serviceOn': '2028-03-01',
+                    'routeLabel': 'Synthetic current route',
+                    'attendance': 'UNMARKED',
+                  },
+                ],
+              );
+            }
+            final (status, body) = standard(request);
+            return (corrupts(request) && !afterTrip ? 206 : status, body);
+          }, (request) => corrupts(request) && afterTrip);
+          dio.httpClientAdapter = adapter;
+          await signIn();
+          final access = await directory.transportAccess(school);
+          final selected = (await directory.transportChildren(school, access))
+              .children
+              .first;
+          Future<LinkedChildSchoolTodayTrips> read() =>
+              directory.linkedChildRecordedTripsToday(
+                school,
+                access,
+                selected,
+                cancel: CancelToken(),
+              );
+
+          final beforeDenial = adapter.requests.length;
+          inject = true;
+          await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+          expect(adapter.requests.skip(beforeDenial).map((r) => r.path), [
+            _windowPath,
+            _cap,
+            if (proofPath == childrenPath || afterTrip) childrenPath,
+            if (afterTrip) ...[
+              target,
+              _cap,
+              if (proofPath == childrenPath) childrenPath,
+            ],
+          ]);
+          expect(exactTripSeen, afterTrip);
+
+          // A separate deliberate request can recover, with the same child.
+          final beforeRetry = adapter.requests.length;
+          inject = false;
+          exactTripSeen = false;
+          final result = await read();
+          expect(result.window.schoolToday, DateTime.utc(2028, 3, 1));
+          expect(result.data.verifiedChildName, 'Linked child 1');
+          expect(result.data.trips.single.routeLabel, 'Synthetic current route');
+          final retried = adapter.requests.skip(beforeRetry).toList();
+          expect(retried.map((r) => r.path), [
+            _windowPath,
+            _cap,
+            childrenPath,
+            target,
+            _cap,
+            childrenPath,
+          ]);
+          expect(retried[3].queryParameters, {'day': '2028-03-01'});
+          final pointReads = adapter.requests
+              .where((request) => request.path.endsWith('/trips'))
+              .map((request) => request.path);
+          expect(pointReads, [if (afterTrip) target, target]);
+          expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        },
+      );
+    }
+  }
 
   testWidgets(
     'linked guardian chooses server school-today without typing or automatic reads',

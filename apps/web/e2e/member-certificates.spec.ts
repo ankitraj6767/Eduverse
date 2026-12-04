@@ -51,6 +51,29 @@ test('student explicitly selects a released exact certificate and gets a fixed s
     expect((await page.request.get(url.toString(), { headers: { Origin: url.origin, Accept: 'application/pdf',
       'X-Eduverse-Certificate-Download': '1', 'Sec-Purpose': 'prefetch' } })).status()).toBe(403);
     expect((await (await request.get(trace)).json()).filter((row: { operation: string }) => row.operation === 'pdf')).toHaveLength(0);
+    let downloaded = 0;
+    const onDownload = () => { downloaded++; };
+    page.on('download', onDownload);
+    for (const status of [206, 200]) {
+      await page.route(url.toString(), async (route) => {
+        // Keep the real synthetic PDF bytes and change only the browser-facing envelope.
+        const upstream = await route.fetch();
+        expect(upstream.status()).toBe(200);
+        const body = await upstream.body();
+        expect(body.subarray(0, 5).toString()).toBe('%PDF-');
+        await route.fulfill({ response: upstream, status, body, headers: {
+          ...upstream.headers(), 'content-range': 'bytes 0-' + (body.length - 1) + '/' + (body.length + 1),
+        } });
+      }, { times: 1 });
+      const incomplete = page.waitForResponse((item) => item.url() === url.toString() && item.status() === status);
+      await download.click();
+      expect((await incomplete).headers()['content-range']).toBeDefined();
+      await expect(certificate.getByRole('alert')).toContainText('The certificate PDF is unavailable');
+      await expect(download).toBeEnabled();
+      expect(downloaded).toBe(0);
+      await expect(certificate.getByRole('status')).not.toBeVisible();
+    }
+
     const receipt = page.waitForEvent('download');
     const response = page.waitForResponse((item) => item.url() === url.toString() && item.status() === 200);
     await download.click();
@@ -60,6 +83,10 @@ test('student explicitly selects a released exact certificate and gets a fixed s
     expect(file.suggestedFilename()).toBe('Eduverse-Bonafide-Certificate.pdf');
     expect((await readFile(await file.path())).subarray(0, 5).toString()).toBe('%PDF-');
     await expect(certificate.getByRole('status')).toContainText('PDF download started.');
+    expect(downloaded).toBe(1);
+    page.off('download', onDownload);
+    const pdfReads = (await (await request.get(trace)).json()).filter((row: { operation: string }) => row.operation === 'pdf');
+    expect(pdfReads).toEqual(Array.from({ length: 3 }, () => ({ operation: 'pdf', child: null, certificate: rawCertificate })));
     await page.setViewportSize({ width: 320, height: 760 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await request.post(trace, { data: { mode: 'pdf-off' } });

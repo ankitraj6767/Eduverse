@@ -29,7 +29,8 @@ export function CertificateDownload({ url }: { url: string }) {
       if (reply.status === 401) return setStatus({ kind: 'error', message: 'Sign in again before downloading the certificate.' });
       if (reply.status === 403 || reply.status === 404)
         return setStatus({ kind: 'error', message: 'That released certificate is no longer available. Reopen the list to check access.' });
-      if (reply.status !== 200 || reply.headers.get('content-type') !== 'application/pdf') return setStatus({ kind: 'error', message: fallback });
+      if (reply.status !== 200 || reply.headers.has('content-range') || reply.headers.get('content-type') !== 'application/pdf')
+        return setStatus({ kind: 'error', message: fallback });
       const href = URL.createObjectURL(await reply.blob());
       const link = document.createElement('a');
       link.href = href; link.download = CERTIFICATE_PDF_NAME; link.hidden = true;

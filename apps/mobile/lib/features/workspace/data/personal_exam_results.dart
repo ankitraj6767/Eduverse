@@ -174,6 +174,7 @@ extension PersonalExamResultsDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-exams/${selection._examId}/result',
       cancel: cancel,
       rawJsonByteLimit: maxReleasedExamResultBytes,
+      requireCompleteResponse: true,
       onNotFound: () => null,
       parse: _parseReleasedExamResult,
     );

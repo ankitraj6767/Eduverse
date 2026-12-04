@@ -597,6 +597,83 @@ void main() {
   }
 
   testWidgets(
+    'reconnect and reopen after a failed preflight never sends the old edit',
+    (tester) async {
+      var disconnected = false;
+      final adapter = DirectoryAdapter((request) {
+        if (disconnected && request.path == _cap && request.method == 'GET') {
+          throw DioException.connectionError(
+            requestOptions: request,
+            reason: 'Synthetic connection loss before attendance save',
+          );
+        }
+        return setupResponse(request);
+      });
+      Iterable<(String, String)> since(int checkpoint) => adapter.requests
+          .skip(checkpoint)
+          .map((request) => (request.method, request.path));
+      Iterable<RequestOptions> writes() =>
+          adapter.requests.where((request) => request.method != 'GET');
+
+      await mount(tester, adapter);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tap(tester, 'Review selected marks');
+      expect(find.textContaining('Not marked → Present'), findsOneWidget);
+      final beforeFailure = adapter.requests.length;
+      disconnected = true;
+      await tap(tester, 'Confirm and save 1 mark');
+      expect(since(beforeFailure), [('GET', myClassesPath), ('GET', _cap)]);
+      expect(writes(), isEmpty);
+      expect(find.text('Attendance could not be verified'), findsOneWidget);
+      expect(find.textContaining('No save was attempted'), findsOneWidget);
+
+      final afterFailure = adapter.requests.length;
+      disconnected = false;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(since(afterFailure), isEmpty);
+
+      // Exit disposes the original editor; re-entry mounts a fresh editor for
+      // the same school, class and day instead of continuing the old review.
+      await tap(tester, 'Return to official attendance');
+      expect(since(afterFailure), [('GET', myClassesPath), ('GET', projection28)]);
+      final beforeReopen = adapter.requests.length;
+      await tap(tester, 'Mark attendance');
+      expect(since(beforeReopen), [
+        ('GET', myClassesPath),
+        ('GET', _cap),
+        ('GET', projection28),
+      ]);
+      expect(find.text('Selected: 0 of up to 50'), findsOneWidget);
+      final review = find.widgetWithText(FilledButton, 'Review selected marks');
+      expect(tester.widget<FilledButton>(review).onPressed, isNull);
+      expect(find.text('Confirm and save 1 mark'), findsNothing);
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(writes(), isEmpty);
+
+      final beforeFreshReview = adapter.requests.length;
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Absent').first);
+      await tap(tester, 'Review selected marks');
+      expect(find.textContaining('Not marked → Absent'), findsOneWidget);
+      expect(find.textContaining('Not marked → Present'), findsNothing);
+      expect(since(beforeFreshReview), isEmpty);
+      await tap(tester, 'Confirm and save 1 mark');
+      final write = writes().single;
+      expect((write.method, write.path), ('PUT', _batch));
+      expect(write.data, {
+        'marks': [
+          {
+            'studentId': entry(1)['studentId'],
+            'status': 'ABSENT',
+            'expectedRevision': 0,
+          },
+        ],
+      });
+      expect(find.text('Saved 1 attendance mark.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'app background during confirmation preflight cancels and makes no write',
     (tester) async {
       var capLoads = 0;

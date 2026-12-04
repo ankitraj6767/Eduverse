@@ -92,8 +92,11 @@ export async function verifiedApplicantStatus(token: string, school: string, for
   try {
     const responseBody = await response(path,token);
     const contentType = responseBody.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
-    const noStore = responseBody.headers.get('Cache-Control')?.split(',')
-      .some((directive) => directive.trim().toLowerCase() === 'no-store');
+    const cacheControl = responseBody.headers.get('Cache-Control');
+    // The native status response uses a bare directive. Do not interpret
+    // commas inside quoted directive values as separators.
+    const noStore = cacheControl !== null && !cacheControl.includes('"') &&
+      cacheControl.split(',').some((directive) => directive.trim().toLowerCase() === 'no-store');
     if (responseBody.status !== 200 || responseBody.headers.has('Content-Range') || !noStore || contentType !== 'application/json') {
       await responseBody.body?.cancel().catch(() => {});
       return {kind: 'unavailable' as const};
