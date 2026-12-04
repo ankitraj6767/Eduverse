@@ -1,5 +1,6 @@
 import 'server-only';
 import {response} from './api';
+import {readEventPublication} from './event-publication-check';
 import {eventCapacityCapability,eventCapacityContext,eventCapacityId,eventCapacityInput,eventCapacityReceipt,eventCapacityScope,
   eventCapacityView,type CapacityScope,type CapacityUpdate} from './event-capacity-contracts';
 
@@ -8,8 +9,10 @@ function capacityPath(raw:CapacityScope){
   const {school,event}=eventCapacityScope.parse(raw);
   return base(school)+'/calendar-events/'+event+'/registration-capacity';
 }
-export async function getEventCapacityCapability(token:string,school:string){
-  return eventCapacityCapability.parse(await(await response(base(school)+'/calendar-event-registration/capabilities',token)).json());
+export async function getEventCapacityCapability(token:string,school:string,requireWhole=false){
+  const reply=await response(base(school)+'/calendar-event-registration/capabilities',token);
+  return requireWhole?readEventPublication(reply,raw=>eventCapacityCapability.parse(raw)):
+    eventCapacityCapability.parse(await reply.json());
 }
 export async function getCalendarEventCapacityContext(token:string,scope:CapacityScope){
   const row=eventCapacityContext.parse(await(await response(capacityPath(scope)+'/context',token)).json());

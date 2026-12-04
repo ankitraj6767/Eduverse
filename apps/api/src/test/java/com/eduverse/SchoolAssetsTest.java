@@ -74,6 +74,7 @@ class SchoolAssetsTest {
     void exactImmutableFixedAssetLifecycleAndAtomicEvents() throws Exception {
         mvc.perform(get(CATEGORIES)).andExpect(status().isUnauthorized());
         act(get(CATEGORIES),READ,null).andExpect(status().isForbidden());
+        act(post(ROOT+"/tag-lookup"),READ,lookupTag("ITEM.01")).andExpect(status().isForbidden());
         act(get(ROOT+"/capabilities"),MANAGE,null).andExpect(status().isForbidden());
         enable(SCHOOL);enable(SECOND);
         act(get(ROOT+"/capabilities"),STOCK,null).andExpect(status().isForbidden());
@@ -92,6 +93,7 @@ class SchoolAssetsTest {
         String asset=register(items," item.01 ");
         act(post(otherItems),MANAGE,newAsset("ITEM.01")).andExpect(status().isConflict());
         String exact=items+"/"+asset, events=exact+"/state-events";
+        exactReadOnlyTagLookup(first,asset,otherItems);
         act(get(exact),MANAGE,null).andExpect(status().isForbidden());
         act(get(events),MANAGE,null).andExpect(status().isForbidden());
         act(get(exact),READ,null).andExpect(status().isOk())
@@ -128,6 +130,8 @@ class SchoolAssetsTest {
         act(post(events),MANAGE,transition("OUT_OF_SERVICE",3,UUID.randomUUID())).andExpect(status().isCreated());
         act(post(events),MANAGE,transition("RETIRED",4,UUID.randomUUID())).andExpect(status().isCreated());
         act(post(events),MANAGE,transition("AVAILABLE",5,UUID.randomUUID())).andExpect(status().isConflict());
+        act(post(ROOT+"/tag-lookup"),READ,lookupTag("ITEM.01")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.state").value("RETIRED"));
         act(put(exact+"/label"),MANAGE,"{\"label\":\"Retired rename\",\"expectedRevision\":5}").andExpect(status().isConflict());
         act(post(events),MANAGE,operation).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(receipt.get("id").asText()));
         var page=parse(act(get(events).param("limit","1"),READ,null).andExpect(status().isOk())
@@ -152,6 +156,40 @@ class SchoolAssetsTest {
         act(get(otherItems+"/"+competing),READ,null).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("OUT_OF_SERVICE")).andExpect(jsonPath("$.revision").value(1));
     }
+    private void exactReadOnlyTagLookup(String categoryId,String asset,String otherItems)throws Exception {
+        String route=ROOT+"/tag-lookup", foreign=route.replace(SCHOOL.toString(),SECOND.toString());
+        register(otherItems,"ITEM.010");
+        String foreignCategory=parse(act(post(CATEGORIES.replace(SCHOOL.toString(),SECOND.toString())),MANAGE,
+            category("FOREIGNTAG")).andExpect(status().isCreated())).get("id").asText();
+        String foreignItems=CATEGORIES.replace(SCHOOL.toString(),SECOND.toString())+"/"+foreignCategory+"/items";
+        String foreignAsset=register(foreignItems,"ITEM.01");
+        register(foreignItems,"FOREIGN.ONLY");
+        long audits=count("select count(*) from audit_event where school_id in ('"+SCHOOL+"','"+SECOND+"')");
+        mvc.perform(post(route).contentType(MediaType.APPLICATION_JSON).content(lookupTag("ITEM.01")))
+            .andExpect(status().isUnauthorized());
+        act(get(route),READ,null).andExpect(status().isMethodNotAllowed());
+        mvc.perform(post(route).contentType(MediaType.TEXT_PLAIN).content("ITEM.01").with(jwt().jwt(j->j.subject(READ))))
+            .andExpect(status().isUnsupportedMediaType());
+        act(post(route),MANAGE,lookupTag("ITEM.01")).andExpect(status().isForbidden());
+        act(post(route),STOCK,lookupTag("ITEM.01")).andExpect(status().isForbidden());
+        var own=parse(act(post(route),READ,lookupTag(" item.01 ")).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(jsonPath("$.id").value(asset)).andExpect(jsonPath("$.categoryId").value(categoryId))
+            .andExpect(jsonPath("$.state").value("AVAILABLE")));
+        assertThat(own.size()).isEqualTo(3);
+        act(post(foreign),READ,lookupTag("ITEM.01")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(foreignAsset)).andExpect(jsonPath("$.categoryId").value(foreignCategory));
+        for(String missing:List.of("ITEM.0","FOREIGN.ONLY","UNKNOWN")) {
+            act(post(route),READ,lookupTag(missing)).andExpect(status().isNotFound())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(content().string(""));
+        }
+        for(String bad:List.of("{}", "{\"tag\":null}", "{\"tag\":5}", "{\"tag\":\"a\"}{}",
+                "{\"tag\":\"a\",\"tag\":\"b\"}", "{\"tag\":\"a\",\"asset\":\"b\"}", "{\"tag\":\"https://example.test\"}")) {
+            act(post(route),READ,bad).andExpect(status().isBadRequest());
+        }
+        assertThat(count("select count(*) from audit_event where school_id in ('"+SCHOOL+"','"+SECOND+"')")).isEqualTo(audits);
+    }
+    private static String lookupTag(String tag){return "{\"tag\":\""+tag+"\"}";}
     private int race(String path,CountDownLatch ready,CountDownLatch go)throws Exception{
         ready.countDown();if(!go.await(10,TimeUnit.SECONDS))throw new AssertionError("Synthetic coordination timed out");
         return act(post(path),MANAGE,transition("OUT_OF_SERVICE",0,UUID.randomUUID())).andReturn().getResponse().getStatus();

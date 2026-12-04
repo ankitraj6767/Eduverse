@@ -23,10 +23,17 @@ const calendarView={from:'2026-12-14',to:'2026-12-20',after:id(1)};
 const calendarHref='/workspace/'+school.id+'/calendar-events';
 const readRouteId='/workspace/'+school.id+'/calendar-event-capacity/'+eventId;
 const regressionWarning=/Registration details could not be verified against this event date/;
+const publicationHref=calendarHref+'/'+eventId+'/publication';
+const published={id:eventId,title:event.title,startsOn,endsOn:startsOn,yearId:id(4),classId:null,kind:'EVENT',state:'PUBLISHED',revision:2};
+const publicationQuery={on:startsOn,revision:'2'};
+const capacityQuery={publicationOn:startsOn,publicationRevision:'2'};
+type Capability={canReadCapacity:boolean;canManageCapacity:boolean;canRegisterSelf:boolean;canReadLinkedChildren:boolean;schoolToday:string};
 
-function fixture({role='read',config=defaultConfig,context=event,configStatus=200,calendarRead=false}:{
+function fixture({role='read',config=defaultConfig,context=event,configStatus=200,calendarRead=false,
+  publicationReply=()=>Response.json([published]),capabilityReply=(flags:Capability)=>Response.json(flags)}:{
   role?:'read'|'manage'|'both'|'none';config?:typeof defaultConfig|typeof noConfiguration;
   context?:typeof event;configStatus?:number;calendarRead?:boolean;
+  publicationReply?:()=>Response;capabilityReply?:(flags:Capability)=>Response;
 }={}){
   const calls:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -45,11 +52,15 @@ function fixture({role='read',config=defaultConfig,context=event,configStatus=20
       ...(manage?['event_registration.capacity.manage']:[]),...(calendarRead?['calendar.read']:[])]}]);
     if(path===calendar){
       assert.ok(calendarRead);
+      if(url.searchParams.get('limit')==='1'){
+        assert.deepEqual(Object.fromEntries(url.searchParams),{from:startsOn,to:startsOn,limit:'1',after:id(1)});
+        return publicationReply();
+      }
       assert.deepEqual(Object.fromEntries(url.searchParams),{...calendarView,limit:'25'});
       return Response.json([{id:eventId,title:event.title,startsOn,endsOn:startsOn,yearId:id(4),
         classId:null,kind:'EVENT',state:'PUBLISHED',revision:1}]);
     }
-    if(path===caps)return Response.json({canReadCapacity:read,canManageCapacity:manage,canRegisterSelf:false,
+    if(path===caps)return capabilityReply({canReadCapacity:read,canManageCapacity:manage,canRegisterSelf:false,
       canReadLinkedChildren:false,schoolToday:today});
     if(path===exact+'/context')return Response.json(context);
     assert.equal(path,exact);
@@ -90,6 +101,9 @@ function fixture({role='read',config=defaultConfig,context=event,configStatus=20
   };
   return {calls,async render(query:Query={}){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,eventId}),searchParams:Promise.resolve(query)}));
+  },async renderPublication(query:Query=publicationQuery){
+    const receipt=load(resolve(web,'app/workspace/[schoolId]/calendar-events/[eventId]/publication/page.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/[eventId]/publication/page.tsx');
+    return renderToStaticMarkup(await receipt.default({params:Promise.resolve({schoolId:school.id,eventId}),searchParams:Promise.resolve(query)}));
   },async renderCalendar(query:Query=calendarView){
     const list=load(resolve(web,'app/workspace/[schoolId]/calendar-events/page.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/page.tsx');
     return renderToStaticMarkup(await list.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
@@ -178,5 +192,93 @@ test('calendar return hints never grant calendar access or affect authoritative 
     assert.doesNotMatch(html,/Back to school calendar/);
     assert.match(html,/Occupied seats|Open another known event/);
     assert.deepEqual(f.calls,[member,caps,exact+'/context',exact]);
+  }
+});
+
+function navigation(markup:string,label:string){
+  const path=markup.match(new RegExp('href="([^"]+)">'+label+'<[/]a>'))?.[1];
+  assert.ok(path,'Missing '+label);
+  return new URL(path.replaceAll('&amp;','&'),origin);
+}
+
+test('a checked current publication can open and return from only the same authorized event capacity',async()=>{
+  for(const role of ['read','manage'] as const){
+    const f=fixture({role,calendarRead:true});
+    const receipt=await f.renderPublication();
+    const seat=navigation(receipt,'Open seat capacity for this event');
+    assert.equal(seat.pathname,readRouteId);
+    assert.deepEqual(Object.fromEntries(seat.searchParams),capacityQuery);
+    assert.deepEqual(f.calls.splice(0),[member,calendar,caps]);
+    assert.doesNotMatch(receipt,/Occupied seats|Existing capacity form/);
+    const view=await f.render(Object.fromEntries(seat.searchParams));
+    const back=navigation(view,'Back to event publication check');
+    assert.equal(back.pathname,publicationHref);
+    assert.deepEqual(Object.fromEntries(back.searchParams),publicationQuery);
+    assert.equal(view.includes('Occupied seats'),role==='read');
+    assert.equal(view.includes('Existing capacity form'),role==='manage');
+    assert.deepEqual(f.calls.splice(0),[member,caps,calendar,exact+'/context',...(role==='read'?[exact]:[])]);
+    assert.match(await f.renderPublication(Object.fromEntries(back.searchParams)),/Published at revision 2/);
+  }
+});
+
+test('capacity handoff is withheld when the publication or independent capability is not verified',async()=>{
+  const without=fixture({role:'none',calendarRead:true});
+  assert.doesNotMatch(await without.renderPublication(),/Open seat capacity/);
+  assert.deepEqual(without.calls,[member,calendar]);
+  for(const reply of [
+    (flags:Capability)=>Response.json({...flags,canReadCapacity:false}),
+    (flags:Capability)=>Response.json({...flags,schoolToday:startsOn}),
+    (flags:Capability)=>Response.json(flags,{status:206}),
+    (flags:Capability)=>Response.json(flags,{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>new Response(null,{status:403}),
+  ]){
+    const f=fixture({calendarRead:true,capabilityReply:reply});
+    assert.match(await f.renderPublication(),/Published at revision 2/);
+    assert.doesNotMatch(await f.renderPublication(),/Open seat capacity/);
+    assert.deepEqual(f.calls,[member,calendar,caps,member,calendar,caps]);
+  }
+  for(const row of [{...published,state:'CANCELLED'},{...published,revision:3}]){
+    const f=fixture({calendarRead:true,publicationReply:()=>Response.json([row])});
+    assert.doesNotMatch(await f.renderPublication(),/Open seat capacity/);
+    assert.deepEqual(f.calls,[member,calendar]);
+  }
+});
+
+test('capacity handoff re-proves the observed publication and rejects replacement, partial or lost access before seat data',async()=>{
+  for(const reply of [
+    ()=>Response.json([{...published,revision:3}]),
+    ()=>Response.json([{...published,state:'CANCELLED'}]),
+    ()=>Response.json([{...published,id:id(3)}]),
+    ()=>Response.json([published],{status:206}),
+  ]){
+    const f=fixture({calendarRead:true,publicationReply:reply});
+    const view=await f.render(capacityQuery);
+    assert.match(view,/No seat details are shown/);
+    assert.doesNotMatch(view,/Occupied seats|Existing capacity form|Capacity revision/);
+    const back=navigation(view,'Back to event publication check');
+    assert.equal(back.pathname,publicationHref);
+    assert.deepEqual(Object.fromEntries(back.searchParams),publicationQuery);
+    assert.deepEqual(f.calls,[member,caps,calendar]);
+  }
+  const dateChanged=fixture({calendarRead:true,context:{...event,startsOn:'2026-12-16'}});
+  assert.match(await dateChanged.render(capacityQuery),/No seat details are shown/);
+  assert.deepEqual(dateChanged.calls,[member,caps,calendar,exact+'/context']);
+  const elapsed=fixture({calendarRead:true,capabilityReply:flags=>Response.json({...flags,schoolToday:startsOn})});
+  assert.match(await elapsed.render(capacityQuery),/No seat details are shown/);
+  assert.deepEqual(elapsed.calls,[member,caps]);
+  const revoked=fixture({calendarRead:true,capabilityReply:flags=>Response.json({...flags,canReadCapacity:false})});
+  await assert.rejects(revoked.render(capacityQuery),error=>error===denied);
+  assert.deepEqual(revoked.calls,[member,caps]);
+  const calendarLost=fixture();
+  await assert.rejects(calendarLost.render(capacityQuery),error=>error===denied);
+  assert.deepEqual(calendarLost.calls,[member,caps]);
+  const forged=fixture({calendarRead:true});
+  assert.match(await forged.render({...capacityQuery,publicationRevision:'1'}),/No seat details are shown/);
+  assert.deepEqual(forged.calls,[member,caps,calendar]);
+  for(const query of [{...capacityQuery,publicationRevision:['2','3']},{...capacityQuery,return:'https://elsewhere.example'},
+    {publicationOn:startsOn}, {...capacityQuery,publicationOn:'2026-02-30'}]){
+    const f=fixture({calendarRead:true});
+    await assert.rejects(f.render(query),error=>error===denied);
+    assert.deepEqual(f.calls,[]);
   }
 });

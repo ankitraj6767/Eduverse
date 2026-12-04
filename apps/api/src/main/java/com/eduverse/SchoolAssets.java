@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -67,6 +68,14 @@ class SchoolAssets {
     ResponseEntity<SchoolAsset> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,@PathVariable UUID asset) {
         return ok(service.detail(SchoolDirectory.subject(jwt),school,category,asset));
     }
+    // Read-only body lookup: the physical tag does not enter URL or query logs.
+    @PostMapping(path="/tag-lookup",consumes="application/json",produces="application/json")
+    ResponseEntity<SchoolAssetTagMatch> tagLookup(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @RequestBody SchoolAssetTagLookup input) {
+        return service.tagLookup(SchoolDirectory.subject(jwt),school,input.tag())
+            .map(SchoolAssets::ok)
+            .orElseGet(()->ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build());
+    }
     @PutMapping(ITEM+"/label")
     ResponseEntity<AssetWriteReceipt> rename(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID category,
         @PathVariable UUID asset,@Valid @RequestBody RenameSchoolAsset input) {
@@ -92,6 +101,22 @@ class SchoolAssets {
 record SchoolAssetCapability(boolean canRead,boolean canManage) {}
 record SchoolAssetCategory(UUID id,String code,String label,boolean enabled,long revision) {}
 record SchoolAsset(UUID id,UUID categoryId,String tag,String label,String categoryLabel,String state,LocalDate registeredOn,long revision) {}
+record SchoolAssetTagMatch(UUID id,UUID categoryId,String state) {}
+@JsonDeserialize(using=SchoolAssetTagLookup.Decoder.class)
+record SchoolAssetTagLookup(String tag) {
+    static final class Decoder extends JsonDeserializer<SchoolAssetTagLookup> {
+        @Override public SchoolAssetTagLookup deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+            if(!parser.isExpectedStartObjectToken()||parser.nextToken()!=JsonToken.FIELD_NAME||
+                !"tag".equals(parser.currentName())||parser.nextToken()!=JsonToken.VALUE_STRING) return invalid(context);
+            String tag=parser.getText();
+            if(tag.length()>40||parser.nextToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null) return invalid(context);
+            return new SchoolAssetTagLookup(tag);
+        }
+        private static SchoolAssetTagLookup invalid(DeserializationContext context) throws IOException {
+            return context.reportInputMismatch(SchoolAssetTagLookup.class,"Expected exactly one asset tag");
+        }
+    }
+}
 record SchoolAssetEvent(UUID id,long assetRevision,String beforeState,String afterState,LocalDate changedOn,OffsetDateTime changedAt) {}
 record AssetWriteReceipt(UUID id,long revision) {}
 record AssetEventReceipt(UUID id,long assetRevision) {}
@@ -196,6 +221,17 @@ class SchoolAssetService {
         access(actor,school,READ);
         return asset(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+" and id=:asset"),school,category,id)
             .query(SchoolAsset.class).optional().orElseThrow(SchoolAssetService::notFound);
+    }
+    @Transactional(readOnly=true)
+    Optional<SchoolAssetTagMatch> tagLookup(String actor,UUID school,String rawTag) {
+        access(actor,school,READ);
+        var match=db.sql("""
+            select id,category_id,state from school_asset
+            where school_id=:school and tag=:tag
+            """).param("school",school).param("tag",canonical(rawTag,true))
+            .query(SchoolAssetTagMatch.class).optional();
+        schools.require(actor,school,READ);
+        return match;
     }
     @Transactional
     AssetWriteReceipt register(String actor,UUID school,UUID category,RegisterSchoolAsset input) {
