@@ -47,6 +47,7 @@ import { createCurriculumObjectiveFixture } from './curriculum-objective-fixture
 import { createInvoiceIntegrityFixture } from './invoice-integrity-fixture.mjs';
 import { createStaffTerminologyFixture } from './staff-terminology-fixture.mjs';
 import { createSubjectGroupFixture } from './subject-group-fixture.mjs';
+import { createOwnCoursePublishedExamsFixture } from './own-course-published-exams-fixture.mjs';
 import { createTransportSupervisorRevokeFixture } from './transport-supervisor-revoke-fixture.mjs';
 import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -789,6 +790,7 @@ const learningFixtureCourses = Array.from({ length: 25 }, (_, i) => ({
   revision: 3, staffNote: 'private-staff-only-fixture-learning',
 }));
 const fixtureOwnLearning = { ...learningFixtureCourses[0], id: learningFixtureId(40), title: 'Own synthetic course' };
+const ownCoursePublishedExamsFixture = createOwnCoursePublishedExamsFixture({ school, course: fixtureOwnLearning.id, learnerToken: studentToken });
 const fixtureMemberLessons = [
   { id: learningFixtureId(96), position: 1, title: 'First synthetic lesson',
     body: '<em>Plain literal</em>\nNext line with https://example.test/ not auto-linked.', internal: 'private-staff-only-fixture-learning' },
@@ -1249,6 +1251,7 @@ const requestHandler = async (request, response) => {
     if (reset) { memberQuizReads.length = 0; memberQuizAttempts.length = 0; persistedMemberQuiz = null; }
     return json(200, { mode });
   }
+  if (await ownCoursePublishedExamsFixture.route({path,request,response,read,json,studentAccountActive:studentFixtureAccountActive})) return;
   if (path.pathname === '/health/member-learning') {
     if (request.method === 'GET') return json(200, memberLearningCalls);
     if (request.method !== 'POST') return json(405, {});

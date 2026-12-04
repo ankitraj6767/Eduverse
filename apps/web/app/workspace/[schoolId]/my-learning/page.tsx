@@ -10,6 +10,7 @@ import {
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { ownPublishedLessonUrl } from '../../../../lib/own-published-lesson';
+import { canCheckOwnCourseExams, ownCoursePublishedExamsUrl } from '../../../../lib/own-course-published-exams';
 import { readLearningProgress } from '../../../../lib/member-learning-progress-api';
 import { matchesLearningProgress } from '../../../../lib/member-learning-progress-contracts';
 import { HomeworkFrame } from '../homework/frame';
@@ -100,6 +101,11 @@ export default async function MemberLearning({ params, searchParams }: {
       <p className="eyebrow">{detail.course.subjectLabel}</p>
       <h2 id="learning-detail">{detail.course.title}</h2>
       <p className={styles.plain}>{detail.course.summary}</p>
+      {canCheckOwnCourseExams(view, Boolean(own), course, detail.course.id) && <p>
+        <a className="button secondary" href={ownCoursePublishedExamsUrl(school.id, detail.course.id, after)}>
+          Check published exams for this class and subject
+        </a>
+      </p>}
       <MemberQuizEntry school={school.id} token={token} course={detail.course.id} child={selected?.studentId} childAfter={childAfter} />
       <h3>Lessons</h3>
       {lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}

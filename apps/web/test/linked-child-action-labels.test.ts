@@ -12,6 +12,7 @@ import { memberRecognitionUrl } from '../lib/member-recognition-contracts.ts';
 import { libraryReservationUrl } from '../lib/member-library-reservation-contracts.ts';
 import * as conferenceContracts from '../lib/member-conference-contracts.ts';
 import * as conferenceTickets from '../lib/member-conference-ticket.ts';
+import * as conferenceReservationReader from '../lib/member-conference-reservation-read.ts';
 
 const routeSource = new URL('../app/workspace/[schoolId]/my-children/page.tsx', import.meta.url);
 const {outputText, diagnostics} = ts.transpileModule(readFileSync(routeSource, 'utf8'), {
@@ -236,6 +237,7 @@ async function renderConference(target:URL,{linked,enabled=true,calls}: {linked:
     [conferenceLib+'guardian-contracts']:{CHILD_PAGE_SIZE},
     [conferenceLib+'member-conference-api']:{
       IncompleteMemberConferencePage: class IncompleteMemberConferencePage extends Error {},
+      async exactActiveMemberConferenceReservation(){assert.fail('No exact reservation read on ordinary linked-child entry');},
       async memberConferencesEnabled(token:string,id:string){calls.push(['conferences',token,id]);return enabled;},
       async memberConferenceChildren(token:string,id:string,after?:string){
         calls.push(['linked',token,id,after]);return linked.filter(({studentId})=>!after||studentId>after);
@@ -246,6 +248,7 @@ async function renderConference(target:URL,{linked,enabled=true,calls}: {linked:
     },
     [conferenceLib+'member-conference-contracts']:conferenceContracts,
     [conferenceLib+'member-conference-ticket']:conferenceTickets,
+    [conferenceLib+'member-conference-reservation-read']:conferenceReservationReader,
     '../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
     '../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
     './review-form':{ConferenceReviewForm:()=>assert.fail('No action review on child entry')},
