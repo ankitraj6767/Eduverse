@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
 import {learningId} from '../../../../../../../lib/learning-staff-contracts';
 import {exactStaffQuiz} from '../../../../../../../lib/staff-quiz-api';
-import {MAX_QUIZ_QUESTIONS,canAppendQuiz,canPublishQuiz,staffQuizCourseScope,staffQuizExactFilter,staffQuizPath}
+import {MAX_QUIZ_QUESTIONS,canAppendQuiz,canPublishQuiz,staffQuizCourseScope,staffQuizExactFilter,staffQuizPath,staffQuizPreviewPath}
   from '../../../../../../../lib/staff-quiz-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
 import styles from '../../../../homework/homework.module.css';
@@ -27,6 +27,7 @@ export default async function ExactStaffQuizPage({params,searchParams}:{
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={quiz.title} caption={audience}>
     <p><a href={staffQuizPath(path)}>Back to course quizzes</a></p>
     <p className="lead">Private staff paper and answer key for {context.courseTitle}.</p>
+    {quiz.state!=='ARCHIVED'&&<p><a className="button secondary" href={staffQuizPreviewPath(path,quiz.id)}>Preview questions without the answer key</a></p>}
     <section className={'panel '+styles.panel} aria-labelledby="exact-quiz-paper">
       <h2 id="exact-quiz-paper">Ordered questions and staff answer key</h2>
       <p><strong>Status:</strong> {quiz.state==='DRAFT'?'Private draft':quiz.state==='PUBLISHED'?'Published · paper frozen':'Archived'}</p>

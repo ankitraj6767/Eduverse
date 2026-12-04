@@ -1,0 +1,50 @@
+openapi: 3.1.0
+info:
+  title: Staff exact copy's recorded current loan
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/library/books/{book}/copies/{copy}/current-loan:
+    get:
+      operationId: readStaffCurrentCopyLoan
+      description: >-
+        Resolve one selected physical copy in its exact catalogue book and school to an unreturned loan
+        from the same verified database snapshot. Requires an active school membership with both existing
+        catalogue read or manage authority and circulation read or manage authority, and Library enabled.
+        Does not search other copies or return borrower details. The exact loan destination has its own
+        authorization. A positive pointer is not evidence of physical custody or current availability.
+        The operation does not issue, renew, return, or alter any loan or hold.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: book, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: copy, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Pointer to the one exact unreturned loan.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentLoanPointer'
+        '400':
+          description: Malformed path identifier.
+        '401':
+          description: Missing or invalid authentication.
+        '404':
+          description: >-
+            Empty response. The exact pointer could not be verified. This does not establish availability,
+            the absence of loan history, or whether the selection, permissions, or module were unavailable.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    CurrentLoanPointer:
+      type: object
+      additionalProperties: false
+      required: [loanId]
+      properties:
+        loanId: { type: string, format: uuid }

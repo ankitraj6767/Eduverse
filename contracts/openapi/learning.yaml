@@ -599,6 +599,52 @@ paths:
           description: Module disabled or permission denied
         '404':
           description: Exact resource or active link outside authorized scope
+  /api/v1/schools/{school}/my-learning/courses/{course}/first-unmarked-lesson:
+    parameters:
+    - in: path
+      name: school
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - in: path
+      name: course
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: readOwnFirstUnmarkedLesson
+      summary: Find the first lesson not explicitly marked complete in a current own published course
+      description: Read-only. Does not track visits, infer attendance or suggest the last opened lesson.
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Exact scoped result, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, lessonId, position]
+                additionalProperties: false
+                oneOf:
+                - properties:
+                    state: { const: FIRST_NOT_MARKED }
+                    lessonId: { type: string, format: uuid }
+                    position: { type: integer, minimum: 1, maximum: 200 }
+                - properties:
+                    state: { const: ALL_MARKED_COMPLETE }
+                    lessonId: { type: 'null' }
+                    position: { type: 'null' }
+        '400':
+          description: Invalid input
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled
+        '404':
+          description: Exact released course, lesson source, or active learner access unavailable
   /api/v1/schools/{school}/my-learning/children/{child}/courses/{course}/progress:
     parameters:
     - in: path

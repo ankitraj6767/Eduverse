@@ -6,7 +6,9 @@ import { ApiError } from '../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { staffLibraryReservationCapability } from '../../../../../lib/staff-library-reservation-api';
 import { RESERVATIONS_STAFF_GRANTS, reservationStaffGrants, staffReservationPath } from '../../../../../lib/staff-library-reservation-contracts';
-import { staffLibraryBookById, staffLibraryCopies } from '../../../../../lib/staff-library-api';
+import { staffLibraryBookById, staffLibraryCopyPage } from '../../../../../lib/staff-library-api';
+import { LIBRARY_LOANS_MANAGE, LIBRARY_LOANS_READ } from '../../../../../lib/library-circulation-contracts';
+import { createStaffCopyLoanHref } from '../../../../../lib/staff-copy-loan-handoff';
 import { LIBRARY_BATCH, copyLibraryQuery } from '../../../../../lib/staff-library-contracts';
 import { HomeworkFrame } from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
@@ -32,16 +34,19 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
         ? staffReservationPath(school.id,book.id,undefined,grants.canRead?view.data.after:undefined) : null;
     }).catch(() => null)
     : null;
-  const records = await academicView(staffLibraryCopies(token, school.id, book.id, view.data.after)).catch((cause: unknown) => {
+  const records = await academicView(staffLibraryCopyPage(token, school.id, book.id, view.data.after)).catch((cause: unknown) => {
     // The book was independently verified. A transient inventory error
     // cannot confirm that the copy page is empty or ready for management.
     if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
         (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
     throw cause;
   });
-  const copies = records?.slice(0, LIBRARY_BATCH) ?? [];
+  const copies = records?.rows.slice(0, LIBRARY_BATCH) ?? [];
   const last = copies.at(-1);
-  const hasMore = !!last && (records?.length ?? 0) > LIBRARY_BATCH;
+  const hasMore = !!last && (records?.rows.length ?? 0) > LIBRARY_BATCH;
+  const canLocateLoans = records?.verified && [LIBRARY_LOANS_READ, LIBRARY_LOANS_MANAGE].some(grant=>school.permissions.includes(grant));
+  const loanLinks = canLocateLoans ? await Promise.all(copies.map(copy=>
+    createStaffCopyLoanHref(token, school.id, book.id, copy.id, view.data.after))) : [];
   const canChangeBook = records !== null && canManage && book.state !== 'ARCHIVED';
   const detail = base + '/' + book.id;
   const url = detail + (view.data.after ? '?' + new URLSearchParams({after:view.data.after}) : '');
@@ -68,9 +73,11 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
       {records === null ? <>
         <p role="status">Physical copies could not be checked. The verified book record is shown above.</p>
         <a className="button secondary" href={url}>Reload this copy page</a>
-      </> : copies.length ? <ul className={styles.items}>{copies.map((copy) => <li className={styles.item} key={copy.id}>
+      </> : copies.length ? <ul className={styles.items}>{copies.map((copy,index) => <li className={styles.item} key={copy.id}>
         <h3>{copy.accessionCode}</h3>
         <p>{copy.status === 'ACTIVE' ? 'Active' : 'Retired permanently'}</p>
+        {loanLinks[index] && <p><Link href={loanLinks[index]} prefetch={false}
+          aria-label={'Check recorded loan for '+copy.accessionCode}>Check recorded loan</Link></p>}
         {canManage && copy.status === 'ACTIVE' && <RetireCopyForm school={school.id} book={book.id}
           copy={copy} after={view.data.after} url={url}/>}
       </li>)}</ul> : <p>No physical copies on this page.</p>}
