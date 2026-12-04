@@ -1,5 +1,7 @@
 import type {Metadata} from 'next';
 import {staffHelpdeskPath} from '../../../../lib/staff-helpdesk-contracts';
+import {canReadHelpdeskRecovery} from '../../../../lib/helpdesk-orphan-recovery-contracts';
+import {helpdeskRecoveryStatusUrl} from '../../../../lib/helpdesk-recovery-status';
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import {staffHelpdeskAccess} from './access';
@@ -14,6 +16,8 @@ export default async function HelpdeskHome({params}:{params:Promise<{schoolId:st
     <p className="lead">Handle school tickets and categories in Eduverse. This workspace does not send email or external messages.</p>
     {(grants.canRead||grants.canConfigure)&&<nav className="workspace-tools" aria-label="Staff helpdesk tools">
       {grants.canRead&&<a className="button secondary" href={staffHelpdeskPath(school.id,'queue')}>Open private queue</a>}
+      {grants.canRead&&canReadHelpdeskRecovery(school.permissions)&&<a className="button secondary"
+        href={helpdeskRecoveryStatusUrl(school.id)}>Check recovery eligibility by reference</a>}
       {grants.canConfigure&&<a className="button secondary" href={staffHelpdeskPath(school.id,'categories')}>Configure categories</a>}
     </nav>}
     {grants.canManage&&!grants.canRead&&<section className={'panel '+styles.panel} aria-labelledby="known-helpdesk-ticket">
