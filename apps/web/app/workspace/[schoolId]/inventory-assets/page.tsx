@@ -3,12 +3,13 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
-import { getAssetCapabilities, getAssetCategories, getAssetHistory, getCategoryAssets, getExactAsset } from '../../../../lib/asset-register-api';
+import { getAssetCapabilities, getAssetTagLookupCapabilities, getAssetCategories, getAssetHistory, getCategoryAssets, getExactAsset, getVerifiedTagAssetDetail } from '../../../../lib/asset-register-api';
 import { ASSET_PAGE, assetQuery, assetRegisterUrl, assetStateText, type AssetChoice } from '../../../../lib/asset-register-contracts';
 import { openAssetRegister, sealAssetRegister } from '../../../../lib/asset-register-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { AssetManageForm } from './manage-form';
+import { AssetTagLookupForm } from './tag-lookup-form';
 import styles from './assets.module.css';
 
 export const metadata: Metadata = {
@@ -26,8 +27,12 @@ export default async function InventoryAssets({ params, searchParams }: {
   const capability = await academicView(getAssetCapabilities(token, school.id));
   if (!capability.canRead && !capability.canManage) notFound();
   const { selection } = query.data;
-  const view = selection ? await openAssetRegister(key(), selection, token, school.id) : null;
-  if (selection && (!view || ['review', 'category-target', 'asset-target'].includes(view.kind))) notFound();
+  const selected = selection ? await openAssetRegister(key(), selection, token, school.id) : null;
+  if (selection && (!selected || ['review', 'category-target', 'asset-target'].includes(selected.kind))) notFound();
+  const viaTagLookup = selected?.kind === 'tag-detail';
+  const view = selected?.kind === 'tag-detail'
+    ? { kind: 'detail' as const, category: selected.category, asset: selected.asset, categoryAfter: undefined, catalogueReturn: undefined }
+    : selected;
   if (view && (view.kind === 'manage' ? !capability.canManage : !capability.canRead)) notFound();
   const sign = (choice: AssetChoice) => sealAssetRegister(key(), token, school.id, choice);
   const link = async (choice: AssetChoice) => assetRegisterUrl(school.id, await sign(choice));
@@ -46,8 +51,21 @@ export default async function InventoryAssets({ params, searchParams }: {
   let exact: Awaited<ReturnType<typeof getExactAsset>> | null = null;
   if (view?.kind === 'detail' || view?.kind === 'history') {
     try {
-      exact = await academicView(getExactAsset(token, school.id, view.category, view.asset));
+      if (viaTagLookup && !(await getAssetTagLookupCapabilities(token, school.id)).canRead)
+        throw new Error('Asset lookup access could not be verified');
+      const load = viaTagLookup ? getVerifiedTagAssetDetail : getExactAsset;
+      exact = await academicView(load(token, school.id, view.category, view.asset));
+      if (viaTagLookup && !(await getAssetTagLookupCapabilities(token, school.id)).canRead)
+        throw new Error('Asset lookup access could not be verified');
     } catch (error: unknown) {
+      if (viaTagLookup) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Physical asset register">
+        <RevalidatePrivatePage />
+        <section className="panel">
+          <h2>Asset details unavailable</h2>
+          <p role="alert">Could not verify this exact asset.</p>
+          <p><a href={root}>Return to the asset register</a></p>
+        </section>
+      </HomeworkFrame>;
       const temporary = (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
         (error instanceof DOMException && error.name === 'TimeoutError');
       if (!temporary || view.kind !== 'detail' || capability.canManage || !selection) throw error;
@@ -87,7 +105,7 @@ export default async function InventoryAssets({ params, searchParams }: {
     view?.kind === 'history' ? link({ kind: 'detail', category: view.category, asset: view.asset, categoryAfter: view.categoryAfter, catalogueReturn }) : null,
     capability.canManage && view?.kind === 'catalog' && category && category.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'category-target', category: category.id, categoryAfter: view.categoryAfter, expectedRevision: category.revision }) : null,
-    capability.canManage && exact && view?.kind === 'detail' && exact.state !== 'RETIRED' && exact.revision < Number.MAX_SAFE_INTEGER
+    !viaTagLookup && capability.canManage && exact && view?.kind === 'detail' && exact.state !== 'RETIRED' && exact.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'asset-target', asset: exact.id, category: exact.categoryId, expectedRevision: exact.revision }) : null,
   ]);
   const historyUrl = view?.kind === 'detail' && exact
@@ -106,6 +124,7 @@ export default async function InventoryAssets({ params, searchParams }: {
         {manageUrl && <a className="button secondary" href={manageUrl}>Manage asset records</a>}
       </nav>
       {!capability.canRead && <p>Management-only access. Existing labels, categories, catalogue, and history are not available here.</p>}
+      {!view && capability.canRead && <AssetTagLookupForm key={school.id} school={school.id} />}
       {view?.kind === 'manage' && <section className="panel" aria-labelledby="asset-manage">
         <h2 id="asset-manage">Manage the asset register</h2>
         <AssetManageForm key={selection} school={school.id} />

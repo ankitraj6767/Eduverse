@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { response } from './api';
 import {
   ASSET_PAGE, assetCapabilities, assetCategory, assetEvent, assetEventReceipt, assetRecord, assetWriteReceipt,
-  orderedAssetEvents, orderedAssetIds, type AssetReview,
+  assetTagLookupHit, orderedAssetEvents, orderedAssetIds, type AssetReview,
 } from './asset-register-contracts';
 
 const base = (school: string) => '/api/v1/schools/' + z.uuid().parse(school) + '/inventory/assets';
@@ -32,6 +32,26 @@ export async function getCategoryAssets(token: string, school: string, category:
 export async function getExactAsset(token: string, school: string, category: string, id: string) {
   const item = assetRecord.parse(await (await response(exact(school, category, id), token)).json());
   if (item.id !== id || item.categoryId !== category) throw new Error('Unexpected exact asset');
+  return item;
+}
+async function wholePrivateAssetJson(res: Response): Promise<unknown> {
+  if (res.status !== 200 || res.headers.has('content-range') ||
+      res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
+      res.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store') {
+    void res.body?.cancel().catch(() => {});
+    throw new Error('Asset lookup could not be verified');
+  }
+  return res.json();
+}
+export async function getAssetTagLookupCapabilities(token: string, school: string) {
+  return assetCapabilities.parse(await wholePrivateAssetJson(await response(base(school) + '/capabilities', token)));
+}
+export async function getExactAssetTagHit(token: string, school: string, tag: string) {
+  return assetTagLookupHit.parse(await wholePrivateAssetJson(await response(base(school) + '/tag-lookup', token, { tag }, 'POST')));
+}
+export async function getVerifiedTagAssetDetail(token: string, school: string, category: string, id: string) {
+  const item = assetRecord.parse(await wholePrivateAssetJson(await response(exact(school, category, id), token)));
+  if (item.id !== id || item.categoryId !== category) throw new Error('Asset lookup could not be verified');
   return item;
 }
 export async function getAssetHistory(token: string, school: string, category: string, asset: string, after = 0) {

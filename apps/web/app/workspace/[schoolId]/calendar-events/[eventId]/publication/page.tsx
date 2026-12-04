@@ -6,6 +6,8 @@ import {exactEventPublication} from '../../../../../../lib/calendar-event-api';
 import {CALENDAR_MANAGE,CALENDAR_READ,calendarAudience,calendarDay,calendarEventUrl} from '../../../../../../lib/calendar-event-contracts';
 import {schoolIdSchema} from '../../../../../../lib/contracts';
 import {eventPublicationRevision,UnverifiedEventPublication} from '../../../../../../lib/event-publication-check';
+import {getEventCapacityCapability} from '../../../../../../lib/event-capacity-api';
+import {EVENT_CAPACITY_GRANTS,eventCapacityGrants,eventCapacityPath} from '../../../../../../lib/event-capacity-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 
 export const metadata:Metadata={title:'Check calendar event publication',robots:{index:false,follow:false},referrer:'no-referrer'};
@@ -34,6 +36,13 @@ export default async function EventPublication({params,searchParams}:{
     verdict=null;
   }
   if(verdict?.kind==='absent')notFound();
+  const mayOpenCapacity=verdict?.kind==='published'&&
+    EVENT_CAPACITY_GRANTS.some(grant=>school.permissions.includes(grant))&&
+    await getEventCapacityCapability(token,school.id,true).then(flags=>
+      flags.schoolToday<on.data&&Object.values(eventCapacityGrants(school.permissions,flags)).some(Boolean)).catch(()=>false);
+  const seats=mayOpenCapacity?eventCapacityPath(school.id,event.data)+'?'+new URLSearchParams({
+    publicationOn:on.data,publicationRevision:String(revision),
+  }):null;
 
   const back=calendarEventUrl(school.id,{from:on.data,to:on.data});
   const retry=calendarEventUrl(school.id)+'/'+event.data+'/publication?'+new URLSearchParams({on:on.data,revision:String(revision)});
@@ -50,6 +59,7 @@ export default async function EventPublication({params,searchParams}:{
       </dl>
       <p>This checks the school’s saved calendar record. It does not confirm anyone’s access, registration, attendance or notification delivery.</p>
       <p><a href={retry}>Check this event again</a></p>
+      {seats&&<p><a href={seats}>Open seat capacity for this event</a></p>}
     </section>:<section className="panel" aria-labelledby="event-publication-unverified">
       <h2 id="event-publication-unverified">{verdict?'The selected event publication has changed':'Event publication could not be verified'}</h2>
       <p role="status">{verdict?'No current published details are shown for the selected revision. Return to the calendar for the current record.':

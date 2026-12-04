@@ -1,7 +1,10 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
-import {CALENDAR_MANAGE,CALENDAR_READ,calendarEventUrl,calendarWindowSchema} from '../../../../../lib/calendar-event-contracts';
+import {CALENDAR_MANAGE,CALENDAR_READ,calendarDay,calendarEventUrl,calendarWindowSchema} from '../../../../../lib/calendar-event-contracts';
+import {exactEventPublication} from '../../../../../lib/calendar-event-api';
+import {ApiError} from '../../../../../lib/api';
+import {eventPublicationRevision,UnverifiedEventPublication} from '../../../../../lib/event-publication-check';
 import {getCalendarEventCapacityContext,readCalendarEventCapacity} from '../../../../../lib/event-capacity-api';
 import {eventCapacityId,eventCapacityPath} from '../../../../../lib/event-capacity-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -15,19 +18,48 @@ export default async function ExactEventCapacity({params,searchParams}:{params:P
   const {schoolId,eventId}=await params;
   const parsed=eventCapacityId.safeParse(eventId);
   if(!parsed.success)notFound();
+  const query=await searchParams;
+  let publication:{on:string;revision:number}|null=null;
+  if(query&&('publicationOn' in query||'publicationRevision' in query)){
+    const on=calendarDay.safeParse(query.publicationOn),revision=eventPublicationRevision(query.publicationRevision);
+    if(!on.success||revision===null||eventId!==parsed.data||
+      Object.keys(query).some(key=>key!=='publicationOn'&&key!=='publicationRevision'))notFound();
+    publication={on:on.data,revision};
+  }
   const {school,token,grants,schoolToday}=await eventCapacityAccess(schoolId);
   const scope={school:school.id,event:parsed.data};
+  const calendarStaff=[CALENDAR_READ,CALENDAR_MANAGE].some(permission=>school.permissions.includes(permission));
+  const unavailable=(back:string)=><HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
+    <p role="status">The checked event publication could not be confirmed. No seat details are shown.</p>
+    <p><a href={back}>Back to event publication check</a></p>
+  </HomeworkFrame>;
+  let publicationBack:string|null=null;
+  if(publication){
+    if(!calendarStaff)notFound();
+    publicationBack=calendarEventUrl(school.id)+'/'+scope.event+'/publication?'+new URLSearchParams({
+      on:publication.on,revision:String(publication.revision),
+    });
+    if(publication.on<=schoolToday)return unavailable(publicationBack);
+    const verified=await academicView(exactEventPublication(token,school.id,{event:scope.event,...publication})).catch((error:unknown)=>{
+      if(error instanceof UnverifiedEventPublication||
+        (error instanceof ApiError&&(error.status===429||error.status>=500))||
+        (error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))||error instanceof TypeError)return null;
+      throw error;
+    });
+    if(verified?.kind!=='published')return unavailable(publicationBack);
+  }
   const event=await academicView(getCalendarEventCapacityContext(token,scope));
+  if(publicationBack&&event.startsOn!==publication?.on)return unavailable(publicationBack);
   const config=grants.canRead?await academicView(readCalendarEventCapacity(token,scope)):null;
   const conflictingWindow=config?.closesOn!=null&&config.closesOn>=event.startsOn;
   const today=(conflictingWindow?undefined:config?.schoolToday)??schoolToday;
   // Return hints only restore the calendar view; they never affect event scope.
-  const query=await searchParams;
   const window=calendarWindowSchema.safeParse({from:query?.calendarFrom,to:query?.calendarTo,after:query?.calendarAfter});
-  const calendarBack=[CALENDAR_READ,CALENDAR_MANAGE].some(permission=>school.permissions.includes(permission))&&window.success&&
+  const calendarBack=calendarStaff&&window.success&&
     (!window.data.after||(window.data.after===window.data.after.toLowerCase()&&window.data.after<event.eventId))
     ? calendarEventUrl(school.id,window.data) : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
+    {publicationBack&&<p><a href={publicationBack}>Back to event publication check</a></p>}
     {calendarBack&&<p><a href={calendarBack}>Back to school calendar</a></p>}
     <p><a href={eventCapacityPath(school.id)}>Open another known event</a></p>
     <section className="panel" aria-labelledby="capacity-exact-heading">

@@ -1815,7 +1815,7 @@ const requestHandler = async (request, response) => {
     return json(405, {});
   }
   if (path.pathname === assetRegisterFixture.tracePath) return assetRegisterFixture.health(request, read, json);
-  if (await assetRegisterFixture.api(path, request, read, json)) return;
+  if (await assetRegisterFixture.api(path, request, read, json, response)) return;
   if (path.pathname === facilitiesFixture.tracePath) return facilitiesFixture.health(request, read, json);
   if (await facilitiesFixture.api(path, request, read, json, response)) return;
   if (path.pathname === myFacilityMaintenanceFixture.tracePath) return myFacilityMaintenanceFixture.health(request, read, json);

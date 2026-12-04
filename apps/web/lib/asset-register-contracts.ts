@@ -55,12 +55,18 @@ export const assetSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('categories'), after: id.optional() }),
   z.object({ kind: z.literal('catalog'), ...category, categoryAfter: id.optional(), after: id.optional() }),
   z.object({ kind: z.literal('detail'), ...asset, categoryAfter: id.optional(), catalogueReturn }),
+  z.strictObject({ kind: z.literal('tag-detail'), ...asset }),
   z.object({ kind: z.literal('history'), ...asset, categoryAfter: id.optional(), after: revision.optional(), catalogueReturn }),
   z.object({ kind: z.literal('manage') }),
   z.object({ kind: z.literal('category-target'), ...category, categoryAfter: id.optional(), expectedRevision }),
   z.object({ kind: z.literal('asset-target'), ...assetEdit }),
   z.object({ kind: z.literal('review'), change: assetReview }),
 ]);
+export const assetTagLookupInput = z.strictObject({
+  school: id, tag: z.string().max(40).regex(/^ *[A-Za-z0-9][A-Za-z0-9._-]* *(?![\s\S])/).pipe(assetTag),
+});
+export const assetTagLookupHit = z.strictObject({ id, categoryId: id, state });
+
 export const assetQuery = z.strictObject({ selection: opaque.optional() });
 export const assetPrepare = z.strictObject({ school: id, draft: assetDraft, target: opaque.optional() });
 export const assetConfirm = z.strictObject({ school: id, selection: opaque, confirmed: z.literal(true) });

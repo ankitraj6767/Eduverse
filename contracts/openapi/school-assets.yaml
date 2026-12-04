@@ -37,6 +37,68 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/assets/tag-lookup:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    post:
+      operationId: lookupExactSchoolAssetTag
+      summary: Read the exact registered asset for a typed physical tag
+      description: Read-only. Requires current inventory assets read authority. No lookup by prefix and no barcode capture, tracking, or mutation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tag]
+              properties:
+                tag:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                  description: Uses the existing registration tag grammar, with outer whitespace trimmed and ASCII letters normalized to uppercase.
+      responses:
+        '200':
+          description: One exact same-school record, including already readable retired records
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, categoryId, state]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  categoryId:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum: [AVAILABLE, OUT_OF_SERVICE, RETIRED]
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No verifiable matching record in this school; no body
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '406':
+          description: Request must accept application/json
+        '415':
+          description: Request body must be application/json
   /api/v1/schools/{school}/inventory/assets/categories:
     parameters:
     - $ref: '#/components/parameters/school'
