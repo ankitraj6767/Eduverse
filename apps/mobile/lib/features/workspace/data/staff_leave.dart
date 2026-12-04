@@ -208,13 +208,28 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
   String _leaveEndpoint(SchoolMembership school) =>
       '/api/v1/schools/${school.id}/my-staff-leave';
 
+  // A private capability or exact own outcome must have a complete GET response.
+  Future<T> _readCompleteLeaveObject<T>(
+    String path, {
+    CancelToken? cancel,
+    required T Function(Map<String, Object?>) parse,
+  }) => _read(
+    path,
+    cancel: cancel,
+    requireCompleteResponse: true,
+    parse: (data) {
+      if (data is! Map<String, Object?>) throw _invalid;
+      return parse(data);
+    },
+  );
+
   Future<StaffLeaveAccess> staffLeaveAccess(
     SchoolMembership school, {
     CancelToken? cancel,
   }) async {
     final scope = _leaveScope(school);
     if (!school.canRequestStaffLeave) throw _forbidden;
-    final (allowed, today) = await _getObject(
+    final (allowed, today) = await _readCompleteLeaveObject(
       '/api/v1/schools/${school.id}/staff-leave/capabilities',
       cancel: cancel,
       parse: (row) {
@@ -324,7 +339,7 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
     final scope = _leaveScope(school);
     if (access._scope != scope || selected._scope != scope) throw _forbidden;
     await _recheckLeave(school, scope, cancel);
-    final row = await _getObject(
+    final row = await _readCompleteLeaveObject(
       '${_leaveEndpoint(school)}/requests/${selected._requestId}',
       cancel: cancel,
       parse: (row) => OwnStaffLeave._parse(scope, row),
