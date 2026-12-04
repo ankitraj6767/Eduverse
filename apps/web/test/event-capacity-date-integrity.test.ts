@@ -30,10 +30,11 @@ const capacityQuery={publicationOn:startsOn,publicationRevision:'2'};
 type Capability={canReadCapacity:boolean;canManageCapacity:boolean;canRegisterSelf:boolean;canReadLinkedChildren:boolean;schoolToday:string};
 
 function fixture({role='read',config=defaultConfig,context=event,configStatus=200,calendarRead=false,
-  publicationReply=()=>Response.json([published]),capabilityReply=(flags:Capability)=>Response.json(flags)}:{
+  publicationReply=()=>Response.json([published]),calendarViewForTest=calendarView,
+  listReply=()=>Response.json([{...published,revision:1}]),capabilityReply=(flags:Capability)=>Response.json(flags)}:{
   role?:'read'|'manage'|'both'|'none';config?:typeof defaultConfig|typeof noConfiguration;
   context?:typeof event;configStatus?:number;calendarRead?:boolean;
-  publicationReply?:()=>Response;capabilityReply?:(flags:Capability)=>Response;
+  publicationReply?:()=>Response;calendarViewForTest?:typeof calendarView;listReply?:()=>Response;capabilityReply?:(flags:Capability)=>Response;
 }={}){
   const calls:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -56,9 +57,8 @@ function fixture({role='read',config=defaultConfig,context=event,configStatus=20
         assert.deepEqual(Object.fromEntries(url.searchParams),{from:startsOn,to:startsOn,limit:'1',after:id(1)});
         return publicationReply();
       }
-      assert.deepEqual(Object.fromEntries(url.searchParams),{...calendarView,limit:'25'});
-      return Response.json([{id:eventId,title:event.title,startsOn,endsOn:startsOn,yearId:id(4),
-        classId:null,kind:'EVENT',state:'PUBLISHED',revision:1}]);
+      assert.deepEqual(Object.fromEntries(url.searchParams),{...calendarViewForTest,limit:'25'});
+      return listReply();
     }
     if(path===caps)return capabilityReply({canReadCapacity:read,canManageCapacity:manage,canRegisterSelf:false,
       canReadLinkedChildren:false,schoolToday:today});
@@ -104,7 +104,7 @@ function fixture({role='read',config=defaultConfig,context=event,configStatus=20
   },async renderPublication(query:Query=publicationQuery){
     const receipt=load(resolve(web,'app/workspace/[schoolId]/calendar-events/[eventId]/publication/page.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/[eventId]/publication/page.tsx');
     return renderToStaticMarkup(await receipt.default({params:Promise.resolve({schoolId:school.id,eventId}),searchParams:Promise.resolve(query)}));
-  },async renderCalendar(query:Query=calendarView){
+  },async renderCalendar(query:Query=calendarViewForTest){
     const list=load(resolve(web,'app/workspace/[schoolId]/calendar-events/page.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/page.tsx');
     return renderToStaticMarkup(await list.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
   }};
@@ -281,4 +281,57 @@ test('capacity handoff re-proves the observed publication and rejects replacemen
     await assert.rejects(f.render(query),error=>error===denied);
     assert.deepEqual(f.calls,[]);
   }
+});
+
+test('staff returns from exact publication to the original date-window page, including a spanning event',async()=>{
+  const source={...calendarView,from:'2026-12-16'};
+  const span={...published,endsOn:'2026-12-18'};
+  const f=fixture({role:'none',calendarRead:true,calendarViewForTest:source,listReply:()=>Response.json([span]),
+    publicationReply:()=>Response.json([span])});
+  const list=await f.renderCalendar();
+  const check=hrefFor(list,'Check publication for Synthetic published event');
+  assert.equal(check.pathname,publicationHref);
+  assert.deepEqual(Object.fromEntries(check.searchParams),{
+    ...publicationQuery,calendarFrom:source.from,calendarTo:source.to,calendarAfter:source.after,
+  });
+  const receipt=await f.renderPublication(Object.fromEntries(check.searchParams));
+  assert.match(receipt,/Published at revision 2/);
+  const back=navigation(receipt,'Back to previous calendar view');
+  assert.equal(back.pathname,calendarHref);
+  assert.deepEqual(Object.fromEntries(back.searchParams),source);
+  const again=navigation(receipt,'Check this event again');
+  assert.equal(again.href,check.href);
+  assert.match(await f.renderCalendar(Object.fromEntries(back.searchParams)),/Synthetic published event/);
+  assert.deepEqual(f.calls,[member,calendar,member,calendar,member,calendar]);
+});
+
+test('exact publication retry retains authorized navigation on an outage; malformed hints cannot widen the read',async()=>{
+  const source={calendarFrom:calendarView.from,calendarTo:calendarView.to,calendarAfter:calendarView.after};
+  let partial=true;
+  const f=fixture({role:'none',calendarRead:true,publicationReply:()=>Response.json([published],{status:partial?206:200})});
+  const unknown=await f.renderPublication({...publicationQuery,...source});
+  assert.doesNotMatch(unknown,/Synthetic published event|Published at revision 2/);
+  assert.deepEqual(Object.fromEntries(navigation(unknown,'Back to previous calendar view').searchParams),calendarView);
+  const retry=navigation(unknown,'Retry this exact event check');
+  assert.equal(retry.pathname,publicationHref);
+  assert.deepEqual(Object.fromEntries(retry.searchParams),{...publicationQuery,...source});
+  partial=false;
+  assert.match(await f.renderPublication(Object.fromEntries(retry.searchParams)),/Published at revision 2/);
+  assert.deepEqual(f.calls,[member,calendar,member,calendar]);
+
+  for(const hint of [{...source,calendarFrom:[source.calendarFrom,source.calendarFrom]},
+    {...source,calendarAfter:eventId},{...source,calendarTo:'2026-12-11'},
+    {...source,calendarFrom:'2026-11-01',calendarTo:'2026-11-30'},
+    {...source,calendarFrom:'https://elsewhere.example/'}]){
+    const exact=fixture({role:'none',calendarRead:true});
+    const current=await exact.renderPublication({...publicationQuery,...hint});
+    assert.match(current,/Published at revision 2/);
+    assert.doesNotMatch(current,/Back to previous calendar view|elsewhere\.example/);
+    assert.deepEqual(Object.fromEntries(navigation(current,'Back to calendar for this date').searchParams),{from:startsOn,to:startsOn});
+    assert.deepEqual(Object.fromEntries(navigation(current,'Check this event again').searchParams),publicationQuery);
+    assert.deepEqual(exact.calls,[member,calendar]);
+  }
+  const noCalendar=fixture({role:'none'});
+  await assert.rejects(noCalendar.renderPublication({...publicationQuery,...source}),error=>error===denied);
+  assert.deepEqual(noCalendar.calls,[member]);
 });

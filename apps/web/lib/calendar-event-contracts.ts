@@ -49,3 +49,20 @@ export function calendarEventUrl(schoolId: string, view?: CalendarWindow) {
   const base = '/workspace/' + schoolId + '/calendar-events';
   return view ? base + '?' + new URLSearchParams({ from: view.from, to: view.to, ...(view.after ? { after: view.after } : {}) }) : base;
 }
+
+/** Navigation only. The publication check continues to read its own exact date and revision. */
+export function calendarPublicationReturn(eventId: string, source: unknown): CalendarWindow | undefined {
+  const parsed = calendarWindowSchema.safeParse(source);
+  if (!parsed.success) return undefined;
+  const { from, to, after } = parsed.data;
+  const cursor = after?.toLowerCase();
+  if (cursor && cursor >= eventId.toLowerCase()) return undefined;
+  return { from, to, after: cursor };
+}
+export function calendarEventPublicationUrl(schoolId: string, eventId: string, on: string, revision: number, source?: CalendarWindow) {
+  const view = calendarPublicationReturn(eventId, source);
+  return calendarEventUrl(schoolId) + '/' + eventId + '/publication?' + new URLSearchParams({
+    on, revision: String(revision),
+    ...(view ? { calendarFrom: view.from, calendarTo: view.to, ...(view.after ? { calendarAfter: view.after } : {}) } : {}),
+  });
+}

@@ -14,7 +14,8 @@ test('calendar reader verifies one published revision without a capacity grant o
   const before=await(await request.get(calls)).json();
   await page.goto(calendar(school)+'?from='+day+'&to='+day);
   const link=page.getByRole('link',{name:'Check publication for Fixture read-only event',exact:true});
-  await expect(link).toHaveAttribute('href',exact(school,1));
+  const exactFromCalendar=exact(school,1)+'&calendarFrom='+day+'&calendarTo='+day;
+  await expect(link).toHaveAttribute('href',exactFromCalendar);
   const [navigation]=await Promise.all([
     page.waitForResponse(res=>new URL(res.url()).pathname===calendar(school)+'/'+event+'/publication'),link.click(),
   ]);
@@ -25,8 +26,16 @@ test('calendar reader verifies one published revision without a capacity grant o
   await expect(detail.getByText('2025–26',{exact:true})).toBeVisible();
   await expect(detail.getByText(day,{exact:true})).toBeVisible();
   await expect(detail.getByRole('button')).toHaveCount(0);
-  await detail.getByRole('link',{name:'Check this event again'}).click();
+  const retry=detail.getByRole('link',{name:'Check this event again'});
+  await expect(retry).toHaveAttribute('href',exactFromCalendar);
+  await retry.click();
   await expect(detail.getByText('Published at revision 1')).toBeVisible();
+  const back=page.getByRole('link',{name:'Back to previous calendar view',exact:true});
+  const selectedDay=calendar(school)+'?from='+day+'&to='+day;
+  await expect(back).toHaveAttribute('href',selectedDay);
+  await back.click();
+  await expect(page).toHaveURL(new URL(selectedDay,page.url()).href);
+  await expect(link).toHaveAttribute('href',exactFromCalendar);
   await page.goto(exact(school,2));
   await expect(page.getByRole('region',{name:'The selected event publication has changed'})).toBeVisible();
   await expect(detail).toHaveCount(0);
