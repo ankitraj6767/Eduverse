@@ -476,7 +476,24 @@ void main() {
     DirectoryAdapter adapter,
   ) async {
     await openHomeworkList(tester, adapter);
-    await tapInList(tester, 'Next page');
+    expect(find.text('Earlier assignment 1'), findsOneWidget);
+    expect(
+      adapter.requests.where((r) => r.path == _tasks).single.queryParameters,
+      {'limit': SchoolDirectory.pageSize},
+    );
+
+    // The first page lazily builds 50 assignment cards before its footer.
+    // Find the footer in the sliver with bounded real drags, then tap it only
+    // after it has been brought into the viewport and is hit-testable.
+    final list = find.byType(Scrollable);
+    expect(list, findsOneWidget);
+    final next = find.text('Next page');
+    await tester.scrollUntilVisible(next, 320, scrollable: list);
+    await tester.pumpAndSettle();
+    final visibleNext = next.hitTestable();
+    expect(visibleNext, findsOneWidget);
+    await tester.tap(visibleNext);
+    await tester.pumpAndSettle();
     expect(adapter.requests.last.queryParameters['after'], firstPageCursor);
     expect(adapter.requests.where((r) => r.path == _submit), isEmpty);
     expect(adapter.requests.where((r) => r.path == _feedback), isEmpty);
