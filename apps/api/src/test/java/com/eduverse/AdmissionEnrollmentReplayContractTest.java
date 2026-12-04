@@ -29,10 +29,15 @@ final class AdmissionEnrollmentReplayContractTest {
     private static final String APPLICANT = "Synthetic Admitted Applicant";
     private static final OffsetDateTime ENROLLED_AT = OffsetDateTime.parse("2026-11-28T14:05:00Z");
 
-    private static final List<String> CANDIDATE = List.of(
+    private static final List<String> GRANTS = List.of("admissions.read", "admissions.enroll", "students.create");
+    private static final List<String> LOCKED_CASE = List.of(
             "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case");
+    private static final List<String> CANDIDATE = List.of(
+            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case",
+            "require admissions.read", "require admissions.enroll", "require students.create");
     private static final List<String> REPLAY = List.of(
-            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case", "receipt");
+            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case",
+            "require admissions.read", "require admissions.enroll", "require students.create", "receipt");
 
     @Test void originalAdmittedCaseCreatesOneLearnerAndExactReplayPreservesTheFirstReceipt() {
         var fixture = new RecordedJdbc();
@@ -41,7 +46,8 @@ final class AdmissionEnrollmentReplayContractTest {
 
         assertEquals(new AdmissionEnrollment(CASE, fixture.learner, NUMBER, ENROLLED_AT), initial);
         assertEquals(List.of("require admissions.read", "require admissions.enroll", "require students.create",
-                "scope", "locked case", "receipt", "require students.create", "scope", "new learner",
+                "scope", "locked case", "require admissions.read", "require admissions.enroll", "require students.create",
+                "receipt", "require students.create", "scope", "new learner",
                 "learner audit", "case link", "enrollment audit"), fixture.calls);
 
         fixture.calls.clear();
@@ -78,12 +84,35 @@ final class AdmissionEnrollmentReplayContractTest {
         assertNull(fixture.saved);
     }
 
+    @Test void freshScopeDenialPrecedesLearnerCreationAndReceiptDisclosure() {
+        var request = new EnrollAdmission(NUMBER, 2L);
+        for (boolean alreadyEnrolled : List.of(false, true)) {
+            for (int i = 0; i < GRANTS.size(); i++) {
+                var fixture = new RecordedJdbc();
+                AdmissionEnrollment prior = alreadyEnrolled ? fixture.service.enroll(ACTOR, SCHOOL, CASE, request) : null;
+                UUID originalLearner = fixture.learner;
+                fixture.calls.clear();
+                fixture.deniedAfterRead = GRANTS.get(i);
+
+                var denied = assertThrows(ResponseStatusException.class,
+                        () -> fixture.service.enroll(ACTOR, SCHOOL, CASE, request));
+                assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
+                var expected = new ArrayList<>(LOCKED_CASE);
+                GRANTS.subList(0, i + 1).forEach(grant -> expected.add("require " + grant));
+                assertEquals(expected, fixture.calls);
+                assertEquals(originalLearner, fixture.learner);
+                assertEquals(prior, fixture.saved);
+            }
+        }
+    }
+
     private static final class RecordedJdbc {
         final List<String> calls = new ArrayList<>();
         final JdbcClient db = this::statement;
         final AdmissionEnrollmentService service = new AdmissionEnrollmentService(db, new SchoolService(db));
         UUID learner;
         String outcome = "ADMITTED";
+        String deniedAfterRead;
         AdmissionEnrollment saved;
 
         private JdbcClient.StatementSpec statement(String source) {
@@ -134,7 +163,7 @@ final class AdmissionEnrollmentReplayContractTest {
                             assertEquals(Map.of("school", SCHOOL, "subject", ACTOR, "ignoreAvailability", false,
                                     "permission", permission), parameters);
                             calls.add("require " + permission);
-                            yield true;
+                            yield !(permission.equals(deniedAfterRead) && calls.contains("locked case"));
                         }
                         case "scope/single" -> {
                             assertEquals(String.class, type);
