@@ -1866,7 +1866,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === memberCanteenFixture.tracePath) return memberCanteenFixture.health(request, read, json);
   if (await memberCanteenFixture.api(path, request, json, response)) return;
   if (path.pathname === myTimetableCoverFixture.tracePath) return myTimetableCoverFixture.health(request, read, json);
-  if (await myTimetableCoverFixture.api(path, request, read, json)) return;
+  if (await myTimetableCoverFixture.api(path, request, read, json, response)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
   if (path.pathname === '/health/my-calendar-closure') {
     if (request.method === 'POST') {

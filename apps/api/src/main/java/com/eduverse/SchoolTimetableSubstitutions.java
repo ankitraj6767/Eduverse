@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -104,6 +105,19 @@ class SchoolTimetableSubstitutions {
         @RequestParam @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate to,
         @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after){
         return ok(service.own(SchoolDirectory.subject(jwt),school,from,to,limit,after));
+    }
+    @GetMapping(MINE+"/occurrences/{year}/{cls}/{term}/{period}/{date}/{substitution}")
+    ResponseEntity<OwnCoveredPeriod> ownOccurrence(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID year,@PathVariable UUID cls,@PathVariable UUID term,@PathVariable UUID period,
+        @PathVariable String date,@PathVariable UUID substitution,@RequestParam Map<String,String> query){
+        if(!query.isEmpty()||!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        LocalDate day;
+        try{day=LocalDate.parse(date);}
+        catch(DateTimeException e){return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();}
+        return service.ownOccurrence(SchoolDirectory.subject(jwt),new SubstitutionPath(school,year,cls,term,period,day),substitution)
+            .map(SchoolTimetableSubstitutions::ok)
+            .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
     }
     private static String label(Jwt jwt) {
         Object name=jwt==null?null:jwt.getClaims().get("name");
@@ -431,6 +445,46 @@ class SchoolTimetableSubstitutionService {
         // Class/profile may have changed while a selected row's state lock waited.
         if(!rows.isEmpty()&&!profile(actor,school).enabled())return List.of();
         return rows.stream().filter(row->staff.assigned(actor,school,row.yearId(),row.classId(),false)).toList();
+    }
+    @Transactional
+    Optional<OwnCoveredPeriod> ownOccurrence(String actor,SubstitutionPath path,UUID id){
+        var school=path.school();
+        access(actor,school,COVER);
+        var timezone=zone(school,true);
+        if(!ownCoverDay(path.date(),timezone)||!staff.assigned(actor,school,path.year(),path.cls(),false)||closed(path))
+            return Optional.empty();
+        // Lock in the same order as appointment: calendar, class assignment, cover profile, then occurrence.
+        ClassStaffService.scopedLock(db,school,path.year(),path.cls(),actor,true);
+        schools.require(actor,school,COVER);
+        if(!staff.assigned(actor,school,path.year(),path.cls(),false))return Optional.empty();
+        var ownProfile=db.sql("""
+            select id from school_timetable_cover_profile
+            where school_id=:school and teacher_subject=:actor and enabled for share
+            """).param("school",school).param("actor",actor).query(UUID.class).optional();
+        if(ownProfile.isEmpty())return Optional.empty();
+        var row=db.sql("""
+            select s.id,s.year_id,s.class_id,s.term_id,s.period_id,s.cover_on,
+                to_char(s.starts_at at time zone s.timezone,'HH24:MI') starts_at,
+                to_char(s.ends_at at time zone s.timezone,'HH24:MI') ends_at,
+                s.timezone,a.label subject_label,c.label class_label
+            from school_teacher_substitution s
+            join class_timetable_period p on p.school_id=s.school_id and p.year_id=s.year_id
+                and p.class_id=s.class_id and p.term_id=s.term_id and p.id=s.period_id
+            join academic_subject a on a.school_id=p.school_id and a.year_id=p.year_id and a.id=p.subject_id
+            join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+            where s.school_id=:school and s.year_id=:year and s.class_id=:class and s.term_id=:term
+                and s.period_id=:period and s.cover_on=:day and s.id=:id and s.profile_id=:profile and s.state='ASSIGNED'
+            for share of s
+            """).param("school",school).param("year",path.year()).param("class",path.cls()).param("term",path.term())
+              .param("period",path.period()).param("day",path.date()).param("id",id).param("profile",ownProfile.get())
+              .query(OwnCoveredPeriod.class).optional();
+        // Permission revocation has no occurrence-row lock; re-read it after any wait, before disclosure.
+        schools.require(actor,school,COVER);
+        return ownCoverDay(path.date(),timezone)&&staff.assigned(actor,school,path.year(),path.cls(),false)?row:Optional.empty();
+    }
+    private boolean ownCoverDay(LocalDate day,ZoneId timezone){
+        long offset=ChronoUnit.DAYS.between(localDay(now(),timezone),day);
+        return offset>=-30&&offset<=30;
     }
     private boolean clashesWithBase(SubstitutionPath path,BaseCoverPeriod period,String teacher){
         return db.sql("""

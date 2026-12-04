@@ -11,6 +11,28 @@ export const coverProfile=z.object({id:id.nullable(),label:plain(100).nullable()
 export const ownCoveredPeriod=z.object({
   id,coverOn:calendarDay,startsAt:time,endsAt:time,timezone:plain(64),subjectLabel:plain(100),classLabel:plain(100),
 }).refine(({startsAt,endsAt})=>startsAt<endsAt);
+const occurrenceShape={id,yearId:id,classId:id,termId:id,periodId:id,coverOn:calendarDay,
+  startsAt:time,endsAt:time,timezone:plain(64)};
+export const ownCoverLocator=z.strictObject(occurrenceShape).refine(({startsAt,endsAt})=>startsAt<endsAt);
+export const exactOwnCoveredPeriod=z.strictObject({...occurrenceShape,subjectLabel:plain(100),classLabel:plain(100)})
+  .refine(({startsAt,endsAt})=>startsAt<endsAt);
+export type OwnCoverLocator=z.output<typeof ownCoverLocator>;
+export function ownCoverLocatorFrom(row:z.output<typeof exactOwnCoveredPeriod>):OwnCoverLocator {
+  const {id,yearId,classId,termId,periodId,coverOn,startsAt,endsAt,timezone}=row;
+  return {id,yearId,classId,termId,periodId,coverOn,startsAt,endsAt,timezone};
+}
+export function exactOwnCoverPath(school:string,locator:OwnCoverLocator){
+  const {id:occurrence,yearId,classId,termId,periodId,coverOn}=ownCoverLocator.parse(locator);
+  return '/api/v1/schools/'+id.parse(school)+'/my-timetable-substitutions/occurrences/'+
+    [yearId,classId,termId,periodId,coverOn,occurrence].join('/');
+}
+export function confirmedOwnCoverProjection(raw:unknown,selected:OwnCoverLocator):OwnCoveredPeriod|null{
+  const row=exactOwnCoveredPeriod.safeParse(raw);
+  if(!row.success)return null;
+  const received=ownCoverLocatorFrom(row.data);
+  if(Object.keys(received).some((key)=>received[key as keyof OwnCoverLocator]!==selected[key as keyof OwnCoverLocator]))return null;
+  return ownCoveredPeriod.parse(row.data);
+}
 const span=({from,to}:{from:string;to:string})=>from<=to&&Date.parse(to)-Date.parse(from)<=30*DAY;
 export const coverRange=z.strictObject({from:calendarDay,to:calendarDay}).refine(span);
 export const coverAddress=z.strictObject({selection:opaque});
@@ -18,6 +40,7 @@ export const coverQuery=z.union([coverAddress,coverRange,z.strictObject({})]);
 export const coverChoice=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('overlay'),range:coverRange,after:id.optional()}),
   z.object({kind:z.literal('preference'),desired:z.boolean()}),
+  z.strictObject({kind:z.literal('point'),locator:ownCoverLocator}),
   z.object({kind:z.literal('confirm'),expectedId:id.nullable(),expectedEnabled:z.boolean(),desired:z.boolean()})
     .refine(({expectedId,expectedEnabled,desired})=>expectedEnabled!==desired&&(expectedId!==null||!expectedEnabled)),
 ]);

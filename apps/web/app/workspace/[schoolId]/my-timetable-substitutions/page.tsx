@@ -4,7 +4,7 @@ import { academicView,signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
-import { getOwnCoverPeriods,getOwnCoverProfile } from '../../../../lib/my-timetable-cover-api';
+import { getExactOwnConfirmedCover,getOwnCoverPeriodSelections,getOwnCoverProfile } from '../../../../lib/my-timetable-cover-api';
 import { MY_COVER_PAGE,coverAddress,coverBounds,coverQuery,coverRange,coverRangeAllowed,myCoverUrl,type CoverChoice } from '../../../../lib/my-timetable-cover-contracts';
 import { openOwnCover,sealOwnCover } from '../../../../lib/my-timetable-cover-ticket';
 import { HomeworkFrame } from '../homework/frame';
@@ -23,29 +23,50 @@ export default async function MyCover({params,searchParams}:{
   const query=coverQuery.safeParse(raw);
   if(!query.success&&Object.keys(raw).some((name)=>name!=='from'&&name!=='to'))notFound();
   const {school,token}=await signedSchool((await params).schoolId);
-  const caps=await academicView(getTeacherSubstitutionCapabilities(token,school.id));
-  if(!caps.canCover)notFound();
   const input=coverAddress.safeParse(raw);
   const view=input.success?await openOwnCover(key(),token,school.id,input.data.selection):null;
   if(input.success&&(!view||view.kind==='confirm'))notFound();
+  if(view?.kind==='point'){
+    // This branch never asks for a list or prepares a preference action.
+    const exact=await academicView(getExactOwnConfirmedCover(token,school.id,view.locator).catch((error:unknown)=>{
+      if(error instanceof ApiError&&(error.status===401||error.status===403))throw error;
+      return null;
+    }));
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Verify confirmed cover">
+      <RevalidatePrivatePage/>
+      <section className="panel" aria-labelledby="cover-point">
+        <h2 id="cover-point">Selected cover</h2>
+        {exact?<><p>This exact confirmed assignment is currently available to you.</p>
+          <p><strong>{exact.subjectLabel}</strong> · {exact.classLabel}</p>
+          <p><time dateTime={exact.coverOn}>{exact.coverOn}</time> · <time dateTime={exact.startsAt}>{exact.startsAt}</time> to{' '}
+            <time dateTime={exact.endsAt}>{exact.endsAt}</time> ({exact.timezone})</p></>:
+          <p role="status">This exact assignment could not be verified. No change has been made.</p>}
+        <a href={myCoverUrl(school.id)}>Back to my timetable cover</a>
+      </section>
+    </HomeworkFrame>;
+  }
+  const caps=await academicView(getTeacherSubstitutionCapabilities(token,school.id));
+  if(!caps.canCover)notFound();
   const profile=await academicView(getOwnCoverProfile(token,school.id));
   const window=coverRange.safeParse(raw);
   const range=view?.kind==='overlay'?view.range:window.success?window.data:null;
   const after=view?.kind==='overlay'?view.after:undefined;
   const valid=range&&coverRangeAllowed(range,caps.schoolToday);
-  const rows=profile.enabled&&valid&&range?await academicView(getOwnCoverPeriods(token,school.id,range,after).catch((error:unknown)=>{
+  const rows=profile.enabled&&valid&&range?await academicView(getOwnCoverPeriodSelections(token,school.id,range,after).catch((error:unknown)=>{
     if(error instanceof ApiError&&error.status===400)return null;
     throw error;
   })):[];
   const sign=(choice:CoverChoice)=>sealOwnCover(key(),token,school.id,choice);
   const link=async(choice:CoverChoice)=>myCoverUrl(school.id,await sign(choice));
-  const page=rows?.slice(0,MY_COVER_PAGE)??[];
+  const page=await Promise.all((rows?.slice(0,MY_COVER_PAGE)??[]).map(async({row,locator})=>({
+    row,check:locator?await link({kind:'point',locator}):null,
+  })));
   const [preference,confirmation,first,next]=await Promise.all([
     link({kind:'preference',desired:!profile.enabled}),
     view?.kind==='preference'&&view.desired!==profile.enabled
       ?sign({kind:'confirm',expectedId:profile.id,expectedEnabled:profile.enabled,desired:view.desired}):null,
     range&&after?link({kind:'overlay',range}):null,
-    range&&rows&&rows.length>page.length?link({kind:'overlay',range,after:page.at(-1)!.id}):null,
+    range&&rows&&rows.length>page.length?link({kind:'overlay',range,after:page.at(-1)!.row.id}):null,
   ]);
   const root=myCoverUrl(school.id);
   const bounds=coverBounds(caps.schoolToday);
@@ -78,10 +99,11 @@ export default async function MyCover({params,searchParams}:{
       {profile.enabled&&valid&&range&&rows!==null&&<section className="panel" aria-labelledby="cover-overlay">
         <h2 id="cover-overlay">My confirmed cover</h2>
         <p>Only currently authorized assignments are shown. The dates and times are the original school-local occurrence.</p>
-        {page.length?<ul className="academic-list">{[...page].sort((a,b)=>a.coverOn.localeCompare(b.coverOn)||a.startsAt.localeCompare(b.startsAt)).map((row,index)=>
+        {page.length?<ul className="academic-list">{[...page].sort((a,b)=>a.row.coverOn.localeCompare(b.row.coverOn)||a.row.startsAt.localeCompare(b.row.startsAt)).map(({row,check},index)=>
           <li key={index}><div><strong>{row.subjectLabel}</strong><p>{row.classLabel}</p>
             <p><time dateTime={row.coverOn}>{row.coverOn}</time> · <time dateTime={row.startsAt}>{row.startsAt}</time> to{' '}
-              <time dateTime={row.endsAt}>{row.endsAt}</time> ({row.timezone})</p></div></li>)}</ul>:
+              <time dateTime={row.endsAt}>{row.endsAt}</time> ({row.timezone})</p>
+            {check&&<a href={check}>Verify this cover</a>}</div></li>)}</ul>:
           <p>No confirmed cover is available for this window.</p>}
         {(first||next)&&<nav className="pagination" aria-label="Cover pages">
           {first&&<a href={first}>First page</a>}{next&&<a href={next}>Next page</a>}

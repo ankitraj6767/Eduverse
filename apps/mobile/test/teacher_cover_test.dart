@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -56,6 +57,35 @@ Map<String, Object?> _cover(int n) => {
   'subjectLabel': 'Synthetic math cover',
   'classLabel': 'Class Cedar',
 };
+
+String _point(String id) =>
+    '$_mine/occurrences/${_id(901)}/${_id(902)}/'
+    '${_id(903)}/${_id(904)}/$_today/$id';
+
+class _CoverProofAdapter extends DirectoryAdapter {
+  _CoverProofAdapter(super.reply);
+
+  String? pointCacheControl = 'no-store';
+  bool rangedPoint = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    final point = options.path.startsWith('$_mine/occurrences/');
+    final cacheControl = point ? pointCacheControl : 'no-store';
+    if (cacheControl != null) {
+      response.headers['cache-control'] = [cacheControl];
+    }
+    if (point && rangedPoint) {
+      response.headers['Content-Range'] = ['bytes 0-4/10'];
+    }
+    return response;
+  }
+}
 
 (int, Object?) _standard(RequestOptions r) => switch (r.path) {
   membershipPath => (200, [_member]),
@@ -452,18 +482,16 @@ void main() {
     },
   );
 
-  test('exact cover recheck proves the same day and UUID with one bounded GET', () async {
+  test('exact cover recheck proves one whole private occurrence GET', () async {
     const rowId = '00000000-0000-0000-0001-000000000000';
-    const before = '00000000-0000-0000-0000-ffffffffffff';
     final original = {..._cover(1), 'id': rowId};
-    final adapter = DirectoryAdapter((r) {
-      if (r.path != _mine) return _standard(r);
-      return (200, [
-        if (r.queryParameters['limit'] == 1)
-          {...original, 'subjectLabel': 'Fresh exact cover'}
-        else
-          original,
-      ]);
+    final exact = _point(rowId);
+    final adapter = _CoverProofAdapter((r) {
+      if (r.path == exact) {
+        return (200, {...original, 'subjectLabel': 'Fresh exact cover'});
+      }
+      if (r.path == _mine) return (200, [original]);
+      return _standard(r);
     });
     await signIn(adapter);
     final dates = await todayDates();
@@ -476,25 +504,23 @@ void main() {
     );
     expect(fresh?.subject, 'Fresh exact cover');
     final point = adapter.requests.skip(requests).toList();
-    expect(point.map((r) => r.path), [_cap, _profile, _mine, _cap, _profile]);
-    expect(point[2].queryParameters, {
-      'from': _today,
-      'to': _today,
-      'limit': 1,
-      'after': before,
-    });
+    expect(point.map((r) => r.path), [_cap, _profile, exact, _cap, _profile]);
+    expect(point[2].queryParameters, isEmpty);
     expect(point.every((r) => r.method == 'GET' && !r.followRedirects), isTrue);
   });
 
-  test('point read rejects a stale slot and incomplete result; zero UUID omits cursor', () async {
+  test('incomplete, public and wrong occurrence bodies never qualify', () async {
     const zero = '00000000-0000-0000-0000-000000000000';
     final original = {..._cover(1), 'id': zero};
-    var answer = (200, <Map<String, Object?>>[original]);
-    final adapter = DirectoryAdapter((r) {
-      if (r.path != _mine) return _standard(r);
-      if (r.queryParameters['limit'] != 1) return (200, [original]);
-      expect(r.queryParameters.containsKey('after'), isFalse);
-      return answer;
+    final exact = _point(zero);
+    (int, Object?) answer = (200, original);
+    final adapter = _CoverProofAdapter((r) {
+      if (r.path == exact) {
+        expect(r.queryParameters, isEmpty);
+        return answer;
+      }
+      if (r.path == _mine) return (200, [original]);
+      return _standard(r);
     });
     await signIn(adapter);
     final dates = await todayDates();
@@ -503,20 +529,75 @@ void main() {
     Future<OwnTeacherCover?> recheck() =>
         directory.recheckOwnTeacherCover(school, dates, item);
     expect(await recheck(), isNotNull);
-    answer = (206, [original]);
+    answer = (206, original);
     await expectLater(recheck(), invalid);
-    answer = (200, [{...original, 'termId': _id(995)}]);
+    answer = (200, original);
+    adapter.rangedPoint = true;
     await expectLater(recheck(), invalid);
-    answer = (200, [_cover(2)]);
+    adapter.rangedPoint = false;
+    for (final cache in [null, 'public, no-store', 'x="a,no-store,b"']) {
+      adapter.pointCacheControl = cache;
+      await expectLater(recheck(), invalid);
+    }
+    adapter.pointCacheControl = 'private, no-store';
+    for (final body in [
+      [original],
+      {...original, 'termId': _id(995)},
+      {...original, 'coverOn': '2028-03-01'},
+      {...original, 'endsAt': '10:05'},
+      {...original, 'teacherSubject': 'not the selected recipient'},
+      _cover(2),
+    ]) {
+      answer = (200, body);
+      await expectLater(recheck(), invalid);
+    }
+    answer = (404, null);
     expect(await recheck(), isNull);
+    adapter.pointCacheControl = null;
+    await expectLater(recheck(), invalid);
+  });
+
+  test('exact scope fails without fallback or auth retry', () async {
+    final exact = _point(_id(1));
+    final adapter = _CoverProofAdapter(
+      (r) => r.path == exact ? (401, null) : _standard(r),
+    );
+    await signIn(adapter);
+    final dates = await todayDates();
+    final selected = (await directory.myTeacherCover(
+      school,
+      dates,
+    )).occurrences.single;
+    final unrelated = TeacherCoverDates.review(
+      await directory.teacherCoverWindow(school),
+      _today,
+      '2028-03-01',
+    )!;
+    final before = adapter.requests.length;
+    await expectLater(
+      directory.recheckOwnTeacherCover(school, unrelated, selected),
+      forbidden,
+    );
+    expect(adapter.requests.length, before);
+    await expectLater(
+      directory.recheckOwnTeacherCover(school, dates, selected),
+      failure(DirectoryFailureKind.signInRequired),
+    );
+    expect(adapter.requests.skip(before).map((r) => r.path), [
+      _cap,
+      _profile,
+      exact,
+    ]);
   });
 
   test('late capability loss prevents a valid point response from rendering', () async {
     var mayCover = true;
-    final adapter = DirectoryAdapter((r) {
+    final exact = _point(_id(1));
+    final adapter = _CoverProofAdapter((r) {
       if (r.path == _cap) return (200, _capability(cover: mayCover));
-      if (r.path == _mine && r.queryParameters['limit'] == 1) {
+      if (r.path == exact) {
         mayCover = false;
+        return (200, _cover(1));
       }
       return _standard(r);
     });
@@ -531,7 +612,7 @@ void main() {
     expect(adapter.requests.skip(before).map((r) => r.path), [
       _cap,
       _profile,
-      _mine,
+      exact,
       _cap,
     ]);
   });
@@ -540,18 +621,16 @@ void main() {
     'exact recheck clears the range row and a missing occurrence does not infer cancellation',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter((r) {
-        if (r.path != _mine || r.queryParameters['limit'] != 1) {
-          return _standard(r);
-        }
-        return pending.future;
-      });
+      final exact = _point(_id(1));
+      final adapter = _CoverProofAdapter(
+        (r) => r.path == exact ? pending.future : _standard(r),
+      );
       await open(tester, adapter);
       await tap(tester, 'Show my confirmed cover');
       await tap(tester, 'Check this occurrence', settle: false);
       await tester.pump();
       expect(find.text('Synthetic math cover'), findsNothing);
-      pending.complete((200, <Object?>[]));
+      pending.complete((404, null));
       await tester.pumpAndSettle();
       expect(find.text('Cover occurrence'), findsOneWidget);
       expect(
@@ -560,9 +639,7 @@ void main() {
       );
       expect(find.text('Synthetic math cover'), findsNothing);
       expect(
-        adapter.requests.where(
-          (r) => r.path == _mine && r.queryParameters['limit'] == 1,
-        ),
+        adapter.requests.where((r) => r.path == exact),
         hasLength(1),
       );
     },

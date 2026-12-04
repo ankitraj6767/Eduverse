@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coverBounds,coverChoice,coverPreferenceMatches,coverProfile,coverQuery,coverRangeAllowed,ownCoveredPeriod,validOwnCoverPage } from '../lib/my-timetable-cover-contracts.ts';
+import { confirmedOwnCoverProjection,coverBounds,coverChoice,exactOwnCoverPath,exactOwnCoveredPeriod,ownCoverLocatorFrom,coverPreferenceMatches,coverProfile,coverQuery,coverRangeAllowed,ownCoveredPeriod,validOwnCoverPage } from '../lib/my-timetable-cover-contracts.ts';
 import { openOwnCover,sealOwnCover } from '../lib/my-timetable-cover-ticket.ts';
 const school='4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const other='18fb5383-c059-4782-b33f-052a73d8f850';
@@ -34,4 +34,30 @@ test('consent review has an exact prior state and is opaque and bound to current
   assert.deepEqual(await openOwnCover(key,'one',school,ticket),view);
   assert.equal(await openOwnCover(key,'two',school,ticket),null);
   assert.equal(await openOwnCover(key,'one',other,ticket),null);
+});
+
+test('the exact confirmed point binds all 9 original locator values without projecting internal scope',()=>{
+  const exact={...raw,yearId:id,classId:id,termId:id,periodId:id};
+  const selected=ownCoverLocatorFrom(exactOwnCoveredPeriod.parse(exact));
+  assert.deepEqual(confirmedOwnCoverProjection(exact,selected),raw);
+  const path=exactOwnCoverPath(school,selected);
+  assert.equal(path,'/api/v1/schools/'+school+'/my-timetable-substitutions/occurrences/'+
+    [id,id,id,id,day,id].join('/'));
+  for(const key of ['id','yearId','classId','termId','periodId','coverOn','startsAt','endsAt','timezone'] as const){
+    const bad=key==='coverOn'?'2026-11-28':key==='startsAt'?'08:36':key==='endsAt'?'09:21':key==='timezone'?'UTC':other;
+    assert.equal(confirmedOwnCoverProjection({...exact,[key]:bad},selected),null,key);
+  }
+  assert.equal(confirmedOwnCoverProjection({...exact,ownerSubject:'not an output field'},selected),null);
+});
+test('point selection sealing binds school and session and cannot authorize a preference write',async()=>{
+  const selected=ownCoverLocatorFrom(exactOwnCoveredPeriod.parse({...raw,yearId:id,classId:id,termId:id,periodId:id}));
+  const choice={kind:'point' as const,locator:selected};
+  const key=new Uint8Array(32).fill(74);
+  const ticket=await sealOwnCover(key,'one',school,choice);
+  assert.ok(!ticket.includes(id));
+  assert.deepEqual(await openOwnCover(key,'one',school,ticket),choice);
+  assert.equal(await openOwnCover(key,'two',school,ticket),null);
+  assert.equal(await openOwnCover(key,'one',other,ticket),null);
+  assert.equal(coverChoice.safeParse({...choice,expectedEnabled:true,desired:false}).success,false);
+  assert.equal(coverChoice.safeParse({kind:'confirm',locator:selected}).success,false);
 });

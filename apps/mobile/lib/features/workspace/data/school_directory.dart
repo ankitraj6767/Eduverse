@@ -692,11 +692,15 @@ class SchoolDirectory {
     String path, {
     CancelToken? cancel,
     DirectoryFailure? badRequest,
+    bool exactPrivateResponse = false,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
     path,
     cancel: cancel,
     badRequest: badRequest,
+    retryUnauthorized: !exactPrivateResponse,
+    requireCompleteResponse: exactPrivateResponse,
+    requirePrivateNoStore: exactPrivateResponse,
     parse: (data) {
       if (data is! Map<String, Object?>) throw _invalid;
       return parse(data);
@@ -714,13 +718,41 @@ class SchoolDirectory {
     bool rawJson = false,
     int? rawJsonByteLimit,
     bool requireCompleteResponse = false,
+    bool requirePrivateNoStore = false,
     ExactOwnReportRead? exactOwnReport,
     required T Function(Object?) parse,
   }) async {
     if (exactOwnReport != null && exactOwnReport.path != path) {
       throw _invalid;
     }
+    void checkPrivateNoStore(Response<Object?> response) {
+      if (!requirePrivateNoStore) return;
+      if (response.headers.map.keys.any(
+        (header) => header.toLowerCase() == 'content-range',
+      )) {
+        throw _invalid;
+      }
+      final directives = response.headers.map.entries
+          .where((header) => header.key.toLowerCase() == 'cache-control')
+          .expand((header) => header.value)
+          .expand((value) => value.split(','))
+          .map((part) => part.trim().toLowerCase())
+          .toList();
+      const allowed = {
+        'no-store',
+        'private',
+        'no-cache',
+        'max-age=0',
+        'must-revalidate',
+      };
+      if (!directives.contains('no-store') ||
+          directives.any((part) => !allowed.contains(part))) {
+        throw _invalid;
+      }
+    }
+
     void checkCompleteResponse(Response<Object?> response) {
+      checkPrivateNoStore(response);
       if (requireCompleteResponse &&
           (response.statusCode != 200 ||
               response.headers.map.keys.any(
@@ -811,6 +843,7 @@ class SchoolDirectory {
         if (status == 401) throw _signedOut;
         if (status == 404 && onNotFound != null) {
           if (cancel?.isCancelled ?? false) throw _unavailable;
+          checkPrivateNoStore(error.response!);
           return onNotFound();
         }
         if (status == 403 || status == 404) throw _forbidden;

@@ -3,16 +3,6 @@ part of 'school_directory.dart';
 typedef _CoverScope = (Object authority, String school, int account, int epoch);
 typedef _CoverSlot = (String year, String classId, String term, String period);
 
-// The native own query orders PostgreSQL UUIDs and compares id > after.
-// Use the exact predecessor, never an earlier page's cursor, for one row.
-String? _coverPointAfter(String id) {
-  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
-  if (value == BigInt.zero) return null;
-  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
-  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-}
-
 final _coverTime = RegExp(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$');
 final _coverControls = RegExp(
   r'[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]',
@@ -169,12 +159,19 @@ extension TeacherCoverDirectory on SchoolDirectory {
   Future<TeacherCoverWindow> teacherCoverWindow(
     SchoolMembership school, {
     CancelToken? cancel,
+  }) => _teacherCoverWindow(school, cancel);
+
+  Future<TeacherCoverWindow> _teacherCoverWindow(
+    SchoolMembership school,
+    CancelToken? cancel, {
+    bool exactPrivateResponse = false,
   }) async {
     if (!school.canReadOwnTeacherCover) throw _forbidden;
     final scope = _coverScope(school);
     final (day, zone) = await _getObject(
       '/api/v1/schools/${school.id}/timetable-substitutions/capabilities',
       cancel: cancel,
+      exactPrivateResponse: exactPrivateResponse,
       parse: (row) {
         final canCover = row['canCover'];
         if (row.length != 6 ||
@@ -194,6 +191,7 @@ extension TeacherCoverDirectory on SchoolDirectory {
     final profile = await _getObject(
       '${_ownCoverPath(school)}/profile',
       cancel: cancel,
+      exactPrivateResponse: exactPrivateResponse,
       parse: (row) {
         final enabled = row['enabled'];
         if (row.length != 3 ||
@@ -218,13 +216,18 @@ extension TeacherCoverDirectory on SchoolDirectory {
   Future<void> _proveTeacherCover(
     SchoolMembership school,
     TeacherCoverDates dates,
-    CancelToken? cancel,
-  ) async {
+    CancelToken? cancel, {
+    bool exactPrivateResponse = false,
+  }) async {
     final old = dates._window;
     if (old._scope != _coverScope(school) || !old.profileEnabled) {
       throw _forbidden;
     }
-    final now = await teacherCoverWindow(school, cancel: cancel);
+    final now = await _teacherCoverWindow(
+      school,
+      cancel,
+      exactPrivateResponse: exactPrivateResponse,
+    );
     if (now._scope != old._scope ||
         now._enabledProfile != old._enabledProfile) {
       throw _forbidden;
@@ -283,31 +286,33 @@ extension TeacherCoverDirectory on SchoolDirectory {
       selected.coverOn,
       selected.coverOn,
     );
-    await _proveTeacherCover(school, point, cancel);
+    await _proveTeacherCover(school, point, cancel, exactPrivateResponse: true);
+    final (year, classId, term, period) = selected._slot;
     final day = _schoolDatePath(selected.coverOn);
-    final rows = await _get(
-      _ownCoverPath(school),
-      query: {
-        'from': day,
-        'to': day,
-        'limit': 1,
-        'after': ?_coverPointAfter(selected._cursor),
-      },
+    final fresh = await _read<OwnTeacherCover?>(
+      '${_ownCoverPath(school)}/occurrences/'
+      '$year/$classId/$term/$period/$day/${selected._cursor}',
       cancel: cancel,
       badRequest: _invalidDate,
+      onNotFound: () => null,
       retryUnauthorized: false,
       requireCompleteResponse: true,
-      parse: (row) => OwnTeacherCover._parse(point, row),
+      requirePrivateNoStore: true,
+      parse: (data) {
+        if (data is! Map<String, Object?>) throw _invalid;
+        final row = OwnTeacherCover._parse(point, data);
+        if (row._cursor != selected._cursor ||
+            row._slot != selected._slot ||
+            row.coverOn != selected.coverOn ||
+            row.startsAt != selected.startsAt ||
+            row.endsAt != selected.endsAt ||
+            row.timezone != selected.timezone) {
+          throw _invalid;
+        }
+        return row;
+      },
     );
-    if (rows.length > 1) throw _invalid;
-    final fresh = rows.isEmpty ? null : rows.single;
-    if (fresh != null &&
-        (fresh._cursor.compareTo(selected._cursor) < 0 ||
-            (fresh._cursor == selected._cursor &&
-                fresh._slot != selected._slot))) {
-      throw _invalid;
-    }
-    await _proveTeacherCover(school, point, cancel);
-    return fresh?._cursor == selected._cursor ? fresh : null;
+    await _proveTeacherCover(school, point, cancel, exactPrivateResponse: true);
+    return fresh;
   }
 }
