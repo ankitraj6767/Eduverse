@@ -2,11 +2,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { ApiError } from '../../../../../lib/api';
-import { IncompletePublishedApplicationForm, privateReceipt, publishedForm, publishedSchoolForApplicationRetry } from '../../../../../lib/applicant-api';
+import { hasOtherPublishedForms, IncompletePublishedApplicationForm, privateReceipt, publishedForm, publishedSchoolForApplicationRetry } from '../../../../../lib/applicant-api';
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
-import { formRoute, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
+import { formRoute, SCHOOL_ADMISSION_LIST_ID, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
 import { sessionToken } from '../../../../../lib/auth';
 import { EduverseMark } from '../../../../mark';
 import { ApplicantForm } from './form';
@@ -57,6 +57,9 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
   if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain&&!signInAfterPublicOutage)
     throw published.error;
   const form=published.kind==='loaded'?published.form:null;
+  // Anonymous discovery is separate from any signed-in receipt or sign-in recovery.
+  const otherForms = !token && published.kind === 'loaded' && !form
+    ? await hasOtherPublishedForms(slug,formKey) : false;
   const cancellation=token&&receipt?.outcome==='OPEN'
     ?await getApplicantCancellation(token,{slug,formKey}).catch(()=>null):null;
   // The separate owner-verified reads may straddle a stage change. Keep
@@ -105,6 +108,7 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
       </section>:<section className="panel">
         {signInAfterPublicOutage?<p className="lead">We couldn’t check whether this form is accepting applications.</p>
           :form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
+        {otherForms&&<p><a className="text-link" href={'/schools/'+slug+'#'+SCHOOL_ADMISSION_LIST_ID}>Browse open applications</a></p>}
         <p><a className="text-link" href={privateStatusUrl}>Check verified status only</a></p>
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
         {form&&token&&!signInAgain?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
