@@ -1,11 +1,18 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -43,6 +50,13 @@ class SchoolStock {
     ResponseEntity<SchoolStockItem> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID item) {
         return ok(service.detail(SchoolDirectory.subject(jwt),school,item));
     }
+    // A read-only body lookup keeps the stock code out of the request URL.
+    @PostMapping(path="/code-lookup",consumes="application/json",produces="application/json")
+    ResponseEntity<SchoolStockItem> codeLookup(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestBody StockCodeLookup input) {
+        return service.codeLookup(SchoolDirectory.subject(jwt),school,input.code()).map(SchoolStock::ok)
+            .orElseGet(()->ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build());
+    }
     @PutMapping(ITEM+"/label")
     ResponseEntity<StockItemReceipt> rename(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID item,
         @Valid @RequestBody RenameStockItem input) {
@@ -73,6 +87,21 @@ class SchoolStock {
 
 record StockCapability(boolean canRead,boolean canManage) {}
 record SchoolStockItem(UUID id,String code,String label,String unitLabel,int quantity,boolean active,long revision) {}
+@JsonDeserialize(using=StockCodeLookup.Decoder.class)
+record StockCodeLookup(String code) {
+    static final class Decoder extends JsonDeserializer<StockCodeLookup> {
+        @Override public StockCodeLookup deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+            if(!parser.isExpectedStartObjectToken()||parser.nextToken()!=JsonToken.FIELD_NAME||
+                !"code".equals(parser.currentName())||parser.nextToken()!=JsonToken.VALUE_STRING) return invalid(context);
+            String code=parser.getText();
+            if(code.length()>40||parser.nextToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null) return invalid(context);
+            return new StockCodeLookup(code);
+        }
+        private static StockCodeLookup invalid(DeserializationContext context) throws IOException {
+            return context.reportInputMismatch(StockCodeLookup.class,"Expected exactly one stock code");
+        }
+    }
+}
 record StockItemReceipt(UUID id,boolean active,long revision) {}
 record StockMovementReceipt(UUID id,long itemRevision) {}
 record StockMoveResult(StockMovementReceipt receipt,boolean created) {}
@@ -122,15 +151,22 @@ class SchoolStockService {
         return exact(db.sql("select "+ITEM_FIELDS+ITEMS+" and id=:id"),school,item).query(SchoolStockItem.class).optional()
             .orElseThrow(SchoolStockService::notFound);
     }
+    @Transactional(readOnly=true)
+    Optional<SchoolStockItem> codeLookup(String actor,UUID school,String rawCode) {
+        access(actor,school,READ);
+        var match=db.sql("select "+ITEM_FIELDS+ITEMS+" and code=:code")
+            .param("school",school).param("code",canonicalCode(rawCode)).query(SchoolStockItem.class).optional();
+        schools.require(actor,school,READ);
+        return match;
+    }
     @Transactional
     StockItemReceipt create(String actor,UUID school,NewStockItem input) {
         access(actor,school,MANAGE);
-        var code=input.code().strip();
-        if(!code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,39}"))throw invalid();
+        var code=canonicalCode(input.code());
         var item=exact(db.sql("""
             insert into school_stock_item(school_id,id,code,label,unit_label)
             values(:school,:id,:code,:label,:unit) on conflict do nothing returning
-            """+RECEIPT),school,UUID.randomUUID()).param("code",code.toUpperCase(Locale.ROOT))
+            """+RECEIPT),school,UUID.randomUUID()).param("code",code)
             .param("label",text(input.label())).param("unit",text(input.unitLabel())).query(StockItemReceipt.class)
             .optional().orElseThrow(SchoolStockService::conflict);
         schools.require(actor,school,MANAGE);
@@ -226,6 +262,11 @@ class SchoolStockService {
         SchoolModuleService.lock(db,school,"inventory",true);
     }
     private static void current(StockLockedItem row,long expected) {if(!row.active()||row.revision()!=expected)throw conflict();}
+    private static String canonicalCode(String value) {
+        var code=value.strip();
+        if(!code.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,39}"))throw invalid();
+        return code.toUpperCase(Locale.ROOT);
+    }
     private static String text(String value) {
         if(value.strip().isEmpty()||value.codePoints().anyMatch(Character::isISOControl))throw invalid();
         return value.strip();

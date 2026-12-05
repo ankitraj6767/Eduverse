@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.DriverManager;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -27,6 +28,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -37,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class SchoolStockTest {
-    private static final UUID SCHOOL=id(1), SECOND=id(2);
+    private static final UUID SCHOOL=id(1), SECOND=id(2), LOOKUP_SCHOOL=id(3), LOOKUP_OTHER=id(4);
     private static final String ROOT="/api/v1/schools/"+SCHOOL+"/inventory/stock", ITEMS=ROOT+"/items";
     private static final String READ="stock-test-reader", MANAGE="stock-test-manager", PEER="stock-test-other-manager", OUTSIDE="stock-test-outside";
     private static final String TZ="Pacific/Kiritimati";
@@ -57,11 +59,14 @@ class SchoolStockTest {
                 assertThat(rows.next()).isTrue();
                 today=rows.getObject(1,LocalDate.class);
             }
-            for(UUID school:List.of(SCHOOL,SECOND)){
+            var slugs=Map.of(SCHOOL,"synthetic-stock-cedar",SECOND,"synthetic-stock-willow",
+                LOOKUP_SCHOOL,"synthetic-stock-lookup-cedar",LOOKUP_OTHER,"synthetic-stock-lookup-willow");
+            for(var entry:slugs.entrySet()){
+                UUID school=entry.getKey();
                 s.execute("""
                     insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                     values ('%s','%s','Synthetic stock school','#164E63','%s','en-IN',false)
-                    """.formatted(school,school.equals(SCHOOL)?"synthetic-stock-cedar":"synthetic-stock-willow",TZ));
+                    """.formatted(school,entry.getValue(),TZ));
                 grant(s,school,READ,"inventory.stock.read");
                 grant(s,school,MANAGE,"inventory.stock.manage");
                 grant(s,school,PEER,"inventory.stock.manage");
@@ -151,12 +156,95 @@ class SchoolStockTest {
         act(get(ITEMS+"/"+concurrent+"/movements"),READ,null).andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].resultingQuantity").value(3));
     }
+    @Test
+    void exactStockCodeLookupKeepsInventoryPrivateAndUnchanged() throws Exception {
+        String firstRoot=ROOT.replace(SCHOOL.toString(),LOOKUP_SCHOOL.toString());
+        String secondRoot=ROOT.replace(SCHOOL.toString(),LOOKUP_OTHER.toString());
+        String route=firstRoot+"/code-lookup", other=secondRoot+"/code-lookup";
+        String code="STORE-12_A.1", body=lookupCode(code);
+
+        act(post(route),READ,body).andExpect(status().isForbidden()).andExpect(header().string("Cache-Control",containsString("no-store")));
+        enable(LOOKUP_SCHOOL);enable(LOOKUP_OTHER);
+        String first=createAt(firstRoot+"/items"," store-12_a.1 ");
+        String second=createAt(secondRoot+"/items",code);
+        String retired=createAt(firstRoot+"/items","RETIRED.1");
+        createAt(secondRoot+"/items","FOREIGN.ONLY");
+        createAt(firstRoot+"/items","STORE-12_A.10");
+        act(put(firstRoot+"/items/"+retired+"/retirement"),MANAGE,revision(0)).andExpect(status().isOk());
+        act(post(firstRoot+"/items/"+first+"/movements"),MANAGE,movement("RECEIPT",7,0,UUID.randomUUID()))
+            .andExpect(status().isCreated());
+
+        String tenants=" where school_id in ('"+LOOKUP_SCHOOL+"','"+LOOKUP_OTHER+"')";
+        long audits=count("select count(*) from audit_event"+tenants);
+        long movements=count("select count(*) from school_stock_movement"+tenants);
+        long items=count("select count(*) from school_stock_item"+tenants);
+        mvc.perform(post(route).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized())
+            .andExpect(header().string("Cache-Control",containsString("no-store")));
+        act(get(route),READ,null).andExpect(status().isMethodNotAllowed());
+        mvc.perform(post(route).contentType(MediaType.TEXT_PLAIN).content(code).with(jwt().jwt(j->j.subject(READ))))
+            .andExpect(status().isUnsupportedMediaType());
+        for(String actor:List.of(MANAGE,OUTSIDE,"synthetic-stock-unlinked")) {
+            for(String input:List.of(body,lookupCode("UNKNOWN"))) {
+                act(post(route),actor,input).andExpect(status().isForbidden())
+                    .andExpect(header().string("Cache-Control",containsString("no-store")))
+                    .andExpect(content().string(""));
+            }
+        }
+
+        var own=parse(act(post(route),READ,lookupCode("\tstore-12_a.1 "))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(jsonPath("$.id").value(first)).andExpect(jsonPath("$.code").value(code))
+            .andExpect(jsonPath("$.label").value("Synthetic item")).andExpect(jsonPath("$.unitLabel").value("piece"))
+            .andExpect(jsonPath("$.quantity").value(7)).andExpect(jsonPath("$.active").value(true))
+            .andExpect(jsonPath("$.revision").value(1)));
+        assertThat(own.size()).isEqualTo(7);
+        act(post(other),READ,body).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(second)).andExpect(jsonPath("$.quantity").value(0));
+        act(post(route),READ,lookupCode("retired.1")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(retired)).andExpect(jsonPath("$.active").value(false))
+            .andExpect(jsonPath("$.quantity").value(0)).andExpect(jsonPath("$.revision").value(1));
+        for(String missing:List.of("STORE-12_A","FOREIGN.ONLY","UNKNOWN")) {
+            act(post(route),READ,lookupCode(missing)).andExpect(status().isNotFound())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(content().string(""));
+        }
+        for(String bad:List.of("", "{}", "null", "[]", "{\"code\":null}", "{\"code\":5}", "{\"code\":[\"A\"]}",
+            "{\"code\":\"a\"}{}", "{\"code\":\"a\",\"code\":\"b\"}", "{\"code\":\"a\",\"item\":\"b\"}",
+            lookupCode("A".repeat(41)),lookupCode(" "),lookupCode(".START"),lookupCode("A/B"),lookupCode("A B"),
+            lookupCode("Aé"),lookupCode("A\u0000B"))) {
+            act(post(route),READ,bad).andExpect(status().isBadRequest())
+                .andExpect(header().string("Cache-Control",containsString("no-store")));
+        }
+        String firstRole="select id from school_role where school_id='"+LOOKUP_SCHOOL+"' and label='"+READ+"'";
+        execute("delete from role_permission where school_id='"+LOOKUP_SCHOOL+"' and permission='inventory.stock.read' and role_id=("
+            +firstRole+")");
+        act(post(route),READ,body).andExpect(status().isForbidden());
+        act(post(other),READ,body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(second));
+        execute("insert into role_permission(school_id,role_id,permission) select '"+LOOKUP_SCHOOL+"',id,'inventory.stock.read' "
+            +"from school_role where id=("+firstRole+") and school_id='"+LOOKUP_SCHOOL+"'");
+        execute("update school_membership set active=false where school_id='"+LOOKUP_SCHOOL+"' and subject='"+READ+"'");
+        act(post(route),READ,body).andExpect(status().isForbidden());
+        execute("update school_membership set active=true where school_id='"+LOOKUP_SCHOOL+"' and subject='"+READ+"'");
+        execute("update school_module_setting set enabled=false where school_id='"+LOOKUP_SCHOOL+"' and module_key='inventory'");
+        act(post(route),READ,body).andExpect(status().isForbidden());
+        act(post(other),READ,body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(second));
+        execute("update school_module_setting set enabled=true where school_id='"+LOOKUP_SCHOOL+"' and module_key='inventory'");
+        act(post(route),READ,body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(first))
+            .andExpect(jsonPath("$.quantity").value(7)).andExpect(jsonPath("$.revision").value(1));
+        assertThat(count("select count(*) from audit_event"+tenants)).isEqualTo(audits);
+        assertThat(count("select count(*) from school_stock_movement"+tenants)).isEqualTo(movements);
+        assertThat(count("select count(*) from school_stock_item"+tenants)).isEqualTo(items);
+    }
+    private String lookupCode(String code)throws Exception {return json.writeValueAsString(Map.of("code",code));}
     private int concurrent(String item,CountDownLatch ready,CountDownLatch go)throws Exception{
         ready.countDown();if(!go.await(10,TimeUnit.SECONDS))throw new AssertionError("Synthetic start barrier timed out");
         return act(post(ITEMS+"/"+item+"/movements"),MANAGE,movement("RECEIPT",3,0,UUID.randomUUID())).andReturn().getResponse().getStatus();
     }
     private String create(String code)throws Exception{
-        return parse(act(post(ITEMS),MANAGE,newItem(code)).andExpect(status().isCreated())
+        return createAt(ITEMS,code);
+    }
+    private String createAt(String items,String code)throws Exception{
+        return parse(act(post(items),MANAGE,newItem(code)).andExpect(status().isCreated())
             .andExpect(jsonPath("$.quantity").doesNotExist())).get("id").asText();
     }
     private ResultActions act(MockHttpServletRequestBuilder method,String actor,String body)throws Exception{

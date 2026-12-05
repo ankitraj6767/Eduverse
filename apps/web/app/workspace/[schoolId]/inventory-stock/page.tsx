@@ -2,15 +2,16 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
-import { key } from '../../../../lib/auth';
+import { key, sessionToken } from '../../../../lib/auth';
 import { schoolStockAlertCapability } from '../../../../lib/stock-alert-api';
 import { STOCK_ALERT_MANAGE, stockAlertPath } from '../../../../lib/stock-alert-contracts';
-import { getExactStockMovement, getStockCapability, getStockItem, getStockItems, getStockLedger, StockMovementReadUnavailable } from '../../../../lib/stock-register-api';
+import { getExactStockMovement, getStockCapability, getStockCodeLookupCapability, getStockItem, getStockItems, getStockLedger, getVerifiedStockCodeDetail, StockMovementReadUnavailable } from '../../../../lib/stock-register-api';
 import { STOCK_REGISTER_PAGE, stockDirectionLabels, stockRegisterQuery, stockRegisterUrl, type StockRegisterChoice } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { StockWriteForm } from './write-form';
+import { StockCodeLookupForm } from './code-lookup-form';
 import styles from './stock-register.module.css';
 
 export const metadata: Metadata = {
@@ -32,13 +33,14 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const query = stockRegisterQuery.safeParse(await searchParams);
   if (!query.success) notFound();
   const { school, token } = await signedSchool((await params).schoolId);
-  const permissions = await academicView(getStockCapability(token, school.id));
-  if (!permissions.canRead && !permissions.canManage) notFound();
   const { selection } = query.data;
   const view = selection ? await openStockRegister(key(), selection, token, school.id) : null;
   if (selection && (!view || view.kind === 'review' || view.kind === 'exact')) notFound();
+  const permissions = await academicView(getStockCapability(token, school.id));
+  if (!permissions.canRead && !permissions.canManage) notFound();
+  if (view?.kind === 'code-item' && !school.permissions.includes('inventory.stock.read')) notFound();
   const movement = view?.kind === 'movement-receipt' || view?.kind === 'history-movement' ? view : null;
-  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger' || movement) && !permissions.canRead) notFound();
+  if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'code-item' || view?.kind === 'ledger' || movement) && !permissions.canRead) notFound();
   if (view?.kind === 'write' && !permissions.canManage) notFound();
   const sign = (choice: StockRegisterChoice) => sealStockRegister(key(), token, school.id, choice);
   const link = async (choice: StockRegisterChoice) => stockRegisterUrl(school.id, await sign(choice));
@@ -50,6 +52,13 @@ export default async function StockRegisterPage({ params, searchParams }: {
   ]);
   const items = view?.kind === 'list' ? await academicView(getStockItems(token, school.id, view.after)) : [];
   const item = view?.kind === 'item' || view?.kind === 'ledger' ? await academicView(getStockItem(token, school.id, view.item)) : null;
+  const codeItem = view?.kind === 'code-item' ? await (async () => {
+    const read = () => getStockCodeLookupCapability(token, school.id).then(({ canRead }) => canRead);
+    if (!await read() || await sessionToken() !== token) return null;
+    const exact = await getVerifiedStockCodeDetail(token, school.id, view.item);
+    return await read() && await sessionToken() === token ? exact : null;
+  })().catch(() => null) : null;
+  const shownItem = codeItem ?? item;
   const alertCutoffUrl = item && view?.kind === 'item' && school.permissions.includes(STOCK_ALERT_MANAGE)
     ? await schoolStockAlertCapability(token, school.id).then((caps) => caps.canManage
       ? stockAlertPath(school.id, item.id) + (item.active ? '' : '?view=read-only') : null).catch(() => null)
@@ -91,6 +100,10 @@ export default async function StockRegisterPage({ params, searchParams }: {
         {knownUrl && <a className="button secondary" href={knownUrl}>Change a known item</a>}
       </nav>
       {!permissions.canRead && <p>Management-only access. Existing item labels, balances, and movement history are not available here.</p>}
+      {!view && permissions.canRead && <StockCodeLookupForm key={school.id} school={school.id} />}
+      {view?.kind === 'code-item' && !codeItem && <section className="panel">
+        <p role="alert">Could not verify this exact stock item. No record was shown.</p>
+      </section>}
       {view?.kind === 'write' && <section className="panel" aria-labelledby="stock-write">
         <h2 id="stock-write">{view.mode === 'create' ? 'New stock item' : 'Change a known stock item'}</h2>
         <StockWriteForm key={selection} school={school.id} mode={view.mode} />
@@ -105,16 +118,16 @@ export default async function StockRegisterPage({ params, searchParams }: {
           {nextItems && <a href={nextItems}>Next page</a>}
         </nav>}
       </section>}
-      {item && view?.kind === 'item' && <section className="panel" aria-labelledby="stock-item">
+      {shownItem && (view?.kind === 'item' || view?.kind === 'code-item') && <section className="panel" aria-labelledby="stock-item">
         <h2 id="stock-item">Stock item details</h2>
-        <dl><dt>Label</dt><dd>{item.label}</dd><dt>Code</dt><dd>{item.code}</dd><dt>Unit</dt><dd>{item.unitLabel}</dd>
-          <dt>Balance</dt><dd>{item.quantity} {item.unitLabel}</dd><dt>Status</dt><dd>{item.active ? 'Active' : 'Retired'}</dd>
-          <dt>Item reference</dt><dd><code>{item.id}</code></dd><dt>Current revision</dt><dd>{item.revision}</dd></dl>
+        <dl><dt>Label</dt><dd>{shownItem.label}</dd><dt>Code</dt><dd>{shownItem.code}</dd><dt>Unit</dt><dd>{shownItem.unitLabel}</dd>
+          <dt>Balance</dt><dd>{shownItem.quantity} {shownItem.unitLabel}</dd><dt>Status</dt><dd>{shownItem.active ? 'Active' : 'Retired'}</dd>
+          <dt>Item reference</dt><dd><code>{shownItem.id}</code></dd><dt>Current revision</dt><dd>{shownItem.revision}</dd></dl>
         {alertCutoffUrl && <p><a className="button secondary" href={alertCutoffUrl}>
-          {item.active ? 'Configure low-stock cutoff' : 'View retired item cutoff'}
+          {shownItem.active ? 'Configure low-stock cutoff' : 'View retired item cutoff'}
         </a></p>}
         {history && <p><a className="button secondary" href={history}>View movement history</a></p>}
-        {target && <StockWriteForm key={selection} school={school.id} mode="known"
+        {target && item && <StockWriteForm key={selection} school={school.id} mode="known"
           target={{ item: item.id, revision: item.revision, retirementAvailable: item.quantity === 0, selection: target }} />}
       </section>}
       {movement && <section className="panel" aria-labelledby="recorded-stock-movement">
