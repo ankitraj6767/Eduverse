@@ -11,6 +11,7 @@ class _ClassTools extends StatelessWidget {
     required this.open,
     this.openTimetable,
     this.openAgenda,
+    this.openAnnouncements,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -22,11 +23,15 @@ class _ClassTools extends StatelessWidget {
   final ValueChanged<_ClassTool> open;
   final VoidCallback? openTimetable;
   final VoidCallback? openAgenda;
+  final VoidCallback? openAnnouncements;
   final String sectionLabel;
+
+  int get _announcementPosition =>
+      3 + (openTimetable == null ? 0 : 1) + (openAgenda == null ? 0 : 1);
 
   @override
   Widget build(BuildContext context) => _List(
-    count: 3 + (openTimetable == null ? 0 : 1) + (openAgenda == null ? 0 : 1),
+    count: _announcementPosition + (openAnnouncements == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -51,6 +56,15 @@ class _ClassTools extends StatelessWidget {
           subtitle: const Text('See scheduled periods in school local time.'),
           trailing: const Icon(Icons.chevron_right),
           onTap: openTimetable,
+        ),
+      ),
+      _ when openAnnouncements != null && i == _announcementPosition => Card(
+        child: ListTile(
+          leading: const Icon(Icons.campaign_outlined),
+          title: const Text('Class announcement drafts'),
+          subtitle: const Text('Review and publish an existing draft for this class.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openAnnouncements,
         ),
       ),
       _ => Card(

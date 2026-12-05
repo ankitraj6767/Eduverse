@@ -55,9 +55,11 @@ import { createCampusDirectoryFixture } from './campus-directory-fixture.mjs';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { createAdmissionPlacementFixture } from './admission-placement-fixture.mjs';
 import { createTransportRouteServiceDayFixture } from './transport-route-service-day-fixture.mjs';
+import { createStudentRecordSampleFixture } from './student-record-sample-fixture.mjs';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
 
 const guardianSchoolSwitch = guardianSchoolSwitchFixture();
+const studentRecordSampleFixture = createStudentRecordSampleFixture();
 const routeServiceDayFixture = createTransportRouteServiceDayFixture();
 const guardianSwitchToken = 'synthetic-guardian-switch-' + crypto.randomUUID();
 const publicSchoolHomepageFixture = createPublicSchoolHomepageFixture();
@@ -1026,6 +1028,7 @@ const requestHandler = async (request, response) => {
     return json(200,fixtureConferenceChanges);
   }
   if(path.pathname==='/health/school-operations')return json(200,fixtureOperationsCalls);
+  if(path.pathname==='/health/student-record-sample')return studentRecordSampleFixture.health(request,read,json);
   if(path.pathname==='/health/staff-quiz-authoring')return json(200,fixtureQuizEvents);
   if(path.pathname==='/health/staff-certificates')return json(200,fixtureCertificateEvents);
   if(path.pathname==='/health/staff-helpdesk')return json(200,fixtureHelpdeskStaffCalls);
@@ -2861,6 +2864,7 @@ const requestHandler = async (request, response) => {
     ...operationalFollowUpsFixture.memberSchools,
     ...orphanHelpdeskRecoveryFixture.memberSchools,
     ...workspaceQuickLinksFixture.memberSchools,
+    ...studentRecordSampleFixture.memberships(),
     ...staffTerminologyFixture.memberSchools,
     ...placementProvenanceFixture.memberSchools,
     ...invoiceIntegrityFixture.memberSchools,
@@ -4448,6 +4452,8 @@ const requestHandler = async (request, response) => {
     students.set(updated.studentNumber, updated);
     return json(200, updated);
   }
+  if (studentRecordSampleFixture.readOnlyRoster(path.pathname))
+    return request.method === 'GET' ? json(200, []) : json(405, {});
   if (path.pathname === '/api/v1/schools/' + foreign + '/students') return json(403, {});
   if (path.pathname === '/api/v1/schools/' + school + '/students') {
     if (request.method === 'POST') {

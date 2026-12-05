@@ -23,6 +23,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         ),
       );
     }
+    if (_showClassAnnouncements && school.canPublishClassNotices) {
+      return _StaffClassAnnouncementsView(
+        key: _classAnnouncements,
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+      );
+    }
     if (_showTimetable) return _assignedTimetablePage(school, assigned);
     return switch (_classTool) {
       _ClassTool.roster => _PagedStudents(
@@ -168,6 +176,9 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         attendanceDeniedMessage: 'Attendance is disabled for this class.',
         open: _selectClassTool,
         openTimetable: _openAssignedTimetable,
+        openAnnouncements: school.canPublishClassNotices
+            ? _openStaffClassAnnouncements
+            : null,
       ),
     };
   }
