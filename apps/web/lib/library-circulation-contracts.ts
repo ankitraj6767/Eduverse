@@ -15,7 +15,7 @@ export const staffLoanSchema = z.object({id:circulationId, bookId:circulationId,
 }).refine(({issuedOn,dueOn,returnedOn}) => issuedOn <= dueOn && (!returnedOn || issuedOn <= returnedOn));
 export const lendableCopySchema = z.object({bookId:circulationId, copyId:circulationId, title:plain(180), accessionCode:accession});
 export const borrowerSchema = z.object({studentId:circulationId, studentName:plain(160)});
-export const circulationPageQuery = z.strictObject({after:circulationId.optional()});
+export const circulationPageQuery = z.strictObject({after:circulationId.optional(),focus:z.enum(['open','returned']).optional()});
 export const circulationSearchSchema = z.strictObject({search:plain(80).min(2), after:circulationId.optional()});
 export const accessionLookupInput = z.strictObject({
   mode:z.literal('accession'),

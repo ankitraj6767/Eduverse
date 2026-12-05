@@ -25,9 +25,9 @@ function loan(n:number,accessionCode:string,returnedOn:string|null=null){
 }
 
 type FixtureBook={id:string;title:string;author:string;isbn:string|null;state:'PUBLISHED'|'ARCHIVED';revision:number;activeCopies:number};
-function fixture({loans,permission='library.loans.read',canRead=true,exactStatus=200,catalogGrant,books=[],bookStatus=200,catalogEnabled=true}:{
+function fixture({loans,permission='library.loans.read',canRead=true,exactStatus=200,catalogGrant,books=[],bookStatus=200,catalogEnabled=true,ledgerEnvelope}:{
   loans:ReturnType<typeof loan>[];permission?:string;canRead?:boolean;exactStatus?:number;
-  catalogGrant?:string;books?:FixtureBook[];bookStatus?:number;catalogEnabled?:boolean;
+  catalogGrant?:string;books?:FixtureBook[];bookStatus?:number;catalogEnabled?:boolean;ledgerEnvelope?:ResponseInit;
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -55,7 +55,7 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
     if(path===caps)return Response.json({canRead,canIssue:false,schoolToday:today});
     if(path===loanApi){
       const after=url.searchParams.get('after')??'';
-      return Response.json(loans.filter((row)=>row.id>after).slice(0,Number(url.searchParams.get('limit'))));
+      return Response.json(loans.filter((row)=>row.id>after).slice(0,Number(url.searchParams.get('limit'))),ledgerEnvelope);
     }
     assert.ok(path.startsWith(loanApi+'/'));
     assert.equal(url.search,'','the exact loan read must never receive a list cursor');
@@ -88,16 +88,16 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
     return module.exports;
   }
   const entry=load(resolve(web,'app/workspace/[schoolId]/library-circulation/page.tsx')) as {
-    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
+    default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<{after?:string|string[];focus?:string|string[]}>})=>Promise<ReactNode>;
   };
-  return {calls,async render(after?:string|string[]){
-    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(after?{after}:{})}));
-  },async detail(loanId:string,after?:string|string[]){
+  return {calls,async render(after?:string|string[],focus?:string|string[]){
+    return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({...(after?{after}:{}),...(focus?{focus}:{})})}));
+  },async detail(loanId:string,after?:string|string[],focus?:string|string[]){
     const page=load(resolve(web,'app/workspace/[schoolId]/library-circulation/[loanId]/page.tsx')) as {
-      default:(props:{params:Promise<{schoolId:string;loanId:string}>;searchParams:Promise<{after?:string|string[]}>})=>Promise<ReactNode>;
+      default:(props:{params:Promise<{schoolId:string;loanId:string}>;searchParams:Promise<{after?:string|string[];focus?:string|string[]}>})=>Promise<ReactNode>;
     };
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,loanId}),
-      searchParams:Promise.resolve(after?{after}:{})}));
+      searchParams:Promise.resolve({...(after?{after}:{}),...(focus?{focus}:{})})}));
   },async book(bookId:string,schoolId=school.id){
     const page=load(resolve(web,'app/workspace/[schoolId]/library/[bookId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/library/[bookId]/page.tsx');
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId,bookId}),searchParams:Promise.resolve({})}));
@@ -241,5 +241,45 @@ test('a loan-only role has no book handoff and saved navigation rechecks catalog
     const denied=fixture({loans:[checkedOut],catalogGrant:'library.read',bookStatus:status,books:[edition]});
     await assert.rejects(denied.book(edition.id),missing);
     assert.deepEqual(denied.calls.map(({path})=>path),[member,catalogCap,bookApi+'/'+edition.id]);
+  }
+});
+
+test('checked-out and returned focus are page-local, preserve the native after cursor, and return from the exact loan',async()=>{
+  const loans=Array.from({length:21},(_,i)=>loan(i+21,'KNOWN-COPY-'+i,i===1||i===20?null:'2026-11-26'));
+  const after=id(20);
+  const f=fixture({loans});
+  const open=await f.render(after,'open');
+  assert.match(open,/Other pages may contain matches/);
+  assert.deepEqual(loanLinks(open).map(({href})=>href),[route+'/'+id(22)+'?after='+after+'&amp;focus=open']);
+  assert.deepEqual(Object.fromEntries(exactAnchor(open,'Next page').searchParams),{after:id(40),focus:'open'});
+  assert.deepEqual(Object.fromEntries(exactAnchor(open,'First page').searchParams),{focus:'open'});
+  assert.deepEqual(Object.fromEntries(exactAnchor(open,'All loans').searchParams),{after});
+  assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},{path:loanApi,query:{limit:'21',after}}]);
+  const detail=await f.detail(id(22),after,'open');
+  assert.deepEqual(Object.fromEntries(exactAnchor(detail,'Back to circulation').searchParams),{after,focus:'open'});
+  assert.deepEqual(f.calls.slice(-1),[{path:loanApi+'/'+id(22),query:{}}]);
+  const returned=await f.render(after,'returned');
+  assert.equal(loanLinks(returned).length,19);
+  assert.doesNotMatch(returned,/KNOWN-COPY-20/); // Native lookahead not inspected.
+});
+
+test('filtered empty does not hide Next, and partial pages provide only a same-focus retry',async()=>{
+  const loans=Array.from({length:21},(_,i)=>loan(i+21,'CHECK-COPY-'+i,i===20?null:'2026-11-26'));
+  const after=id(20);
+  const open=await fixture({loans}).render(after,'open');
+  assert.match(open,/No checked-out loans on this page/);
+  assert.equal(loanLinks(open).length,0);
+  assert.deepEqual(Object.fromEntries(exactAnchor(open,'Next page').searchParams),{after:id(40),focus:'open'});
+  const partial=await fixture({loans,ledgerEnvelope:{status:206}}).render(after,'open');
+  assert.match(partial,/ledger page could not be verified/);
+  assert.doesNotMatch(partial,/No checked-out loans|CHECK-COPY-|Next page/);
+  assert.deepEqual(Object.fromEntries(exactAnchor(partial,'Retry this ledger page').searchParams),{after,focus:'open'});
+});
+
+test('the ledger rejects an invalid or repeated focus before any school or loan read',async()=>{
+  for(const focus of ['global',['open','returned']]){
+    const f=fixture({loans:[]});
+    await assert.rejects(f.render(undefined,focus),missing);
+    assert.deepEqual(f.calls,[]);
   }
 });

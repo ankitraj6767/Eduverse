@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { readWholeLoanLedger, UnverifiedLoanLedger } from './library-circulation-desk';
 import {
   accessionLookupInput, borrowerSchema, CIRCULATION_PAGE, lendableCopySchema, loanCapabilitySchema, staffLoanSchema,
   strictCirculationPage, type AccessionLookup, type AccessionLookupOutcome, type CirculationSearch, type ReviewTicketPayload,
@@ -15,9 +16,11 @@ export async function libraryLoanCapabilities(token:string, school:string) {
   return loanCapabilitySchema.parse(await (await response(library(school) + '/loan-capabilities', token)).json());
 }
 export async function schoolLibraryLoans(token:string, school:string, after?:string) {
-  const rows = z.array(staffLoanSchema).max(CIRCULATION_PAGE + 1)
-    .parse(await (await response(library(school) + '/loans' + params(after), token)).json());
-  return strictCirculationPage(rows, ({id}) => id, after);
+  const raw=await readWholeLoanLedger(await response(library(school)+'/loans'+params(after),token));
+  const rows=z.array(staffLoanSchema).max(CIRCULATION_PAGE+1).safeParse(raw);
+  if(!rows.success)throw new UnverifiedLoanLedger();
+  try{return strictCirculationPage(rows.data,({id})=>id,after);}
+  catch{throw new UnverifiedLoanLedger();}
 }
 export async function schoolLibraryLoan(token:string, school:string, loan:string) {
   const result = staffLoanSchema.parse(await (await response(exactLoan(school, loan), token)).json());

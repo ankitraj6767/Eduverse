@@ -4,6 +4,7 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {schoolLibraryLoan} from '../../../../../lib/library-circulation-api';
 import {circulationId} from '../../../../../lib/library-circulation-contracts';
+import {isLoanDeskFocus,loanDeskSearch} from '../../../../../lib/library-circulation-desk';
 import {LIBRARY_MANAGE,LIBRARY_READ} from '../../../../../lib/staff-library-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import styles from '../../homework/homework.module.css';
@@ -15,17 +16,19 @@ export const metadata:Metadata = {title:'Library loan detail',robots:{index:fals
 export const dynamic = 'force-dynamic';
 export default async function CirculationLoan({params,searchParams}: {
   params:Promise<{schoolId:string;loanId:string}>;
-  searchParams:Promise<{after?:string|string[]}>;
+  searchParams:Promise<{after?:string|string[];focus?:string|string[]}>;
 }) {
   const ids = await params;
   const id = circulationId.safeParse(ids.loanId);
   if (!id.success) notFound();
   const {token,school,canIssue,base,schoolToday} = await circulationAccess(ids.schoolId);
   const loan = await academicView(schoolLibraryLoan(token,school.id,id.data));
-  const after = circulationId.safeParse((await searchParams).after);
+  const query=await searchParams;
+  const after=circulationId.safeParse(query.after);
   const canReadCatalogue = school.permissions.includes(LIBRARY_READ) || school.permissions.includes(LIBRARY_MANAGE);
   // The list is ordered by loan ID. A return hint never selects or authorizes this loan.
-  const back = after.success && after.data < loan.id ? base+'?'+new URLSearchParams({after:after.data}) : base;
+  const back=base+loanDeskSearch(after.success&&after.data<loan.id?after.data:undefined,
+    isLoanDeskFocus(query.focus)?query.focus:undefined);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={loan.title} caption="Staff circulation">
     <Link prefetch={false} className="text-link" href={back}>Back to circulation</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-record">
