@@ -164,3 +164,54 @@ test('reporter explicitly checks one exact status for changes without exposing h
     await request.post(trace,{data:{mode:null}});
   }
 });
+
+test('own facility cancellation requires a complete exact review and retries the same request',async({page,request})=>{
+  await login(page);
+  await request.post(trace,{data:{mode:'on',reset:true,seed:true}});
+  try {
+    await page.goto(school);
+    await page.getByRole('link',{name:'My facility maintenance'}).click();
+    await page.getByLabel('Category reference').fill(category);
+    await page.getByLabel('Facility reference').fill(facility);
+    await page.getByRole('button',{name:'Continue to this facility'}).click();
+    await page.getByRole('link',{name:'View my requests'}).click();
+    await page.getByRole('link',{name:'Lighting',exact:true}).click();
+    const detail=page.getByRole('region',{name:'Maintenance request details'});
+    const reviewLink=detail.getByRole('link',{name:'Review cancellation'});
+    await expect(reviewLink).toBeVisible();
+    const href=await reviewLink.getAttribute('href');
+    expect(href).toBeTruthy();
+    expect(href).not.toContain(facility);
+    expect(href).not.toContain('45c8dee2');
+    await request.post(trace,{data:{mode:'cancel-review-partial'}});
+    await reviewLink.click();
+    const review=page.getByRole('region',{name:'Review exact cancellation'});
+    await expect(review.getByRole('heading')).toBeVisible();
+    await expect(review.getByRole('button',{name:'Confirm cancellation'})).toHaveCount(0);
+    await expect(review.getByText('Synthetic physical issue 1',{exact:true})).toHaveCount(0);
+    await expect(review.getByRole('alert')).toContainText('Could not verify');
+    const retry=review.getByRole('link',{name:'Retry this exact cancellation review'});
+    await expect(retry).toHaveAttribute('href',href!);
+    await request.post(trace,{data:{mode:'status-outage'}});
+    await retry.click();
+    await expect(review.getByRole('alert')).toContainText('Could not verify');
+    await expect(review.getByRole('button',{name:'Confirm cancellation'})).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([
+      {action:'read'},{action:'read-exact'},{action:'read-exact'},{action:'read-exact'},
+    ]);
+    await request.post(trace,{data:{mode:'on'}});
+    const recovered=page.waitForResponse((res)=>res.request().isNavigationRequest()&&new URL(res.url()).pathname===root);
+    await retry.click();
+    expect((await recovered).headers()['cache-control']).toContain('no-store');
+    await expect(review.getByText('Synthetic physical issue 1',{exact:true})).toBeVisible();
+    const confirm=review.getByRole('button',{name:'Confirm cancellation'});
+    await expect(confirm).toBeDisabled();
+    await review.getByRole('checkbox').check();
+    await confirm.click();
+    await expect(review.getByRole('status')).toContainText('Maintenance request cancelled.');
+    expect(await (await request.get(trace)).json()).toEqual([
+      {action:'read'},{action:'read-exact'},{action:'read-exact'},{action:'read-exact'},
+      {action:'read-exact'},{action:'cancel',input:{expectedRevision:0}},
+    ]);
+  } finally {await request.post(trace,{data:{mode:null}});}
+});

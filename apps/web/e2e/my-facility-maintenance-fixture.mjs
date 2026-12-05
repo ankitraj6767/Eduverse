@@ -14,7 +14,7 @@ export function createMyFacilityMaintenanceFixture({school,accessToken}) {
     if(request.method==='GET')return json(200,calls);
     if(request.method!=='POST')return json(405,{});
     const input=JSON.parse(await read(request));
-    if(![null,'on','off','ambiguous','stale','status-outage','status-mismatch'].includes(input.mode))return json(400,{});
+    if(![null,'on','off','ambiguous','stale','status-outage','status-mismatch','cancel-review-partial'].includes(input.mode))return json(400,{});
     mode=input.mode;
     if(input.reset) {calls.length=0;rows=input.seed?Array.from({length:25},(_,index)=>issue(index+1)):[];operations=new Map();}
     if(input.advanceOwnStatus===true&&mode==='on') {
@@ -38,6 +38,7 @@ export function createMyFacilityMaintenanceFixture({school,accessToken}) {
       calls.push({action:id?'read-exact':'read'});
       if(id) {
         const found=rows.find((row)=>row.id===id);
+        if(found&&id===idFor(1)&&mode==='cancel-review-partial')return response(206,found);
         if(found&&id===idFor(1)&&mode==='status-outage')return response(503);
         if(found&&id===idFor(1)&&mode==='status-mismatch')return response(200,{...found,id:idFor(2)});
         return found?response(200,found):response(404);
