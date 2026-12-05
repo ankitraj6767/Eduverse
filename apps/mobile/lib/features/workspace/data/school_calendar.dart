@@ -41,6 +41,7 @@ class PublishedCalendarEvent {
     this._eventId,
     this._registration,
     this._closure,
+    this._linkedClosure,
     this.title,
     this.kind,
     this.startsOn,
@@ -52,6 +53,7 @@ class PublishedCalendarEvent {
   final String _eventId;
   final _CalendarEventProvenance? _registration;
   final _CalendarEventProvenance? _closure;
+  final _CalendarEventProvenance? _linkedClosure;
   final String title;
   final PublishedCalendarKind kind;
   final DateTime startsOn;
@@ -96,6 +98,7 @@ class PublishedCalendarEvent {
       kind == PublishedCalendarKind.closure && classLabel == null
           ? provenance
           : null,
+      kind == PublishedCalendarKind.closure ? provenance : null,
       _field(data, 'title', 120),
       kind,
       start,
@@ -120,6 +123,17 @@ class SchoolCalendarCursor {
   final String _last;
 }
 
+class LinkedClosureChildrenPage {
+  const LinkedClosureChildrenPage._(this._event, this._source, this._load);
+
+  final PublishedCalendarEvent _event;
+  final LinkedChildPage _source;
+  final CancelToken _load;
+
+  List<LinkedChild> get children => List.unmodifiable(_source.children);
+  LinkedChildCursor? get next => _source.next;
+}
+
 class SchoolCalendarPage {
   const SchoolCalendarPage._(
     this.events,
@@ -133,6 +147,11 @@ class SchoolCalendarPage {
   final MyStudentAccess? _ownStudent;
   final CancelToken? _load;
   final bool Function()? _closureProofIsCurrent;
+
+  bool canChooseLinkedClosureChild(PublishedCalendarEvent event) =>
+      !(_load?.isCancelled ?? false) &&
+      event._linkedClosure != null &&
+      events.any((listed) => identical(listed, event));
 
   bool canCheckOwnSchoolWideClosure(PublishedCalendarEvent event) =>
       !(_load?.isCancelled ?? false) &&
@@ -257,6 +276,119 @@ extension SchoolCalendarDirectory on SchoolDirectory {
     return own;
   }
 
+  void _requireLinkedClosureSelection(
+    SchoolMembership school,
+    SchoolCalendarRange range,
+    SchoolCalendarPage page,
+    PublishedCalendarEvent event,
+    CancelToken cancel,
+  ) {
+    final origin = event._linkedClosure;
+    if (origin == null || !page.canChooseLinkedClosureChild(event)) {
+      throw _forbidden;
+    }
+    _requireClosureScope(school, range, origin.scope, cancel);
+  }
+
+  Future<LinkedClosureChildrenPage> linkedClosureChildren(
+    SchoolMembership school,
+    SchoolCalendarRange range,
+    SchoolCalendarPage page,
+    PublishedCalendarEvent event, {
+    LinkedChildCursor? after,
+    required CancelToken cancel,
+  }) async {
+    _requireLinkedClosureSelection(school, range, page, event, cancel);
+    final source = await _readLinkedChildren(
+      school,
+      after: after,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
+    _requireLinkedClosureSelection(school, range, page, event, cancel);
+    return LinkedClosureChildrenPage._(event, source, cancel);
+  }
+
+  /// Checks one recorded closure for the explicitly chosen linked child.
+  /// A neutral failure does not establish that school is open.
+  Future<bool> checkLinkedCalendarClosure(
+    SchoolMembership school,
+    SchoolCalendarRange range,
+    SchoolCalendarPage page,
+    PublishedCalendarEvent event,
+    LinkedClosureChildrenPage selection,
+    LinkedChild child, {
+    required CancelToken cancel,
+  }) async {
+    void requireCurrent() {
+      _requireLinkedClosureSelection(school, range, page, event, cancel);
+      if (selection._load.isCancelled ||
+          !identical(selection._event, event) ||
+          selection._source.familyAccess?._scope != _familyScope(school) ||
+          !selection._source.children.any((row) => identical(row, child))) {
+        throw _forbidden;
+      }
+    }
+
+    Future<bool> currentlyLinked() async {
+      final fresh = await _readLinkedChildren(
+        school,
+        after: selection._source._after,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      requireCurrent();
+      return fresh.familyAccess?._scope == _familyScope(school) &&
+          fresh.children.any((row) => row._studentId == child._studentId);
+    }
+
+    requireCurrent();
+    if (!await currentlyLinked()) return false;
+    final fresh = await myCalendar(
+      school,
+      range,
+      after: event._linkedClosure!.before,
+      cancel: cancel,
+    );
+    requireCurrent();
+    if (!fresh.events.any(
+      (row) =>
+          row._linkedClosure != null &&
+          row._eventId == event._eventId &&
+          row.startsOn == event.startsOn &&
+          row.endsOn == event.endsOn &&
+          row.classLabel == event.classLabel &&
+          row.section == event.section &&
+          row.title == event.title,
+    )) {
+      return false;
+    }
+
+    final link = child._studentId;
+    final verified = await _read<bool>(
+      '/api/v1/schools/${school.id}/my-calendar/children/$link/closures/${event._eventId}',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: 1024,
+      onNotFound: () => false,
+      parse: (raw) {
+        _verifyCalendarClosure(
+          raw,
+          event,
+          expectedScope: event.classLabel == null
+              ? 'SCHOOL_WIDE'
+              : 'RECORDED_CLASS',
+        );
+        return true;
+      },
+    );
+    requireCurrent();
+    return verified && await currentlyLinked();
+  }
+
   /// Confirms an exact selected school-wide row, not school status for today.
   /// This never looks up a class closure or a guardian's linked child.
   Future<void> checkOwnSchoolWideClosure(
@@ -310,7 +442,8 @@ extension SchoolCalendarDirectory on SchoolDirectory {
         requirePrivateNoStore: true,
         requireJsonMediaType: true,
         rawJsonByteLimit: 1024,
-        parse: (raw) => _verifyOwnSchoolWideClosure(raw, event),
+        parse: (raw) =>
+            _verifyCalendarClosure(raw, event, expectedScope: 'SCHOOL_WIDE'),
       );
     } on DirectoryFailure {
       rethrow;
@@ -330,7 +463,11 @@ final _closureKeyValue = RegExp(
 );
 final _closureLeadingSpace = RegExp(r'^[ \t\n\r]*');
 
-void _verifyOwnSchoolWideClosure(Object? raw, PublishedCalendarEvent event) {
+void _verifyCalendarClosure(
+  Object? raw,
+  PublishedCalendarEvent event, {
+  required String expectedScope,
+}) {
   if (raw is! String) throw _invalid;
   var at = _closureLeadingSpace.firstMatch(raw)!.end;
   if (at >= raw.length || raw[at++] != '{') throw _invalid;
@@ -349,7 +486,7 @@ void _verifyOwnSchoolWideClosure(Object? raw, PublishedCalendarEvent event) {
       _id(values) != event._eventId ||
       _date(values, 'startsOn') != event.startsOn ||
       _date(values, 'endsOn') != event.endsOn ||
-      values['scope'] != 'SCHOOL_WIDE') {
+      values['scope'] != expectedScope) {
     throw _invalid;
   }
 }
