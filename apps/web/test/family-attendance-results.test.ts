@@ -23,8 +23,30 @@ const noAccess=new Error('Synthetic not-found'), signIn=new Error('Synthetic sig
 const historic={cursor:'2025-09-04~'+id(4),date:'2025-09-04',status:'PRESENT',classLabel:'Grade 4',section:'A',yearLabel:'2025–26'};
 type Query=Record<string,string|string[]|undefined>;
 
-function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}: {
-  status?:number|Error|Response;rows?:unknown[];linked?:boolean;own?:boolean;
+function attendanceHistory() {
+  type Listener=(event:Pick<PageTransitionEvent,'persisted'>)=>void;
+  const listeners=new Map<string,Listener>(), effects:(()=>void|(()=>void))[]=[];
+  const styles=new Map<string,[string,string]>();
+  const content={hidden:false,inert:false,style:{setProperty:(name:string,value:string,priority:string)=>styles.set(name,[value,priority])}};
+  const status={hidden:true};
+  let reloads=0;
+  const concealed=()=>{
+    assert.equal(content.hidden,true);
+    assert.equal(content.inert,true);
+    assert.equal(status.hidden,false);
+    assert.deepEqual(styles.get('display'),['none','important']);
+  };
+  return {content,status,effects,listeners,concealed,reloads:()=>reloads,
+    event:(name:string,persisted:boolean)=>listeners.get(name)?.({persisted}),
+    doc:{getElementById:(name:string)=>name==='content'?content:name==='checking-current-attendance-access'?status:null},
+    win:{addEventListener:(name:string,fn:Listener)=>{assert.equal(listeners.has(name),false);listeners.set(name,fn);},
+      removeEventListener:(name:string,fn:Listener)=>{if(listeners.get(name)===fn)listeners.delete(name);},
+      location:{reload:()=>{concealed();reloads++;}}},
+  };
+}
+
+function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false,history}: {
+  status?:number|Error|Response;rows?:unknown[];linked?:boolean;own?:boolean;history?:ReturnType<typeof attendanceHistory>;
 }={}){
   const calls:string[]=[],linkedReads:Record<string,string>[]=[];
   let resultStatus=status,hasLinks=linked;
@@ -57,6 +79,8 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
       if(name==='next/navigation')return {notFound:()=>{throw noAccess;},redirect:(value:string)=>{assert.equal(value,'/workspace');throw signIn;}};
       if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
       if(name.endsWith('.module.css'))return {form:'form',panel:'panel',results:'results',table:'table'};
+      if(name==='react'&&history&&file.endsWith('/my-attendance/history-guard.tsx'))
+        return {...external(name),useLayoutEffect:(effect:()=>void|(()=>void))=>history.effects.push(effect)};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
@@ -67,8 +91,8 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
       if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
-    compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
-      importer,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}});
+    compileFunction(compiled.outputText,['require','module','exports','fetch','process','window','document'],{filename:file})(
+      importer,mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}},history?.win,history?.doc);
     return mod.exports;
   }
   const screen=load(resolve(web,'app/workspace/[schoolId]/my-attendance/page.tsx')) as {
@@ -76,8 +100,58 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false}
   };
   return {calls,linkedReads,restore:()=>{resultStatus=200;},unlink:()=>{hasLinks=false;},async render(query:Query=selection,schoolId=school){
     return renderToStaticMarkup(await screen.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+  },async renderOwnPoint(){
+    const point=load(resolve(web,'app/workspace/[schoolId]/my-attendance/[date]/[year]/page.tsx')) as {
+      default:(props:{params:Promise<{schoolId:string;date:string;year:string}>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await point.default({params:Promise.resolve({schoolId:school,date:historic.date,year:id(4)})}));
   }};
 }
+
+const neutralAttendanceStatus=/<p id="checking-current-attendance-access"[^>]*role="status" hidden="">Checking current attendance access…<\/p>\s*<main id="content"/;
+
+test('selected family attendance conceals the current private main before a retained snapshot, then rechecks once',async()=>{
+  const history=attendanceHistory(), f=fixture({history});
+  const html=await f.render();
+  assert.match(html,neutralAttendanceStatus);
+  assert.match(html,/<td>2025–26<\/td><td><a[^>]*aria-label="Check recorded attendance for Synthetic child,/);
+  assert.match(html,/<td>Present<\/td>/);
+  assert.equal(history.effects.length,1);
+  const cleanup=history.effects[0]!();
+  const before=[...f.calls];
+  history.event('pagehide',false);history.event('pageshow',false);
+  assert.equal(history.content.inert,false);assert.equal(history.content.hidden,false);
+  assert.equal(history.status.hidden,true);assert.equal(history.reloads(),0);
+  history.event('pagehide',true);
+  history.concealed();assert.equal(history.reloads(),0);
+  history.event('pageshow',true);history.event('pageshow',true);
+  history.concealed();assert.equal(history.reloads(),1);
+  assert.deepEqual(f.calls,before,'the guard must not add a background family read');
+  assert.equal(typeof cleanup,'function');cleanup?.();assert.equal(history.listeners.size,0);
+  const deniedHistory=attendanceHistory(), denied=fixture({linked:false,history:deniedHistory});
+  await assert.rejects(denied.render(),noAccess);
+  assert.equal(deniedHistory.effects.length,0);
+});
+
+test('exact own attendance suppresses a retained page even when its save event was not observed',async()=>{
+  const history=attendanceHistory(), f=fixture({own:true,history});
+  const html=await f.renderOwnPoint();
+  assert.match(html,neutralAttendanceStatus);
+  assert.match(html,/Your current recorded mark/);
+  assert.match(html,/<dd>Present<\/dd>/);
+  assert.equal(history.effects.length,1);
+  const cleanup=history.effects[0]!();
+  const before=[...f.calls];
+  history.event('pageshow',false);
+  assert.equal(history.content.hidden,false);assert.equal(history.reloads(),0);
+  history.event('pageshow',true);history.event('pageshow',true);
+  history.concealed();assert.equal(history.reloads(),1);
+  assert.deepEqual(f.calls,before,'the only refresh is a reload of the exact accepted URL');
+  assert.equal(typeof cleanup,'function');cleanup?.();assert.equal(history.listeners.size,0);
+  const deniedHistory=attendanceHistory(), denied=fixture({status:404,own:true,history:deniedHistory});
+  await assert.rejects(denied.renderOwnPoint(),noAccess);
+  assert.equal(deniedHistory.effects.length,0);
+});
 
 test('typed attendance service 5xx preserves the exact linked-child date selection, without false empty history or automatic retries',async()=>{
   const f=fixture({status:503});

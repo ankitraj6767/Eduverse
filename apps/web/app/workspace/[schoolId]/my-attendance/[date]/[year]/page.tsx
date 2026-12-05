@@ -8,7 +8,7 @@ import { familyAttendanceUrl } from '../../../../../../lib/family-attendance-con
 import { ownAttendancePoint } from '../../../../../../lib/own-attendance-point';
 import { ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
-import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
+import { RetainedAttendanceGuard } from '../../history-guard';
 
 export const metadata: Metadata = {
   title: 'Recorded attendance mark', robots: { index: false, follow: false }, referrer: 'no-referrer',
@@ -30,8 +30,8 @@ export default async function OwnAttendanceMark({ params }: {
 
   const attendance = familyAttendanceUrl(school.id);
   const retry = attendance + '/' + date + '/' + year;
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Recorded attendance mark" caption="Private school portal">
-    <RevalidatePrivatePage />
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Recorded attendance mark" caption="Private school portal"
+    beforeMain={<RetainedAttendanceGuard />}>
     <p><a href={familyAttendanceUrl(school.id, { mode: 'student' }, { from: date, to: date })}>Back to my attendance for this date</a></p>
     {mark === undefined ? <section className="panel" aria-labelledby="recorded-point-unavailable">
       <h2 id="recorded-point-unavailable">Attendance mark unavailable</h2>
