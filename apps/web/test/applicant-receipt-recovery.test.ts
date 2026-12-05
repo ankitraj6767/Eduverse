@@ -15,7 +15,8 @@ const school = 'cedar-school';
 const formKey = 'grade-five';
 const token = 'fictional-owner';
 const brandPath = '/api/v1/public/schools/' + school;
-const formPath = brandPath + '/admission-forms/' + formKey;
+const cataloguePath = brandPath + '/admission-forms';
+const formPath = cataloguePath + '/' + formKey;
 const mine = formPath + '/my-application';
 const context = mine + '/cancellation';
 const cancelPath = '/schools/' + school + '/apply/' + formKey + '/cancel';
@@ -28,6 +29,7 @@ const schoolBrand = {slug:school,displayName:'Fixture Public School',brandColor:
 type Fixture = {
   session?: string | null;
   publicReply?: number | object | Error;
+  catalogueReply?: number | object | Error;
   brandReply?: number | object | Error;
   ownReply?: number | object | Error;
   cancelReply?: number | object | Error;
@@ -50,6 +52,7 @@ function fixture(options: Fixture = {}, root = web) {
         ? options.ownReply ?? (authorization === 'Bearer ' + token ? receipt : 404)
         : input.pathname === context
           ? options.cancelReply ?? {outcome:'OPEN',revision:3,canCancel:true}
+          : input.pathname === cataloguePath ? options.catalogueReply ?? 404
           : input.pathname === brandPath ? options.brandReply ?? 404 : 404;
     if (value instanceof Error) throw value;
     if (value instanceof Response) return value;
@@ -188,7 +191,7 @@ test('schema mismatch, authorization errors and non-timeout transport errors sti
     await assert.rejects(fixture({publicReply:503,ownReply}).render());
   }
 });
-test('known unpublished state and open-owner cancellation remain distinct with no extra call',async()=>{
+test('known unpublished state and open-owner cancellation remain distinct with no extra owner call',async()=>{
   for(const publicReply of [404,503]){
     const target=fixture({publicReply,ownReply:{...receipt,outcome:'OPEN'}});
     const html=await target.render();
@@ -199,7 +202,7 @@ test('known unpublished state and open-owner cancellation remain distinct with n
   }
   const unpublished=fixture({session:null,publicReply:404});
   assert.match(await unpublished.render(),/not currently accepting applications/);
-  assert.deepEqual(unpublished.received,[[formPath,null]]);
+  assert.deepEqual(unpublished.received,[[formPath,null],[cataloguePath,null]]);
   const healthyOwner=fixture();
   const healthy=await healthyOwner.render();
   assert.match(healthy,/<h1>Grade Five Admission<\/h1>/);
@@ -374,4 +377,34 @@ test('incomplete publication preserves verified owner receipts, but never reclas
   const closed=await fixture({publicReply:404,ownReply:404}).render();
   assert.match(closed,/not currently accepting/);
   assert.doesNotMatch(closed,/Check the form again|TEST: applicant form/);
+});
+
+test('an anonymous unavailable old form links to current same-school intake only on positive public catalogue evidence', async()=>{
+  const target=fixture({session:null,publicReply:404,catalogueReply:[{formKey:'grade-six',title:'Sibling form title'}]});
+  const html=await target.render();
+  assert.match(html,/This form is not currently accepting applications/);
+  assert.ok(html.includes('href="/schools/'+school+'#school-open-applications">Browse open applications</a>'));
+  assert.match(html,/Sign in to check application status/);
+  assert.doesNotMatch(html,/Sibling form title|TEST: applicant form|Application reference/);
+  assert.deepEqual(target.received,[[formPath,null],[cataloguePath,null]]);
+});
+
+test('other admissions navigation does not infer availability from missing, stale or partial public responses', async()=>{
+  const option={formKey:'grade-six',title:'Optional navigation'};
+  for(const catalogueReply of [[],[form],[option,{formKey:'invalid/path',title:'Bad'}],403,404,503,
+    Response.json([option],{status:202}),Response.json([option],{status:206}),
+    Response.json([option],{headers:{'Content-Range':'items 0-0/2'}}),
+    new Response(JSON.stringify([option]),{headers:{'Content-Type':'text/plain'}}),
+    new DOMException('Not public output','TimeoutError')]){
+    const target=fixture({session:null,publicReply:404,catalogueReply});
+    const html=await target.render();
+    assert.doesNotMatch(html,/Browse open applications|Optional navigation|Not public output|Untrusted upstream body/);
+    assert.deepEqual(target.received,[[formPath,null],[cataloguePath,null]]);
+  }
+  const noInterference=[fixture({session:null,publicReply:503,brandReply:schoolBrand,catalogueReply:[option]}),
+    fixture({publicReply:404,ownReply:receipt,catalogueReply:[option]})];
+  for(const target of noInterference){
+    assert.doesNotMatch(await target.render(),/Browse open applications/);
+    assert.equal(target.received.some(([path])=>path===cataloguePath),false);
+  }
 });
