@@ -1,0 +1,427 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show FilledButton, Scrollable;
+
+import 'academic_browse_test.dart' show firstId;
+import 'assigned_classes_test.dart'
+    show firstAssignment, membershipPath, myClassesPath, secondAssignment;
+import 'class_roster_test.dart' show firstClassId, secondClassId;
+import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/announcements';
+const _capabilities = '$_root/capabilities';
+const _id = '7daa7ca4-3c00-4306-abcd-000000000081';
+const _detail = '$_root/$_id';
+const _publication = '$_detail/publication';
+const _title = 'Bring a blue notebook';
+const _body = 'Please bring a blue notebook to the next class.';
+const _publish = 'Publish class announcement';
+const _confirmation = 'I reviewed this exact announcement and class.';
+final _author = {
+  ...allowedSchool,
+  'permissions': <String>['announcements.manage'],
+};
+Map<String, Object?> _notice({
+  String id = _id,
+  String schoolClass = firstClassId,
+  String state = 'DRAFT',
+  int revision = 3,
+  String body = _body,
+}) => {
+  'id': id,
+  'yearId': firstId,
+  'classId': schoolClass,
+  'title': _title,
+  'body': body,
+  'state': state,
+  'revision': revision,
+  'publishedAt': state == 'DRAFT' ? null : '2028-02-29T12:34:56Z',
+};
+
+class _NoticeAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  final permissions = <String>['announcements.manage'];
+  bool assigned = true;
+  bool enabled = true;
+  bool canManage = true;
+  bool commitPublication = true;
+  bool dropResponse = false;
+  bool noStore = true;
+  bool contentRange = false;
+  String mediaType = 'application/json';
+  Completer<void>? detailEntered;
+  Completer<void>? detailRelease;
+  Completer<void>? writeEntered;
+  Completer<void>? writeRelease;
+  int? httpStatus;
+  String? brokenPath;
+  Map<String, Object?> row = _notice();
+
+  List<RequestOptions> get writes =>
+      requests.where((request) => request.method != 'GET').toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? stream,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    var status = 200;
+    Object? body;
+    switch (path) {
+      case membershipPath:
+        body = [{..._author, 'permissions': permissions}];
+        break;
+      case myClassesPath:
+        body = [if (assigned) firstAssignment, secondAssignment];
+        break;
+      case _capabilities:
+        if (!enabled) status = 403;
+        body = {
+          'canRead': true,
+          'canManage': canManage,
+          'schoolWideManage': false,
+        };
+        break;
+      case _root:
+        body = [row];
+        break;
+      case _detail:
+        body = row;
+        final detailSignal = detailEntered;
+        final detailGate = detailRelease;
+        if (detailSignal != null && detailGate != null && !detailSignal.isCompleted) {
+          detailSignal.complete();
+          await detailGate.future;
+        }
+        break;
+      case _publication:
+        expect(options.method, 'PUT');
+        if (commitPublication) row = _notice(state: 'PUBLISHED', revision: 4);
+        if (dropResponse) throw StateError('synthetic response lost');
+        body = row;
+        final writeSignal = writeEntered;
+        final writeGate = writeRelease;
+        if (writeSignal != null && writeGate != null && !writeSignal.isCompleted) {
+          writeSignal.complete();
+          await writeGate.future;
+        }
+        break;
+      default:
+        status = 404;
+        break;
+    }
+    final broken = path == brokenPath;
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      broken ? (httpStatus ?? status) : status,
+      headers: {
+        Headers.contentTypeHeader: [broken ? mediaType : 'application/json'],
+        if (!broken || noStore) 'cache-control': ['no-store'],
+        if (broken && contentRange) 'content-range': ['bytes 0-10/30'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Matcher _publicationFailure(ClassNoticePublicationIssue issue) =>
+    throwsA(isA<ClassNoticePublicationFailure>().having(
+      (error) => error.issue, 'issue', issue,
+    ));
+
+void main() {
+  late WorkspaceSession session;
+  late Dio dio;
+  late SchoolDirectory directory;
+  late _NoticeAdapter adapter;
+  final school = SchoolMembership.fromJson(_author);
+
+  setUp(() async {
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    adapter = _NoticeAdapter();
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.httpClientAdapter = adapter;
+    directory = SchoolDirectory(dio, session);
+    await session.restore();
+    await session.signIn();
+  });
+
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<StaffClassNoticeChoice> select(AssignedClass assigned) async =>
+      (await directory.staffClassNoticeDrafts(
+        school,
+        assigned,
+        cancel: CancelToken(),
+      )).drafts.single;
+
+  test('held selection only publishes the freshly verified exact draft once', () async {
+    final assigned = (await directory.myClasses(school)).first;
+    final choice = await select(assigned);
+    final checked = await directory.checkStaffClassNotice(
+      school, assigned, choice, cancel: CancelToken(),
+    );
+    expect(checked.body, _body);
+    expect(checked.state, StaffClassNoticeState.draft);
+    expect(adapter.writes, isEmpty);
+
+    await directory.publishReviewedStaffClassNotice(
+      school, assigned, checked, cancel: CancelToken(),
+    );
+    final write = adapter.writes.single;
+    expect(write.path, _publication);
+    expect(write.followRedirects, isFalse);
+    expect(write.headers['Authorization'], 'Bearer access-initial');
+    expect(write.queryParameters, {'year': firstId, 'schoolClass': firstClassId});
+    expect(write.data, {'state': 'PUBLISHED', 'expectedRevision': 3});
+    expect(directory.canOfferStaffClassPublication(school, assigned, checked), isFalse);
+    await expectLater(
+      directory.publishReviewedStaffClassNotice(
+        school, assigned, checked, cancel: CancelToken(),
+      ),
+      _publicationFailure(ClassNoticePublicationIssue.alreadyAttempted),
+    );
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('no write for re-scoped, altered, revoked, disabled or malformed reviews', () async {
+    final classes = await directory.myClasses(school);
+    final assigned = classes.first;
+    final choice = await select(assigned);
+    final checked = await directory.checkStaffClassNotice(
+      school, assigned, choice, cancel: CancelToken(),
+    );
+    final foreign = SchoolMembership.fromJson({
+      ..._author,
+      'id': '5d233609-8816-4edc-a126-fc84729e52e1',
+    });
+    final beforeForeign = adapter.requests.length;
+    await expectLater(
+      directory.checkStaffClassNotice(
+        foreign, assigned, choice, cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests, hasLength(beforeForeign));
+    Future<void> publish() => directory.publishReviewedStaffClassNotice(
+      school, assigned, checked, cancel: CancelToken(),
+    );
+    await expectLater(
+      directory.checkStaffClassNotice(
+        school, classes.last, choice, cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+
+    adapter.row = _notice(revision: 4, body: 'Changed draft');
+    await expectLater(publish(), _publicationFailure(ClassNoticePublicationIssue.stale));
+    adapter.row = _notice();
+    adapter.assigned = false;
+    await expectLater(publish(), failure(DirectoryFailureKind.forbidden));
+    adapter.assigned = true;
+    adapter.permissions.clear();
+    await expectLater(publish(), failure(DirectoryFailureKind.forbidden));
+    adapter.permissions.add('announcements.manage');
+    adapter.enabled = false;
+    await expectLater(publish(), failure(DirectoryFailureKind.forbidden));
+    adapter.enabled = true;
+    adapter.canManage = false;
+    await expectLater(publish(), failure(DirectoryFailureKind.forbidden));
+    adapter.canManage = true;
+    adapter.row = _notice(schoolClass: secondClassId);
+    await expectLater(publish(), failure(DirectoryFailureKind.invalidResponse));
+    adapter.row = _notice();
+    for (final (status, partial, noStore) in [
+      (206, false, true),
+      (200, true, true),
+      (200, false, false),
+    ]) {
+      adapter.brokenPath = _detail;
+      adapter.httpStatus = status;
+      adapter.contentRange = partial;
+      adapter.noStore = noStore;
+      await expectLater(publish(), failure(DirectoryFailureKind.invalidResponse));
+    }
+    adapter.contentRange = false;
+    adapter.noStore = true;
+    adapter.mediaType = 'text/plain';
+    await expectLater(publish(), failure(DirectoryFailureKind.invalidResponse));
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('late grant, assignment and module revocations conceal a held exact response', () async {
+    final assigned = (await directory.myClasses(school)).first;
+    final choice = await select(assigned);
+
+    for (final revoke in <void Function()>[
+      adapter.permissions.clear,
+      () => adapter.assigned = false,
+      () => adapter.enabled = false,
+    ]) {
+      final entered = adapter.detailEntered = Completer<void>();
+      final release = adapter.detailRelease = Completer<void>();
+      final denied = expectLater(
+        directory.checkStaffClassNotice(
+          school, assigned, choice, cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      await entered.future.timeout(const Duration(seconds: 5));
+      revoke();
+      release.complete();
+      await denied;
+
+      adapter.permissions
+        ..clear()
+        ..add('announcements.manage');
+      adapter.assigned = true;
+      adapter.enabled = true;
+    }
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('late access revocation after the PUT prevents claiming a receipt', () async {
+    final assigned = (await directory.myClasses(school)).first;
+    final choice = await select(assigned);
+    final checked = await directory.checkStaffClassNotice(
+      school, assigned, choice, cancel: CancelToken(),
+    );
+    final entered = adapter.writeEntered = Completer<void>();
+    final release = adapter.writeRelease = Completer<void>();
+    final unconfirmed = expectLater(
+      directory.publishReviewedStaffClassNotice(
+        school, assigned, checked, cancel: CancelToken(),
+      ),
+      _publicationFailure(ClassNoticePublicationIssue.unconfirmed),
+    );
+    await entered.future.timeout(const Duration(seconds: 5));
+    adapter.assigned = false;
+    release.complete();
+    await unconfirmed;
+
+    await expectLater(
+      directory.checkStaffClassNotice(
+        school, assigned, choice, cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    adapter.assigned = true;
+    final current = await directory.checkStaffClassNotice(
+      school, assigned, choice, cancel: CancelToken(),
+    );
+    expect(current.state, StaffClassNoticeState.published);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('uncertain response permits only scoped reads after reopening the same revision', () async {
+    final assigned = (await directory.myClasses(school)).first;
+    final choice = await select(assigned);
+    final checked = await directory.checkStaffClassNotice(
+      school, assigned, choice, cancel: CancelToken(),
+    );
+    adapter.commitPublication = false;
+    adapter.brokenPath = _publication;
+    adapter.contentRange = true;
+    await expectLater(
+      directory.publishReviewedStaffClassNotice(
+        school, assigned, checked, cancel: CancelToken(),
+      ),
+      _publicationFailure(ClassNoticePublicationIssue.unconfirmed),
+    );
+    final start = adapter.requests.length;
+    final reopenedClass = (await directory.myClasses(school)).first;
+    final reopenedChoice = await select(reopenedClass);
+    final current = await directory.checkStaffClassNotice(
+      school, reopenedClass, reopenedChoice, cancel: CancelToken(),
+    );
+    expect(current.state, StaffClassNoticeState.draft);
+    expect(directory.canOfferStaffClassPublication(school, reopenedClass, current), isFalse);
+    await expectLater(
+      directory.publishReviewedStaffClassNotice(
+        school, reopenedClass, current, cancel: CancelToken(),
+      ),
+      _publicationFailure(ClassNoticePublicationIssue.alreadyAttempted),
+    );
+    expect(adapter.requests.skip(start).every((request) => request.method == 'GET'), isTrue);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openDrafts(WidgetTester tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory)),
+      ],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Oak Grove');
+    await tap(tester, 'My classes');
+    await tap(tester, 'My assigned Grade One');
+    await tap(tester, 'Class announcement drafts');
+  }
+
+  testWidgets('ordinary assigned-class UI confirms once and checks current publication without resending', (tester) async {
+    await openDrafts(tester);
+    expect(find.text(_body), findsNothing);
+    await tap(tester, _title);
+    expect(find.text(_body), findsOneWidget);
+    expect(find.textContaining('Oak Grove · My assigned Grade One · Section A · Assigned year'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, _publish)).onPressed, isNull);
+    expect(adapter.writes, isEmpty);
+
+    adapter.dropResponse = true;
+    await tap(tester, _confirmation);
+    await tap(tester, _publish);
+    expect(find.textContaining('Publication could not be confirmed'), findsOneWidget);
+    expect(find.text(_body), findsNothing);
+    expect(adapter.writes, hasLength(1));
+
+    final start = adapter.requests.length;
+    await tap(tester, 'Check this announcement');
+    expect(find.text('Current status: published in Eduverse'), findsOneWidget);
+    expect(find.text(_publish), findsNothing);
+    expect(adapter.requests.skip(start).where((request) => request.path == _detail), hasLength(1));
+    expect(adapter.requests.skip(start).every((request) => request.method == 'GET'), isTrue);
+  });
+
+  testWidgets('incomplete exact draft exposes no body, confirmation or write', (tester) async {
+    await openDrafts(tester);
+    adapter.brokenPath = _detail;
+    adapter.contentRange = true;
+    await tap(tester, _title);
+    expect(find.text('This announcement could not be verified.'), findsOneWidget);
+    expect(find.text(_body), findsNothing);
+    expect(find.text(_confirmation), findsNothing);
+    expect(find.text(_publish), findsNothing);
+    expect(adapter.writes, isEmpty);
+  });
+}
