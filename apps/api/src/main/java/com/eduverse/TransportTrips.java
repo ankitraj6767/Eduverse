@@ -1,7 +1,13 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.io.IOException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -21,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/schools/{school}/transport")
 class TransportTrips {
     private static final String ROUTE="/routes/{route}/trips";
+    private static final String ASSIGNED_ROUTE="/assigned-routes/{route}/trips";
     private final TransportTripService trips;
     TransportTrips(TransportTripService trips) { this.trips=trips; }
     @GetMapping("/trip-capabilities")
@@ -62,6 +69,31 @@ class TransportTrips {
         @PathVariable UUID trip,@PathVariable UUID student,@Valid @RequestBody TransportRiderMark input) {
         return result(HttpStatus.OK,trips.mark(SchoolDirectory.subject(jwt),school,route,trip,student,input));
     }
+    @GetMapping("/assigned-trip-capabilities")
+    ResponseEntity<TransportTripCapabilities> assignedCapabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return result(HttpStatus.OK,trips.assignedCapabilities(SchoolDirectory.subject(jwt),school));
+    }
+    @GetMapping("/assigned-trip-routes")
+    ResponseEntity<List<TransportTripRoute>> assignedRoutes(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="20") @Min(1) @Max(20) int limit,@RequestParam(required=false) UUID after) {
+        return result(HttpStatus.OK,trips.assignedRoutes(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+    @GetMapping(ASSIGNED_ROUTE)
+    ResponseEntity<List<TransportTrip>> assignedList(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID route,@RequestParam LocalDate from,@RequestParam LocalDate to,
+        @RequestParam(defaultValue="3") @Min(1) @Max(3) int limit) {
+        return result(HttpStatus.OK,trips.assignedList(SchoolDirectory.subject(jwt),school,route,from,to,limit));
+    }
+    @GetMapping(ASSIGNED_ROUTE+"/{trip}")
+    ResponseEntity<TransportTrip> assignedExact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID route,@PathVariable UUID trip) {
+        return result(HttpStatus.OK,trips.assignedExact(SchoolDirectory.subject(jwt),school,route,trip));
+    }
+    @PutMapping(path=ASSIGNED_ROUTE+"/{trip}/end",consumes="application/json",produces="application/json")
+    ResponseEntity<TransportTrip> assignedEnd(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID route,@PathVariable UUID trip,@RequestBody AssignedTransportTripEnd input) {
+        return result(HttpStatus.OK,trips.assignedEnd(SchoolDirectory.subject(jwt),school,route,trip,input.expectedRevision()));
+    }
     private static <T> ResponseEntity<T> result(HttpStatus status,T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
     }
@@ -71,6 +103,23 @@ enum TransportStateChange { STARTED, ENDED, CANCELLED }
 enum TransportRiderStatus { BOARDED, ABSENT, DROPPED_OFF }
 record NewTransportTrip(@NotNull LocalDate serviceOn,@NotNull TransportTripDirection direction) {}
 record TransportTripTransition(@NotNull TransportStateChange state,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+@JsonDeserialize(using=AssignedTransportTripEnd.Decoder.class)
+record AssignedTransportTripEnd(long expectedRevision) {
+    static final long MAX_PREVIOUS_REVISION=9007199254740990L;
+
+    static final class Decoder extends JsonDeserializer<AssignedTransportTripEnd> {
+        @Override public AssignedTransportTripEnd deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+            if(!parser.isExpectedStartObjectToken()||parser.nextToken()!=JsonToken.FIELD_NAME
+                ||!"expectedRevision".equals(parser.currentName())||parser.nextToken()!=JsonToken.VALUE_NUMBER_INT)
+                return context.reportInputMismatch(AssignedTransportTripEnd.class,"Expected an exact trip revision");
+            var revision=parser.getBigIntegerValue();
+            if(revision.signum()<0||revision.compareTo(java.math.BigInteger.valueOf(MAX_PREVIOUS_REVISION))>0
+                ||parser.nextToken()!=JsonToken.END_OBJECT||parser.nextToken()!=null)
+                return context.reportInputMismatch(AssignedTransportTripEnd.class,"Expected an exact trip revision");
+            return new AssignedTransportTripEnd(revision.longValueExact());
+        }
+    }
+}
 record TransportRiderMark(@NotNull TransportRiderStatus mark,@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record TransportTrip(UUID id,LocalDate serviceOn,String direction,String state,long revision) {}
 record TransportRider(UUID studentId,String studentName,String stopLabel,String mark,long revision) {}
@@ -89,6 +138,12 @@ class TransportTripService {
         from transport_trip_rider a join student s on s.school_id=a.school_id and s.id=a.student_id
         join transport_stop t on t.school_id=a.school_id and t.route_id=a.route_id and t.id=a.stop_id
         where a.school_id=:school and a.route_id=:route and a.trip_id=:trip
+        """;
+    private static final String ASSIGNED_ROUTES="""
+        select r.id,r.code,r.label,r.state from transport_route r
+        join transport_supervisor_grant g on g.school_id=r.school_id and g.route_id=r.id
+          and g.subject=:actor and g.revoked_at is null
+        where r.school_id=:school and r.state='PUBLISHED'
         """;
     private final JdbcClient db;
     private final SchoolService schools;
@@ -222,6 +277,95 @@ class TransportTripService {
             """),school,route).param("trip",trip).param("student",student).param("mark",input.mark().name()).update();
         audit(actor,school,trip,student,"transport.trip.rider_marked",operationTime(school).happenedAt());
         return one(school,route,trip,student);
+    }
+    // This lane never calls the generic capability/access/transition methods: granting
+    // manager access between checks must not make an assigned request use that branch.
+    @Transactional
+    TransportTripCapabilities assignedCapabilities(String actor,UUID school) {
+        beginAssigned(actor,school);
+        if(lockedAssignedRoutes(actor,school,1,null).isEmpty()) throw forbidden();
+        var day=db.sql("select (clock_timestamp() at time zone timezone)::date as school_today,timezone from school where id=:school and active")
+            .param("school",school).query(TransportDay.class).optional().orElseThrow(TransportTripService::notFound);
+        recheckAssigned(actor,school);
+        return new TransportTripCapabilities(true,false,day.schoolToday(),day.timezone());
+    }
+    @Transactional
+    List<TransportTripRoute> assignedRoutes(String actor,UUID school,int limit,UUID after) {
+        beginAssigned(actor,school);
+        var rows=lockedAssignedRoutes(actor,school,limit,after);
+        if(rows.isEmpty()&&(after==null||lockedAssignedRoutes(actor,school,1,null).isEmpty())) throw forbidden();
+        recheckAssigned(actor,school);
+        return rows;
+    }
+    @Transactional
+    List<TransportTrip> assignedList(String actor,UUID school,UUID route,LocalDate from,LocalDate to,int limit) {
+        var narrow=assignedAccess(actor,school,route);
+        if(!from.equals(to)||!from.equals(operationTime(school).schoolToday())) throw invalid();
+        var rows=visibleTrips(db.sql(TRIPS+tripVisibility(narrow)+" and service_on=:day order by id limit :limit for share"),
+            school,route,narrow).param("day",from).param("limit",limit).query(TransportTrip.class).list();
+        recheckAssigned(actor,school);
+        if(!from.equals(operationTime(school).schoolToday())) throw invalid();
+        return rows;
+    }
+    @Transactional
+    TransportTrip assignedExact(String actor,UUID school,UUID route,UUID trip) {
+        var narrow=assignedAccess(actor,school,route);
+        var row=find(school,route,trip,false,narrow);
+        recheckAssigned(actor,school);
+        if(!row.serviceOn().equals(operationTime(school).schoolToday())) throw notFound();
+        return row;
+    }
+    @Transactional
+    TransportTrip assignedEnd(String actor,UUID school,UUID route,UUID trip,long expectedRevision) {
+        var narrow=assignedAccess(actor,school,route);
+        var row=find(school,route,trip,true,narrow);
+        recheckAssigned(actor,school);
+        var when=operationTime(school);
+        if(!row.serviceOn().equals(when.schoolToday())) throw notFound();
+        if(!row.state().equals("STARTED")||row.revision()!=expectedRevision) throw conflict();
+        // Exact locked trip, transition and revision. No rider read/write or other state change.
+        if(route(db.sql("""
+            update transport_trip set state='ENDED',revision=revision+1,
+              closed_at=greatest(cast(:when as timestamptz),started_at)
+            where school_id=:school and route_id=:route and id=:trip and state='STARTED' and revision=:revision
+            """),school,route).param("trip",trip).param("when",when.happenedAt()).param("revision",expectedRevision).update()!=1)
+            throw conflict();
+        recheckAssigned(actor,school);
+        if(!row.serviceOn().equals(operationTime(school).schoolToday())) throw notFound();
+        audit(actor,school,route,trip,"transport.trip.ended",when.happenedAt());
+        var ended=find(school,route,trip,false,narrow);
+        recheckAssigned(actor,school);
+        return ended;
+    }
+    private List<TransportTripRoute> lockedAssignedRoutes(String actor,UUID school,int limit,UUID after) {
+        var q=db.sql(ASSIGNED_ROUTES+(after==null?"":" and r.id>:after")+" order by r.id limit :limit for share of r,g")
+            .param("school",school).param("actor",actor).param("limit",limit);
+        if(after!=null) q.param("after",after);
+        return q.query(TransportTripRoute.class).list();
+    }
+    private TransportTripAccess assignedAccess(String actor,UUID school,UUID route) {
+        beginAssigned(actor,school);
+        // The route and the exact live grant stay share-locked; revoke/regrant and
+        // route state writes cannot swap its epoch before readback or audit.
+        var access=route(db.sql("""
+            select false as broad,r.state as route_state,g.created_at as grant_started_at
+            from transport_route r
+            join transport_supervisor_grant g on g.school_id=r.school_id and g.route_id=r.id
+              and g.subject=:actor and g.revoked_at is null
+            where r.school_id=:school and r.id=:route and r.state='PUBLISHED'
+            for share of r,g
+            """),school,route).param("actor",actor).query(TransportTripAccess.class).optional()
+            .orElseThrow(TransportTripService::notFound);
+        recheckAssigned(actor,school);
+        return access;
+    }
+    private void beginAssigned(String actor,UUID school) {
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,"transport",true);
+        recheckAssigned(actor,school);
+    }
+    private void recheckAssigned(String actor,UUID school) {
+        if(schools.hasPermission(actor,school,MANAGE)||!schools.hasPermission(actor,school,SCOPED)) throw forbidden();
     }
     private TransportTripAccess access(String actor,UUID school,UUID route) {
         boolean broad=scope(actor,school);

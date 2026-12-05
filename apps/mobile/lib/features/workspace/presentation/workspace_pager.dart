@@ -2,6 +2,7 @@ part of 'workspace_screen.dart';
 
 class _WorkspacePager<P extends Object, C> extends StatefulWidget {
   const _WorkspacePager({
+    super.key,
     required this.load,
     required this.content,
     required this.signOut,
