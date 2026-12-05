@@ -26,7 +26,7 @@ class FixtureApiError extends Error {
   constructor(status:number) { super('fixture API error'); this.status=status; }
 }
 
-type Errors = { invoiceList?:boolean; invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; calls?:string[] };
+type Errors = { invoiceList?:boolean; invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; invoiceResponse?:(body:string)=>Response; calls?:string[] };
 
 async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
@@ -55,9 +55,10 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
     calls.push('invoice');
     if(errors.invoiceTimeout)throw new DOMException('Synthetic private timeout','TimeoutError');
     if(errors.invoiceStatus)return new Response('Private fixture invoice error body',{status:errors.invoiceStatus});
-    return Response.json({invoice:{...invoice,id:errors.wrongInvoice?after:invoice.id,studentName:'Synthetic learner',issuedAt:exactIssuedAt,
+    const body={invoice:{...invoice,id:errors.wrongInvoice?after:invoice.id,studentName:'Synthetic learner',issuedAt:exactIssuedAt,
       totalMinor:1234,currencyMinorDigits:3,currency:'KWD'},
-      lines:[{label:'Spring installment',dueOn:installmentDate,amountMinor:1234}]});
+      lines:[{label:'Spring installment',dueOn:installmentDate,amountMinor:1234}]};
+    return errors.invoiceResponse?.(JSON.stringify(body)) ?? Response.json(body);
   };
   const paths = {
     api:resolve(web,'lib/api'),
@@ -231,9 +232,61 @@ test('invoice detail recovery does not disguise hard denial, wrong records or in
     assert.deepEqual(calls,['school','invoice']);
   }
   await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,wrongInvoice:true}),/Unexpected family invoice/);
+  const badJsonCalls:string[]=[];
+  await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,calls:badJsonCalls,
+    invoiceResponse:()=>new Response('{',{headers:{'Content-Type':'application/json'}})}),SyntaxError);
+  assert.deepEqual(badJsonCalls,['school','invoice']);
   const calls:string[]=[];
   await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter:[after,after],calls}),/fixture:notFound/);
   assert.deepEqual(calls,[]);
+});
+
+test('partial or wrong-media invoice responses never establish invoice access; manual retry checks the same scope',async()=>{
+  const invoiceAfter='1e55254a-d379-4297-8c57-85ff992588ac';
+  const parent='/workspace/'+school.id+'/my-invoices';
+  const target=parent+'/'+invoice.id;
+  const json={'Content-Type':'application/json; charset=utf-8'};
+  const range={'Content-Range':'bytes 0-19/100'};
+  for(const [status,headers] of [
+    [206,json], [200,{...json,...range}], [200,{'Content-Type':'text/plain'}],
+  ] as const) {
+    const calls:string[]=[];
+    let cancelled=false;
+    const incomplete=await renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter,calls,invoiceResponse:(body)=>{
+      // Valid JSON, exact ID and real invoice fields are insufficient if transport is not complete.
+      const stream=new ReadableStream({
+        start(controller){controller.enqueue(new TextEncoder().encode(body));},
+        pull(controller){controller.close();},
+        cancel(){cancelled=true;},
+      });
+      return new Response(stream,{status,headers});
+    }});
+    assert.deepEqual(calls,['school','invoice']);
+    assert.doesNotMatch(incomplete,/Issued invoice|INV-SYNTHETIC|Synthetic learner|KWD|Spring installment|View recorded fee receipts/);
+    assert.equal(cancelled,true);
+    assert.match(incomplete,/role="alert">The invoice details could not be checked/);
+    assert.ok(incomplete.includes('href="'+parent+'?after='+invoiceAfter+'">My invoices'));
+    const href=incomplete.match(/href="([^"]+)">Retry this invoice<\/a>/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href,'https://synthetic.example');
+    assert.equal(retry.pathname,target);
+    assert.equal(retry.search,'?invoiceAfter='+invoiceAfter);
+
+    const restoreCalls:string[]=[];
+    const restored=await renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter:retry.searchParams.get('invoiceAfter')??undefined,
+      calls:restoreCalls,invoiceResponse:(body)=>new Response(body,{headers:json})});
+    assert.deepEqual(restoreCalls,['school','invoice']);
+    assert.match(restored,/INV-SYNTHETIC/);
+    assert.match(restored,/Spring installment/);
+    assert.match(restored,/KWD 1\.234/);
+    assert.ok(restored.includes(target+'/receipts?invoiceAfter='+invoiceAfter));
+    assert.doesNotMatch(restored,/The invoice details could not be checked/);
+
+    const denialCalls:string[]=[];
+    await assert.rejects(renderFixture(0,undefined,{invoiceDetail:true,invoiceAfter:retry.searchParams.get('invoiceAfter')??undefined,
+      calls:denialCalls,invoiceStatus:403}),/fixture:notFound/);
+    assert.deepEqual(denialCalls,['school','invoice']);
+  }
 });
 
 
