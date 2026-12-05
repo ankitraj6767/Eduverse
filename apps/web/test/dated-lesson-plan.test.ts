@@ -71,9 +71,10 @@ class FixtureApiError extends Error {
 }
 
 async function pickerFixture(period:LessonPeriodChoice,{
-  permitted=true,wrongActor=false,editable=false,planResult,contextFailure,
+  permitted=true,wrongActor=false,editable=false,planResult,contextFailure,contextResult,
 }:{
   permitted?:boolean;wrongActor?:boolean;editable?:boolean;planResult?:(day:string)=>Response|Error;contextFailure?:()=>Error|undefined;
+  contextResult?:(row:typeof context)=>Response;
 }={}){
   const entry=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx',import.meta.url);
   const {outputText,diagnostics}=ts.transpileModule(readFileSync(entry,'utf8'),{fileName:entry.pathname,reportDiagnostics:true,
@@ -95,17 +96,28 @@ async function pickerFixture(period:LessonPeriodChoice,{
     if(name==='server-only')return {};
     if(name==='./dated-lesson-plan-contracts')return contracts;
     assert.equal(name,'./api');
-    return {ApiError:FixtureApiError,async response(path:string,token:string){
+    return {ApiError:FixtureApiError,async response(path:string,token:string,body?:unknown,method='GET'){
       assert.equal(token,actor);
       assert.ok(path.startsWith(base));
       const [lessonOn,isContext]=path.slice(base.length).split('/');
       assert.ok(lessonOn && (!isContext||isContext==='context'));
       const scope={school:period.school,year:period.year,cls:period.cls,term:period.term,period:period.period,lessonOn};
+      if(method==='PUT'){
+        assert.equal(isContext,undefined);
+        assert.equal(typeof (body as typeof clock).expectedRevision,'number');
+        const expected=(body as typeof clock).expectedRevision;
+        assert.deepEqual(body,{...clock,expectedRevision:expected,...example});
+        exact.push(['PUT',scope]);
+        return Response.json({snapshotId:id(7),revision:expected+1});
+      }
+      assert.equal(method,'GET');
+      assert.equal(body,undefined);
       exact.push([isContext?'context':'plan',scope]);
       if(isContext){
         const error=contextFailure?.();
         if(error)throw error;
-        return Response.json({...context,lessonOn,canDraft:editable});
+        const row={...context,lessonOn,canDraft:editable};
+        return contextResult?.(row)??Response.json(row);
       }
       const reply=planResult?.(lessonOn)??new FixtureApiError(404);
       if(reply instanceof Error)throw reply;
@@ -136,7 +148,25 @@ async function pickerFixture(period:LessonPeriodChoice,{
   const external=createRequire(import.meta.url);
   const exports={} as typeof import('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx');
   compileFunction(outputText,['require','exports'])((name:string)=>Object.hasOwn(dependencies,name)?dependencies[name]:external(name),exports);
-  return {exact,notFound,selection,async render(day?:string){
+  return {exact,notFound,selection,async reviewedSave(expectedRevision=0){
+    const action=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/actions.ts',import.meta.url);
+    const code=ts.transpileModule(readFileSync(action,'utf8'),{fileName:action.pathname,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
+    assert.deepEqual(code.diagnostics,[]);
+    const target={} as typeof import('../app/workspace/[schoolId]/timetable/lesson-plan/actions.ts');
+    const origin='http://127.0.0.1:3000';
+    const deps:Record<string,unknown>={
+      ...dependencies,'next/headers':{headers:async()=>new Headers({Origin:origin})},
+      [lib+'auth']:{key:()=>key,sessionToken:async()=>actor,appOrigin:()=>origin},
+      [lib+'api']:{ApiError:FixtureApiError,memberships:async()=>[
+        {id:period.school,permissions:permitted?['lesson_plans.assigned']:[]},
+      ]},
+    };
+    compileFunction(code.outputText,['require','exports'])((name:string)=>Object.hasOwn(deps,name)?deps[name]:external(name),target);
+    const scope={school:period.school,year:period.year,cls:period.cls,term:period.term,period:period.period,lessonOn:date};
+    const ticket=await sealLessonSelection(key,actor,{kind:'review',scope,clock:{...clock,expectedRevision}});
+    return target.saveReviewedLessonPlan(period.school,ticket,example,true);
+  },async render(day?:string){
     return renderToStaticMarkup(await exports.default({params:Promise.resolve({schoolId:period.school}),
       searchParams:Promise.resolve({selection,date:day})}));
   }};
@@ -237,4 +267,73 @@ test('initial context failures, exact denial and malformed plan do not take the 
   await assert.rejects(wrongDate.render(date),/Unexpected dated lesson plan/);
   const absent=await pickerFixture(period);
   assert.match(await absent.render(date),/No saved draft is available for this exact dated period/);
+});
+
+const incompleteLessonResponses: ResponseInit[] = [
+  {status:206}, {status:202}, {headers:{'Content-Range':'bytes 0-40/100'}},
+  {headers:{'Content-Range':''}}, {headers:{'Content-Type':'text/plain'}},
+];
+
+test('an incomplete exact dated period never opens the draft or offers an editor; explicit retry uses the same selection',async()=>{
+  for(const damaged of incompleteLessonResponses){
+    let useDamaged=true;
+    const f=await pickerFixture(period,{
+      contextResult:row=>Response.json(row,useDamaged?damaged:{}),
+      planResult:()=>Response.json(storedPlan),
+    });
+    const initial=await f.render(date);
+    assert.match(initial,/Could not verify the selected dated period/);
+    assert.ok(initial.includes('href="'+lessonPlanPath(school,f.selection,date).replaceAll('&','&amp;')+'">Retry this dated plan</a>'));
+    assert.doesNotMatch(initial,/Geometry|Compare sets|Latest saved draft|No saved draft/);
+    assert.deepEqual(f.exact,[['context',exactScope]]);
+    useDamaged=false;
+    const result=await f.render(date);
+    assert.match(result,/Geometry/);
+    assert.match(result,/Compare sets/);
+    assert.deepEqual(f.exact,[['context',exactScope],['context',exactScope],['plan',exactScope]]);
+  }
+});
+
+test('an incomplete saved-plan response cannot disclose text or mint an editor, including range-marked 200',async()=>{
+  for(const damaged of incompleteLessonResponses){
+    const f=await pickerFixture(period,{editable:true,planResult:()=>Response.json(storedPlan,damaged)});
+    const html=await f.render(date);
+    assert.match(html,/Could not check the saved draft for this date/);
+    assert.ok(html.includes('href="'+lessonPlanPath(school,f.selection,date).replaceAll('&','&amp;')+'">Retry this dated plan</a>'));
+    assert.doesNotMatch(html,/Geometry|Compare sets|Latest saved draft|No saved draft/);
+    assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope]]);
+  }
+});
+
+test('complete dated JSON preserves known absence and accepts normal case-insensitive media type with charset',async()=>{
+  const f=await pickerFixture(period,{
+    contextResult:row=>Response.json(row,{headers:{'Content-Type':'Application/JSON; charset=UTF-8'}}),
+  });
+  const noDraft=await f.render(date);
+  assert.match(noDraft,/No saved draft is available for this exact dated period/);
+  assert.doesNotMatch(noDraft,/Could not verify|Retry this dated plan/);
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope]]);
+});
+
+test('a still-held review ticket does not dispatch an existing plan save if either fresh exact read is incomplete',async()=>{
+  const partial={headers:{'Content-Range':'bytes 0-20/500'}};
+  const badContext=await pickerFixture(period,{
+    editable:true,contextResult:row=>Response.json(row,partial),
+  });
+  const blockedByContext=await badContext.reviewedSave();
+  assert.equal(blockedByContext.kind,'reload');
+  assert.match(blockedByContext.message,/No change was sent/);
+  assert.deepEqual(badContext.exact,[['context',exactScope]]);
+
+  const badPlan=await pickerFixture(period,{
+    editable:true,planResult:()=>Response.json(storedPlan,partial),
+  });
+  const blockedByPlan=await badPlan.reviewedSave(1);
+  assert.equal(blockedByPlan.kind,'reload');
+  assert.match(blockedByPlan.message,/No change was sent/);
+  assert.deepEqual(badPlan.exact,[['context',exactScope],['plan',exactScope]]);
+
+  const good=await pickerFixture(period,{editable:true});
+  assert.equal((await good.reviewedSave()).kind,'saved');
+  assert.deepEqual(good.exact,[['context',exactScope],['plan',exactScope],['PUT',exactScope]]);
 });

@@ -4,7 +4,7 @@ import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {ApiError} from '../../../../../lib/api';
 import {key} from '../../../../../lib/auth';
 import {WEEKDAYS} from '../../../../../lib/curriculum-contracts';
-import {getExactLessonPlan,getLessonPlanContext} from '../../../../../lib/dated-lesson-plan-api';
+import {getExactLessonPlan,getLessonPlanContext,UnverifiedDatedLessonRead} from '../../../../../lib/dated-lesson-plan-api';
 import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonDateQuery,lessonPlanPath,type LessonPeriodChoice} from '../../../../../lib/dated-lesson-plan-contracts';
 import {openLessonSelection,sealLessonSelection} from '../../../../../lib/dated-lesson-plan-ticket';
 import {HomeworkFrame} from '../../homework/frame';
@@ -43,11 +43,16 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   const eligible=!!date&&dateIsInLessonPeriod(date,period);
   const invalidDate=!!date&&!eligible;
   const scope=eligible&&date?{school:school.id,year,cls,term,period:period.period,lessonOn:date}:null;
-  const context=scope?await academicView(getLessonPlanContext(token,scope)):null;
+  let contextUnverified=false;
+  const context=scope?await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
+    if(!(error instanceof UnverifiedDatedLessonRead))throw error;
+    contextUnverified=true;
+    return null;
+  }):null;
   const savedRead=scope&&context?await academicView(getExactLessonPlan(token,scope))
     .then((saved)=>({kind:'loaded' as const,saved}))
     .catch((error:unknown)=>{
-      if((error instanceof ApiError&&[502,503,504].includes(error.status))||
+      if(error instanceof UnverifiedDatedLessonRead||(error instanceof ApiError&&[502,503,504].includes(error.status))||
         (error instanceof DOMException&&error.name==='TimeoutError'))return {kind:'unavailable' as const};
       throw error;
     }):null;
@@ -76,6 +81,11 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
         {invalidDate&&<p id="lesson-date-error" role="alert" className="alert">This school date does not match the selected period. Choose another date in its term.</p>}
       </>:<p>No {weekday} occurs in this period’s term.</p>}
     </section>
+    {date&&contextUnverified&&<section className="panel" aria-labelledby="lesson-context-unavailable">
+      <h2 id="lesson-context-unavailable">Could not verify the selected dated period</h2>
+      <p role="status">No plan is shown. Retry to check the selected date again.</p>
+      <a className="button secondary" href={lessonPlanPath(school.id,selection,date)}>Retry this dated plan</a>
+    </section>}
     {date&&savedRead?.kind==='unavailable'&&<section className="panel" aria-labelledby="lesson-plan-unavailable">
       <h2 id="lesson-plan-unavailable">Could not check the saved draft for this date</h2>
       <p role="status">No plan is shown. Retry to check the selected date again.</p>
