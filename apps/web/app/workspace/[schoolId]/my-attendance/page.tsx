@@ -6,7 +6,8 @@ import { attendanceStatusLabels } from '../../../../lib/attendance-contracts';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { familyAttendance, IncompleteFamilyAttendancePageError } from '../../../../lib/family-attendance-api';
 import {
-  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner, type FamilyAttendanceRange,
+  attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl,
+  linkedAttendancePointUrl, type FamilyAttendanceOwner, type FamilyAttendanceRange,
 } from '../../../../lib/family-attendance-contracts';
 import { familyReportUrl } from '../../../../lib/family-report-card-contracts';
 import { linkedChildren } from '../../../../lib/guardian-api';
@@ -160,6 +161,11 @@ export default async function MyAttendancePage({ params, searchParams }: {
                 {mode === 'student' && result.kind === 'available' && <p><a className="text-link"
                   href={root + '/' + row.date + '/' + row.cursor.slice(11)}
                   aria-label={'Check recorded attendance for ' + row.date + ', ' + row.yearLabel}>Check this mark</a></p>}
+                {selectedChild && <p><a className="text-link" referrerPolicy="no-referrer"
+                  href={linkedAttendancePointUrl(school.id, selectedChild.studentId, row.date, row.cursor.slice(11), childAfter)}
+                  aria-label={'Check recorded attendance for ' + selectedChild.displayName + ', ' + row.date + ', ' + row.yearLabel}>
+                  Check this mark
+                </a></p>}
               </td></tr>)}</tbody>
           </table>
         </div> : <p>{range.after ? 'No more attendance marks on this page.' : 'No attendance marks are recorded for this range.'}</p>}

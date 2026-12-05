@@ -26,10 +26,11 @@ export async function familyAttendance(token: string, schoolId: string, range: F
   return rows;
 }
 
-export async function exactOwnAttendancePoint(token: string, schoolId: string, date: string, year: string) {
+async function exactAttendancePoint(token: string, schoolId: string, date: string, year: string, child?: string) {
   const point = ownAttendancePoint(date, year);
   if (!point) return null;
-  const scope = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-attendance';
+  const scope = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-attendance' +
+    (child === undefined ? '' : '/children/' + z.uuid().parse(child));
   const result = await response(scope + '?' + point.query, token);
   if (!isCompleteAttendancePoint(result.status, result.headers)) {
     void result.body?.cancel().catch(() => {});
@@ -37,4 +38,12 @@ export async function exactOwnAttendancePoint(token: string, schoolId: string, d
   }
   const rows = z.array(familyAttendanceRow).max(1).parse(await result.json());
   return selectOwnAttendancePoint(point, rows);
+}
+
+export function exactOwnAttendancePoint(token: string, schoolId: string, date: string, year: string) {
+  return exactAttendancePoint(token, schoolId, date, year);
+}
+
+export function exactLinkedChildAttendancePoint(token: string, schoolId: string, child: string, date: string, year: string) {
+  return exactAttendancePoint(token, schoolId, date, year, z.uuid().parse(child));
 }
