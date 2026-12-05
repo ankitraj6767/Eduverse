@@ -35,3 +35,16 @@ export function memberLibraryLoanUrl(school: string, query: MemberLibraryLoanQue
   });
   return params.size ? root + '?' + params : root;
 }
+
+export const memberLibraryLoanPointQuery = z.strictObject({
+  child: cursor.optional(), childAfter: cursor.optional(), after: cursor.optional(),
+}).refine(({ child, childAfter }) => !childAfter || (child !== undefined && childAfter < child));
+export type MemberLibraryLoanPointQuery = z.output<typeof memberLibraryLoanPointQuery>;
+
+export function memberLibraryLoanPointUrl(school: string, loan: string, scope: MemberLibraryLoanPointQuery = {}) {
+  const query = new URLSearchParams({
+    ...(scope.child ? { child: scope.child } : {}), ...(scope.childAfter ? { childAfter: scope.childAfter } : {}),
+    ...(scope.after ? { after: scope.after } : {}),
+  });
+  return memberLibraryLoanUrl(school) + '/' + loan + (query.size ? '?' + query : '');
+}

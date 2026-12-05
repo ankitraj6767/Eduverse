@@ -50,7 +50,7 @@ test('one linked child must be explicitly chosen before private loan pages, and 
     await expect(history.getByText('<em>Displayed literally</em>', { exact: true })).toBeVisible();
     await expect(history.locator('time[datetime="2026-11-01"]')).toHaveCount(1);
     await expect(history.getByText('No return recorded', { exact: true })).toHaveCount(23);
-    await expect(history.getByRole('link', { name: /check due and return status/i })).toHaveCount(0);
+    await expect(history.getByRole('link', { name: /check due and return status/i })).toHaveCount(24);
     expect(await page.content()).not.toContain('fixture-staff-loan-sensitive');
     expect(await page.getByRole('button', { name: /return|renew|reserve/i }).count()).toBe(0);
     await page.setViewportSize({ width: 320, height: 760 });
@@ -61,6 +61,16 @@ test('one linked child must be explicitly chosen before private loan pages, and 
     expect(await (await request.get(trace)).json()).toEqual([
       { child, after: '', limit: 25 }, { child, after: '78f319f7-0dc6-4608-adab-090000000024', limit: 25 },
     ]);
+    const pointId = '78f319f7-0dc6-4608-adab-090000000025';
+    const cursor = '78f319f7-0dc6-4608-adab-090000000024';
+    const point = loans + '/' + pointId + '?child=' + child + '&after=' + cursor;
+    const check = history.getByRole('link', { name: 'Check due and return status for Guardian loan volume 25' });
+    await expect(check).toHaveAttribute('href', point);
+    await request.post(trace, { data: { mode: 'backend-revoked' } });
+    expect((await page.goto(point))?.status()).toBe(404);
+    await expect(page.getByText('No return recorded', { exact: true })).toHaveCount(0);
+    expect((await (await request.get(trace)).json()).at(-1)).toEqual({ child, after: cursor, limit: 1 });
+    await request.post(trace, { data: { mode: 'normal' } });
     const response = await page.goto(childPage(child));
     expect(response?.headers()['cache-control']).toContain('no-store');
     await request.post(trace, { data: { mode: 'backend-revoked' } });
