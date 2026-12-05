@@ -26,7 +26,30 @@ const selected={studentId:child,displayName:'Selected synthetic learner'};
 const denied=new Error('Synthetic not-found'),signIn=new Error('Synthetic sign-in');
 
 type Query=Record<string,string|string[]|undefined>;
-function fixture() {
+function linkedAttendanceHistory() {
+  type Listener=(event:Pick<PageTransitionEvent,'persisted'>)=>void;
+  const listeners=new Map<string,Listener>(),effects:(()=>void|(()=>void))[]=[];
+  const styles=new Map<string,[string,string]>();
+  const content={hidden:false,inert:false,style:{setProperty:(name:string,value:string,priority:string)=>styles.set(name,[value,priority])}};
+  const status={hidden:true};
+  let reloads=0;
+  const concealed=()=>{
+    assert.equal(content.hidden,true);
+    assert.equal(content.inert,true);
+    assert.equal(status.hidden,false);
+    assert.deepEqual(styles.get('display'),['none','important']);
+  };
+  return {content,status,listeners,effects,concealed,reloads:()=>reloads,
+    event:(name:string,persisted:boolean)=>listeners.get(name)?.({persisted}),
+    doc:{getElementById:(name:string)=>name==='content'?content:name==='checking-current-attendance-access'?status:null},
+    win:{
+      addEventListener:(name:string,fn:Listener)=>{assert.equal(listeners.has(name),false);listeners.set(name,fn);},
+      removeEventListener:(name:string,fn:Listener)=>{if(listeners.get(name)===fn)listeners.delete(name);},
+      location:{reload:()=>{concealed();reloads++;}},
+    }};
+}
+
+function fixture(browserHistory?:ReturnType<typeof linkedAttendanceHistory>) {
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   const state={linkReply:()=>Response.json([selected,sibling]),markReply:()=>Response.json([current])};
   const fetchFixture:typeof fetch=async(url,init)=>{
@@ -47,18 +70,19 @@ function fixture() {
       compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
     assert.deepEqual(diagnostics,[]);
     const mod:{exports:Record<string,unknown>}={exports:{}};modules.set(file,mod.exports);
-    compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
+    compileFunction(outputText,['require','module','exports','fetch','process','window','document'])((name:string)=>{
       if(name==='server-only')return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(url:string)=>{assert.equal(url,'/workspace');throw signIn;}};
       if(name.endsWith('.module.css'))return {};
+      if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name==='react'&&browserHistory&&file.endsWith('/my-attendance/history-guard.tsx'))
+        return {...external(name),useLayoutEffect:(effect:()=>void|(()=>void))=>browserHistory.effects.push(effect)};
       if(!name.startsWith('.'))return external(name);
-      if(name.endsWith('/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
-      if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
       if(path===resolve(web,'lib/student-homework-api'))return {ownStudent:()=>assert.fail('No self resolution in a guardian flow')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
-    },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},browserHistory?.win,browserHistory?.doc);
     return mod.exports;
   }
   const directory=resolve(web,'app/workspace/[schoolId]/my-attendance');
@@ -112,6 +136,41 @@ test('the selected guardian can recheck a changed mark without inferring a corre
   assert.match(changed,/<dd>Excused<\/dd>/);
   assert.doesNotMatch(changed,/<dd>Absent<\/dd>|SYNTHETIC-PROTECTED-REASON/);
   assert.deepEqual(f.calls,[member,linked,point]);
+});
+
+test('retained exact linked-child attendance stays concealed until the same URL is checked again',async()=>{
+  const history=linkedAttendanceHistory(), f=fixture(history);
+  const before=await f.render();
+  assert.match(before,/<p id="checking-current-attendance-access"[^>]*role="status" hidden="">Checking current attendance access…<\/p>\s*<main id="content"/);
+  assert.match(before,/Linked child<\/dt><dd>Selected synthetic learner/);
+  assert.match(before,/<dd>Absent<\/dd>/);
+  assert.deepEqual(f.calls,[member,linked,point]);
+  assert.equal(history.effects.length,1);
+  const cleanup=history.effects[0]!();
+
+  history.event('pagehide',false);
+  history.event('pageshow',false);
+  assert.equal(history.content.hidden,false);
+  assert.equal(history.content.inert,false);
+  assert.equal(history.status.hidden,true);
+  assert.equal(history.reloads(),0);
+  history.event('pagehide',true);
+  history.concealed();
+  assert.equal(history.reloads(),0);
+
+  f.state.linkReply=()=>Response.json([sibling]);
+  history.event('pageshow',true);
+  history.event('pageshow',true);
+  history.concealed();
+  assert.equal(history.reloads(),1);
+  assert.deepEqual(f.calls,[member,linked,point],'the guard issues no background scope or mark read');
+  assert.equal(typeof cleanup,'function');
+  cleanup?.();
+  assert.equal(history.listeners.size,0);
+
+  await assert.rejects(f.render(),denied);
+  assert.deepEqual(f.calls,[member,linked],'the current exact scope denies before any attendance read');
+  assert.equal(history.effects.length,1,'no private view mounts after denial');
 });
 
 test('incomplete exact marks never show child or mark data, and retry preserves the selected point',async()=>{
