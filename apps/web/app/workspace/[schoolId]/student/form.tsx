@@ -1,7 +1,7 @@
 'use client';
 
 import { useActionState, useState } from 'react';
-import { studentFeedbackRoute } from '../../../../lib/student-feedback-contracts';
+import { studentFeedbackRoute, studentSubmissionReceiptRoute } from '../../../../lib/student-feedback-contracts';
 import { STUDENT_ANSWER_LIMIT, UNCONFIRMED_STUDENT_ANSWER, ownHomeworkAnswerInput, type OwnHomeworkAnswer } from '../../../../lib/student-homework-contracts';
 import styles from '../homework/homework.module.css';
 import { submitAnswer, type AnswerState } from './actions';
@@ -53,8 +53,12 @@ export function StudentAnswerForm({ schoolId, workId, initial, feedbackBase, ass
     <p className="hint" id="student-answer-limit">{answer.length} / {STUDENT_ANSWER_LIMIT} characters. Your teacher can read answers you submit.</p>
     <div className={styles.inlineActions}>
       <button type="submit" className="button" disabled={pending || locked}>{pending ? 'Submitting…' : saved ? 'Submit revised answer' : 'Submit answer'}</button>
-      {saved && !pending && !reload && !unavailable && <a className="button secondary"
-        href={studentFeedbackRoute(feedbackBase, workId, assignmentFingerprint, saved.revision, after)}>View feedback</a>}
+      {saved && !pending && !reload && !unavailable && <>
+        <a className="button secondary" referrerPolicy="no-referrer"
+          href={studentSubmissionReceiptRoute(feedbackBase, workId, assignmentFingerprint, saved.revision, after)}>View submission receipt</a>
+        <a className="button secondary"
+          href={studentFeedbackRoute(feedbackBase, workId, assignmentFingerprint, saved.revision, after)}>View feedback</a>
+      </>}
       {reload && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload latest answer</button>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
