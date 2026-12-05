@@ -394,7 +394,7 @@ extension EventRegistrationDirectory on SchoolDirectory {
     _eventProof(school, event);
     final path = _memberRegistrationPath(school, event);
     final result = await _read<EventRegistrationSnapshot>(
-      child == null ? path : '${path}/children/${child._student}',
+      child == null ? path : '$path/children/${child._student}',
       cancel: cancel,
       requireCompleteResponse: child != null,
       onNotFound: child == null
