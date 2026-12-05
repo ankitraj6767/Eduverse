@@ -1,0 +1,299 @@
+part of 'workspace_screen.dart';
+
+class _StaffHelpdeskClaimView extends StatefulWidget {
+  const _StaffHelpdeskClaimView({
+    required this.school,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffHelpdeskClaimView> createState() =>
+      _StaffHelpdeskClaimViewState();
+}
+
+class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
+  late final SchoolMembership _school;
+  late final WorkspaceRuntime _runtime;
+  late final int _generation, _epoch;
+  StaffHelpdeskQueuePage? _page;
+  StaffHelpdeskQueueCursor? _cursor;
+  StaffHelpdeskQueueItem? _selection;
+  StaffHelpdeskClaimReview? _review, _readback;
+  CancelToken? _operation;
+  String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _runtime = widget.runtime;
+    _generation = _runtime.session.generation;
+    _epoch = _runtime.session.protectedReadEpoch;
+    _runtime.session.addListener(_sessionChanged);
+    _load(null);
+  }
+
+  bool get _current =>
+      mounted &&
+      identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) &&
+      _school.canReadStaffHelpdeskQueue &&
+      _runtime.session.phase == SessionPhase.signedIn &&
+      !_runtime.session.protectedReadsSuspended &&
+      _runtime.session.generation == _generation &&
+      _runtime.session.protectedReadEpoch == _epoch;
+
+  void _forget() {
+    _operation?.cancel();
+    _operation = null;
+    _page = null;
+    _cursor = null;
+    _selection = null;
+    _review = null;
+    _readback = null;
+    _status = null;
+  }
+
+  void _sessionChanged() {
+    if (!_current && mounted) setState(_forget);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffHelpdeskClaimView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _forget();
+  }
+
+  @override
+  void dispose() {
+    _runtime.session.removeListener(_sessionChanged);
+    _forget();
+    super.dispose();
+  }
+
+  bool _accept(CancelToken token) => _current && identical(_operation, token);
+
+  bool _back() {
+    if (_selection == null || !_current) return false;
+    if (_operation != null) return true;
+    _load(_cursor);
+    return true;
+  }
+
+  Future<void> _load(StaffHelpdeskQueueCursor? cursor) async {
+    if (!_current || _operation != null) return;
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _cursor = cursor;
+      _page = null;
+      _selection = null;
+      _review = null;
+      _readback = null;
+      _status = null;
+    });
+    StaffHelpdeskQueuePage? page;
+    try {
+      page = await _runtime.directory.openStaffHelpdeskQueue(
+        _school,
+        after: cursor,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // Unavailable data must not be rendered as an empty queue.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _page = page;
+      if (page == null) _status = 'The open queue could not be verified.';
+    });
+  }
+
+  Future<void> _prepare(StaffHelpdeskQueueItem item) async {
+    if (!_current ||
+        _operation != null ||
+        _page?.canReviewClaims != true ||
+        !_runtime.directory.canOfferStaffHelpdeskClaim(_school, item)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _selection = item;
+      _page = null;
+      _status = null;
+    });
+    StaffHelpdeskClaimReview? review;
+    try {
+      review = await _runtime.directory.reviewStaffHelpdeskClaim(
+        _school,
+        item,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // Hide any preview not confirmed under the current read and manage grant.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _review = review;
+      if (review == null) {
+        _status =
+            'This ticket is not available for claim review. No claim was sent.';
+      }
+    });
+  }
+
+  Future<void> _claim(StaffHelpdeskClaimReview review) async {
+    if (!_current || _operation != null || !identical(_review, review)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _review = null;
+      _status = null;
+    });
+    var readbackOnly = false;
+    var result =
+        'The ticket could not be verified for a claim. No claim was sent.';
+    try {
+      await _runtime.directory.claimReviewedStaffHelpdeskTicket(
+        _school,
+        review,
+        cancel: cancel,
+      );
+      result = 'At the next revision, the ticket is in progress and assigned to you.';
+    } on StaffHelpdeskClaimFailure catch (error) {
+      if (error.issue != StaffHelpdeskClaimIssue.notSent) {
+        readbackOnly = true;
+        result = 'The assignment could not be confirmed. Check the current record without resending.';
+      }
+    } catch (_) {
+      // This known preflight failure is before the transport is handed a PUT.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _readback = readbackOnly ? review : null;
+      _status = result;
+    });
+  }
+
+  Future<void> _check(StaffHelpdeskClaimReview review) async {
+    if (!_current || _operation != null || !identical(_readback, review)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _status = null;
+    });
+    StaffHelpdeskClaimRecord? record;
+    try {
+      record = await _runtime.directory.checkStaffHelpdeskClaim(
+        _school,
+        review,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // Exact unavailable remains unconfirmed.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _status = switch (record) {
+        StaffHelpdeskClaimRecord.assigned => 'At the next revision, the ticket is in progress and assigned to you.',
+        StaffHelpdeskClaimRecord.unchanged =>
+          'The ticket is still open and unassigned at the reviewed revision.',
+        StaffHelpdeskClaimRecord.different =>
+          'The current record differs from the reviewed claim.',
+        null => 'The current assignment could not be verified.',
+      };
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final page = _page;
+    final review = _review;
+    final readback = _readback;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _Heading(
+          'Staff helpdesk queue',
+          '${_school.displayName} · Open requests',
+        ),
+        if (_status case final status?)
+          Semantics(liveRegion: true, child: Text(status)),
+        if (_operation != null)
+          const LinearProgressIndicator(semanticsLabel: 'Checking helpdesk'),
+        if (_selection == null && _operation == null) ...[
+          OutlinedButton(
+            onPressed: () => _load(null),
+            child: const Text('Refresh open requests'),
+          ),
+          if (page != null) ...[
+            if (page.items.isEmpty)
+              const Text('No open requests were returned for this page.'),
+            for (final item in page.items)
+              Card(
+                child: ListTile(
+                  title: Text(item.title),
+                  subtitle: Text(item.category),
+                  trailing:
+                      page.canReviewClaims &&
+                          _runtime.directory.canOfferStaffHelpdeskClaim(
+                            _school,
+                            item,
+                          )
+                      ? TextButton(
+                          onPressed: () => _prepare(item),
+                          child: const Text('Review claim'),
+                        )
+                      : null,
+                ),
+              ),
+            if (page.next case final next?)
+              OutlinedButton(
+                onPressed: () => _load(next),
+                child: const Text('Next open requests'),
+              ),
+          ],
+        ],
+        if (review != null) ...[
+          Text(review.item.title),
+          Text(review.item.category),
+          Text('Open · Revision ${review.item.revision}'),
+          const Text('Claim only this request and assign it to your account.'),
+          FilledButton(
+            onPressed: () => _claim(review),
+            child: const Text('Confirm exact claim'),
+          ),
+        ],
+        if (readback != null) ...[
+          const Text(
+            'This checks the current record. It cannot tell which request changed it.',
+          ),
+          OutlinedButton(
+            onPressed: _operation == null ? () => _check(readback) : null,
+            child: const Text('Check this exact claim'),
+          ),
+        ],
+        if (_selection != null && _operation == null)
+          OutlinedButton(
+            onPressed: _back,
+            child: const Text('Back to open requests'),
+          ),
+      ],
+    );
+  }
+}

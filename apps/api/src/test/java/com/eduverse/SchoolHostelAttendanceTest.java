@@ -40,12 +40,15 @@ class SchoolHostelAttendanceTest {
     private static final UUID SCHOOL=id(1), SECOND=id(2), BUILDING=id(3), ROOM_A=id(4), ROOM_B=id(5);
     private static final UUID BED_A=id(6), BED_B=id(7), STUDENT=id(8), ALLOCATION=id(9), YEAR=id(10), CLASS=id(11);
     private static final UUID PREVIOUS_MARK=id(30), PREVIOUS_OPERATION=id(31);
+    private static final UUID ROOM_C=id(40), BED_C=id(41), SPARE_A=id(42), OCCUPANT=id(43), OCCUPIED=id(44);
+    private static final String GUARDIAN="rollcall-test-guardian";
     private static final String ROOT="/api/v1/schools/"+SCHOOL+"/hostel";
     private static final String A=ROOT+"/buildings/"+BUILDING+"/rooms/"+ROOM_A+"/attendance";
     private static final String B=ROOT+"/buildings/"+BUILDING+"/rooms/"+ROOM_B+"/attendance";
     private static final String V54=ROOT+"/students/"+STUDENT+"/allocation";
+    private static final String TRANSFER=V54+"/"+ALLOCATION+"/transfer";
     private static final String READ="rollcall-test-reader", MANAGE="rollcall-test-marker", PEER="rollcall-test-peer-marker";
-    private static final String ALLOCATOR="rollcall-test-placement-manager";
+    private static final String ALLOCATOR="rollcall-test-placement-manager", ALLOCATOR_PEER="rollcall-test-placement-peer";
     private static final String TZ="Pacific/Kiritimati";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -72,6 +75,7 @@ class SchoolHostelAttendanceTest {
                 grant(s,school,MANAGE,List.of("hostel.attendance.manage"));
                 grant(s,school,PEER,List.of("hostel.attendance.manage"));
                 grant(s,school,ALLOCATOR,List.of("hostel.allocations.manage","students.read"));
+                grant(s,school,ALLOCATOR_PEER,List.of("hostel.allocations.manage","students.read"));
             }
             s.execute("""
                 insert into student(school_id,id,student_number,display_name) values ('%1$s','%2$s','ROLL-1','Synthetic private boarder');
@@ -90,6 +94,19 @@ class SchoolHostelAttendanceTest {
                   values ('%1$s','%12$s','%2$s','%7$s','%8$s','%10$s','%4$s');
                 """.formatted(SCHOOL,STUDENT,YEAR,today.minusDays(30),today.plusDays(30),CLASS,BUILDING,ROOM_A,ROOM_B,BED_A,BED_B,ALLOCATION));
             s.execute("""
+                insert into student(school_id,id,student_number,display_name) values ('%1$s','%2$s','ROLL-2','Synthetic occupied bed');
+                update hostel_room set capacity=2 where school_id='%1$s' and building_id='%3$s' and id='%4$s';
+                insert into hostel_room(school_id,building_id,id,code,label,floor_label,capacity)
+                  values ('%1$s','%3$s','%5$s','ROOM-C','Synthetic Room C','Floor',1);
+                insert into hostel_bed(school_id,building_id,room_id,id,code) values
+                  ('%1$s','%3$s','%4$s','%6$s','SPARE-OLD'),('%1$s','%3$s','%5$s','%7$s','SPARE-NEW');
+                insert into hostel_allocation(school_id,id,student_id,building_id,room_id,bed_id,allocated_on)
+                  values ('%1$s','%8$s','%2$s','%3$s','%9$s','%10$s','%11$s');
+                insert into school_membership(school_id,subject) values ('%1$s','%12$s'),('%13$s','%12$s');
+                insert into guardian_relationship(school_id,student_id,subject) values ('%1$s','%14$s','%12$s');
+                """.formatted(SCHOOL,OCCUPANT,BUILDING,ROOM_A,ROOM_C,SPARE_A,BED_C,OCCUPIED,
+                    ROOM_B,BED_B,today.minusDays(1),GUARDIAN,SECOND,STUDENT));
+            s.execute("""
                 insert into hostel_resident_attendance(school_id,id,student_id,building_id,room_id,bed_id,
                     allocation_id,attendance_day,status,actor_subject,operation_id,recorded_at)
                 values ('%1$s','%2$s','%3$s','%4$s','%5$s','%6$s','%7$s','%8$s','PRESENT','%9$s','%10$s',clock_timestamp()-interval '1 day')
@@ -104,6 +121,28 @@ class SchoolHostelAttendanceTest {
         mvc.perform(get(A+"/capabilities")).andExpect(status().isUnauthorized());
         act(get(A+"/roster"),READ,null).andExpect(status().isForbidden());
         act(get(A+"/capabilities"),READ,null).andExpect(status().isForbidden());
+        // The Web transfer recovery reads this exact record before accepting a private student identity.
+        String studentRecord="/api/v1/schools/"+SCHOOL+"/students/"+STUDENT;
+        var homeRecord=act(get(studentRecord).accept(MediaType.APPLICATION_JSON),ALLOCATOR,null)
+            .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(header().doesNotExist("Content-Range"))
+            .andExpect(jsonPath("$.id").value(STUDENT.toString()))
+            .andExpect(jsonPath("$.studentNumber").value("ROLL-1"))
+            .andExpect(jsonPath("$.displayName").value("Synthetic private boarder"))
+            .andExpect(jsonPath("$.revision").value(0))
+            .andReturn().getResponse();
+        assertThat(homeRecord.getHeaders("Cache-Control").stream()
+            .flatMap(value->java.util.Arrays.stream(value.split(",")))
+            .map(String::strip).anyMatch("no-store"::equalsIgnoreCase))
+            .as("exact student read has a standalone no-store directive").isTrue();
+        var crossSchool=act(get("/api/v1/schools/"+SECOND+"/students/"+STUDENT)
+                .accept(MediaType.APPLICATION_JSON),ALLOCATOR,null)
+            .andExpect(status().isNotFound()).andReturn().getResponse();
+        assertThat(crossSchool.getContentAsString())
+            .doesNotContain("ROLL-1","Synthetic private boarder","studentNumber","displayName");
+
+        String toB=destination(ROOM_B,BED_B);
+        act(post(TRANSFER),ALLOCATOR,toB).andExpect(status().isForbidden());
         enable(SCHOOL);enable(SECOND);
         checkCapability(READ,true,false);
         checkCapability(MANAGE,false,true);
@@ -157,11 +196,39 @@ class SchoolHostelAttendanceTest {
         act(get(A).param("day",today.minusDays(31).toString()),READ,null).andExpect(status().isBadRequest());
         act(get(A).param("day",today.plusDays(1).toString()),READ,null).andExpect(status().isBadRequest());
 
-        act(put(V54+"/"+ALLOCATION+"/release"),ALLOCATOR,null).andExpect(status().isOk());
+        String member="/api/v1/schools/"+SCHOOL+"/my-hostel/children/"+STUDENT+"/allocation";
+        act(get(member),GUARDIAN,null).andExpect(status().isOk()).andExpect(jsonPath("$.bedCode").value("OLD-BED"));
+        mvc.perform(post(TRANSFER).contentType(MediaType.APPLICATION_JSON).content(toB)).andExpect(status().isUnauthorized());
+        act(post(TRANSFER),MANAGE,toB).andExpect(status().isForbidden());
+        act(post(TRANSFER.replace(SCHOOL.toString(),SECOND.toString())),ALLOCATOR,toB).andExpect(status().isNotFound());
+        act(post(TRANSFER.replace(STUDENT.toString(),OCCUPANT.toString())),ALLOCATOR,destination(ROOM_C,BED_C))
+            .andExpect(status().isNotFound());
+        act(post(TRANSFER).param("force","true"),ALLOCATOR,toB).andExpect(status().isBadRequest());
+        act(post(TRANSFER),ALLOCATOR,toB.replace("}",",\"reason\":\"not in contract\"}")).andExpect(status().isBadRequest());
+        act(post(TRANSFER),ALLOCATOR,toB.replace("}",",\"bedId\":\""+BED_C+"\"}")).andExpect(status().isBadRequest());
+        act(post(TRANSFER),ALLOCATOR,toB.replace("\""+BED_B+"\"","42")).andExpect(status().isBadRequest());
+        act(post(TRANSFER),ALLOCATOR,toB+"{}").andExpect(status().isBadRequest());
+        act(post(TRANSFER),ALLOCATOR,destination(ROOM_A,SPARE_A)).andExpect(status().isConflict());
+        act(post(TRANSFER),ALLOCATOR,toB).andExpect(status().isConflict());
+        act(get(V54),ALLOCATOR,null).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(ALLOCATION.toString()));
+        checkTransferRows(false);
+        act(put(ROOT+"/students/"+OCCUPANT+"/allocation/"+OCCUPIED+"/release"),ALLOCATOR,null).andExpect(status().isOk());
+        String replacement=parse(act(post(TRANSFER),ALLOCATOR,toB).andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.active").value(true)).andExpect(jsonPath("$.bedId").value(BED_B.toString()))
+            .andExpect(jsonPath("$.allocatedOn").value(today.toString()))).get("id").asText();
+        assertThat(replacement).isNotEqualTo(ALLOCATION.toString());
+        act(post(TRANSFER),ALLOCATOR,destination(ROOM_C,BED_C)).andExpect(status().isConflict());
+        act(get(V54),ALLOCATOR,null).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(replacement));
+        checkTransferRows(true);
         act(put(initial),MANAGE,mark("PRESENT",winner)).andExpect(status().isConflict());
         act(get(A+"/roster"),READ,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
-        String transfer="{\"buildingId\":\""+BUILDING+"\",\"roomId\":\""+ROOM_B+"\",\"bedId\":\""+BED_B+"\"}";
-        String replacement=parse(act(post(V54),ALLOCATOR,transfer).andExpect(status().isCreated())).get("id").asText();
+        var linked=parse(act(get(member),GUARDIAN,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.bedCode").value("NEW-BED")));
+        assertThat(linked.size()).isEqualTo(4);
+        assertThat(linked.toString()).doesNotContain(replacement,STUDENT.toString(),OCCUPANT.toString(),"OLD-BED");
+        act(get(member.replace(STUDENT.toString(),OCCUPANT.toString())),GUARDIAN,null).andExpect(status().isNotFound());
+        act(get(member.replace(SCHOOL.toString(),SECOND.toString())),GUARDIAN,null).andExpect(status().isNotFound());
         act(get(B+"/roster"),READ,null).andExpect(status().isOk()).andExpect(jsonPath("$[0].allocationId").value(replacement))
             .andExpect(jsonPath("$[0].bedCode").value("NEW-BED")).andExpect(jsonPath("$[0].status").value("MARKED_ELSEWHERE"));
         act(put(B+"/allocations/"+replacement),MANAGE,mark("ABSENT",UUID.randomUUID())).andExpect(status().isConflict());
@@ -172,12 +239,75 @@ class SchoolHostelAttendanceTest {
         }
         act(put(B+"/allocations/"+replacement),MANAGE,mark("PRESENT",UUID.randomUUID())).andExpect(status().isForbidden());
         act(get(B+"/capabilities"),MANAGE,null).andExpect(status().isForbidden());
+        assertOnlyOneExactTransferFrom(replacement);
         try(var c=db();var s=c.createStatement();var rows=s.executeQuery("select count(*) from audit_event where school_id='"+SCHOOL
             +"' and target_resource_id='"+ALLOCATION+"' and action='hostel.attendance.recorded'")){
             assertThat(rows.next()).isTrue();assertThat(rows.getLong(1)).isEqualTo(1);
         }
     }
 
+    private void assertOnlyOneExactTransferFrom(String source)throws Exception{
+        String path=V54+"/"+source+"/transfer";
+        var ready=new CountDownLatch(2);var go=new CountDownLatch(1);
+        int a,b;
+        try(var threads=Executors.newFixedThreadPool(2)){
+            var first=threads.submit(()->concurrentTransfer(path,ALLOCATOR,destination(ROOM_A,SPARE_A),ready,go));
+            var second=threads.submit(()->concurrentTransfer(path,ALLOCATOR_PEER,destination(ROOM_C,BED_C),ready,go));
+            assertThat(ready.await(10,TimeUnit.SECONDS)).isTrue();go.countDown();
+            a=first.get(15,TimeUnit.SECONDS);b=second.get(15,TimeUnit.SECONDS);
+            assertThat(List.of(a,b)).containsExactlyInAnyOrder(201,409);
+        }
+        act(get(V54),ALLOCATOR,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.bedId").value((a==201?SPARE_A:BED_C).toString()));
+        try(var c=db();var q=c.prepareStatement("""
+            select count(*),count(*) filter(where released_at is null)
+            from hostel_allocation where school_id=? and student_id=?
+            """)){
+            q.setObject(1,SCHOOL);q.setObject(2,STUDENT);
+            try(var rows=q.executeQuery()){
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isEqualTo(3);
+                assertThat(rows.getLong(2)).isEqualTo(1);
+            }
+        }
+    }
+    private int concurrentTransfer(String path,String actor,String body,CountDownLatch ready,CountDownLatch go)throws Exception{
+        ready.countDown();if(!go.await(10,TimeUnit.SECONDS))throw new AssertionError("Synthetic start barrier timed out");
+        return act(post(path),actor,body).andReturn().getResponse().getStatus();
+    }
+    private static String destination(UUID room,UUID bed) {
+        return "{\"buildingId\":\""+BUILDING+"\",\"roomId\":\""+room+"\",\"bedId\":\""+bed+"\"}";
+    }
+    private void checkTransferRows(boolean transferred)throws Exception{
+        try(var c=db()){
+            try(var q=c.prepareStatement("""
+                select count(*),count(*) filter(where released_at is null),
+                       max(released_at) filter(where id=?),max(allocated_at) filter(where released_at is null)
+                from hostel_allocation where school_id=? and student_id=?
+                """)){
+                q.setObject(1,ALLOCATION);q.setObject(2,SCHOOL);q.setObject(3,STUDENT);
+                try(var rows=q.executeQuery()){
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getLong(1)).isEqualTo(transferred?2:1);
+                    assertThat(rows.getLong(2)).isEqualTo(1);
+                    if(transferred) assertThat(rows.getTimestamp(3)).isNotNull().isEqualTo(rows.getTimestamp(4));
+                    else assertThat(rows.getTimestamp(3)).isNull();
+                }
+            }
+            try(var q=c.prepareStatement("""
+                select count(*) filter(where action='hostel.allocation.released'),
+                       count(*) filter(where action='hostel.allocation.created')
+                from audit_event where school_id=? and target_resource_id=?
+                """)){
+                q.setObject(1,SCHOOL);q.setObject(2,STUDENT);
+                try(var rows=q.executeQuery()){
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getLong(1)).isEqualTo(transferred?1:0);
+                    assertThat(rows.getLong(2)).isEqualTo(transferred?1:0);
+                }
+            }
+        }
+    }
     private void checkCapability(String actor,boolean read,boolean manage)throws Exception{
         var data=parse(act(get(A+"/capabilities"),actor,null).andExpect(status().isOk())
             .andExpect(header().string("Cache-Control","no-store"))

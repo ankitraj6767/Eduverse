@@ -136,6 +136,12 @@ const fixtureHostelBeds=Array.from({length:23},(_,i)=>({
 const fixtureHostelAllocationEvents=[];
 const fixtureHostelAllocationRows=new Map();
 let fixtureHostelBecameUnavailable=false;
+let fixtureHostelTransferUnconfirmed=false;
+const fixtureHostelTransferSource='988e7bb4-4fe8-4be3-b304-cad7a4451332';
+const fixtureHostelTransferDestination={
+  ...fixtureHostelBeds[0],roomId:'7ae4b8d1-0e41-499c-8be2-11524138942d',
+  bedId:'aa090000-fc9d-4528-8ec0-000000000001',roomLabel:'Fictional Room 2',bedCode:'B-24',
+};
 const fixtureConferenceStaffSchool='60507e0a-4c78-41d2-8388-d5d2df220ef4';
 const fixtureConferenceManagerSchool='fbc68755-977f-4bfc-bd60-3b546d84e18d';
 const fixtureConferenceOffSchool='00f4d742-935a-4cd5-8ce1-95e86a0ad05d';
@@ -1014,6 +1020,20 @@ const requestHandler = async (request, response) => {
   if (path.pathname === guardianSwitchHealth)
     return request.method === 'GET' ? json(200, guardianSchoolSwitch.readCounts()) : json(405, {});
   if(path.pathname==='/health/staff-hostel-inventory')return json(200,fixtureHostelCalls);
+  if(path.pathname==='/health/staff-hostel-transfer'){
+    if(request.method==='POST'){
+      const {unconfirmed}=JSON.parse(await read(request));
+      fixtureHostelTransferUnconfirmed=unconfirmed===true;
+      fixtureHostelAllocationEvents.length=0;
+      fixtureHostelAllocationRows.clear();
+      fixtureHostelBecameUnavailable=false;
+      if(fixtureHostelTransferUnconfirmed)fixtureHostelAllocationRows.set(fixtureHostelTransferSource,{
+        ...fixtureHostelBeds[0],student:fixtureHostelEligible,id:fixtureHostelTransferSource,
+        allocatedOn:'2026-11-26',releasedOn:null,active:true,
+      });
+    }
+    return json(200,fixtureHostelAllocationEvents);
+  }
   if(path.pathname==='/health/staff-hostel-allocations'){
     if(request.method==='POST'){
       const {reset,unavailable}=JSON.parse(await read(request));
@@ -2554,46 +2574,70 @@ const requestHandler = async (request, response) => {
   }
   if (request.headers.authorization !== 'Bearer ' + accessToken) return json(401, {});
   if (await staffAdmissionDecisionFixture.handle({path,request,read,json})) return;
+  // Synthetic only: mirrors the private JSON headers expected by the Web reader.
+  // This fixture cannot establish real Spring Security/HTTP response headers.
+  const hostelJson=(status,body)=>{
+    if(fixtureHostelTransferUnconfirmed)response.setHeader('Cache-Control','no-store');
+    return json(status,body);
+  };
+  const hostelTransfer=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/students\/([0-9a-f-]+)\/allocation\/([0-9a-f-]+)\/transfer$/);
+  if(fixtureHostelTransferUnconfirmed&&hostelTransfer){
+    const [,tenant,student,source]=hostelTransfer;
+    if(request.method!=='POST')return hostelJson(405,{});
+    const input=JSON.parse(await read(request));
+    fixtureHostelAllocationEvents.push({event:'transfer-post',method:request.method,tenant,student,source,input});
+    const {buildingId,roomId,bedId}=fixtureHostelTransferDestination;
+    if(tenant!==fixtureHostelAllocationSchool||student!==fixtureHostelEligible||source!==fixtureHostelTransferSource||
+      input.buildingId!==buildingId||input.roomId!==roomId||input.bedId!==bedId)return hostelJson(404,{});
+    // Deliberately do not modify the allocation when the fixture cannot confirm this request.
+    return hostelJson(503,{});
+  }
   const staffBoarding=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/(allocation-capabilities|available-beds|students\/([0-9a-f-]+)\/(allocation-options|allocation)(?:\/([0-9a-f-]+)\/release)?)$/);
   if(staffBoarding){
     const [,tenant,operation,student,sub,allocation]=staffBoarding;
     if(tenant!==fixtureHostelAllocationSchool){
       fixtureHostelAllocationEvents.push({event:'denied',tenant,operation});
-      return json(403,{});
+      return hostelJson(403,{});
     }
-    if(operation==='allocation-capabilities')return json(200,{canManage:true});
+    if(operation==='allocation-capabilities')return hostelJson(200,{canManage:true});
     const active=[...fixtureHostelAllocationRows.values()].filter(row=>row.active);
-    const available=fixtureHostelBeds.filter(row=>!active.some(item=>item.bedId===row.bedId)&&(!fixtureHostelBecameUnavailable||row!==fixtureHostelBeds[0]));
+    const beds=fixtureHostelTransferUnconfirmed?[fixtureHostelTransferDestination,...fixtureHostelBeds]:fixtureHostelBeds;
+    const available=beds.filter(row=>!active.some(item=>item.bedId===row.bedId)&&(!fixtureHostelBecameUnavailable||row!==fixtureHostelBeds[0]));
     if(operation==='available-beds'){
       fixtureHostelAllocationEvents.push({event:'options',tenant});
       const after=path.searchParams.get('after')??'';
-      return json(200,available.filter(row=>row.bedId>after).slice(0,Number(path.searchParams.get('limit')??40)));
+      return hostelJson(200,available.filter(row=>row.bedId>after).slice(0,Number(path.searchParams.get('limit')??40)));
     }
-    if(!fixtureHostelAllocationStudents.some(row=>row.id===student))return json(404,{});
+    if(!fixtureHostelAllocationStudents.some(row=>row.id===student))return hostelJson(404,{});
     const eligible=student!==fixtureHostelIneligible;
-    if(sub==='allocation-options')return json(200,{eligible});
+    if(sub==='allocation-options')return hostelJson(200,{eligible});
     const current=active.find(row=>row.student===student);
     const show=({student,...row})=>row;
-    if(request.method==='GET'&&!allocation)return current?json(200,show(current)):json(404,{});
+    if(request.method==='GET'&&!allocation){
+      if(fixtureHostelTransferUnconfirmed)fixtureHostelAllocationEvents.push({
+        event:'current-read',method:request.method,tenant,student,source:current?.id,
+      });
+      return current?hostelJson(200,show(current)):hostelJson(404,{});
+    }
     if(request.method==='POST'&&!allocation){
       const input=JSON.parse(await read(request));
-      if(!eligible)return json(404,{});
+      if(!eligible)return hostelJson(404,{});
       const bed=available.find(row=>row.buildingId===input.buildingId&&row.roomId===input.roomId&&row.bedId===input.bedId);
-      if(current||!bed)return json(409,{});
+      if(current||!bed)return hostelJson(409,{});
       const row={...bed,student,id:crypto.randomUUID(),allocatedOn:'2026-11-26',releasedOn:null,active:true};
       fixtureHostelAllocationRows.set(row.id,row);
       fixtureHostelAllocationEvents.push({event:'allocated',student,id:row.id});
-      return json(201,show(row));
+      return hostelJson(201,show(row));
     }
     if(request.method==='PUT'&&allocation){
       const row=fixtureHostelAllocationRows.get(allocation);
-      if(!row||row.student!==student)return json(404,{});
+      if(!row||row.student!==student)return hostelJson(404,{});
       fixtureHostelAllocationEvents.push({event:row.active?'released':'replayed',student,id:row.id});
       row.active=false;
       row.releasedOn='2026-11-26';
-      return json(200,show(row));
+      return hostelJson(200,show(row));
     }
-    return json(405,{});
+    return hostelJson(405,{});
   }
   if(await hostelAttendanceFixture.api(path,request,response,read,json))return;
   const hostelMatch=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/hostel\/(.*)$/);
@@ -4437,7 +4481,7 @@ const requestHandler = async (request, response) => {
     if(fixtureHostelAllocationTenants.includes(tenant)){
       if(tenant===fixtureHostelAllocationNoStudent||request.method!=='GET')return json(403,{});
       const row=fixtureHostelAllocationStudents.find(row=>row.id===id);
-      return row?json(200,row):json(404,{});
+      return row?hostelJson(200,row):hostelJson(404,{});
     }
     if (tenant===assignmentSchool) {
       const row=fixtureAssignmentStudents.get(id);

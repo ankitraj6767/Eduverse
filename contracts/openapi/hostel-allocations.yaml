@@ -214,6 +214,59 @@ paths:
           description: Module disabled or required permission not present
         '404':
           description: Exact resource or verified active linkage unavailable
+  /api/v1/schools/{school}/hostel/students/{student}/allocation/{allocation}/transfer:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: student
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: allocation
+      in: path
+      required: true
+      description: The exact currently active source allocation, never a replacement ID
+      schema:
+        type: string
+        format: uuid
+    post:
+      operationId: transferExactHostelAllocation
+      summary: Atomically transfer from an exact active allocation to a bed in another room
+      description: Release the old bed and add a new allocation in the same transaction.
+        Requires the existing allocation-manage and students-read permissions and current placement.
+        The old assignment and attendance history are preserved; the operation does not copy a roll-call mark.
+        Do not retry automatically after an uncertain response. Read the current allocation to check it.
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewHostelAllocation'
+      responses:
+        '201':
+          description: Exact new active allocation, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHostelAllocation'
+        '400':
+          description: Malformed destination body or unexpected query parameter
+        '401':
+          description: Authentication required
+        '403':
+          description: Module disabled or required permission not present
+        '404':
+          description: Scoped source or destination unavailable, or no current placement
+        '409':
+          description: Source no longer active, destination inactive or occupied, or room unchanged. The source is not released by this failed operation.
   /api/v1/schools/{school}/my-hostel/capabilities:
     parameters:
     - name: school
