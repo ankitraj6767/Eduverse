@@ -14,7 +14,7 @@ import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../homework/frame';
-import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
+import { RetainedAttendanceGuard } from './history-guard';
 import styles from './attendance.module.css';
 
 export const metadata: Metadata = { title: 'My attendance', robots: { index: false, follow: false } };
@@ -87,8 +87,8 @@ export default async function MyAttendancePage({ params, searchParams }: {
   const toOwner = (scope: FamilyAttendanceOwner, dates?: FamilyAttendanceRange) => familyAttendanceUrl(school.id, scope, dates);
   const initialFrom = calendarDay.safeParse(raw.from);
   const initialTo = calendarDay.safeParse(raw.to);
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="My attendance" caption="Private school portal">
-    <RevalidatePrivatePage />
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="My attendance" caption="Private school portal"
+    beforeMain={<RetainedAttendanceGuard />}>
     <p className="lead">View recorded attendance by school-local date. Days without a mark are omitted.</p>
     {!mode && <section className={'panel ' + styles.panel}><h2>Choose whose attendance to view</h2>
       <div className={styles.controls}>
