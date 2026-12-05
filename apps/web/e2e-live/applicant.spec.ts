@@ -438,6 +438,15 @@ test('verified applicant submits a configured private application without school
           await guardian.goto('/workspace');
           await expect(guardian.getByRole('heading',{name:'No schools are linked yet',exact:true})).toBeVisible();
           expect((await guardian.goto(attendancePath+selectedChild+recordedRange))?.status()).toBe(404);
+          // The identical report URL is private until this authenticated guardian redeems the invitation.
+          const beforeJoinReports=await guardian.goto(reportPath+selectedChild);
+          if (!beforeJoinReports) throw new Error('Expected the exact pre-join report response.');
+          expect(beforeJoinReports.status()).toBe(404);
+          expect(beforeJoinReports.url()).toBe(baseURL+reportPath+selectedChild);
+          expect(beforeJoinReports.headers()['cache-control']).toContain('no-store');
+          expect((await beforeJoinReports.text()).includes(applicantName)).toBe(false);
+          await expect(guardian.getByRole('heading',{name:'Released reports',exact:true})).toHaveCount(0);
+          await expect(guardian.getByRole('button',{name:/Download PDF|Print report card|Check report availability/})).toHaveCount(0);
 
           await guardian.goto(issuedLink);
           await expect(guardJoin.getByLabel('School ID',{exact:true})).toHaveValue(cedar);
@@ -484,6 +493,12 @@ test('verified applicant submits a configured private application without school
             expect(response.status()).toBe(200);
             expect(response.headers()['cache-control']).toContain('no-store');
             const released=guardian.getByRole('region',{name:'Released reports Linked child: '+applicantName,exact:true});
+            await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
+            // Availability is a separate explicit read, not evidence that a report was issued or delivered.
+            await released.getByRole('button',{name:'Check report availability',exact:true}).click();
+            await expect(released.getByRole('status').and(released.getByText(
+              'No availability was found for this selection. Released reports may still be listed.',{exact:true}
+            ))).toBeVisible();
             await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
             await expect(released.getByRole('link',{name:/Open report card/})).toHaveCount(0);
             await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
