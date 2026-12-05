@@ -226,19 +226,46 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
         ),
         signOut: runtime.session.signOut,
         errorTitle: 'That exact saved menu could not be verified',
-        content: (detail, _, _, _) => _page([
-          Text(detail.menu.categoryLabel),
-          _schedule(detail.menu),
-          for (final food in detail.foods) Text(food),
-          const Text('Saved food names only. No allergy or dietary advice.'),
-        ]),
+        content: (detail, _, _, _) {
+          final menu = detail.menu;
+          if (!school.canPublishStaffCanteen ||
+              menu.state != StaffCanteenMenuState.draft) {
+            return _page([
+              Text(menu.categoryLabel),
+              _schedule(menu),
+              for (final food in detail.foods) Text(food),
+              const Text('Saved food names only. No allergy or dietary advice.'),
+            ]);
+          }
+          final date = menu.servingOn.toIso8601String().split('T').first;
+          return _page([
+            Text(menu.categoryLabel),
+            ExpansionTile(
+              title: const Text('Draft snapshot from when this page was opened'),
+              children: [
+                Text('$date · ${menu.startsAt}–${menu.endsAt} · ${menu.timezone}'),
+                for (final food in detail.foods) Text(food),
+                const Text('Saved food names only. No allergy or dietary advice.'),
+              ],
+            ),
+            _StaffCanteenPublishAction(
+              key: ValueKey((school, category, menu)),
+              school: school,
+              category: category,
+              selected: menu,
+              runtime: runtime,
+            ),
+          ]);
+        },
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Staff meal schedules'),
-        const Text('Read-only saved menus. No changes are available here.'),
+        if (!school.canPublishStaffCanteen ||
+            selected?.state != StaffCanteenMenuState.draft)
+          const Text('Read-only saved menus. No changes are available here.'),
         if (category != null)
           OutlinedButton(
             onPressed: _back,

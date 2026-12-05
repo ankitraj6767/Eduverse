@@ -33,6 +33,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operations,
     required this.certificates,
     required this.studentRecognition,
+    required this.staffSportRelease,
     required this.canteen,
     required this.teacherCover,
     required this.academicRollover,
@@ -81,6 +82,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback operations;
   final VoidCallback certificates;
   final VoidCallback studentRecognition;
+  final VoidCallback staffSportRelease;
   final VoidCallback canteen;
   final VoidCallback teacherCover;
   final VoidCallback academicRollover;
@@ -384,6 +386,15 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: studentRecognition,
       ),
+      if (school.canReleaseSportAchievements)
+        _tool(
+          icon: Icons.star_outline,
+          label: 'Release a sports achievement',
+          description:
+              'Review an approved sports achievement for the selected learner.',
+          allowed: true,
+          open: staffSportRelease,
+        ),
       _tool(
         icon: Icons.restaurant_outlined,
         label: 'Canteen menus',

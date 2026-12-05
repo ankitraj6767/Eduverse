@@ -201,6 +201,89 @@ class SchoolStudentRecognitionTest {
         act(get(MINE),LEARNER,null).andExpect(status().isNotFound());
     }
 
+    @Test
+    void separatelyApprovedSportIsReleasedOnceToItsCurrentPrivateAudience()throws Exception{
+        UUID school=UUID.randomUUID(), foreign=UUID.randomUUID(), year=UUID.randomUUID(),
+            course=UUID.randomUUID(), student=UUID.randomUUID();
+        String author="sport-acceptance-author", reviewer="sport-acceptance-reviewer",
+            publisher="sport-acceptance-publisher", revoked="sport-acceptance-revoked",
+            reader="sport-acceptance-reader", learner="sport-acceptance-learner",
+            guardian="sport-acceptance-early-guardian", later="sport-acceptance-late-guardian";
+        String schoolPath="/api/v1/schools/"+school, mine=schoolPath+"/my-recognition",
+            staff=schoolPath+"/students/"+student+"/recognition", title="Relay teamwork recognition";
+        LocalDate day=LocalDate.now(java.time.ZoneOffset.UTC);
+        try(var c=db();var sql=c.createStatement()){
+            for(UUID tenant:List.of(school,foreign)){
+                sql.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values ('"+tenant+
+                    "','recognition-sport-"+tenant+"','Synthetic sports school','#123456','UTC','en-IN',false)");
+                sql.execute("insert into school_module_setting(school_id,module_key,enabled,revision) values ('"+tenant+"','recognition',true,1)");
+                grant(sql,tenant,publisher,"students.read","recognition.records.read","recognition.publish");
+                sql.execute("insert into school_membership(school_id,subject) values ('"+tenant+"','"+guardian+"')");
+            }
+            grant(sql,school,author,"recognition.draft");
+            grant(sql,school,reviewer,"recognition.review","recognition.publish");
+            grant(sql,school,revoked,"recognition.records.read","recognition.publish");
+            grant(sql,school,reader,"recognition.records.read");
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','%5$s'),('%1$s','%7$s');
+                insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%2$s','Synthetic sports year','%8$s','%9$s');
+                insert into academic_class(school_id,year_id,id,label,section) values ('%1$s','%2$s','%3$s','Synthetic sports class','A');
+                insert into student(school_id,id,student_number,display_name) values ('%1$s','%4$s','SPORT-001','Synthetic sport learner');
+                insert into student_placement(school_id,year_id,student_id,class_id) values ('%1$s','%2$s','%4$s','%3$s');
+                insert into student_account(school_id,student_id,subject,linked_at) values
+                    ('%1$s','%4$s','%5$s',clock_timestamp()-interval '2 days');
+                insert into guardian_relationship(school_id,student_id,subject,verified_at) values
+                    ('%1$s','%4$s','%6$s',clock_timestamp()-interval '1 days');
+                """.formatted(school,year,course,student,learner,guardian,later,day.minusDays(20),day.plusDays(20)));
+        }
+        act(get(schoolPath+"/students"),publisher,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(student.toString()));
+        String award=idOf(act(post(staff),author,draft(year,"SPORT",title)).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.state").value("DRAFT")).andExpect(jsonPath("$.revision").value(0)));
+        String exact=staff+"/"+award, state=exact+"/state", actions=exact+"/actions",
+            own=mine+"/"+award, child=mine+"/children/"+student+"/"+award;
+        act(put(state),reviewer,move("APPROVED",0)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.state").value("APPROVED")).andExpect(jsonPath("$.revision").value(1));
+        act(get(own),learner,null).andExpect(status().isNotFound());
+        act(get(child),guardian,null).andExpect(status().isNotFound());
+        act(get(exact),publisher,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.kind").value("SPORT"))
+            .andExpect(jsonPath("$.title").value(title)).andExpect(jsonPath("$.state").value("APPROVED"))
+            .andExpect(jsonPath("$.revision").value(1));
+        act(get(actions),publisher,null).andExpect(status().isOk()).andExpect(jsonPath("$.canRelease").value(true));
+        act(get(actions),revoked,null).andExpect(status().isOk()).andExpect(jsonPath("$.canRelease").value(true));
+        execute("delete from role_permission where school_id='"+school+"' and permission='recognition.publish' and role_id in "+
+            "(select id from school_role where school_id='"+school+"' and label='"+revoked+"')");
+        act(put(state),revoked,move("RELEASED",1)).andExpect(status().isForbidden());
+        act(put(state),reader,move("RELEASED",1)).andExpect(status().isForbidden());
+        act(put(state),reviewer,move("RELEASED",1)).andExpect(status().isConflict());
+        act(put(state),publisher,move("RELEASED",0)).andExpect(status().isConflict());
+        act(put(state.replace(school.toString(),foreign.toString())),publisher,move("RELEASED",1))
+            .andExpect(status().isNotFound());
+        String releaseAudit="select count(*) from audit_event where school_id='"+school+
+            "' and resource_id='"+award+"' and action='recognition.record.released'";
+        assertThat(count(releaseAudit)).isZero();
+        act(put(state),publisher,move("RELEASED",1)).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(3))
+            .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.state").value("RELEASED"))
+            .andExpect(jsonPath("$.revision").value(2));
+        act(put(state),publisher,move("RELEASED",1)).andExpect(status().isConflict());
+        act(get(own),learner,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(5))
+            .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.kind").value("SPORT"))
+            .andExpect(jsonPath("$.title").value(title));
+        act(get(child),guardian,null).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(award));
+        act(get(child),later,null).andExpect(status().isNotFound()); // no guardian relationship yet
+        act(get(child.replace(school.toString(),foreign.toString())),guardian,null).andExpect(status().isNotFound());
+        execute("insert into guardian_relationship(school_id,student_id,subject,verified_at) "+
+            "select school_id,student_id,'"+later+"',greatest(clock_timestamp(),released_at+interval '1 microsecond') "+
+            "from school_student_honour where school_id='"+school+"' and student_id='"+student+"' and id='"+award+"'");
+        act(get(mine+"/capabilities"),later,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canReadLinkedChildren").value(true));
+        act(get(child),later,null).andExpect(status().isNotFound()); // verified only after this release
+        assertThat(count(releaseAudit)).isEqualTo(1);
+        assertThat(count(releaseAudit+" and actor_subject='"+publisher+"'")).isEqualTo(1);
+    }
+
     private List<Integer> race(MockHttpServletRequestBuilder x,String a,String input,MockHttpServletRequestBuilder y,String b,String payload)throws Exception{
         var ready=new CountDownLatch(2);var go=new CountDownLatch(1);
         try(var pool=Executors.newFixedThreadPool(2)){
