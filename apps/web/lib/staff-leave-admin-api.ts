@@ -1,6 +1,6 @@
 import 'server-only';
 import {z} from 'zod';
-import {response} from './api';
+import {ApiError,response} from './api';
 import {LEAVE_ADMIN_PAGE,leaveAdminCapability,leaveAdminId,sameStaffLeaveSnapshot,staffLeaveAdminCategory,staffLeaveReviewItem,
   type createStaffLeaveCategory,type editStaffLeaveCategory,type LeaveAdminDecision,type StaffLeaveAdminCategory,type StaffLeaveReviewItem}
   from './staff-leave-admin-contracts';
@@ -49,20 +49,48 @@ export async function listStaffLeaveReview(token:string,school:string,after?:str
   if(rows.some(row=>row.state!=='PENDING'))throw new Error('Staff leave review must be pending only');
   return ordered(rows,after);
 }
-export async function exactStaffLeaveReview(token:string,school:string,id:string){
-  const res=await response(item(school,id),token);
-  if(res.status!==200||res.headers.has('Content-Range')){
+export class IncompleteStaffLeaveReview extends Error {
+  constructor(){super('Incomplete exact staff leave request');}
+}
+export class UnconfirmedStaffLeaveDecision extends Error {
+  constructor(){super('Exact staff leave decision not confirmed');}
+}
+function completeReviewEnvelope(res:Response){
+  return res.status===200&&!res.headers.has('Content-Range')&&
+    res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()==='application/json';
+}
+async function completeReviewItem(res:Response,error:Error){
+  if(!completeReviewEnvelope(res)){
     void res.body?.cancel().catch(()=>{});
-    throw new Error('Incomplete exact staff leave request');
+    throw error;
   }
-  const row=staffLeaveReviewItem.parse(await res.json());
-  if(row.id!==id)throw new Error('Unexpected exact staff leave request');
+  try{return staffLeaveReviewItem.parse(await res.json());}
+  catch{throw error;}
+}
+export async function exactStaffLeaveReview(token:string,school:string,id:string){
+  const endpoint=item(school,id);
+  const uncertain=new IncompleteStaffLeaveReview();
+  let res:Response;
+  try{res=await response(endpoint,token);}
+  catch(cause){
+    if(cause instanceof ApiError&&cause.status<500&&cause.status!==429)throw cause;
+    throw uncertain;
+  }
+  const row=await completeReviewItem(res,uncertain);
+  if(row.id!==id)throw uncertain;
   return row;
 }
 export async function decideStaffLeaveReview(token:string,school:string,before:StaffLeaveReviewItem,decision:LeaveAdminDecision){
-  const res=await response(item(school,before.id)+'/decision',token,{decision,expectedRevision:before.revision},'PUT');
-  const row=staffLeaveReviewItem.parse(await res.json());
-  if(res.status!==200||!sameStaffLeaveSnapshot(before,row)||row.revision!==before.revision+1||
-    row.state!==(decision==='APPROVE'?'APPROVED':'REJECTED'))throw new Error('Exact leave decision not confirmed');
+  const endpoint=item(school,before.id)+'/decision';
+  const unconfirmed=new UnconfirmedStaffLeaveDecision();
+  let res:Response;
+  try{res=await response(endpoint,token,{decision,expectedRevision:before.revision},'PUT');}
+  catch(cause){
+    if(cause instanceof ApiError&&[400,401,403,404,409].includes(cause.status))throw cause;
+    throw unconfirmed;
+  }
+  const row=await completeReviewItem(res,unconfirmed);
+  if(!sameStaffLeaveSnapshot(before,row)||row.revision!==before.revision+1||
+    row.state!==(decision==='APPROVE'?'APPROVED':'REJECTED'))throw unconfirmed;
   return row;
 }

@@ -37,6 +37,14 @@ export function sameStaffLeaveSnapshot(a:StaffLeaveReviewItem,b:StaffLeaveReview
   return a.id===b.id&&a.categoryId===b.categoryId&&a.categoryLabel===b.categoryLabel&&
     a.startsOn===b.startsOn&&a.endsOn===b.endsOn&&a.staffLabel===b.staffLabel;
 }
+export function staffLeaveExactPath(school:string,id:string,queueAfter?:string,recheck=false){
+  const base=staffLeaveAdminPath(school,'review',id);
+  const after=leaveAdminId.safeParse(queueAfter);
+  const query=new URLSearchParams();
+  if(after.success&&after.data<leaveAdminId.parse(id))query.set('queueAfter',after.data);
+  if(recheck)query.set('view','recorded');
+  return query.size?base+'?'+query:base;
+}
 export function staffLeaveAdminPath(school:string,section?:'categories'|'review',id?:string,after?:string){
   if(id&&(section!=='review'||after))throw new Error('Exact staff leave route cannot be paged');
   const root='/workspace/'+leaveAdminId.parse(school)+'/staff-leave';
