@@ -54,7 +54,8 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
   const canRead = view === 'self' || Boolean(selected);
   const date = calendarDay.safeParse(day);
   // An explicit school-local date is required; never infer today from the browser or host time zone.
-  const window = canRead ? await academicView(readMemberTripWindow(token, school.id)) : null;
+  const window = canRead ? await academicView(readMemberTripWindow(token, school.id,
+    selected ? { requireCompleteResponse: true } : undefined)) : null;
   const inWindow = window && date.success ? withinMemberTripWindow(window, date.data) : null;
   const result = date.success && inWindow ? await academicView(readMemberTransportTrips(token, school.id, date.data, selected?.studentId)) : null;
   const invalidDay = day !== undefined && (!date.success || inWindow === false || result?.kind === 'invalid-day');
