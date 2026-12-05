@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 const points = z.number().min(0).max(999999.99).refine((value) => Number(value.toFixed(2)) === value);
+const releasedVersion = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 export const releasedExamResultSchema = z.object({
-  version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  version: releasedVersion,
   status: z.enum(['SCORED', 'ABSENT', 'EXEMPT']),
   points: points.nullish().transform((value) => value ?? null),
   maximumPoints: points.refine((value) => value >= 0.01),
@@ -41,7 +42,11 @@ export function personalExamResultUrl(school: string, exam: string, query: ExamR
   return '/workspace/' + school + '/my-exams/' + exam + '/result?' + values;
 }
 
-export const ownExamPrintQuery=z.strictObject({after:z.uuid().optional()});
-export function ownExamPrintUrl(school:string,exam:string,after?:string){
-  return '/workspace/'+school+'/my-exams/'+exam+'/result/print'+(after?'?'+new URLSearchParams({after}):'');
+const ownExamPrintVersion=z.string().regex(/^[1-9][0-9]{0,15}$/).transform(Number)
+  .pipe(releasedVersion);
+export const ownExamPrintQuery=z.strictObject({after:z.uuid().optional(),version:ownExamPrintVersion.optional()});
+export function ownExamPrintUrl(school:string,exam:string,version:number,after?:string){
+  const query=new URLSearchParams({version:String(version),...(after?{after}:{})});
+  ownExamPrintQuery.parse(Object.fromEntries(query));
+  return '/workspace/'+school+'/my-exams/'+exam+'/result/print?'+query;
 }

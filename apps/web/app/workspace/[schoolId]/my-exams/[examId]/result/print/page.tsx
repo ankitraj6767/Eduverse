@@ -23,21 +23,25 @@ export default async function OwnExamPrintPage({params,searchParams}:{
   const exam=schoolIdSchema.safeParse(examId);
   const input=ownExamPrintQuery.safeParse(await searchParams);
   if(!exam.success||!input.success)notFound();
-  const {after}=input.data;
+  const {after,version}=input.data;
   const {school,token}=await signedSchool(schoolId);
   const back=personalExamResultUrl(school.id,exam.data,{view:'self',after});
-  const retry=ownExamPrintUrl(school.id,exam.data,after);
+  const retry=version===undefined?null:ownExamPrintUrl(school.id,exam.data,version,after);
   const current=await academicView((async()=>{
     // The private own result endpoint still authorizes current own/account linkage.
     // The route never uses a returned learner name as evidence of result identity.
     await ownStudent(token,school.id);
     const visible=(await personalExams(token,school.id,after)).slice(0,PERSONAL_EXAM_PAGE).find(row=>row.id===exam.data);
     if(!visible)notFound();
+    // Old bookmarks did not carry a reviewed version. They cannot open a printable result.
+    if(version===undefined)return {kind:'select-current'} as const;
     const result=await readOwnReleasedExamForPrint(token,school.id,visible.id);
-    return result?{visible,result}:null;
+    if(!result)return {kind:'not-released'} as const;
+    if(result.version!==version)return {kind:'version-mismatch'} as const;
+    return {kind:'current',visible,result} as const;
   })()).catch((error:unknown)=>{
     if(error instanceof UnverifiedOwnExamPrint||error instanceof ApiError&&[429,500,502,503,504].includes(error.status)||
-      error instanceof DOMException&&error.name==='TimeoutError')return undefined;
+      error instanceof DOMException&&error.name==='TimeoutError')return {kind:'unverified'} as const;
     throw error;
   });
 
@@ -45,9 +49,9 @@ export default async function OwnExamPrintPage({params,searchParams}:{
     <h1>Print my released exam result</h1>
     <nav className={styles.actions} aria-label="Private exam print controls">
       <a className="button secondary" href={back}>Back to my exam result</a>
-      {current&&<PrintOwnExamResult/>}
+      {current.kind==='current'&&<PrintOwnExamResult/>}
     </nav>
-    {current? <article className="panel" aria-labelledby="own-exam-print-heading">
+    {current.kind==='current'? <article className="panel" aria-labelledby="own-exam-print-heading">
       <p>{school.displayName}</p>
       <h2 id="own-exam-print-heading">{current.visible.title}</h2>
       <p>{current.visible.subjectLabel} · <time dateTime={current.visible.examOn}>{current.visible.examOn}</time></p>
@@ -62,8 +66,10 @@ export default async function OwnExamPrintPage({params,searchParams}:{
       <p>Private copy of the result currently released by your school. This is not an official transcript.</p>
     </article> : <section className="panel" aria-labelledby="own-exam-print-unavailable">
       <h2 id="own-exam-print-unavailable">No result was opened</h2>
-      <p role="status">{current===undefined?'This released result could not be verified.':'No released result is available to print.'}</p>
-      {current===undefined&&<a className="button secondary" href={retry}>Check this exact result again</a>}
+      <p role="status">{current.kind==='unverified'?'This released result could not be verified.':
+        current.kind==='version-mismatch'?'This print link does not match the result currently released by your school. Review your current result before printing.':
+          current.kind==='select-current'?'Review your current released result before opening a print view.':'No released result is available to print.'}</p>
+      {current.kind==='unverified'&&retry&&<a className="button secondary" href={retry}>Check this exact result again</a>}
     </section>}
   </main>;
 }
