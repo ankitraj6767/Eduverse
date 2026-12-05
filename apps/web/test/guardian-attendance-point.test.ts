@@ -88,6 +88,8 @@ test('ordinary linked-child attendance lists an explicit same-child and exact re
   assert.equal(link.pathname,markPath);
   assert.deepEqual(Object.fromEntries(link.searchParams),{childAfter});
   assert.match(html,/aria-label="Check recorded attendance for Selected synthetic learner, 2026-12-02, 2026–27"/);
+  assert.match(html,/<th scope="col">Academic year<\/th><th scope="col">Mark details<\/th>/);
+  assert.match(html,/<td>2026–27<\/td><td><a[^>]*aria-label="Check recorded attendance for Selected synthetic learner, 2026-12-02, 2026–27"/);
   assert.doesNotMatch(html,/Different synthetic child|SYNTHETIC-PROTECTED-REASON/);
   assert.deepEqual(f.calls,[member,linked,range],'History must not prefetch the exact mark');
 });
