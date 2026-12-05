@@ -136,7 +136,7 @@ test('staff reviews one school date and returns from exact verification to the s
   await request.post(trace,{data:{mode:'on',enabled:true,reset:true,strict:true}});
   try{
     await page.goto(root+'?on=2026-10-27');
-    await expect(page.getByRole('alert')).toContainText('Choose one school date within the allowed window.');
+    await expect(page.getByRole('alert').and(page.locator('#cover-date-error'))).toHaveText('Choose one school date within the allowed window.');
     expect((await(await request.get(trace)).json()).filter(({action}:{action:string})=>action==='overlay')).toEqual([]);
     const results=page.getByRole('region',{name:'My confirmed cover'});
     await page.getByLabel('School date',{exact:true}).fill('2026-11-26');
