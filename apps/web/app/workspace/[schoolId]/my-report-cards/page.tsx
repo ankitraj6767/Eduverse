@@ -86,10 +86,10 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
   if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
-  let releaseChanged = !!selected && version !== undefined && version < selected.version;
+  let newerRelease = selected && version !== undefined && version < selected.version ? selected : undefined;
   let detailUnverified = false;
   let exactSelectionUnavailable = false;
-  const details = selected && !releaseChanged
+  const details = selected && !newerRelease
     ? await academicView(releasedReport(token, school.id, selected, child).catch((error: unknown) => {
         if (!(error instanceof ApiError) || error.status !== 404) throw error;
         exactSelectionUnavailable = true;
@@ -113,14 +113,14 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       const updated = fresh?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
         cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
       if (!updated || updated.version <= selected.version) notFound();
-      releaseChanged = true;
+      newerRelease = updated;
     }
   }
   // An unexpected successful detail cannot prove a different release.
   if (details && selected && !matchesReleasedSummary(selected, details)) notFound();
 
   // Mint from only the existing authorized list view; no signal API is called on page load.
-  const availabilityScope: ReportAvailabilityScope | null = !records || details || releaseChanged || detailUnverified ? null
+  const availabilityScope: ReportAvailabilityScope | null = !records || details || newerRelease || detailUnverified ? null
     : mode === 'student' ? {schoolId:school.id,mode}
     : mode === 'children' && selectedChild ? {schoolId:school.id,mode,child:selectedChild.studentId}
     : null;
@@ -193,10 +193,15 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <Pagination label="Linked children pages" first={childAfter && route({ mode })} next={childPage && childPage.length > CHILD_PAGE_SIZE && lastChild ?
           route({ mode, childAfter: lastChild.studentId }) : undefined} />
       </section>}
-      {releaseChanged && <section className={'panel ' + styles.panel} aria-labelledby="report-release-changed">
+      {newerRelease && <section className={'panel ' + styles.panel} aria-labelledby="report-release-changed">
         <h2 id="report-release-changed">A newer report version is available</h2>
-        <p role="status">This link does not open the current released version. Return to the list to choose it.</p>
-        <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+        <p role="status">This link does not open the current released version. Open the current report or return to this list.</p>
+        <div className={styles.controls}>
+          <a className="button secondary" href={route({ ...reportPage, report: newerRelease.cursor, version: newerRelease.version })}>
+            Open current released report
+          </a>
+          <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
+        </div>
       </section>}
       {records === null && <section className={'panel ' + styles.panel} aria-labelledby="released-page-unverified">
         <h2 id="released-page-unverified">Could not verify this page of released reports</h2>
@@ -216,7 +221,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
           <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
         </div>
       </section>}
-      {records && canList && !details && !releaseChanged && !detailUnverified && <section className={'panel ' + styles.panel}
+      {records && canList && !details && !newerRelease && !detailUnverified && <section className={'panel ' + styles.panel}
         aria-labelledby={'released-report-list-heading ' + selectionDescriptionId}>
         <div className={styles.controls}>
           <a className="button secondary" href={mode === 'children' ? route({ mode, childAfter }) : base}>

@@ -17,17 +17,24 @@ const after = id(10);
 const card = id(11);
 const year = id(12);
 const term = id(13);
+const childAfter = id(20);
+const linked = id(21);
 const token = 'synthetic-own-token';
 const base = '/workspace/' + school.id + '/my-report-cards';
 const root = '/api/v1/schools/' + school.id;
 const list = root + '/my-report-cards';
-const exact = root + '/academic-years/' + year + '/terms/' + term + '/my-report-card/exact';
+const exactRoot = root + '/academic-years/' + year + '/terms/' + term + '/my-report-card';
+const exact = exactRoot + '/exact';
+const chooser = root + '/my-children';
 const origin = 'http://127.0.0.1:8080';
 const denied = new Error('Synthetic scope no longer available');
 
-function scenario(reproof: 403 | 503 | 'timeout') {
+function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unchanged' | 'withdrawn' | 'incomplete',
+  opts: { initialNewer?: boolean; guardian?: boolean; loseLinkOnFollow?: boolean } = {}) {
   const calls: string[] = [];
+  const childSuffix = opts.guardian ? '/children/' + linked : '';
   let listReads = 0;
+  let linkedReads = 0;
   let availabilityReads = 0;
   const summary = (version: number) => ({
     cursor: card, yearId: year, termId: term,
@@ -44,16 +51,26 @@ function scenario(reproof: 403 | 503 | 'timeout') {
     calls.push(path);
     if (path === '/api/v1/me/schools') return Response.json([school]);
     if (path === root + '/my-student') return Response.json({ displayName: 'Synthetic private learner' });
-    if (path === list) {
+    if (opts.guardian && path === chooser) {
+      assert.deepEqual(Object.fromEntries(target.searchParams), { limit: '25', after: childAfter });
+      linkedReads++;
+      return Response.json(opts.loseLinkOnFollow && linkedReads > 1 ? [] :
+        [{ studentId: linked, displayName: 'Synthetic private learner' }]);
+    }
+    if (path === list + childSuffix) {
       assert.deepEqual(Object.fromEntries(target.searchParams), { limit: '21', after });
       listReads++;
-      if (listReads === 2) {
+      if (listReads === 2 && !opts.initialNewer) {
         if (reproof === 'timeout') throw new DOMException('Internal synthetic cause', 'TimeoutError');
-        return new Response('Internal synthetic cause', { status: reproof });
+        if (typeof reproof === 'number') return new Response('Internal synthetic cause', { status: reproof });
+        if (reproof === 'wrong-term') return Response.json([{ ...summary(3), termId: id(14) }]);
+        if (reproof === 'unchanged') return Response.json([summary(2)]);
+        if (reproof === 'withdrawn') return Response.json([]);
+        if (reproof === 'incomplete') return Response.json([summary(3)], { status: 206 });
       }
-      return Response.json([summary(listReads === 1 ? 2 : 3)]);
+      return Response.json([summary(listReads === 1 && !opts.initialNewer ? 2 : 3)]);
     }
-    assert.equal(path, exact);
+    assert.equal(path, exactRoot + childSuffix + '/exact');
     const version = new Headers(options?.headers).get('X-Eduverse-Report-Version');
     assert.equal(new Headers(options?.headers).get('X-Eduverse-Report-Cursor'), card);
     if (listReads === 1) { assert.equal(version, '2'); return new Response(null, { status: 404 }); }
@@ -106,10 +123,12 @@ function scenario(reproof: 403 | 503 | 'timeout') {
   return {
     calls,
     availabilityReads: () => availabilityReads,
-    async render(version: string) {
+    async render(version: string, selectedQuery?: Record<string, string>) {
       return renderToStaticMarkup(await entry.default({
         params: Promise.resolve({ schoolId: school.id }),
-        searchParams: Promise.resolve({ mode: 'student', after, report: card, version }),
+        searchParams: Promise.resolve(selectedQuery ?? {
+          ...(opts.guardian ? { mode: 'children', child: linked, childAfter } : { mode: 'student' }), after, report: card, version,
+        }),
       }));
     },
   };
@@ -121,11 +140,13 @@ function assertPrivateReadWasWithheld(html: string) {
   assert.doesNotMatch(html, /Released report card|Print report card|Download PDF|Availability control|Open report card/);
 }
 function expectQuery(html: string, label: string, query: Record<string, string>) {
-  const href = [...html.matchAll(/href="([^"]+)">([^<]+)<\/a>/g)].find((m) => m[2] === label)?.[1];
+  const href = [...html.matchAll(/href="([^"]+)">([^<]+)<\/a>/g)].find((m) => m[2]?.trim() === label)?.[1];
   assert.ok(href, label);
   const url = new URL(href.replaceAll('&amp;', '&'), origin);
   assert.equal(url.pathname, base);
-  assert.deepEqual(Object.fromEntries(url.searchParams), query);
+  const parsed = Object.fromEntries(url.searchParams);
+  assert.deepEqual(parsed, query);
+  return parsed;
 }
 for (const unavailable of [503, 'timeout'] as const) {
   test('own release reproof ' + unavailable + ' preserves the exact retry and manually selected replacement', async () => {
@@ -146,7 +167,8 @@ for (const unavailable of [503, 'timeout'] as const) {
     assert.deepEqual(f.calls, afterRetry);
     assert.equal(f.availabilityReads(), 0);
 
-    const current = await f.render('3'); // explicit selection, not an automatic fallback
+    const follow = expectQuery(recovered, 'Open current released report', { mode: 'student', after, report: card, version: '3' });
+    const current = await f.render('3', follow); // click the explicit link, not an automatic fallback
     assert.match(current, /Synthetic private remark/);
     assert.deepEqual(f.calls, [...afterRetry, ...firstSequence.slice(0, 4)]);
   });
@@ -157,3 +179,40 @@ test('own release reproof does not treat revoked access as a temporary outage', 
   assert.deepEqual(f.calls, firstSequence);
   assert.equal(f.availabilityReads(), 0);
 });
+
+test('guardian stale bookmark offers the current version of the same linked learner and both page cursors', async () => {
+  const f = scenario('newer', { initialNewer: true, guardian: true });
+  const first = await f.render('2');
+  assert.match(first, /A newer report version is available/);
+  assertPrivateReadWasWithheld(first);
+  const scope = { mode: 'children', child: linked, childAfter, after };
+  const selection = expectQuery(first, 'Open current released report', { ...scope, report: card, version: '3' });
+  expectQuery(first, 'Back to released reports', scope);
+  const firstRead = ['/api/v1/me/schools', chooser, list + '/children/' + linked];
+  assert.deepEqual(f.calls, firstRead);
+  assert.equal(f.availabilityReads(), 0);
+  const report = await f.render('3', selection);
+  assert.match(report, /Synthetic private remark/);
+  assert.deepEqual(f.calls, [...firstRead, ...firstRead, exactRoot + '/children/' + linked + '/exact']);
+});
+
+test('guardian must still own the exact link when explicitly opening the current version after a replacement race', async () => {
+  const f = scenario('newer', { guardian: true, loseLinkOnFollow: true });
+  const first = await f.render('2');
+  assertPrivateReadWasWithheld(first);
+  const next = expectQuery(first, 'Open current released report',
+    { mode: 'children', child: linked, childAfter, after, report: card, version: '3' });
+  const childList = list + '/children/' + linked;
+  assert.deepEqual(f.calls, ['/api/v1/me/schools', chooser, childList, exactRoot + '/children/' + linked + '/exact', childList]);
+  await assert.rejects(f.render('3', next), error => error === denied);
+  assert.deepEqual(f.calls.slice(-2), ['/api/v1/me/schools', chooser]);
+});
+
+for (const kind of ['wrong-term', 'unchanged', 'withdrawn', 'incomplete'] as const) {
+  test('stale exact report offers no current link when same-scope replacement is ' + kind, async () => {
+    const f = scenario(kind);
+    await assert.rejects(f.render('2'), error => error === denied);
+    assert.deepEqual(f.calls, firstSequence);
+    assert.equal(f.availabilityReads(), 0);
+  });
+}
