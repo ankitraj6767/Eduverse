@@ -694,6 +694,7 @@ fi
 # All credentials are random for this exact run. Compose and services get only the
 # values they need. Do not print application/Browser logs: they can contain tokens.
 unset EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_OIDC_CLIENT_SECRET
+unset admission_guardian_password EDUVERSE_SMOKE_ADMISSION_GUARDIAN_PASSWORD
 for key in EDU_MIGRATION_PASSWORD EDU_DB_PASSWORD KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_OIDC_CLIENT_SECRET; do
   printf -v "$key" '%s' "$(openssl rand -hex 32)"
   printf '%s=%s\n' "$key" "${!key}" >> "$tmp/compose.env"
@@ -868,6 +869,15 @@ if ! identities=$(export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD EDUVERSE_SMOKE_PASSWO
   timeout -k 5s 2m python3 "$compose_root/$keycloak_fixture" "$tmp/jwt-fixtures.json" "${fixture_args[@]}" 2>"$tmp/keycloak-setup.log"
 ); then die 'could not provision disposable Keycloak accounts or the JWT fixture.'; fi
 read -r registrar operator willow_registrar <<< "$identities"
+if [[ $mode == canonical ]]; then
+  admission_guardian_password=$(openssl rand -hex 20) || die 'could not create the disposable guardian secret.'
+  export -n admission_guardian_password
+  if ! (
+    export KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD
+    export EDUVERSE_SMOKE_ADMISSION_GUARDIAN_PASSWORD="$admission_guardian_password"
+    timeout -k 3s 35s python3 -I "$repo/scripts/lib/live-admission-guardian-keycloak.py"
+  ) >/dev/null 2>&1; then die 'could not provision the disposable admissions guardian.'; fi
+fi
 if [[ $mode == fresh-admission-custody ]]; then
   custody_started=$SECONDS
   if ! custody_identities=$(
@@ -925,6 +935,8 @@ if [[ $mode == canonical ]]; then
   { seed < infra/postgres/demo-academic-access.sql &&
     seed -v "willow_subject=$willow_registrar" < infra/postgres/live-auth-matrix.sql; } \
     >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic academic and JWT fixtures.'
+  seed < infra/postgres/live-admission-guardian-grant.sql >>"$tmp/seed.log" 2>&1 ||
+    die 'could not load the synthetic registrar guardian-invitation grant.'
 fi
 if [[ $mode == admission-lifecycle ]]; then
   ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
@@ -1074,6 +1086,7 @@ test_status=0
       --config=playwright.library.config.ts --workers=1 --reporter=json --trace=off --output="$tmp/playwright"
   fi
   export EDUVERSE_SMOKE_ACADEMICS=1 EDUVERSE_SMOKE_OPERATOR_PASSWORD EDUVERSE_SMOKE_OWNER_PASSWORD
+  export EDUVERSE_SMOKE_ADMISSION_GUARDIAN_PASSWORD="$admission_guardian_password"
   export EDUVERSE_SMOKE_JWT_FIXTURE=$tmp/jwt-fixtures.json
   # The canonical platform fixture verifies its synthetic signed-in cookie.
   # Pass only this run's disposable seal to that worker subprocess.

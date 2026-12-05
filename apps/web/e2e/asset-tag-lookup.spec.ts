@@ -77,3 +77,59 @@ test('staff checks one exact typed asset tag, then deliberately opens the privat
     expect((await recorded()).slice(3)).toEqual([{ action: 'tag-lookup', matched: false }, { action: 'tag-lookup', matched: true }]);
   } finally { await setMode(null); }
 });
+
+test('the private asset tag check stays disabled until its browser code loads', async ({ page, request }) => {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  const setMode = async (mode: 'tag' | null, reset = false) => {
+    expect((await request.post(trace, { data: { mode, reset } })).ok()).toBe(true);
+  };
+  const recorded = async (): Promise<unknown[]> => (await request.get(trace)).json();
+  const origin = new URL(page.url()).origin;
+  const isBundle = (url: URL) => url.origin === origin && url.pathname.startsWith('/_next/static/') && url.pathname.endsWith('.js');
+  const withheld = new Set<string>();
+  const gate = Promise.withResolvers<void>();
+  await page.route(isBundle, async (route) => {
+    withheld.add(route.request().url());
+    await gate.promise;
+    await route.continue();
+  });
+  const submissionNavigations: boolean[] = [];
+  page.on('request', (outgoing) => {
+    if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === root)
+      submissionNavigations.push(outgoing.isNavigationRequest());
+  });
+
+  try {
+    await setMode('tag', true);
+    await page.goto(root, { waitUntil: 'commit' });
+    const panel = page.getByRole('region', { name: 'Find an asset by tag' });
+    const tag = panel.getByLabel('Physical asset tag');
+    const check = panel.getByRole('button', { name: 'Check exact tag' });
+    // Prove an actual app script is outstanding when we check the server-rendered form.
+    await expect.poll(() => withheld.size).toBeGreaterThan(0);
+    await expect(tag).toBeDisabled();
+    await expect(check).toBeDisabled();
+    await check.evaluate((node: HTMLButtonElement) => node.click());
+    expect(submissionNavigations).toEqual([]);
+    await expect(page).toHaveURL(origin + root);
+
+    const scriptLoaded = page.waitForResponse((response) => withheld.has(response.url()) && response.ok());
+    gate.resolve();
+    await scriptLoaded;
+    await expect(tag).toBeEnabled();
+    await expect(check).toBeEnabled();
+    expect(submissionNavigations).toEqual([]);
+    expect(await recorded()).toEqual([]);
+    await tag.fill('TAG-1');
+    await check.click();
+    await expect(panel.getByRole('link', { name: 'Open the verified asset record' })).toBeVisible();
+    expect(submissionNavigations).toEqual([false]);
+    expect(await recorded()).toEqual([{ action: 'tag-lookup', matched: true }, { action: 'detail' }]);
+    await expect(page).toHaveURL(origin + root);
+  } finally {
+    gate.resolve();
+    await setMode(null);
+  }
+});
