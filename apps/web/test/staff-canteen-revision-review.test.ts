@@ -30,9 +30,11 @@ function childElements(node:unknown):Element[]{
   return [node,...childElements(node.props.children)];
 }
 
-function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false}:{
-  writeStatus?:number;wrongReceipt?:boolean;noWriteGrant?:boolean;
+function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false,writeRange=false,actionsResponse}:{
+  writeStatus?:number;wrongReceipt?:boolean;noWriteGrant?:boolean;writeRange?:boolean;
+  actionsResponse?:{status:200|206;range:boolean;afterWhole?:boolean};
 }={}){
+  let actionReads=0;
   const calls:{method:string;path:string;body:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
   let record:{state:'DRAFT'|'PUBLISHED'|'WITHDRAWN';revision:number}&Omit<typeof draft,'state'|'revision'>={...draft};
   let releaseWrite:()=>void=()=>assert.fail('write did not start');
@@ -75,8 +77,13 @@ function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false}:{
     if(path===api+'/capabilities')return Response.json({canRead:true,canConfigureCategories:false,canDraft:!noWriteGrant,
       canPublish:!noWriteGrant,schoolToday:'2026-12-01',timezone:draft.timezone,guidance:'Synthetic names only'});
     if(path===context)return Response.json(category);
-    if(path===exact+'/actions')return Response.json({canEdit:record.state==='DRAFT',canPublish:record.state==='DRAFT',
-      canAbandon:record.state==='DRAFT',canWithdraw:record.state==='PUBLISHED'});
+    if(path===exact+'/actions'){
+      const count=++actionReads;
+      return Response.json({canEdit:record.state==='DRAFT',canPublish:record.state==='DRAFT',
+        canAbandon:record.state==='DRAFT',canWithdraw:record.state==='PUBLISHED'},
+        actionsResponse&&(!actionsResponse.afterWhole||count>1)?{status:actionsResponse.status,
+          headers:actionsResponse.range?{'content-range':'bytes 0-72/90'}:{}}:{});
+    }
     if(options?.method==='GET'&&path===exact)return Response.json(record);
     assert.equal(options?.method,'PUT');
     assert.ok(path===exact||path===exact+'/state');
@@ -90,7 +97,8 @@ function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false}:{
       await held;
     }
     if(writeStatus!==200)return new Response(null,{status:writeStatus});
-    return Response.json({id:wrongReceipt?foreignMenu:menuId,state:record.state,revision:record.revision});
+    return Response.json({id:wrongReceipt?foreignMenu:menuId,state:record.state,revision:record.revision},
+      writeRange?{headers:{'content-range':'bytes 0-72/90'}}:{});
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -220,4 +228,40 @@ test('an invalid preflight does not disable other legitimate controls; a current
   assert.equal(reader.coordinatorKey,undefined);
   assert.deepEqual(readOnly.calls.map(({method,path})=>[method,path]),
     [['GET',member],['GET',api+'/capabilities'],['GET',context],['GET',exact]]);
+});
+
+test('an incomplete exact action read cannot offer or reach a menu mutation',async()=>{
+  for(const response of [{status:206,range:false},{status:200,range:true}] as const){
+    const initial=fixture({actionsResponse:response});
+    await assert.rejects(initial.bind(),/Incomplete canteen response/);
+    assert.equal(initial.calls.filter(({method})=>method==='PUT').length,0);
+    const fresh=fixture({actionsResponse:{...response,afterWhole:true}});
+    const review=await fresh.bind();
+    const publish=review.reducers.get('PUBLISHED')!;
+    const result=await publish({kind:'idle'},form('PUBLISHED'));
+    assert.notEqual(result.kind,'saved');
+    assert.equal(result.receipt,undefined);
+    assert.equal(fresh.calls.filter(({method})=>method==='PUT').length,0);
+  }
+});
+
+test('a schema-valid ranged edit or state response is uncertain, not a receipt or a second write',async()=>{
+  for(const target of ['EDIT','WITHDRAWN','PUBLISHED']){
+    const f=fixture({writeRange:true}),review=await f.bind(),initial:CanteenSave={kind:'idle'};
+    const action=review.reducers.get(target)!;
+    const exactForm=form(target==='EDIT'?undefined:target);
+    const pending=action(initial,exactForm);
+    if(target==='PUBLISHED'){
+      await f.started;
+      f.release();
+    }
+    const result=await pending;
+    assert.equal(result.kind,'uncertain');
+    assert.equal(result.receipt,undefined);
+    assert.ok(review.renderControls().rendered.every(control=>control.disabled));
+    assert.equal(await action(result,exactForm),result);
+    const writes=f.calls.filter(({method})=>method==='PUT');
+    assert.equal(writes.length,1);
+    assert.equal(writes[0]?.path,target==='EDIT'?exact:exact+'/state');
+  }
 });

@@ -45,11 +45,18 @@ export async function exactMemberAnnouncement(token: string, school: string,
   const after = memberNoticeLowerBound(scope.cursor);
   const query = new URLSearchParams({ limit: '1', ...(after ? { after } : {}) });
   const result = await response(path + '?' + query, token);
-  if (result.status !== 200 || result.headers.has('content-range')) {
+  const mediaType = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (result.status !== 200 || result.headers.has('content-range') || mediaType !== 'application/json') {
     void result.body?.cancel().catch(() => {});
     throw new IncompleteMemberNotice();
   }
-  const rows = z.array(memberAnnouncement).max(1).parse(await result.json());
+  let payload: unknown;
+  try { payload = await result.json(); }
+  catch (cause) {
+    if (cause instanceof SyntaxError || cause instanceof TypeError) throw new IncompleteMemberNotice();
+    throw cause;
+  }
+  const rows = z.array(memberAnnouncement).max(1).parse(payload);
   if (!validAnnouncementPage(rows, true, after ?? undefined)) throw new IncompleteMemberNotice();
   const row = rows[0];
   return row?.cursor === scope.cursor && row.audience === scope.audience ? row : null;

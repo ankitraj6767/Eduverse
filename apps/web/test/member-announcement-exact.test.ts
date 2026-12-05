@@ -36,22 +36,28 @@ test('exact list lower bound uses unsigned byte-order and is inclusive only for 
   assert.equal(contracts.memberNoticeLowerBound('00000000-0000-4000-8000-000000000000'), '00000000-0000-4000-7fff-ffffffffffff');
 });
 
-test('native member exact read cannot substitute another notice, audience, partial or replayed response', async () => {
-  type Api = typeof import('../lib/member-announcement-api.ts');
+type Api = typeof import('../lib/member-announcement-api.ts');
+
+function mockNoticeApi(readResponse: (...args: unknown[]) => Promise<Response>): Api {
   const file = new URL('../lib/member-announcement-api.ts', import.meta.url);
   const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, fileName: file.pathname,
   });
-  let result: Response;
-  const calls: unknown[][] = [];
   const external = createRequire(import.meta.url);
   const api = {} as Api;
   compileFunction(outputText, ['require', 'exports'])((name: string) => {
     if (name === 'server-only') return {};
-    if (name === './api') return { response: async (...args: unknown[]) => { calls.push(args); return result; } };
+    if (name === './api') return { response: readResponse };
     if (name === './member-announcement-contracts') return contracts;
     return external(name);
   }, api);
+  return api;
+}
+
+test('native member exact read cannot substitute another notice, audience, partial or replayed response', async () => {
+  let result: Response;
+  const calls: unknown[][] = [];
+  const api = mockNoticeApi(async (...args) => { calls.push(args); return result; });
   const fetch = () => api.exactMemberAnnouncement(auth, school, { child, cursor, audience: 'CLASS' });
   result = Response.json([{ ...row, privateOfficer: 'never publish' }]);
   assert.deepEqual(await fetch(), row);
@@ -72,6 +78,29 @@ test('native member exact read cannot substitute another notice, audience, parti
   await assert.rejects(fetch());
 });
 
+test('an exact recipient notice requires a real JSON media type and a readable body', async () => {
+  const cases = [
+    ['HTML carrying JSON', () => new Response(JSON.stringify([row]), { headers: { 'Content-Type': 'text/html' } })],
+    ['plain text carrying JSON', () => new Response(JSON.stringify([row]), { headers: { 'Content-Type': 'text/plain' } })],
+    ['missing media type', () => new Response(new TextEncoder().encode(JSON.stringify([row])))],
+    ['undecodable body', () => new Response(new ReadableStream({ start(controller) {
+      controller.error(new TypeError('Synthetic truncated body'));
+    } }), { headers: { 'Content-Type': 'application/json' } })],
+    ['invalid JSON', () => new Response('[', { headers: { 'Content-Type': 'application/json' } })],
+  ] as const;
+  let result: Response;
+  const calls: unknown[][] = [];
+  const api = mockNoticeApi(async (...args) => { calls.push(args); return result; });
+  const verify = () => api.exactMemberAnnouncement(auth, school, { child, cursor, audience: 'CLASS' });
+  for (const [label, reply] of cases) {
+    result = reply();
+    await assert.rejects(verify(), api.IncompleteMemberNotice, label);
+  }
+  result = new Response(JSON.stringify([row]), { headers: { 'Content-Type': 'Application/JSON; charset=utf-8' } });
+  assert.deepEqual(await verify(), row);
+  assert.deepEqual(calls, Array.from({ length: cases.length + 1 },
+    () => [schoolPath + '/children/' + child + '?limit=1&after=' + id(4), auth]));
+});
 
 test('notice and canteen recipient pages keep their approved document referrer policy', () => {
   for (const route of [
