@@ -76,6 +76,11 @@ export async function uploadSyntheticDocument(token: string, school: string, cas
 export async function downloadSyntheticDocument(token: string, school: string, caseId: string, docId: string,
     signal: AbortSignal) {
   const result = await binaryRequest(token, school, caseId, docId, signal);
+  // A full download cannot be proven from a response that declares a byte range.
+  if (result.headers.has('content-range')) {
+    await result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete synthetic attachment response');
+  }
   const mime = documentMime.safeParse(result.headers.get('content-type'));
   if (!mime.success) {
     await result.body?.cancel().catch(() => {});

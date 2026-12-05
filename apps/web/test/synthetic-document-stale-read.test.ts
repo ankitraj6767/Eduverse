@@ -27,7 +27,8 @@ const denied = new Error('Unexpected page denial');
 
 function fixture() {
   const calls: string[] = [];
-  const state = { grant: true, enabled: true, availability: clean, finalStatus: 404 };
+  const state = { grant: true, enabled: true, availability: clean, finalStatus: 404,
+    attachment: undefined as Response | undefined };
   const cached = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
@@ -51,8 +52,8 @@ function fixture() {
       case availability:
         return Response.json(state.availability);
       case content:
-        // No document payload exists in the fixture: the last authority denies custody.
-        return Response.json({ detail: 'Private upstream marker' }, { status: state.finalStatus });
+        // Deny at the last hop unless a test explicitly supplies a binary response.
+        return state.attachment ?? Response.json({ detail: 'Private upstream marker' }, { status: state.finalStatus });
       default:
         return assert.fail('Unexpected request: ' + url.pathname);
     }
@@ -161,4 +162,61 @@ test('stale link stays closed after current permission or exact case capability 
   await openedClean(wrong);
   await unavailable(await wrong.follow(siblingCase));
   assert.deepEqual(wrong.calls, [member, gate(siblingCase)]);
+});
+
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwTpv5HwAENAIyWy0K4AAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+for (const [label, status, range, bytes] of [
+  ['partial 206', 206, 'bytes 0-7/' + png.length, png.subarray(0, 8)],
+  ['short ranged 200', 200, 'bytes 0-7/' + png.length, png.subarray(0, 8)],
+  ['full-size ranged 200', 200, 'bytes 0-' + (png.length - 1) + '/' + png.length, png],
+  ['empty range header on 200', 200, '', png],
+] as const) {
+  test('the exact route does not serve or read an upstream ' + label, async () => {
+    const f = fixture();
+    await openedClean(f);
+    let pulls = 0;
+    let cancellations = 0;
+    f.state.attachment = new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(Uint8Array.from(bytes));
+        controller.close();
+      },
+      cancel() { cancellations++; },
+    }, { highWaterMark: 0 }), {
+      status, headers: { 'content-type': 'image/png', 'content-length': String(bytes.length), 'content-range': range },
+    });
+
+    const received = await f.follow();
+    assert.equal(received.status, 503, 'upstream ' + status + ' with range ' + range);
+    assert.equal(received.headers.get('cache-control'), 'private, no-store');
+    assert.equal(received.headers.get('content-disposition'), null);
+    assert.equal(received.headers.get('content-range'), null);
+    assert.deepEqual(await received.json(), { message: 'Test document storage is temporarily unavailable.' });
+    assert.equal(pulls, 0);
+    assert.equal(cancellations, 1);
+    assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
+  });
+}
+
+test('the same authorized route still returns a complete private attachment after one exact GET', async () => {
+  const f = fixture();
+  await openedClean(f);
+  f.state.attachment = new Response(Uint8Array.from(png), {
+    headers: { 'content-type': 'image/png', 'content-length': String(png.length) },
+  });
+
+  const received = await f.follow();
+  assert.equal(received.status, 200);
+  assert.equal(received.headers.get('cache-control'), 'private, no-store');
+  assert.equal(received.headers.get('content-type'), 'image/png');
+  assert.equal(received.headers.get('content-length'), String(png.length));
+  assert.equal(received.headers.get('content-disposition'), 'attachment; filename="Eduverse-Synthetic-Admission-Document.png"');
+  assert.equal(received.headers.get('content-range'), null);
+  assert.deepEqual(Buffer.from(await received.arrayBuffer()), png);
+  assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
 });

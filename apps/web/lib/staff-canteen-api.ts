@@ -69,7 +69,8 @@ export async function readCanteenMenu(token:string,scope:CanteenScope,id:string)
   return row;
 }
 export async function readCanteenMenuActions(token:string,scope:CanteenScope,id:string){
-  return canteenMenuActions.parse(await(await response(menu(scope,id)+'/actions',token)).json());
+  const result=await response(menu(scope,id)+'/actions',token);
+  return canteenMenuActions.parse(await completeCanteenJson(result,200));
 }
 export async function createCanteenMenu(token:string,scope:CanteenScope,raw:CanteenDraft){
   const res=await response(menu(scope),token,canteenMenuDraft.parse(raw),'POST');
@@ -80,16 +81,16 @@ export async function createCanteenMenu(token:string,scope:CanteenScope,raw:Cant
 export async function editCanteenMenu(token:string,scope:CanteenScope,id:string,raw:CanteenEdit){
   const input=canteenMenuEdit.parse(raw);
   const res=await response(menu(scope,id),token,input,'PUT');
-  const receipt=canteenMenuReceipt.parse(await res.json());
-  if(res.status!==200||receipt.id!==id||receipt.state!=='DRAFT'||receipt.revision!==input.expectedRevision+1)
+  const receipt=canteenMenuReceipt.parse(await completeCanteenJson(res,200));
+  if(receipt.id!==id||receipt.state!=='DRAFT'||receipt.revision!==input.expectedRevision+1)
     throw Error('Exact canteen menu edit was not confirmed');
   return receipt;
 }
 export async function moveCanteenMenu(token:string,scope:CanteenScope,id:string,raw:CanteenTransition){
   const input=canteenMenuTransition.parse(raw);
   const res=await response(menu(scope,id)+'/state',token,input,'PUT');
-  const receipt=canteenMenuReceipt.parse(await res.json());
-  if(res.status!==200||receipt.id!==id||receipt.state!==input.state||receipt.revision!==input.expectedRevision+1)
+  const receipt=canteenMenuReceipt.parse(await completeCanteenJson(res,200));
+  if(receipt.id!==id||receipt.state!==input.state||receipt.revision!==input.expectedRevision+1)
     throw Error('Exact canteen menu transition was not confirmed');
   return receipt;
 }
