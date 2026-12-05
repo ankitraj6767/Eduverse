@@ -7,6 +7,7 @@ enum _FacilityScreen {
   dates,
   schedule,
   maintenance,
+  staffTriage,
 }
 
 class _SchoolFacilitiesView extends StatefulWidget {
@@ -31,6 +32,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
   FacilityScheduleSelection? _range;
   bool _invalidRange = false;
   final _maintenance = GlobalKey<_FacilityMaintenanceViewState>();
+  final _triage = GlobalKey<_StaffFacilityTriageViewState>();
 
   @override
   void dispose() {
@@ -45,6 +47,10 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
     if (_screen == _FacilityScreen.categories) return false;
     if (_screen == _FacilityScreen.maintenance &&
         (_maintenance.currentState?._back() ?? false)) {
+      return true;
+    }
+    if (_screen == _FacilityScreen.staffTriage &&
+        (_triage.currentState?._back() ?? false)) {
       return true;
     }
     setState(() {
@@ -64,6 +70,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
           _clearDates();
           _screen = _FacilityScreen.dates;
         case _FacilityScreen.maintenance:
+        case _FacilityScreen.staffTriage:
           _screen = _FacilityScreen.detail;
       }
     });
@@ -104,6 +111,12 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.detail => _record(_selected!, dateForm: false),
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
+      _FacilityScreen.staffTriage => _StaffFacilityTriageView(
+        key: _triage,
+        school: widget.school,
+        runtime: widget.runtime,
+        room: _selected!,
+      ),
       _FacilityScreen.maintenance => _FacilityMaintenanceView(
         key: _maintenance,
         school: widget.school,
@@ -242,7 +255,9 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       }
       final record = data.record;
       return _List(
-        count: widget.school.canReportFacilityMaintenance ? 5 : 4,
+        count: 4 +
+            (widget.school.canReportFacilityMaintenance ? 1 : 0) +
+            (widget.school.canReadStaffFacilityTriage ? 1 : 0),
         item: (context, index) => switch (index) {
           0 => _Heading(record.label, widget.school.displayName),
           1 => Text(
@@ -270,20 +285,28 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                       child: const Text('Choose reservation dates'),
                     ),
                   ),
-          _ => Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: OutlinedButton(
-              onPressed: () => setState(() {
-                _selected = record;
-                _screen = _FacilityScreen.maintenance;
-              }),
-              child: const Text('My maintenance requests'),
-            ),
+          _ => _maintenanceEntry(
+            record,
+            own: index == 4 && widget.school.canReportFacilityMaintenance,
           ),
         },
       );
     },
   );
+
+  Widget _maintenanceEntry(PrivateFacility record, {required bool own}) =>
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: () => setState(() {
+            _selected = record;
+            _screen = own
+                ? _FacilityScreen.maintenance
+                : _FacilityScreen.staffTriage;
+          }),
+          child: Text(own ? 'My maintenance requests' : 'Staff maintenance queue'),
+        ),
+      );
 
   Widget _dates(FacilityScheduleProof proof) => _List(
     count: 2,

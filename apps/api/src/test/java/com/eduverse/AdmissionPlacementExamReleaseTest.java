@@ -187,6 +187,61 @@ class AdmissionPlacementExamReleaseTest {
         call(reportSelection(family+"/pdf",card).param("version","1"),ENTRY_A,null)
             .andExpect(status().isNotFound()).andExpect(header().doesNotExist("X-Eduverse-Report-Selection"));
         assertThat(sameCaseReleaseCount(admission,learner,card)).isOne();
+        assertRejectedSameYearPlacementPreservesRelease(admission,learner,selected,family);
+    }
+
+    private void assertRejectedSameYearPlacementPreservesRelease(
+        String admission,String learner,String selected,String family
+    )throws Exception{
+        String year=ROOT+"/academic-years/"+YEAR, placement=year+"/students/"+learner+"/placement";
+        String rosterA=year+"/classes/"+CLASS_A+"/students", rosterB=year+"/classes/"+CLASS_B+"/students";
+        String resultA=ROOT+"/my-exams/"+EXAM_A+"/result";
+        byte[] roster=wireBody(call(get(rosterA),ENTRY_A,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(learner)));
+        byte[] result=wireBody(call(get(resultA),LEARNER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.points").value(82.5)));
+        byte[] report=wireBody(call(reportSelection(family+"/exact",selected),GUARDIAN,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.section").value("A")).andExpect(jsonPath("$.version").value(1)));
+        UUID placedAudit=solePlacementAudit(learner);
+
+        // The first-placement operation is not a same-year transfer, even for the authorized registrar.
+        call(put(placement),REGISTRAR,"{\"classId\":\""+CLASS_B+"\"}").andExpect(status().isConflict());
+
+        assertThat(wireBody(call(get(rosterA),ENTRY_A,null).andExpect(status().isOk()))).containsExactly(roster);
+        call(get(rosterB),ENTRY_B,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        call(get(rosterA),ENTRY_B,null).andExpect(status().isForbidden());
+        assertThat(wireBody(call(get(resultA),LEARNER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")))).containsExactly(result);
+        call(get(ROOT+"/my-exams/"+EXAM_B+"/result"),LEARNER,null).andExpect(status().isNotFound());
+        assertThat(wireBody(call(reportSelection(family+"/exact",selected),GUARDIAN,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")))).containsExactly(report);
+        call(reportSelection(family+"/exact",selected),ENTRY_B,null).andExpect(status().isNotFound());
+        assertThat(sameCaseReleaseCount(admission,learner,selected)).isOne();
+        assertThat(solePlacementAudit(learner)).isEqualTo(placedAudit);
+    }
+
+    private static byte[] wireBody(ResultActions actions){
+        return actions.andReturn().getResponse().getContentAsByteArray();
+    }
+
+    private static UUID solePlacementAudit(String learner)throws Exception{
+        try(var c=db();var statement=c.prepareStatement("""
+            select id,actor_subject,action,target_resource_id from audit_event
+            where school_id=? and resource_id=?
+                and action in ('academic.student.placed','academic.student.promoted')
+            """)){
+            statement.setObject(1,SCHOOL);statement.setObject(2,UUID.fromString(learner));
+            try(var rows=statement.executeQuery()){
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(2)).isEqualTo(REGISTRAR);
+                assertThat(rows.getString(3)).isEqualTo("academic.student.placed");
+                assertThat(rows.getObject(4,UUID.class)).isEqualTo(CLASS_A);
+                var id=rows.getObject(1,UUID.class);
+                assertThat(rows.next()).isFalse();
+                return id;
+            }
+        }
     }
 
     private static MockHttpServletRequestBuilder reportSelection(String path,String card){
