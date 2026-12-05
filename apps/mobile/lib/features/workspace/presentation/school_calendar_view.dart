@@ -113,6 +113,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
         range,
         after: after,
         cancel: cancel,
+        includeOwnSchoolWideClosureCheck: true,
       ),
       signOut: runtime.session.signOut,
       errorTitle: 'School calendar could not be loaded',
@@ -164,6 +165,16 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
           final event = data.events[index - 4];
           return _CalendarEventCard(
             event,
+            closureCheck: data.canCheckOwnSchoolWideClosure(event)
+                ? _OwnSchoolWideClosureCheck(
+                    key: ObjectKey(event),
+                    school: school,
+                    runtime: runtime,
+                    range: range,
+                    page: data,
+                    event: event,
+                  )
+                : null,
             openRegistration: event.kind == PublishedCalendarKind.event
                 ? () => setState(() {
                     _registrationEvent = event;
@@ -203,9 +214,14 @@ String _labelDateRange(BuildContext context, DateTime from, DateTime to) {
 }
 
 class _CalendarEventCard extends StatelessWidget {
-  const _CalendarEventCard(this.event, {this.openRegistration});
+  const _CalendarEventCard(
+    this.event, {
+    this.openRegistration,
+    this.closureCheck,
+  });
   final PublishedCalendarEvent event;
   final VoidCallback? openRegistration;
+  final Widget? closureCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -236,9 +252,119 @@ class _CalendarEventCard extends StatelessWidget {
                 onPressed: open,
                 child: const Text('View event registration'),
               ),
+            if (closureCheck case final check?) check,
           ],
         ),
       ),
+    );
+  }
+}
+
+class _OwnSchoolWideClosureCheck extends StatefulWidget {
+  const _OwnSchoolWideClosureCheck({
+    required this.school,
+    required this.runtime,
+    required this.range,
+    required this.page,
+    required this.event,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final SchoolCalendarRange range;
+  final SchoolCalendarPage page;
+  final PublishedCalendarEvent event;
+
+  @override
+  State<_OwnSchoolWideClosureCheck> createState() =>
+      _OwnSchoolWideClosureCheckState();
+}
+
+class _OwnSchoolWideClosureCheckState
+    extends State<_OwnSchoolWideClosureCheck> {
+  CancelToken? _pending;
+  bool? _verified;
+  late final WorkspaceSession _session;
+  late final int _generation;
+  late final int _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.runtime.session;
+    _generation = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+  }
+
+  bool get _current =>
+      identical(_session, widget.runtime.session) &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch &&
+      !_session.protectedReadsSuspended &&
+      widget.page.canCheckOwnSchoolWideClosure(widget.event);
+
+  @override
+  void dispose() {
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (_pending != null || !_current) return;
+    final token = CancelToken();
+    setState(() {
+      _pending = token;
+      _verified = null;
+    });
+
+    bool verified;
+    try {
+      await widget.runtime.directory.checkOwnSchoolWideClosure(
+        widget.school,
+        widget.range,
+        widget.page,
+        widget.event,
+        cancel: token,
+      );
+      verified = true;
+    } on DirectoryFailure {
+      verified = false;
+    }
+    if (!mounted || !identical(_pending, token)) return;
+    setState(() {
+      _pending = null;
+      _verified = _current ? verified && !token.isCancelled : null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final result = _verified;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _pending == null ? _check : null,
+          child: Text(
+            _pending != null
+                ? 'Checking closure…'
+                : result == null
+                ? 'Check this closure'
+                : 'Check this closure again',
+          ),
+        ),
+        if (result != null)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              result
+                  ? 'The school-wide closure is still recorded for the dates shown.'
+                  : 'Could not verify this closure. This does not mean school is open.',
+            ),
+          ),
+      ],
     );
   }
 }
