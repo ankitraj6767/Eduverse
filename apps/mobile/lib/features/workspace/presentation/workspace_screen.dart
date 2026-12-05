@@ -49,6 +49,7 @@ part 'hostel_attendance_view.dart';
 part 'member_announcements_view.dart';
 part 'member_canteen_view.dart';
 part 'staff_canteen_view.dart';
+part 'staff_canteen_publish_action.dart';
 part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
@@ -87,6 +88,7 @@ part 'academic_rollover_preview_view.dart';
 part 'curriculum_objectives_view.dart';
 part 'subject_groups_view.dart';
 part 'student_recognition_view.dart';
+part 'staff_sport_achievement_release_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'school_assets_view.dart';
@@ -132,6 +134,7 @@ enum _WorkspaceArea {
   operations,
   certificates,
   studentRecognition,
+  staffSportRelease,
   canteen,
   teacherCover,
   academicRollover,
@@ -297,6 +300,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       GlobalKey<_AssignedTransportRoutesViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
+  final _staffSportRelease = GlobalKey<_StaffSportAchievementReleaseViewState>();
   final _canteen = GlobalKey<_CanteenWorkspaceEntryState>();
   final _teacherCover = GlobalKey<_OwnTeacherCoverViewState>();
   final _academicRollover = GlobalKey<_AcademicRolloverViewState>();
@@ -413,6 +417,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_teacherCover.currentState?._back() ?? false) {
         return;
       } else if (_canteen.currentState?._back() ?? false) {
+        return;
+      } else if (_staffSportRelease.currentState?._back() ?? false) {
         return;
       } else if (_studentRecognition.currentState?._back() ?? false) {
         return;
@@ -734,6 +740,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffSportRelease =>
+                  _StaffSportAchievementReleaseView(
+                    key: _staffSportRelease,
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.helpdesk => _MemberHelpdeskView(
                   key: _helpdesk,
                   school: school,
@@ -873,6 +885,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.teacherCover),
                   studentRecognition: () =>
                       setState(() => _area = _WorkspaceArea.studentRecognition),
+                  staffSportRelease: () =>
+                      setState(() => _area = _WorkspaceArea.staffSportRelease),
                   operations: () =>
                       setState(() => _area = _WorkspaceArea.operations),
                   conferences: () =>
