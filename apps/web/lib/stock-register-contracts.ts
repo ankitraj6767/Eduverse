@@ -3,6 +3,13 @@ import { z } from 'zod';
 const id = z.uuid().refine((value) => value === value.toLowerCase());
 const text = (max: number) => z.string().max(max).regex(/^[^\p{Cc}]+$/u).trim().min(1);
 const code = z.string().trim().regex(/^[A-Z0-9][A-Z0-9._-]{0,39}$/);
+// Same edge whitespace as String.strip() in the native stock-code decoder.
+const stockCodeEdgeWhitespace = /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+(?![\s\S])/gu;
+const stockWireCode = z.string().regex(/^[A-Z0-9][A-Z0-9._-]{0,39}(?![\s\S])/);
+export const stockCodeLookupInput = z.string().max(40)
+  .transform(value => value.replace(stockCodeEdgeWhitespace, ''))
+  .pipe(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}(?![\s\S])/))
+  .transform(value => value.toUpperCase());
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const changedRevision = revision.min(1);
 const futureRevision = revision.max(Number.MAX_SAFE_INTEGER - 1);
@@ -22,6 +29,8 @@ export const STOCK_REGISTER_PAGE = 24;
 export const stockCapability = z.object({ canRead: z.boolean(), canManage: z.boolean() });
 export const stockItemReceipt = z.object(readReceipt);
 export const stockItem = z.object({ ...readReceipt, code, label: text(120), unitLabel: text(32), quantity })
+  .refine(({ active, quantity: balance }) => active || balance === 0);
+export const exactStockCodeItem = z.strictObject({ ...readReceipt, code: stockWireCode, label: text(120), unitLabel: text(32), quantity })
   .refine(({ active, quantity: balance }) => active || balance === 0);
 export const stockMovementReceipt = z.object({ id, itemRevision: changedRevision });
 export const stockMovement = z.object({
@@ -45,6 +54,7 @@ export const stockConfirmation = z.strictObject({ school: id, selection: opaque,
 export const stockRegisterSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list'), after: id.optional() }),
   z.object({ kind: z.literal('item'), item: id }),
+  z.strictObject({ kind: z.literal('code-item'), item: id }),
   z.object({ kind: z.literal('ledger'), item: id, after: revision.optional() }),
   z.strictObject({ kind: z.literal('movement-receipt'), item: id, movement: id, itemRevision: changedRevision, direction, amount }),
   z.strictObject({
