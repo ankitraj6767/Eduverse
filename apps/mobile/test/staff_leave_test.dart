@@ -313,6 +313,76 @@ void main() {
     },
   );
 
+  for (final (method, status) in const [
+    ('POST', 200),
+    ('POST', 201),
+    ('PUT', 200),
+  ]) {
+    for (final range in const ['bytes 0-999/1000', '']) {
+      test(
+        'a ranged $method $status staff leave receipt is unconfirmed ($range)',
+        () async {
+          final target = method == 'POST' ? _requests : _withdraw;
+          final adapter = DirectoryAdapter((request) {
+            final (code, body) = _standard(request);
+            return request.method == method && request.path == target
+                ? (status, body)
+                : (code, body);
+          });
+          dio.interceptors.add(
+            InterceptorsWrapper(
+              onResponse: (response, handler) {
+                if (response.requestOptions.method == method &&
+                    response.requestOptions.path == target) {
+                  response.headers.set('Content-Range', range);
+                }
+                handler.next(response);
+              },
+            ),
+          );
+          final access = await authorized(adapter);
+          final Future<OwnStaffLeave> write;
+          if (method == 'POST') {
+            final category = (await directory.staffLeaveCategories(
+              school,
+              access,
+            )).rows.single;
+            final review = ReviewedStaffLeave.review(
+              access,
+              category,
+              _firstDay,
+              _lastDay,
+            )!;
+            write = directory.submitReviewedStaffLeave(
+              school,
+              access,
+              review,
+              cancel: CancelToken(),
+            );
+          } else {
+            final row = (await directory.ownStaffLeaveRequests(
+              school,
+              access,
+            )).rows.single;
+            write = directory.withdrawReviewedStaffLeave(
+              school,
+              access,
+              row,
+              cancel: CancelToken(),
+            );
+          }
+          await expectLater(write, _issue(StaffLeaveWriteIssue.unconfirmed));
+          final writes = adapter.requests
+              .where((request) => request.method != 'GET')
+              .toList();
+          expect(writes, hasLength(1));
+          expect(writes.single.method, method);
+          expect(writes.single.path, target);
+        },
+      );
+    }
+  }
+
   test(
     'exact pending withdrawal rejects fresh revision mismatch and validates success',
     () async {
