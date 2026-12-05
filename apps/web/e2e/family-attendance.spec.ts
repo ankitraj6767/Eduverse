@@ -44,7 +44,7 @@ test('guardian proves one child and opts into an exact range, with descending pa
   const table = page.getByRole('table');
   await expect(table).toBeVisible();
   await expect(table.getByRole('row').nth(1).getByRole('rowheader')).toHaveText('2025-09-30');
-  await expect(table.getByRole('cell', { name: 'Guardian tie middle' })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'Guardian tie middle', exact: true })).toBeVisible();
   const middle = table.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Guardian tie middle', exact: true }) });
   await expect(table.getByRole('columnheader', { name: 'Mark details', exact: true })).toBeVisible();
   await expect(middle.getByRole('cell', { name: 'Guardian tie middle', exact: true })).toBeVisible();
@@ -57,7 +57,7 @@ test('guardian proves one child and opts into an exact range, with descending pa
   const later = await next.getAttribute('href');
   expect(new URL(later!, page.url()).searchParams.get('after')).toMatch(/^2025-09-08~/);
   await next.click();
-  await expect(table.getByRole('cell', { name: 'Guardian tie lower' })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'Guardian tie lower', exact: true })).toBeVisible();
   await expect(table.getByRole('row')).toHaveCount(2);
   const reportsBefore = await (await request.get(familyLinks)).json();
   const raw = await page.goto(linked + dates);
@@ -107,7 +107,7 @@ test('only the verified account can open its own range; ordinary staff and disab
     await own.getByRole('link', { name: 'View my attendance' }).click();
     await expect(own.getByRole('heading', { name: 'Choose a date range' })).toBeVisible();
     await own.goto(base + '?mode=student' + dates);
-    await expect(own.getByRole('cell', { name: 'Own student cohort' })).toBeVisible();
+    await expect(own.getByRole('cell', { name: 'Own student cohort', exact: true })).toBeVisible();
     await expect(own.getByRole('cell', { name: 'Guardian tie middle' })).toHaveCount(0);
     expect((await own.goto(linked + dates))?.status()).toBe(404);
     expect((await request.post(trace, { data: { enabled: false } })).ok()).toBeTruthy();
