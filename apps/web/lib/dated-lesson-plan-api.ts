@@ -8,14 +8,26 @@ const base=(raw:LessonDatedScope)=>{
   const {school,year,cls,term,period,lessonOn}=lessonDatedScope.parse(raw);
   return '/api/v1/schools/'+school+'/academic-years/'+year+'/classes/'+cls+'/terms/'+term+'/timetable/'+period+'/lesson-plans/'+lessonOn;
 };
+export class UnverifiedDatedLessonRead extends Error {
+  constructor(){super('Unverified exact dated lesson response');}
+}
+async function readWholeDatedLesson(result:Response) {
+  if(result.status!==200||result.headers.has('Content-Range')||
+    result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
+    void result.body?.cancel().catch(()=>{});
+    throw new UnverifiedDatedLessonRead();
+  }
+  return result.json();
+}
+
 export async function getLessonPlanContext(token:string,scope:LessonDatedScope) {
-  const value=lessonContext.parse(await(await response(base(scope)+'/context',token)).json());
+  const value=lessonContext.parse(await readWholeDatedLesson(await response(base(scope)+'/context',token)));
   if(value.lessonOn!==scope.lessonOn)throw Error('Unexpected exact lesson date.');
   return value;
 }
 export async function getExactLessonPlan(token:string,scope:LessonDatedScope) {
   try{
-    const value=lessonPlan.parse(await(await response(base(scope),token)).json());
+    const value=lessonPlan.parse(await readWholeDatedLesson(await response(base(scope),token)));
     if(value.lessonOn!==scope.lessonOn)throw Error('Unexpected dated lesson plan.');
     return value;
   }catch(cause){if(cause instanceof ApiError&&cause.status===404)return null;throw cause;}
