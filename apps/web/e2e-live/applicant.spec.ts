@@ -7,7 +7,9 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 test('verified applicant submits a configured private application without school membership', async ({ page, browser, baseURL }) => {
   const password=process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;
   test.skip(!password || process.env.EDUVERSE_SMOKE_ACADEMICS!=='1','Optional synthetic applicant fixture not enabled');
-  // Three independent Keycloak sign-ins share this case; observation timeouts stay unchanged.
+  const guardianPassword=process.env.EDUVERSE_SMOKE_ADMISSION_GUARDIAN_PASSWORD;
+  if (!guardianPassword) throw new Error('Missing the disposable admissions guardian fixture.');
+  // Independent Keycloak sign-ins share this case; observation timeouts stay unchanged.
   test.setTimeout(75_000);
   await page.goto('/schools/cedar-school');
   await page.getByRole('link',{name:'Grade 5 synthetic applications'}).click();
@@ -364,6 +366,117 @@ test('verified applicant submits a configured private application without school
       await expect(staff.getByRole('link',{name:studentNumber,exact:true})).toBeVisible();
       await expect(staff.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
       expect(placementPosts).toBe(1);
+
+      await test.step('diag:guardian-invitation-and-recorded-attendance',async()=>{
+        const setup=staff.getByRole('link',{name:'Set up guardian access for this enrolled student',exact:true});
+        const setupHref=await setup.getAttribute('href');
+        if (!setupHref) throw new Error('Expected current guardian handoff.');
+        const exactSetup=new URL(setupHref,baseURL);
+        expect(exactSetup.origin===baseURL&&exactSetup.pathname===caseHref+'/guardian-access'&&
+          exactSetup.searchParams.size===1&&!!exactSetup.searchParams.get('selection')&&
+          !exactSetup.hash&&!exactSetup.username&&!exactSetup.password).toBe(true);
+        await setup.click();
+        await expect.poll(()=>staff.url()===exactSetup.href).toBe(true);
+        const enrolled=staff.getByRole('region',{name:'Student from the approved admission',exact:true});
+        await expect(enrolled).toContainText(applicantName+' · Student number '+studentNumber);
+        await expect(enrolled).toContainText('No active guardian accounts were returned for this student.');
+        const invite=staff.getByRole('form',{name:'Issue guardian invitation',exact:true});
+        await invite.getByLabel('Verified account email',{exact:true}).fill('admission-guardian@example.test');
+        await invite.getByRole('checkbox',{name:'I confirm this enrolled student and intended guardian account.',exact:true}).check();
+        let issuePosts=0;
+        const observeIssue=(req:Request)=>{
+          if(req.method()==='POST'&&req.url()===exactSetup.href)issuePosts++;
+        };
+        staff.on('request',observeIssue);
+        try {
+          await invite.getByRole('button',{name:'Create invitation',exact:true}).click();
+          await expect(staff.getByRole('status').filter({hasText:'Invitation created.'})).toBeVisible();
+          expect(issuePosts).toBe(1);
+        } finally { staff.off('request',observeIssue); }
+        const code=await staff.getByLabel('Private invitation code',{exact:true}).inputValue();
+        expect(/^[A-Za-z0-9_-]{43}$/.test(code)).toBe(true);
+        const issuedLink=await staff.getByRole('link',{name:'Join link for this exact school',exact:true}).getAttribute('href');
+        expect(issuedLink==='/join-school?school='+cedar&&!issuedLink.includes(code)).toBe(true);
+        if (!issuedLink) throw new Error('Expected the private school-join handoff.');
+        const attendancePath='/workspace/'+cedar+'/my-attendance';
+        const selectedChild='?'+new URLSearchParams({mode:'children',child:studentId});
+        const recordedRange='&'+new URLSearchParams({from:schoolDay,to:schoolDay});
+
+        // The originally signed-in applicant does not match the invitation email.
+        // The negative UI response must not give the applicant child access or
+        // consume the code before the separately authenticated guardian uses it.
+        await page.goto(issuedLink);
+        const wrongJoin=page.getByRole('form',{name:'Use a school invitation',exact:true});
+        await expect(wrongJoin.getByLabel('School ID',{exact:true})).toHaveValue(cedar);
+        await wrongJoin.getByLabel('Invitation code',{exact:true}).fill(code);
+        await wrongJoin.getByRole('button',{name:'Join school',exact:true}).click();
+        await expect(wrongJoin.getByRole('alert')).toHaveText('This invitation can’t be used. Verify the school and account or ask for a new invitation.');
+        expect((await page.goto(attendancePath+selectedChild+recordedRange))?.status()).toBe(404);
+        await expect(page.getByRole('table')).toHaveCount(0);
+
+        const distinct=await browser.newContext({baseURL});
+        try {
+          const guardian=await distinct.newPage();
+          await guardian.goto(issuedLink);
+          const guardJoin=guardian.getByRole('form',{name:'Use a school invitation',exact:true});
+          await expect(guardJoin).toHaveCount(0);
+          await guardian.getByRole('button',{name:'Sign in to use an invitation',exact:true}).click();
+          await expect.poll(()=>new URL(guardian.url()).origin==='http://localhost:8081').toBe(true);
+          await guardian.locator('#username').fill('synthetic-admission-guardian');
+          await guardian.locator('#password').fill(guardianPassword);
+          await guardian.locator('#kc-login').click();
+          await expect(guardJoin).toBeVisible();
+          expect(new URL(guardian.url()).origin===baseURL&&
+            new URL(guardian.url()).pathname+new URL(guardian.url()).search===issuedLink).toBe(true);
+          await guardian.goto('/workspace');
+          await expect(guardian.getByRole('heading',{name:'No schools are linked yet',exact:true})).toBeVisible();
+          expect((await guardian.goto(attendancePath+selectedChild+recordedRange))?.status()).toBe(404);
+
+          await guardian.goto(issuedLink);
+          await expect(guardJoin.getByLabel('School ID',{exact:true})).toHaveValue(cedar);
+          await guardJoin.getByLabel('Invitation code',{exact:true}).fill(code);
+          await guardJoin.getByRole('button',{name:'Join school',exact:true}).click();
+          await expect(guardian.getByRole('heading',{name:'Choose a school',exact:true})).toBeVisible();
+          expect(new URL(guardian.url()).searchParams.get('joined')===cedar).toBe(true);
+          await expect(guardian.getByRole('link',{name:/Willow School/})).toHaveCount(0);
+          await guardian.getByRole('link',{name:/Cedar School/}).click();
+          await guardian.getByRole('link',{name:'My attendance',exact:true}).click();
+          await guardian.getByRole('link',{name:'Choose a linked child',exact:true}).click();
+          const childLink=guardian.getByRole('link',{name:'View attendance for '+applicantName,exact:true});
+          await expect(childLink).toHaveCount(1);
+          const childHref=await childLink.getAttribute('href');
+          if(!childHref)throw new Error('Expected the exact linked-child attendance link.');
+          const childUrl=new URL(childHref,baseURL);
+          expect(childUrl.origin===baseURL&&childUrl.pathname===attendancePath&&
+            childUrl.searchParams.get('mode')==='children'&&childUrl.searchParams.get('child')===studentId&&
+            childUrl.searchParams.size===2&&!childUrl.hash).toBe(true);
+          await childLink.click();
+          const dates=guardian.getByRole('form',{name:'Choose attendance dates',exact:true});
+          await dates.getByLabel('From date',{exact:true}).fill(schoolDay);
+          await dates.getByLabel('To date',{exact:true}).fill(schoolDay);
+          await dates.getByRole('button',{name:'Show recorded attendance',exact:true}).click();
+          const results=guardian.getByRole('region',{name:'Recorded attendance',exact:true});
+          const table=results.getByRole('table');
+          await expect(table).toBeVisible();
+          const fresh=await guardian.reload();
+          expect(fresh?.status()).toBe(200);
+          expect(fresh?.headers()['cache-control']).toContain('no-store');
+          await expect(results).toContainText('Linked child: '+applicantName);
+          await expect(table.getByRole('row')).toHaveCount(2);
+          const mark=table.getByRole('row').filter({has:guardian.getByRole('rowheader',{name:schoolDay,exact:true})});
+          await expect(mark.getByRole('cell',{name:'Present',exact:true})).toBeVisible();
+          await expect(mark.getByRole('cell',{name:className+' · Section A',exact:true})).toBeVisible();
+          await expect(mark.getByRole('cell',{name:yearName,exact:true})).toBeVisible();
+          expect((await guardian.goto(attendancePath+'?mode=children&child=ab410000-0000-4000-8000-000000000001'+recordedRange))?.status()).toBe(404);
+          expect((await guardian.goto('/workspace/ab100000-0000-4000-8000-000000000002/my-attendance'+selectedChild+recordedRange))?.status()).toBe(404);
+          expect((await guardian.goto(exactSetup.href))?.status()).toBe(404);
+        } finally { await distinct.close(); }
+
+        // Separately read the persisted relationship in the original staff scope.
+        expect((await staff.reload())?.status()).toBe(200);
+        await expect(enrolled).toContainText('1 active guardian account was returned for this student.');
+        await expect(staff.getByLabel('Private invitation code',{exact:true})).toHaveCount(0);
+      });
     } finally { staff.off('request',observePlacement); }
   } finally { await registrar.close(); }
 

@@ -18,5 +18,8 @@ export function NewStudent({ schoolId }: { schoolId: string }) {
       <button className="button" type="submit" disabled={pending}>{pending ? 'Saving…' : 'Create student record'}</button>
       {state.message && <p className={state.kind === 'error' ? 'alert' : 'success'} role={state.kind === 'error' ? 'alert' : 'status'}>{state.message}</p>}
     </form>
+    <p className="hint"><a className="text-link" href={'/workspace/'+encodeURIComponent(schoolId)+'/student-record-sample.csv'}>
+      Download sample student CSV
+    </a>. The file contains a fictional example for these two fields. Eduverse does not upload or import it.</p>
   </details>;
 }
