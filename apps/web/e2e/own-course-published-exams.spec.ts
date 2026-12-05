@@ -106,3 +106,52 @@ test('learner opens published class and subject exams from an exact selected cou
     await request.post(learningControls, { data: { mode: null } });
   }
 });
+
+test('learner checks one published exam, sees a neutral missing selection, then rechecks only that exam', async ({ page, context, request }) => {
+  const set = async (mode: string | null) => {
+    expect((await request.post(controls, { data: { mode, reset: true } })).ok()).toBe(true);
+  };
+  const trace = async () => (await (await request.get(controls)).json());
+  const examId = 'ab04f9a2-4c27-4580-af50-000000000001';
+  const point = selectedSchedule + '?exam=' + examId;
+  const exam = page.getByRole('heading', { name: 'Fictional microscope exam', exact: true });
+  const retry = page.getByRole('link', { name: 'Check this exact exam again', exact: true });
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  try {
+    await set('whole');
+    await page.goto(selectedSchedule);
+    const check = page.getByRole('link', { name: 'Check this published exam: Fictional microscope exam', exact: true });
+    await expect(check).toHaveAttribute('href', point);
+    await check.focus();
+    expect(await trace()).toEqual([exactRead(200)]);
+    await check.press('Enter');
+    await expect(page).toHaveURL(point);
+    await expect(exam).toBeVisible();
+    await expect(page.getByText('This exam is shown in the current published schedule.', { exact: false })).toBeVisible();
+    expect(await trace()).toEqual([exactRead(200), exactRead(200)]);
+    await expect(page.getByRole('link', { name: 'Back to this course’s published exams' })).toHaveAttribute('href', selectedSchedule);
+
+    await set('empty');
+    await retry.click();
+    await expect(page).toHaveURL(point);
+    await expect(exam).toHaveCount(0);
+    await expect(page.getByText('Not finding this exam does not confirm cancellation.', { exact: true })).toBeVisible();
+    expect(await trace()).toEqual([exactRead(200)]);
+
+    await set('ranged');
+    await retry.click();
+    await expect(page.getByRole('status')).toContainText('The selected exam could not be verified.');
+    await expect(exam).toHaveCount(0);
+    expect(await page.content()).not.toContain('Unverified synthetic exam must not appear');
+    expect(await trace()).toEqual([exactRead(200)]);
+
+    await set('revoked');
+    expect((await page.goto(point))?.status()).toBe(404);
+    await expect(exam).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    expect(await trace()).toEqual([exactRead(404)]);
+  } finally { await set(null); }
+});
