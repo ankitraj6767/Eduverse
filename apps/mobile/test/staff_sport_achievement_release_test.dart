@@ -97,9 +97,11 @@ class _RecognitionAdapter implements HttpClientAdapter {
     if (path == '$_path/$_award/state' && request.method == 'PUT') {
       writeEntered?.complete();
       await finishWrite?.future;
-      if (unconfirmed) throw DioException.connectionError(
-        requestOptions: request, reason: 'Synthetic interrupted response',
-      );
+      if (unconfirmed) {
+        throw DioException.connectionError(
+          requestOptions: request, reason: 'Synthetic interrupted response',
+        );
+      }
       released = true;
       return reply({'id': _award, 'state': 'RELEASED', 'revision': 2});
     }

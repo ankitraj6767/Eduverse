@@ -67,9 +67,7 @@ typedef StaffSportAwardsPage = ({
 enum ReviewedSportState { approved, released, withdrawn }
 
 final class ReviewedSportAward {
-  const ReviewedSportAward._({
-    required StaffSportChoice choice,
-    required int revision,
+  const ReviewedSportAward._(this._choice, this._revision, {
     required this.title,
     required this.year,
     required this.classLabel,
@@ -78,7 +76,7 @@ final class ReviewedSportAward {
     required this.releasedOn,
     required this.state,
     required this.canRelease,
-  }) : _choice = choice, _revision = revision;
+  });
 
   final StaffSportChoice _choice;
   final int _revision;
@@ -326,12 +324,14 @@ extension StaffSportReleaseDirectory on SchoolDirectory {
       );
       if (action.values.any((value) => value is! bool) ||
           action['canApprove'] == true || action['canDecline'] == true ||
-          action['canWithdraw'] == true) throw _invalid;
+          action['canWithdraw'] == true) {
+        throw _invalid;
+      }
       canRelease = action['canRelease'] == true;
     }
     await _proveSportPublisher(school, scope, cancel);
     return ReviewedSportAward._(
-      choice: choice, revision: row.revision, title: row.title, year: row.year,
+      choice, row.revision, title: row.title, year: row.year,
       classLabel: row.classLabel, section: row.section, recordedOn: row.recorded,
       releasedOn: row.released, state: state, canRelease: canRelease,
     );
@@ -344,7 +344,9 @@ extension StaffSportReleaseDirectory on SchoolDirectory {
     final scope = award._choice._student._scope;
     if (scope != _sportScope(school) || !school.canReleaseSportAchievements ||
         _session.phase != SessionPhase.signedIn || _session.protectedReadsSuspended ||
-        award.state != ReviewedSportState.approved || !award.canRelease) return false;
+        award.state != ReviewedSportState.approved || !award.canRelease) {
+      return false;
+    }
     final history = _sportLifetimes[this];
     return history == null || history.generation != _session.generation ||
         !history.attempts.contains(_sportAttempt(school, award));
@@ -405,7 +407,9 @@ extension StaffSportReleaseDirectory on SchoolDirectory {
 bool _wholeSportJson(Response<Object?> response) {
   if (response.statusCode != 200 || response.headers.map.keys.any(
     (name) => name.toLowerCase() == 'content-range',
-  )) return false;
+  )) {
+    return false;
+  }
   List<String> values(String header) => response.headers.map.entries
       .where((row) => row.key.toLowerCase() == header)
       .expand((row) => row.value).toList(growable: false);
@@ -420,7 +424,9 @@ bool _wholeSportJson(Response<Object?> response) {
 
 Map<String, Object?> _sportObject(Object? raw, Set<String> keys) {
   if (raw is! Map<String, Object?> || raw.length != keys.length ||
-      !keys.every(raw.containsKey)) throw _invalid;
+      !keys.every(raw.containsKey)) {
+    throw _invalid;
+  }
   return raw;
 }
 
@@ -442,7 +448,9 @@ _SportRow _sportRow(Object? raw) {
   if (!_sportKinds.contains(kind) || revision is! int ||
       revision != _sportStateRevisions[state] ||
       ((state == 'RELEASED' || state == 'WITHDRAWN') != (released != null)) ||
-      _honourControls.hasMatch(title)) throw _invalid;
+      _honourControls.hasMatch(title)) {
+    throw _invalid;
+  }
   return (id: _id(row), kind: kind, title: title,
     year: _field(row, 'academicYearLabel', 100),
     classLabel: _field(row, 'classLabel', 100), section: _field(row, 'section', 80),

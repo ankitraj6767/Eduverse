@@ -219,7 +219,9 @@ extension StaffCanteenPublicationDirectory on SchoolDirectory {
         const {'id', 'state', 'revision'},
       );
       if (_id(receipt) != draft._id || receipt['state'] != 'PUBLISHED' ||
-          _staffMealRevision(receipt) != draft._revision + 1) throw _invalid;
+          _staffMealRevision(receipt) != draft._revision + 1) {
+        throw _invalid;
+      }
       current();
       final observed = await checkReviewedStaffCanteenPublication(
         school, review, cancel: cancel,

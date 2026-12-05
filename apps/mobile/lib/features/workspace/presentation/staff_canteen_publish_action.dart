@@ -104,7 +104,9 @@ class _StaffCanteenPublishActionState extends State<_StaffCanteenPublishAction> 
 
   Future<void> _publish(StaffCanteenPublishReview review) async {
     if (!_current || !_confirming || _operation != null ||
-        !identical(_review, review)) return;
+        !identical(_review, review)) {
+      return;
+    }
     final cancel = CancelToken();
     setState(() {
       _operation = cancel;
