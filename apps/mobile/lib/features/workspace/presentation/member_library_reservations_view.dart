@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-enum _LibraryReservationStage { entry, own, children, linked, action }
+enum _LibraryReservationStage { entry, own, children, linked, check, action }
 
 class _MemberLibraryReservationsView extends StatefulWidget {
   const _MemberLibraryReservationsView({
@@ -22,16 +22,28 @@ class _MemberLibraryReservationsViewState
     extends State<_MemberLibraryReservationsView> {
   _LibraryReservationStage _stage = _LibraryReservationStage.entry;
   LibraryLoanChild? _child;
+  MemberLibraryReservation? _selectedHold;
+  ({LibraryReservationCursor after, int page})? _ownReturn;
   ReviewedLibraryCancellation? _cancellation;
   final _action = GlobalKey<_MemberLibraryReservationActionViewState>();
 
   void _returnFromAction() => setState(() {
     _cancellation = null;
+    _ownReturn = null;
+    _stage = _LibraryReservationStage.own;
+  });
+
+  void _returnFromCheck() => setState(() {
+    _selectedHold = null;
     _stage = _LibraryReservationStage.own;
   });
 
   bool _back() {
     if (_stage == _LibraryReservationStage.entry) return false;
+    if (_stage == _LibraryReservationStage.check) {
+      _returnFromCheck();
+      return true;
+    }
     if (_stage == _LibraryReservationStage.action) {
       return _action.currentState?._back() ?? true;
     }
@@ -42,6 +54,7 @@ class _MemberLibraryReservationsViewState
         _stage = _LibraryReservationStage.entry;
       }
       _child = null;
+      _ownReturn = null;
     });
     return true;
   }
@@ -54,6 +67,7 @@ class _MemberLibraryReservationsViewState
       _LibraryReservationStage.own => _history(),
       _LibraryReservationStage.children => _children(),
       _LibraryReservationStage.linked => _history(child: _child!),
+      _LibraryReservationStage.check => _check(_selectedHold!),
       _LibraryReservationStage.action => _MemberLibraryReservationActionView(
         key: _action,
         school: widget.school,
@@ -174,6 +188,7 @@ class _MemberLibraryReservationsViewState
     ),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Library reservations could not be loaded',
+    initialPosition: child == null ? _ownReturn : null,
     content: (data, page, first, next) => _List(
       count: data.rows.length + (child == null ? 5 : 4),
       item: (_, index) {
@@ -219,6 +234,14 @@ class _MemberLibraryReservationsViewState
         final row = data.rows[index - 3];
         return _LibraryReservationCard(
           row,
+          checkCurrentHold: child == null && row.canCheckCurrentHold
+              ? () => setState(() {
+                  final after = row.ownHistoryCursor;
+                  _ownReturn = after == null ? null : (after: after, page: page);
+                  _selectedHold = row;
+                  _stage = _LibraryReservationStage.check;
+                })
+              : null,
           reviewCancellation: child == null && row.canReviewCancellation
               ? () {
                   final review = ReviewedLibraryCancellation.review(row);
@@ -233,11 +256,52 @@ class _MemberLibraryReservationsViewState
       },
     ),
   );
+
+  Widget _check(MemberLibraryReservation selection) =>
+      _WorkspacePager<({MemberLibraryReservation? row}), Never>(
+        load: (_, cancel) async => (
+          row: await widget.runtime.directory.currentOwnLibraryReservation(
+            widget.school,
+            widget.access,
+            selection,
+            cancel: cancel,
+          ),
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'The selected reservation could not be checked',
+        content: (data, page, first, _) => _List(
+          count: 4,
+          item: (_, index) => switch (index) {
+            0 => _Heading('Selected reservation', widget.school.displayName),
+            1 => OutlinedButton(
+              onPressed: _returnFromCheck,
+              child: const Text('Return to my reservations'),
+            ),
+            2 => _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Check the same reservation again',
+            ),
+            _ => switch (data.row) {
+              final row? => _LibraryReservationCard(row),
+              null => const Text(
+                'This exact reservation could not be verified. '
+                'No other reservation is shown.',
+              ),
+            },
+          },
+        ),
+      );
 }
 
 class _LibraryReservationCard extends StatelessWidget {
-  const _LibraryReservationCard(this.row, {this.reviewCancellation});
+  const _LibraryReservationCard(
+    this.row, {
+    this.checkCurrentHold,
+    this.reviewCancellation,
+  });
   final MemberLibraryReservation row;
+  final VoidCallback? checkCurrentHold;
   final VoidCallback? reviewCancellation;
 
   @override
@@ -266,6 +330,11 @@ class _LibraryReservationCard extends StatelessWidget {
             'Expiry begins on ${MaterialLocalizations.of(context).formatFullDate(row.expiresOn)} '
             '(school calendar at reservation).',
           ),
+          if (checkCurrentHold case final check?)
+            OutlinedButton(
+              onPressed: check,
+              child: const Text('Check current hold'),
+            ),
           if (reviewCancellation case final review?)
             OutlinedButton(
               onPressed: review,
