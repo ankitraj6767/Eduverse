@@ -224,3 +224,52 @@ test('book-only checks one recorded cancellation without using a schedule or rep
     await request.post(trace, { data:{ mode:null, reset:true, schoolToday:'2027-10-01' } });
   }
 });
+
+test('book-only explicitly checks exact own upcoming starts without prefetch, a schedule or any mutation', async ({ page, request }) => {
+  await login(page);
+  try {
+    expect((await request.post(trace, {data:{mode:'own-upcoming-partial', schoolToday:'2027-10-01', reset:true}})).ok()).toBe(true);
+    await page.goto(root);
+    await page.getByRole('link', {name:'Book a known facility', exact:true}).click();
+    const section = page.getByRole('region', {name:'My upcoming reservations for this facility', exact:true});
+    const check = section.getByRole('button', {name:'Check my upcoming reservations', exact:true});
+    await expect(check).toBeEnabled();
+    await expect(page.getByRole('link', {name:'View a schedule', exact:true})).toHaveCount(0);
+    await expect(page.getByRole('link', {name:'Browse facility categories', exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name:'Verify school offsets', exact:true})).toBeEnabled();
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await section.getByLabel('Category ID', {exact:true}).fill(category);
+    const roomField = section.getByLabel('Room ID', {exact:true});
+    await roomField.fill(room);
+    await section.getByLabel('From date', {exact:true}).fill('2027-11-07');
+    await section.getByLabel('Through date', {exact:true}).fill('2027-11-07');
+    expect(await (await request.get(trace)).json()).toEqual([]);
+    await check.click();
+    await expect(section.getByRole('alert')).toContainText('could not be verified');
+    await expect(section.getByRole('status')).toHaveCount(0);
+    await request.post(trace, {data:{mode:'own-upcoming-overflow'}});
+    await check.click();
+    await expect(section.getByRole('alert')).toContainText('No partial list is shown.');
+    await expect(section.getByRole('status')).toHaveCount(0);
+    await request.post(trace, {data:{mode:'own-upcoming-empty'}});
+    await check.click();
+    await expect(section.getByRole('status')).toContainText('No upcoming bookings of yours start in this room during those dates.');
+    await request.post(trace, {data:{mode:'own-upcoming'}});
+    await check.click();
+    await expect(section.getByRole('status')).toContainText('2027-11-07 01:45 UTC-04:00 (America/New_York)');
+    await expect(section.getByRole('status')).toContainText('2027-11-07 01:15 UTC-05:00 (America/New_York)');
+    await expect(section.getByRole('status')).toContainText('ae1bc2fe-a268-4f89-840c-000000000001');
+    await expect(section).not.toContainText('private-fixture');
+    expect(page.url()).not.toContain(room);
+    await roomField.fill('cb0670ce-3647-4a76-8cbd-000000000003');
+    await expect(section.getByRole('status')).toHaveCount(0);
+    await check.click();
+    await expect(section.getByRole('alert')).toContainText('could not be verified');
+    expect(await (await request.get(trace)).json()).toEqual([
+      ...Array.from({length:4}, () => ({action:'own-upcoming', method:'GET', exact:true})),
+      {action:'own-upcoming', method:'GET', exact:false},
+    ]);
+  } finally {
+    await request.post(trace, {data:{mode:null, reset:true, schoolToday:'2027-10-01'}});
+  }
+});
