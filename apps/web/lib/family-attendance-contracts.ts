@@ -44,3 +44,10 @@ export function familyAttendanceUrl(schoolId: string, owner: FamilyAttendanceOwn
   });
   return '/workspace/' + schoolId + '/my-attendance' + (params.size ? '?' + params : '');
 }
+
+export const linkedAttendancePointQuery = z.strictObject({ childAfter: id.optional() });
+
+export function linkedAttendancePointUrl(schoolId: string, child: string, date: string, year: string, childAfter?: string) {
+  const point = familyAttendanceUrl(schoolId) + '/children/' + child + '/' + date + '/' + year;
+  return childAfter ? point + '?' + new URLSearchParams({ childAfter }) : point;
+}

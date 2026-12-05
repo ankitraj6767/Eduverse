@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+
+const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
+const id=(n:number)=>'87b77a0b-20a8-486d-803f-'+String(n).padStart(12,'0');
+const school=id(1), child=id(10), other=id(20), childAfter=id(5), year=id(40), day='2026-12-02';
+const actor='synthetic-guardian', origin='https://guardian-attendance.invalid';
+const member='/api/v1/me/schools', linked='/api/v1/schools/'+school+'/my-children?limit=25&after='+childAfter;
+const parent='/api/v1/schools/'+school+'/my-attendance/children/'+child;
+const range=parent+'?from=2026-12-01&to=2026-12-03&limit=25';
+const point=parent+'?'+new URLSearchParams({from:day,to:day,limit:'1',after:day+'~'+id(41)});
+const page='/workspace/'+school+'/my-attendance';
+const markPath=page+'/children/'+child+'/'+day+'/'+year;
+const current={cursor:day+'~'+year,date:day,status:'ABSENT',classLabel:'Grade 5',section:'B',yearLabel:'2026–27',
+  absenceReason:'SYNTHETIC-PROTECTED-REASON',correctionApproved:true};
+const sibling={studentId:other,displayName:'Different synthetic child'};
+const selected={studentId:child,displayName:'Selected synthetic learner'};
+const denied=new Error('Synthetic not-found'),signIn=new Error('Synthetic sign-in');
+
+type Query=Record<string,string|string[]|undefined>;
+function fixture() {
+  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
+  const state={linkReply:()=>Response.json([selected,sibling]),markReply:()=>Response.json([current])};
+  const fetchFixture:typeof fetch=async(url,init)=>{
+    assert.ok(url instanceof URL);assert.equal(url.origin,origin);
+    assert.equal(init?.method,'GET');assert.equal(init?.body,undefined);
+    assert.equal(init?.cache,'no-store');assert.equal(init?.redirect,'error');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+actor);
+    const path=url.pathname+url.search;calls.push(path);
+    if(path===member)return Response.json([{id:school,slug:'synthetic',displayName:'Synthetic school',permissions:[]}]);
+    if(path===linked)return state.linkReply();
+    if(path===range)return Response.json([current]);
+    assert.equal(path,point,'The recheck may not use self, another child, another date, or a range');
+    return state.markReply();
+  };
+  function load(file:string):Record<string,unknown>{
+    const cached=modules.get(file);if(cached)return cached;
+    const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+    assert.deepEqual(diagnostics,[]);
+    const mod:{exports:Record<string,unknown>}={exports:{}};modules.set(file,mod.exports);
+    compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
+      if(name==='server-only')return {};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(url:string)=>{assert.equal(url,'/workspace');throw signIn;}};
+      if(name.endsWith('.module.css'))return {};
+      if(!name.startsWith('.'))return external(name);
+      if(name.endsWith('/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
+      const path=resolve(dirname(file),name);
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
+      if(path===resolve(web,'lib/student-homework-api'))return {ownStudent:()=>assert.fail('No self resolution in a guardian flow')};
+      return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
+    },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    return mod.exports;
+  }
+  const directory=resolve(web,'app/workspace/[schoolId]/my-attendance');
+  const history=load(resolve(directory,'page.tsx')).default as typeof import('../app/workspace/[schoolId]/my-attendance/page').default;
+  const target=load(resolve(directory,'children/[child]/[date]/[year]/page.tsx')).default as typeof import(
+    '../app/workspace/[schoolId]/my-attendance/children/[child]/[date]/[year]/page').default;
+  const defaults={schoolId:school,child,date:day,year};
+  return {calls,state,async list(){
+    calls.length=0;
+    return renderToStaticMarkup(await history({params:Promise.resolve({schoolId:school}),
+      searchParams:Promise.resolve({mode:'children',child,childAfter,from:'2026-12-01',to:'2026-12-03'})}));
+  },async render(search:Query={childAfter},params:Partial<typeof defaults>={}){
+    calls.length=0;
+    return renderToStaticMarkup(await target({params:Promise.resolve({...defaults,...params}),searchParams:Promise.resolve(search)}));
+  }};
+}
+
+function href(html:string,label:string) {
+  const value=[...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].find(([, ,text])=>text.trim()===label)?.[1];
+  assert.ok(value,'Missing '+label);
+  return new URL(value.replaceAll('&amp;','&'),origin);
+}
+
+test('ordinary linked-child attendance lists an explicit same-child and exact recorded mark link',async()=>{
+  const f=fixture(),html=await f.list();
+  const link=href(html,'Check this mark');
+  assert.equal(link.pathname,markPath);
+  assert.deepEqual(Object.fromEntries(link.searchParams),{childAfter});
+  assert.match(html,/aria-label="Check recorded attendance for Selected synthetic learner, 2026-12-02, 2026–27"/);
+  assert.doesNotMatch(html,/Different synthetic child|SYNTHETIC-PROTECTED-REASON/);
+  assert.deepEqual(f.calls,[member,linked,range],'History must not prefetch the exact mark');
+});
+
+test('the selected guardian can recheck a changed mark without inferring a correction or reason',async()=>{
+  const f=fixture(),first=await f.render();
+  assert.match(first,/Linked child<\/dt><dd>Selected synthetic learner/);
+  assert.match(first,/<dd>Absent<\/dd>/);
+  assert.match(first,/not an absence reason, a correction decision, or a change to a report/);
+  assert.doesNotMatch(first,/Different synthetic child|SYNTHETIC-PROTECTED-REASON|Correction approved/);
+  assert.deepEqual(f.calls,[member,linked,point]);
+  const check=href(first,'Check current mark again');
+  assert.equal(check.pathname,markPath);
+  assert.deepEqual(Object.fromEntries(check.searchParams),{childAfter});
+  const back=href(first,'Back to linked-child attendance for this date');
+  assert.equal(back.pathname,page);
+  assert.deepEqual(Object.fromEntries(back.searchParams),{mode:'children',child,childAfter,from:day,to:day});
+  f.state.markReply=()=>Response.json([{...current,status:'EXCUSED'}]);
+  const changed=await f.render(Object.fromEntries(check.searchParams));
+  assert.match(changed,/<dd>Excused<\/dd>/);
+  assert.doesNotMatch(changed,/<dd>Absent<\/dd>|SYNTHETIC-PROTECTED-REASON/);
+  assert.deepEqual(f.calls,[member,linked,point]);
+});
+
+test('incomplete exact marks never show child or mark data, and retry preserves the selected point',async()=>{
+  const f=fixture();
+  for(const reply of [
+    ()=>Response.json([current],{status:206}),
+    ()=>Response.json([current],{headers:{'Content-Range':'items 0-0/1'}}),
+    ()=>new Response(JSON.stringify([current]),{headers:{'Content-Type':'text/plain'}}),
+    ()=>Response.json([],{status:503}),
+    ()=>Response.json([current,current]),
+  ]){
+    f.state.markReply=reply;
+    const html=await f.render();
+    assert.match(html,/Attendance mark unavailable/);
+    assert.doesNotMatch(html,/Selected synthetic learner|Different synthetic child|<dd>Absent|Grade 5|2026–27/);
+    const retry=href(html,'Retry this exact mark');
+    assert.equal(retry.pathname,markPath);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),{childAfter});
+    assert.deepEqual(f.calls,[member,linked,point]);
+  }
+});
+
+test('fresh guardian link read blocks stale, duplicate and partial child selections before attendance',async()=>{
+  const f=fixture();
+  for(const rows of [[sibling],[selected,selected],[...Array.from({length:24},(_,n)=>({studentId:id(n+51),displayName:'Synthetic row'})),selected]]){
+    f.state.linkReply=()=>Response.json(rows);
+    await assert.rejects(f.render(),denied);
+    assert.deepEqual(f.calls,[member,linked]);
+  }
+  f.state.linkReply=()=>Response.json([selected],{status:206});
+  assert.match(await f.render(),/Attendance mark unavailable/);
+  assert.deepEqual(f.calls,[member,linked]);
+});
+
+test('final native denial or wrong date/year cannot be rendered as the selected mark',async()=>{
+  const f=fixture();
+  for(const reply of [
+    ()=>new Response(null,{status:403}),
+    ()=>new Response(null,{status:404}),
+    ()=>Response.json([]),
+    ()=>Response.json([{...current,cursor:day+'~'+id(39)}]),
+    ()=>Response.json([{...current,cursor:'2026-12-01~'+year,date:'2026-12-01'}]),
+  ]){
+    f.state.markReply=reply;
+    await assert.rejects(f.render(),denied);
+    assert.deepEqual(f.calls,[member,linked,point]);
+  }
+  f.state.markReply=()=>new Response(null,{status:401});
+  await assert.rejects(f.render(),signIn);
+  assert.deepEqual(f.calls,[member,linked,point]);
+});
+
+test('malformed point URLs do not fetch a profile, child link, or attendance record',async()=>{
+  const f=fixture();
+  for(const [query,params] of [
+    [{childAfter:[childAfter,childAfter]},{}],
+    [{childAfter,mode:'student'},{}],
+    [{childAfter},{child:'not-a-child'}],
+    [{childAfter},{date:'2026-02-30'}],
+    [{childAfter},{year:'not-a-year'}],
+  ] as const) {
+    await assert.rejects(f.render(query as Query,params),denied);
+    assert.deepEqual(f.calls,[]);
+  }
+});
