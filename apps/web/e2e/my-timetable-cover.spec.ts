@@ -130,3 +130,42 @@ test('an opted-in recipient deliberately verifies one exact confirmed cover with
     expect(((await(await request.get(trace)).json()) as Call[]).filter(({action})=>action==='point')).toHaveLength(5);
   }finally{await request.post(trace,{data:{mode:null}});}
 });
+
+test('staff reviews one school date and returns from exact verification to the same results page',async({page,request})=>{
+  await login(page);
+  await request.post(trace,{data:{mode:'on',enabled:true,reset:true,strict:true}});
+  try{
+    await page.goto(root+'?on=2026-10-27');
+    await expect(page.getByRole('alert')).toContainText('Choose one school date within the allowed window.');
+    expect((await(await request.get(trace)).json()).filter(({action}:{action:string})=>action==='overlay')).toEqual([]);
+    const results=page.getByRole('region',{name:'My confirmed cover'});
+    await page.getByLabel('School date',{exact:true}).fill('2026-11-26');
+    await page.getByRole('button',{name:'Show cover for this date'}).click();
+    await expect(results.getByText('No confirmed cover is available for this window.')).toBeVisible();
+    await page.getByLabel('School date',{exact:true}).fill('2026-11-27');
+    await page.getByRole('button',{name:'Show cover for this date'}).click();
+    await expect(results.getByRole('listitem')).toHaveCount(24);
+    await results.getByRole('link',{name:'Next page'}).click();
+    const last=results.getByRole('listitem');
+    await expect(last).toHaveCount(1);
+    await expect(last).toContainText('Synthetic mathematics 25');
+    await last.getByRole('link',{name:'Verify this cover'}).click();
+    const exact=page.getByRole('region',{name:'Selected cover'});
+    await expect(exact).toContainText('Synthetic mathematics 25');
+    const back=exact.getByRole('link',{name:'Back to the chosen cover dates'});
+    const href=await back.getAttribute('href');
+    expect(href).toMatch(/\?selection=[\w.-]+$/);
+    expect(href).not.toContain('2026-11-27');
+    const before=(await(await request.get(trace)).json());
+    expect(before.filter(({action}:{action:string})=>action==='overlay')).toHaveLength(3);
+    await back.click();
+    await expect(page.getByLabel('School date',{exact:true})).toHaveValue('2026-11-27');
+    await expect(last).toContainText('Synthetic mathematics 25');
+    const after=(await(await request.get(trace)).json());
+    const overlays=after.filter(({action}:{action:string})=>action==='overlay');
+    expect(overlays).toHaveLength(4);
+    expect(overlays[0]).toMatchObject({from:'2026-11-26',to:'2026-11-26'});
+    expect(overlays[3]).toEqual(overlays[2]);
+    expect(after.filter(({action}:{action:string})=>action==='write')).toEqual([]);
+  }finally{await request.post(trace,{data:{mode:null}});}
+});
