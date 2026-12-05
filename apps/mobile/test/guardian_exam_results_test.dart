@@ -93,12 +93,14 @@ void main() {
     WidgetTester tester,
     String title, [
     double step = 120,
+    int maxScrolls = 50,
   ]) async {
     final button = find.text(title).hitTestable();
     await tester.scrollUntilVisible(
       button,
       step,
       scrollable: find.byType(Scrollable).first,
+      maxScrolls: maxScrolls,
     );
     await tester.tap(button);
     await tester.pumpAndSettle();
@@ -623,6 +625,96 @@ void main() {
         ('GET', _exams),
         ('GET', _result),
       ]);
+    },
+  );
+
+  testWidgets(
+    'guardian back restores both opaque pages with fresh reads and no result',
+    (tester) async {
+      final earlier = List.generate(
+        50,
+        (i) => {
+          ..._exam,
+          'id': '00000000-d23e-4cb7-bd9e-${i.toString().padLeft(12, '0')}',
+          'title': 'First page exam ${i + 1}',
+        },
+      );
+      final manyChildren = List.generate(50, (i) => child(i + 1));
+      final exactResult =
+          '$_exams/$_examOtherId/children/${child(51)['studentId']}/result';
+      var returned = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath => r.queryParameters['after'] == null
+              ? (200, manyChildren)
+              : (
+                  200,
+                  [
+                    {
+                      ...child(51),
+                      if (returned) 'displayName': 'Fresh linked child',
+                    },
+                  ],
+                ),
+          _exams => r.queryParameters['after'] == null
+              ? (200, earlier)
+              : (
+                  200,
+                  [
+                    {
+                      ..._exam,
+                      'id': _examOtherId,
+                      'title': returned ? 'Fresh second page exam' : 'Later exam',
+                    },
+                  ],
+                ),
+          _ when r.path == exactResult => (200, _mark),
+          _ => standard(r),
+        },
+      );
+      await mount(tester, adapter);
+      await tapInList(tester, 'Examinations');
+      // The footer follows fifty full exam cards on the first page.
+      await tapInList(tester, 'Next page', 120, 150);
+      expect(find.text('Later exam'), findsOneWidget);
+      await tapInList(tester, 'View linked result');
+      await tapInList(tester, 'Next page');
+      await tapInList(tester, 'Linked child 51');
+      expect(find.text('Released version: 2'), findsOneWidget);
+      returned = true;
+
+      var before = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fresh linked child'), findsOneWidget);
+      expect(find.text('Linked child 51'), findsNothing);
+      expect(find.text('Later exam'), findsNothing);
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(
+        adapter.requests.skip(before).map(
+          (r) => (r.method, r.path, r.queryParameters['after']),
+        ),
+        [('GET', childrenPath, child(50)['studentId'])],
+      );
+
+      before = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fresh second page exam'), findsOneWidget);
+      expect(find.text('View linked result'), findsOneWidget);
+      expect(find.text('View result'), findsNothing);
+      expect(find.text('First page exam 1'), findsNothing);
+      expect(
+        adapter.requests.skip(before).map(
+          (r) => (r.method, r.path, r.queryParameters['after']),
+        ),
+        [
+          ('GET', childrenPath, null),
+          ('GET', _exams, earlier.last['id']),
+        ],
+      );
+      expect(adapter.requests.where((r) => r.path == exactResult), hasLength(1));
+      expect(tester.takeException(), isNull);
     },
   );
 

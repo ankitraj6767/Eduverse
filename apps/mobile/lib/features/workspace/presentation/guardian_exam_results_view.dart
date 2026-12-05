@@ -1,18 +1,23 @@
 part of 'workspace_screen.dart';
 
+typedef _GuardianExamChooserReturn = ({GuardianExamChildCursor? after, int page});
+
 class _GuardianExamChildrenView extends StatelessWidget {
   const _GuardianExamChildrenView({
     required this.school,
     required this.runtime,
     required this.exam,
     required this.select,
+    this.returnFromResult,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final GuardianExamSelection exam;
-  final ValueChanged<GuardianExamChildSelection> select;
+  final void Function(GuardianExamChildSelection, _GuardianExamChooserReturn)
+      select;
+  final _GuardianExamChooserReturn? returnFromResult;
 
   @override
   Widget build(BuildContext context) =>
@@ -23,6 +28,10 @@ class _GuardianExamChildrenView extends StatelessWidget {
           after: after,
           cancel: cancel,
         ),
+        initialPosition: switch (returnFromResult) {
+          (after: final after?, page: final page) => (after: after, page: page),
+          _ => null,
+        },
         signOut: runtime.session.signOut,
         errorTitle: 'Linked children could not be verified',
         content: (data, page, first, next) => _List(
@@ -31,7 +40,9 @@ class _GuardianExamChildrenView extends StatelessWidget {
             if (index == 0) {
               return _Heading(
                 'Choose a linked child',
-                '${exam.title} · ${school.displayName}',
+                returnFromResult == null
+                    ? '${exam.title} · ${school.displayName}'
+                    : school.displayName,
               );
             }
             if (index == 1) {
@@ -48,7 +59,10 @@ class _GuardianExamChildrenView extends StatelessWidget {
                   title: Text(child.displayName),
                   subtitle: const Text('View released result'),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => select(child),
+                  onTap: () => select(
+                    child,
+                    (after: data.sourcePageCursor, page: page),
+                  ),
                 ),
               );
             }

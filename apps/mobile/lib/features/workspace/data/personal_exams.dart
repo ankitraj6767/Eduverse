@@ -103,16 +103,20 @@ extension PersonalExamsDirectory on SchoolDirectory {
     PersonalExamCursor? after,
     FamilyAccess? asGuardian,
     bool requireStudent = false,
+    bool requireGuardian = false,
     CancelToken? cancel,
   }) async {
     final scope = _personalExamScope(school);
     if ((after != null && after._scope != scope) ||
-        (requireStudent && asGuardian != null)) {
+        (requireStudent && (asGuardian != null || requireGuardian))) {
       throw _forbidden;
     }
     final _ExamAudience audience;
     if (asGuardian != null) {
       if (asGuardian._scope != _familyScope(school)) throw _forbidden;
+      await _requireExamGuardian(school, cancel: cancel);
+      audience = _ExamAudience.guardian;
+    } else if (requireGuardian) {
       await _requireExamGuardian(school, cancel: cancel);
       audience = _ExamAudience.guardian;
     } else {
