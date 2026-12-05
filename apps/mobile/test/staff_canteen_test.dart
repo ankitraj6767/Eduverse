@@ -8,7 +8,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show FilledButton, ListView, Scrollable, Size;
+import 'package:material_ui/material_ui.dart' show FilledButton, ListView, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -372,6 +372,108 @@ void main() {
     expect(find.text('Original lunch'), findsNothing);
     expect(find.text(_staffEntry), findsNothing);
     expect(tester.takeException(), isNull);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  test('staff date lookup corroborates exact stored menu or a scoped empty result', () async {
+    const day = _date;
+    var currentMenu = <String, Object?>{'id': _id(21), 'state': 'DRAFT', 'revision': 2};
+    var detailRevision = 2;
+    var present = true;
+    var allowed = true;
+    final point = '$_categories/${_id(1)}/current-on-date';
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      membershipPath => (200, [allowed ? _staff : activeMember]),
+      _caps => (200, _cap()),
+      _categories => (200, [_category(1)]),
+      _ when r.path == point => (200, {
+        'schoolId': schoolId, 'categoryId': _id(1), 'servingOn': day,
+        'current': present ? currentMenu : null,
+      }),
+      _ when r.path == _detail(1, 21) => (200, {..._menu(21), 'revision': detailRevision}),
+      _ => (404, null),
+    });
+    await signIn(adapter);
+    final category = (await directory.staffCanteenCategories(school, cancel: CancelToken())).rows.single;
+    Future<StaffCanteenServingDate> lookup([String date = day]) => directory
+        .staffCanteenMenuOnDate(school, category, date, cancel: CancelToken());
+    adapter.requests.clear();
+    await expectLater(lookup('2027-02-29'), invalid);
+    expect(adapter.requests, isEmpty);
+    final found = await lookup();
+    expect(found.menu?.state, StaffCanteenMenuState.draft);
+    expect(found.foods, [_food]);
+    expect(adapter.requests.map((r) => r.path),
+        [membershipPath, _caps, point, _detail(1, 21), membershipPath, _caps]);
+    expect(adapter.requests[2].queryParameters, {'day': day});
+
+    detailRevision = 3;
+    await expectLater(lookup(), invalid);
+    detailRevision = 2;
+    currentMenu = {...currentMenu, 'state': 'WITHDRAWN'};
+    adapter.requests.clear();
+    await expectLater(lookup(), invalid);
+    expect(adapter.requests.map((r) => r.path), [membershipPath, _caps, point]);
+
+    present = false;
+    adapter.requests.clear();
+    final empty = await lookup();
+    expect(empty.menu, isNull);
+    expect(empty.foods, isEmpty);
+    expect(adapter.requests.map((r) => r.path),
+        [membershipPath, _caps, point, membershipPath, _caps]);
+
+    allowed = false;
+    adapter.requests.clear();
+    await expectLater(lookup(), forbidden);
+    expect(adapter.requests.map((r) => r.path), [membershipPath]);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('staff can find a menu by serving date without pagination or a write', (tester) async {
+    final point = '$_categories/${_id(1)}/current-on-date';
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      membershipPath => (200, [_staff]),
+      _member => (200, {'enabled': true, 'schoolToday': _date, 'disclaimer': 'Planned foods only.'}),
+      _caps => (200, _cap()),
+      _categories => (200, [_category(1)]),
+      _ when r.path == _menus(1) => (200, []),
+      _ when r.path == point => (200, {
+        'schoolId': schoolId, 'categoryId': _id(1), 'servingOn': _date,
+        'current': {'id': _id(21), 'state': 'PUBLISHED', 'revision': 2},
+      }),
+      _ when r.path == _detail(1, 21) => (200, _menu(21, state: 'PUBLISHED')),
+      _ => (404, null),
+    });
+    await signIn(adapter);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session, directory))],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final target = find.text(label).hitTestable();
+      await tester.scrollUntilVisible(
+        target, 130, maxScrolls: 50, scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tap('Oak Grove');
+    await tap('Canteen menus');
+    await tap(_staffEntry);
+    await tap('Meal category 1');
+    await tap('Find menu by serving date');
+    expect(adapter.requests.where((r) => r.path == point), isEmpty);
+    await tester.enterText(find.byType(TextField), _date);
+    await tester.pumpAndSettle();
+    await tap('Check serving date');
+    expect(find.text('Saved serving-date menu'), findsOneWidget);
+    expect(find.textContaining('Published · $_date'), findsOneWidget);
+    expect(find.text(_food), findsOneWidget);
+    expect(find.text('Publish'), findsNothing);
+    expect(adapter.requests.where((r) => r.path == point), hasLength(1));
+    expect(adapter.requests.where((r) => r.path == _detail(1, 21)), hasLength(1));
     expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
   });
 
