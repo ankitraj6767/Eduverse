@@ -185,9 +185,11 @@ class SchoolStockTest {
             .andExpect(status().isUnsupportedMediaType());
         for(String actor:List.of(MANAGE,OUTSIDE,"synthetic-stock-unlinked")) {
             for(String input:List.of(body,lookupCode("UNKNOWN"))) {
-                act(post(route),actor,input).andExpect(status().isForbidden())
+                JsonNode denied=parse(act(post(route),actor,input).andExpect(status().isForbidden())
                     .andExpect(header().string("Cache-Control",containsString("no-store")))
-                    .andExpect(content().string(""));
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)));
+                assertThat(denied).isEqualTo(json.valueToTree(Map.of(
+                    "type","about:blank","title","Forbidden","status",403,"instance",route)));
             }
         }
 
