@@ -105,8 +105,6 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
       if (path === resolve(web, 'lib/family-report-availability-session'))
         return { reportAvailabilitySession: async () => { availabilityReads++; return null; } };
       if (path === resolve(web, 'lib/family-report-availability-ticket')) return {};
-      if (name === './print-controls')
-        return { RevalidatePrivatePage: () => null, PrintReport: () => createElement('button', null, 'Print report card') };
       if (name === './availability-check') return { ReportAvailabilityCheck: () => createElement('b', null, 'Availability control') };
       if (name === './pdf-button') return { ReportPdfButton: () => createElement('button', null, 'Download PDF') };
       if (name === '../../../mark') return { EduverseMark: () => null };
@@ -136,6 +134,7 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
 
 const firstSequence = ['/api/v1/me/schools', root + '/my-student', list, exact, list];
 function assertPrivateReadWasWithheld(html: string) {
+  assert.match(html, /id="checking-current-report-access"[^>]* role="status" hidden=""/);
   assert.doesNotMatch(html, /Synthetic private (learner|template|remark)|Internal synthetic cause/);
   assert.doesNotMatch(html, /Released report card|Print report card|Download PDF|Availability control|Open report card/);
 }

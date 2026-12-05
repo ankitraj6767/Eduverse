@@ -33,8 +33,32 @@ const childPdfApi=detailApi+'/children/'+child.studentId+'/pdf',ownPdfApi=detail
 const fixturePdf='%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n';
 
 
-function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true,ownReply}:{
-  pdfReply?:Response;verifiedOwn?:boolean;ownReply?:number|Error;linkedReply?:number|Error|Response;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string|Response;
+function reportHistory() {
+  type Listener=(event:Pick<PageTransitionEvent,'persisted'>)=>void;
+  const listeners=new Map<string,Listener>(), effects:(()=>void|(()=>void))[]=[];
+  const styles=new Map<string,{value:string;priority:string}>();
+  const view={hidden:false,inert:false,style:{setProperty:(name:string,value:string,priority:string)=>styles.set(name,{value,priority})}};
+  const checking={hidden:true};
+  let reloads=0;
+  const assertConcealed=()=>{
+    assert.equal(view.hidden,true);
+    assert.equal(view.inert,true);
+    assert.deepEqual(styles.get('display'),{value:'none',priority:'important'});
+    assert.equal(checking.hidden,false);
+  };
+  return {view,checking,listeners,styles,effects,assertConcealed,reloads:()=>reloads,
+    event:(name:string,persisted:boolean)=>listeners.get(name)?.({persisted}),
+    document:{getElementById:(id:string)=>id==='content'?view:id==='checking-current-report-access'?checking:null},
+    window:{
+      addEventListener:(name:string,listener:Listener)=>{assert.equal(listeners.has(name),false);listeners.set(name,listener);},
+      removeEventListener:(name:string,listener:Listener)=>{if(listeners.get(name)===listener)listeners.delete(name);},
+      location:{reload:()=>{assertConcealed();reloads++;}},
+    },
+  };
+}
+
+function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],linkedReply,detail=detailFor(),membership=true,availability=false,rawList,refreshedList,pdfReply,verifiedOwn=true,ownReply,history}:{
+  history?:ReturnType<typeof reportHistory>;pdfReply?:Response;verifiedOwn?:boolean;ownReply?:number|Error;linkedReply?:number|Error|Response;rows?:ReturnType<typeof report>[];linked?:boolean;linkedChildren?:typeof child[];detail?:ReturnType<typeof detailFor>|number|Response|Error;membership?:boolean;availability?:boolean;rawList?:number|string|Error|Response;refreshedList?:ReturnType<typeof report>[]|number|string|Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const exactSelections:Record<string,string|null>[]=[];
@@ -110,6 +134,8 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       if(name==='server-only')return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
       if(name.endsWith('.module.css'))return {};
+      if(name==='react'&&history&&file.endsWith('/my-report-cards/print-controls.tsx'))
+        return {...external(name),useLayoutEffect:(effect:()=>void|(()=>void))=>history.effects.push(effect)};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>new Uint8Array(32),appOrigin:()=>origin};
@@ -117,8 +143,8 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
         return {reportAvailabilitySession:async()=>availability?{token,binding:'a'.repeat(64)}:null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
-    compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
-      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
+    compileFunction(outputText,['require','module','exports','fetch','process','window','document'],{filename:file})(
+      importPath,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},history?.window,history?.document);
     return module.exports;
   }
   const entry=load(resolve(web,'app/workspace/[schoolId]/my-report-cards/page.tsx')) as {
@@ -137,6 +163,51 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
       {params:Promise.resolve({schoolId:school.id})});
   }};
 }
+test('a selected family report conceals its rendered content before retained history and rechecks the same document once',async()=>{
+  const query={mode:'children',child:child.studentId,report:subject.cursor,version:'1'};
+  for(const observedSave of [true,false]){
+    const history=reportHistory();
+    const f=fixture({history});
+    const html=await f.render(query);
+    assert.match(html,/<p id="checking-current-report-access"[^>]*role="status" hidden="">Checking current report access…<\/p>\s*<main id="content"/);
+    const report=html.slice(html.indexOf('<main id="content"'),html.indexOf('</main>'));
+    assert.ok(report.includes(pdfBodyCanary));
+    assert.ok(report.includes('Synthetic private remark'));
+    assert.equal(history.effects.length,1);
+    const unmount=history.effects[0]!();
+    assert.deepEqual([...history.listeners.keys()],['pagehide','pageshow']);
+
+    history.event('pagehide',false);
+    history.event('pageshow',false);
+    assert.equal(history.view.hidden,false);
+    assert.equal(history.view.inert,false);
+    assert.equal(history.checking.hidden,true);
+    assert.equal(history.styles.size,0);
+    assert.equal(history.reloads(),0);
+
+    const originalReads=f.paths();
+    if(observedSave){
+      history.event('pagehide',true);
+      history.assertConcealed();
+      assert.equal(history.reloads(),0);
+    }
+    history.event('pageshow',true);
+    history.event('pageshow',true);
+    assert.equal(history.reloads(),1);
+    history.assertConcealed();
+    assert.deepEqual(f.paths(),originalReads,'the guard does not make a background report request');
+    assert.equal(typeof unmount,'function');
+    unmount?.();
+    assert.equal(history.listeners.size,0);
+  }
+
+  const deniedHistory=reportHistory();
+  const unlinked=fixture({linked:false,history:deniedHistory});
+  await assert.rejects(unlinked.render(query),(error:unknown)=>error===denied);
+  assert.deepEqual(unlinked.paths(),[member,linkedApi]);
+  assert.equal(deniedHistory.effects.length,0);
+});
+
 function reportLinks(html:string){
   return Array.from(html.matchAll(/<a class="button secondary" aria-label="([^"]+)" href="([^"]+)">(Open report card)<\/a>/g),
     ([,label,href,visible])=>{const url=new URL(href.replaceAll('&amp;','&'),origin);

@@ -13,7 +13,7 @@ import {
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { EduverseMark } from '../../../mark';
-import { PrintReport, RevalidatePrivatePage } from './print-controls';
+import { PrintReport, RetainedReportGuard } from './print-controls';
 import { ReportAvailabilityCheck } from './availability-check';
 import { ReportSheet } from './report-sheet';
 import { ReportPdfButton } from './pdf-button';
@@ -150,9 +150,9 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     equalChooserNames.set(spoken, (equalChooserNames.get(spoken) ?? 0) + 1);
   }
   return <div className={'page-shell ' + styles.frame}>
-    <RevalidatePrivatePage />
     <header className={'masthead ' + styles.chrome}><a className="wordmark" href="/"><EduverseMark />Eduverse</a>
       <form action="/auth/logout" method="post"><button type="submit" className="button secondary">Sign out</button></form></header>
+    <RetainedReportGuard />
     <main id="content" tabIndex={-1} className={'workspace-main ' + styles.content}>
       <nav aria-label="Breadcrumb" className={'breadcrumb ' + styles.chrome}>
         <a href="/workspace">School workspaces</a><span aria-hidden="true">/</span><a href={'/workspace/' + school.id}>{school.displayName}</a>
