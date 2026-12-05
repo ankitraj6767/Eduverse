@@ -68,6 +68,7 @@ part 'staff_library_catalog_view.dart';
 part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
+part 'assigned_trip_closure_view.dart';
 part 'campus_catalogue_view.dart';
 part 'member_transport_trips_view.dart';
 part 'my_children_view.dart';
@@ -97,6 +98,7 @@ part 'school_facilities_view.dart';
 part 'school_stock_alerts_view.dart';
 part 'school_stock_view.dart';
 part 'staff_leave_view.dart';
+part 'staff_leave_review_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
 part 'student_homework_view.dart';
@@ -129,6 +131,7 @@ enum _WorkspaceArea {
   learning,
   transport,
   assignedTransportRoutes,
+  assignedTripClosure,
   campusCatalogue,
   notices,
   hostel,
@@ -150,6 +153,7 @@ enum _WorkspaceArea {
   facilities,
   hostelAttendance,
   staffLeave,
+  staffLeaveReview,
   staffSurveys,
   staffTime,
   staffFollowups,
@@ -298,6 +302,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _facilities = GlobalKey<_SchoolFacilitiesViewState>();
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
+  final _staffLeaveReview = GlobalKey<_StaffLeaveReviewViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
   final _staffFollowups = GlobalKey<_OwnStaffFollowupsViewState>();
@@ -305,6 +310,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffCirculation = GlobalKey<_StaffCirculationViewState>();
   final _assignedTransportRoutes =
       GlobalKey<_AssignedTransportRoutesViewState>();
+  final _assignedTripClosure = GlobalKey<_AssignedTripClosureViewState>();
   final _operationalChecklists = GlobalKey<_OperationalChecklistsViewState>();
   final _studentRecognition = GlobalKey<_StudentRecognitionViewState>();
   final _staffSportRelease = GlobalKey<_StaffSportAchievementReleaseViewState>();
@@ -400,6 +406,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         return;
       } else if (_campusCatalogue.currentState?._back() ?? false) {
         return;
+      } else if (_assignedTripClosure.currentState?._back() ?? false) {
+        return;
       } else if (_assignedTransportRoutes.currentState?._back() ?? false) {
         return;
       } else if (_staffFollowups.currentState?._back() ?? false) {
@@ -407,6 +415,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_staffTime.currentState?._back() ?? false) {
         return;
       } else if (_staffSurveys.currentState?._back() ?? false) {
+        return;
+      } else if (_staffLeaveReview.currentState?._back() ?? false) {
         return;
       } else if (_staffLeave.currentState?._back() ?? false) {
         return;
@@ -710,6 +720,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.assignedTripClosure => _AssignedTripClosureView(
+                  key: _assignedTripClosure,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.notices => _noticesPage(school),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
@@ -784,6 +799,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 _WorkspaceArea.staffLeave => _StaffLeaveView(
                   key: _staffLeave,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
+                _WorkspaceArea.staffLeaveReview => _StaffLeaveReviewView(
+                  key: _staffLeaveReview,
                   school: school,
                   runtime: widget.runtime,
                 ),
@@ -880,6 +900,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   staffLeave: () =>
                       setState(() => _area = _WorkspaceArea.staffLeave),
+                  staffLeaveReview: () =>
+                      setState(() => _area = _WorkspaceArea.staffLeaveReview),
                   hostelAttendance: () =>
                       setState(() => _area = _WorkspaceArea.hostelAttendance),
                   facilities: () =>
@@ -921,6 +943,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   assignedTransportRoutes: () => setState(
                     () => _area = _WorkspaceArea.assignedTransportRoutes,
                   ),
+                  assignedTripClosure: () =>
+                      setState(() => _area = _WorkspaceArea.assignedTripClosure),
                   campusCatalogue: () =>
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
                   learning: () =>
