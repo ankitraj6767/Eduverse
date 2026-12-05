@@ -467,6 +467,22 @@ test('verified applicant submits a configured private application without school
           await expect(mark.getByRole('cell',{name:'Present',exact:true})).toBeVisible();
           await expect(mark.getByRole('cell',{name:className+' · Section A',exact:true})).toBeVisible();
           await expect(mark.getByRole('cell',{name:yearName,exact:true})).toBeVisible();
+          await test.step('diag:released-reports-for-the-same-newly-enrolled-child',async()=>{
+            const reportLink=results.getByRole('link',{name:'View released report cards for this linked child',exact:true});
+            const reportPath='/workspace/'+cedar+'/my-report-cards';
+            await expect(reportLink).toHaveAttribute('href',reportPath+selectedChild);
+            const [response]=await Promise.all([
+              guardian.waitForResponse(reply=>reply.request().isNavigationRequest()&&reply.url()===baseURL+reportPath+selectedChild),
+              reportLink.click(),
+            ]);
+            expect(response.status()).toBe(200);
+            expect(response.headers()['cache-control']).toContain('no-store');
+            const released=guardian.getByRole('region',{name:'Released reports Linked child: '+applicantName,exact:true});
+            await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
+            await expect(released.getByRole('link',{name:/Open report card/})).toHaveCount(0);
+            await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
+            await expect(guardian.getByRole('button',{name:/Download PDF|Print report card/})).toHaveCount(0);
+          });
           expect((await guardian.goto(attendancePath+'?mode=children&child=ab410000-0000-4000-8000-000000000001'+recordedRange))?.status()).toBe(404);
           expect((await guardian.goto('/workspace/ab100000-0000-4000-8000-000000000002/my-attendance'+selectedChild+recordedRange))?.status()).toBe(404);
           expect((await guardian.goto(exactSetup.href))?.status()).toBe(404);

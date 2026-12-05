@@ -8,6 +8,7 @@ import { familyAttendance, IncompleteFamilyAttendancePageError } from '../../../
 import {
   attendanceSelection, FAMILY_ATTENDANCE_PAGE, familyAttendanceOwner, familyAttendanceRange, familyAttendanceUrl, type FamilyAttendanceOwner, type FamilyAttendanceRange,
 } from '../../../../lib/family-attendance-contracts';
+import { familyReportUrl } from '../../../../lib/family-report-card-contracts';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
@@ -134,8 +135,12 @@ export default async function MyAttendancePage({ params, searchParams }: {
       <h2 id="family-attendance-results">Recorded attendance</h2>
       {ownerContext && <p className="hint" id="family-attendance-result-owner">{ownerContext}</p>}
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
-      {selectedChild && result.kind === 'available' && <p><a className="button secondary"
-        href={toOwner({ mode: 'children', childAfter }, { from: range.from, to: range.to })}>Choose another linked child for these dates</a></p>}
+      {selectedChild && result.kind === 'available' && <>
+        <p><a className="button secondary"
+          href={toOwner({ mode: 'children', childAfter }, { from: range.from, to: range.to })}>Choose another linked child for these dates</a></p>
+        <p><a className="button secondary" referrerPolicy="no-referrer"
+          href={familyReportUrl(school.id, { mode: 'children', child: selectedChild.studentId, childAfter })}>View released report cards for this linked child</a></p>
+      </>}
       {counts && <section aria-labelledby="recorded-attendance-summary">
         <h3 id="recorded-attendance-summary">Summary of recorded marks</h3>
         <p>{page.length} recorded {page.length === 1 ? 'mark' : 'marks'} in this view</p>
