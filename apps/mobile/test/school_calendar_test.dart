@@ -18,6 +18,9 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
 const _calendar = '/api/v1/schools/$schoolId/my-calendar';
+const _linkedChildren = '/api/v1/schools/$schoolId/my-children';
+const _firstChild = '665a8ad5-5474-4ce3-95a8-000000010001';
+const _nextChild = '665a8ad5-5474-4ce3-95a8-000000010002';
 const _ownStudent = '/api/v1/schools/$schoolId/my-student';
 const _eventAccess =
     '/api/v1/schools/$schoolId/calendar-event-registration/capabilities';
@@ -35,6 +38,14 @@ Map<String, Object?> _event(int i) => {
 };
 
 final _closureRead = '$_calendar/closures/${_event(1)['id']}';
+final _linkedClosureRead =
+    '$_calendar/children/$_firstChild/closures/${_event(1)['id']}';
+
+Map<String, Object?> _child(String id, String displayName) => {
+  'studentId': id,
+  'displayName': displayName,
+};
+
 
 String _closureBody({
   Object? id,
@@ -62,8 +73,9 @@ ResponseBody _closureResponse({
 );
 
 class _ClosureAdapter extends DirectoryAdapter {
-  _ClosureAdapter(super.reply, this.exact);
+  _ClosureAdapter(super.reply, this.exact, {this.pointPath});
   final FutureOr<ResponseBody> Function() exact;
+  final String? pointPath;
 
   @override
   Future<ResponseBody> fetch(
@@ -71,7 +83,9 @@ class _ClosureAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
-    if (options.path != _closureRead) return super.fetch(options, data, cancel);
+    if (options.path != (pointPath ?? _closureRead)) {
+      return super.fetch(options, data, cancel);
+    }
     requests.add(options);
     return exact();
   }
@@ -148,6 +162,123 @@ void main() {
     _calendar => (200, [_event(1)]),
     _ => (404, null),
   };
+
+  test('checks only the selected child and rejects wrong closure scope', () async {
+    var acceptScope = false;
+    var childStillLinked = true;
+    var revokeDuringExactRead = false;
+    final adapter = _ClosureAdapter(
+      (r) => switch (r.path) {
+        _linkedChildren => (
+          200,
+          [
+            if (childStillLinked) _child(_firstChild, 'Synthetic first child'),
+            _child(_nextChild, 'Synthetic sibling'),
+          ],
+        ),
+        _calendar => (
+          200,
+          [
+            {
+              ..._event(1),
+              'classLabel': 'Synthetic class',
+              'section': 'B',
+            },
+          ],
+        ),
+        _ => standard(r),
+      },
+      () {
+        if (revokeDuringExactRead) childStillLinked = false;
+        return _closureResponse(
+          body: _closureBody(
+            scope: acceptScope ? 'RECORDED_CLASS' : 'SCHOOL_WIDE',
+          ),
+        );
+      },
+      pointPath: _linkedClosureRead,
+    );
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final page = await directory.myCalendar(school, range);
+    final event = page.events.single;
+    final childPage = await directory.linkedClosureChildren(
+      school,
+      range,
+      page,
+      event,
+      cancel: CancelToken(),
+    );
+    final first = childPage.children.first;
+
+    Future<bool> check() => directory.checkLinkedCalendarClosure(
+      school,
+      range,
+      page,
+      event,
+      childPage,
+      first,
+      cancel: CancelToken(),
+    );
+
+    await expectLater(check(), failure(DirectoryFailureKind.invalidResponse));
+    acceptScope = true;
+    expect(await check(), isTrue);
+    final beforeRevocation = adapter.requests
+        .where((r) => r.path == _linkedClosureRead)
+        .length;
+    revokeDuringExactRead = true;
+    expect(await check(), isFalse);
+    expect(await check(), isFalse);
+    expect(
+      adapter.requests.where((r) => r.path == _linkedClosureRead),
+      hasLength(beforeRevocation + 1),
+    );
+    expect(
+      adapter.requests.any((r) => r.path.contains('/children/$_nextChild/')),
+      isFalse,
+    );
+    expect(adapter.requests.any((r) => r.path == _closureRead), isFalse);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('guardian closure 404 stays neutral until a fresh exact check', (
+    tester,
+  ) async {
+    var checks = 0;
+    final adapter = _ClosureAdapter(
+      (r) => r.path == _linkedChildren
+          ? (200, [_child(_firstChild, 'Synthetic first child')])
+          : standard(r),
+      () => ++checks == 1 ? _closureResponse(status: 404) : _closureResponse(),
+      pointPath: _linkedClosureRead,
+    );
+    await mountCalendar(tester, adapter);
+    await fillDates(tester, _start, _end);
+    await tapInList(tester, 'Show published calendar');
+    expect(adapter.requests.where((r) => r.path == _linkedChildren), isEmpty);
+    await tapInList(tester, 'Check for a linked child');
+    await tapInList(tester, 'Synthetic first child');
+    expect(
+      find.textContaining('This does not mean school is open'),
+      findsOneWidget,
+    );
+    expect(find.text('Synthetic first child'), findsNothing);
+
+    await tapInList(tester, 'Choose a linked child again');
+    await tapInList(tester, 'Synthetic first child');
+    expect(
+      find.textContaining('still recorded for the selected child'),
+      findsOneWidget,
+    );
+    expect(
+      adapter.requests.where((r) => r.path == _linkedClosureRead),
+      hasLength(2),
+    );
+    expect(adapter.requests.where((r) => r.path == _closureRead), isEmpty);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
   test('accepts exact school dates and API range boundary only', () {
     expect(

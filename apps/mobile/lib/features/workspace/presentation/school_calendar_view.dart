@@ -167,7 +167,17 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
             event,
             closureCheck: data.canCheckOwnSchoolWideClosure(event)
                 ? _OwnSchoolWideClosureCheck(
-                    key: ObjectKey(event),
+                    key: _OwnSchoolWideClosureKey(event),
+                    school: school,
+                    runtime: runtime,
+                    range: range,
+                    page: data,
+                    event: event,
+                  )
+                : null,
+            linkedClosureCheck: data.canChooseLinkedClosureChild(event)
+                ? _LinkedClosureCheck(
+                    key: _LinkedClosureKey(event),
                     school: school,
                     runtime: runtime,
                     range: range,
@@ -213,15 +223,27 @@ String _labelDateRange(BuildContext context, DateTime from, DateTime to) {
   return from == to ? start : '$start to ${formatter.formatFullDate(to)}';
 }
 
+// Both checks can be siblings for one school-wide event. Keep separate key
+// types while resetting each check when its exact event instance changes.
+class _OwnSchoolWideClosureKey extends ObjectKey {
+  const _OwnSchoolWideClosureKey(PublishedCalendarEvent super.value);
+}
+
+class _LinkedClosureKey extends ObjectKey {
+  const _LinkedClosureKey(PublishedCalendarEvent super.value);
+}
+
 class _CalendarEventCard extends StatelessWidget {
   const _CalendarEventCard(
     this.event, {
     this.openRegistration,
     this.closureCheck,
+    this.linkedClosureCheck,
   });
   final PublishedCalendarEvent event;
   final VoidCallback? openRegistration;
   final Widget? closureCheck;
+  final Widget? linkedClosureCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -253,6 +275,7 @@ class _CalendarEventCard extends StatelessWidget {
                 child: const Text('View event registration'),
               ),
             ?closureCheck,
+            ?linkedClosureCheck,
           ],
         ),
       ),
@@ -363,6 +386,172 @@ class _OwnSchoolWideClosureCheckState
                   ? 'The school-wide closure is still recorded for the dates shown.'
                   : 'Could not verify this closure. This does not mean school is open.',
             ),
+          ),
+      ],
+    );
+  }
+}
+
+class _LinkedClosureCheck extends StatefulWidget {
+  const _LinkedClosureCheck({
+    required this.school,
+    required this.runtime,
+    required this.range,
+    required this.page,
+    required this.event,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final SchoolCalendarRange range;
+  final SchoolCalendarPage page;
+  final PublishedCalendarEvent event;
+
+  @override
+  State<_LinkedClosureCheck> createState() => _LinkedClosureCheckState();
+}
+
+class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
+  bool _expanded = false;
+  bool? _verified;
+  CancelToken? _pending;
+  late final WorkspaceSession _session;
+  late final int _account;
+  late final int _foreground;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.runtime.session;
+    _account = _session.generation;
+    _foreground = _session.protectedReadEpoch;
+  }
+
+  bool get _current =>
+      identical(_session, widget.runtime.session) &&
+      _account == _session.generation &&
+      _foreground == _session.protectedReadEpoch &&
+      !_session.protectedReadsSuspended &&
+      widget.page.canChooseLinkedClosureChild(widget.event);
+
+  void _toggle() => setState(() {
+    _pending?.cancel();
+    _pending = null;
+    _verified = null;
+    _expanded = !_expanded;
+  });
+
+  @override
+  void dispose() {
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _verify(
+    LinkedClosureChildrenPage selection,
+    LinkedChild child,
+  ) async {
+    if (!_current || !_expanded || _pending != null) return;
+    final token = CancelToken();
+    setState(() {
+      _verified = null;
+      _pending = token;
+    });
+    bool verified;
+    try {
+      verified = await widget.runtime.directory.checkLinkedCalendarClosure(
+        widget.school,
+        widget.range,
+        widget.page,
+        widget.event,
+        selection,
+        child,
+        cancel: token,
+      );
+    } on DirectoryFailure {
+      verified = false;
+    }
+    if (!mounted || !identical(_pending, token)) return;
+    setState(() {
+      _pending = null;
+      _verified = _current && !token.isCancelled ? verified : null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _toggle,
+          child: Text(
+            _expanded ? 'Close linked-child check' : 'Check for a linked child',
+          ),
+        ),
+        if (_expanded)
+          _WorkspacePager<LinkedClosureChildrenPage, LinkedChildCursor>(
+            load: (after, cancel) => widget.runtime.directory
+                .linkedClosureChildren(
+                  widget.school,
+                  widget.range,
+                  widget.page,
+                  widget.event,
+                  after: after,
+                  cancel: cancel,
+                ),
+            signOut: widget.runtime.session.signOut,
+            errorTitle: 'Linked children could not be verified',
+            content: (data, page, refresh, next) {
+              if (_pending != null) {
+                return Semantics(
+                  liveRegion: true,
+                  child: const Text('Checking this closure for the selected child…'),
+                );
+              }
+              if (_verified case final result?) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        result
+                            ? 'This closure is still recorded for the selected child and the dates shown.'
+                            : 'Could not verify this closure for the selected child. This does not mean school is open.',
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        setState(() => _verified = null);
+                        refresh();
+                      },
+                      child: const Text('Choose a linked child again'),
+                    ),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Choose the child whose closure you want to check.'),
+                  for (final child in data.children)
+                    TextButton(
+                      onPressed: () => _verify(data, child),
+                      child: Text(child.displayName),
+                    ),
+                  _WorkspacePageEnd(
+                    page: page,
+                    empty: data.children.isEmpty
+                        ? 'No linked children on this page.'
+                        : null,
+                    onNext: data.next == null ? null : () => next(data.next!),
+                  ),
+                ],
+              );
+            },
           ),
       ],
     );
