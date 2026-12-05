@@ -23,6 +23,7 @@ import '../data/workspace_providers.dart';
 import 'learner_day_timetable_view.dart';
 
 part 'workspace_appearance_view.dart';
+part 'workspace_quick_links_view.dart';
 part 'academic_browse.dart';
 part 'academic_catalogue_view.dart';
 part 'admissions_view.dart';
@@ -856,6 +857,31 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 null => _SchoolTools(
                   school: school,
+                  pinnedExamSchedule:
+                      school.canReadPinnedStaffExamSchedule &&
+                          !session.protectedReadsSuspended
+                      ? _PinnedStaffExamSchedule(
+                          key: ValueKey((
+                            school,
+                            widget.runtime,
+                            session.generation,
+                            session.protectedReadEpoch,
+                          )),
+                          school: school,
+                          runtime: widget.runtime,
+                          open: () {
+                            if (identical(_school, school) &&
+                                _area == null &&
+                                !_showInvite &&
+                                session.phase == SessionPhase.signedIn &&
+                                !session.protectedReadsSuspended) {
+                              setState(
+                                () => _area = _WorkspaceArea.staffExamSchedule,
+                              );
+                            }
+                          },
+                        )
+                      : null,
                   students: () =>
                       setState(() => _area = _WorkspaceArea.students),
                   academics: () =>

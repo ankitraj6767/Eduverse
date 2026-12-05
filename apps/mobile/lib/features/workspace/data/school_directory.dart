@@ -31,6 +31,7 @@ import 'released_report_sections.dart';
 import 'released_report_selection.dart';
 import 'released_report_wire.dart';
 import 'timetable_subject_identity.dart';
+import 'workspace_quick_links_wire.dart';
 
 export 'attendance_status.dart' show AttendanceStatus;
 export 'homework_correction_draft.dart' show HomeworkSubmitFailureKind;
@@ -38,6 +39,7 @@ export 'lesson_school_days.dart' show AssignedLessonDays;
 export 'released_report_sections.dart' show ReleasedReportSectionKind;
 
 part 'workspace_appearance.dart';
+part 'workspace_quick_links.dart';
 part 'academic_rollover_preview.dart';
 part 'academic_catalogue.dart';
 part 'curriculum_objectives.dart';
@@ -224,6 +226,9 @@ class SchoolMembership {
       permissions.contains('exams.read') ||
       permissions.contains('exams.manage');
   bool get canReadStaffExamSchedule => _hasStaffExams;
+  bool get canReadPinnedStaffExamSchedule =>
+      canReadStaffExamSchedule &&
+      permissions.contains('workspace_quick_links.read');
   bool get canReadStaffGradeScales => permissions.contains('exams.manage');
   bool get canReadStaffReportTemplates =>
       permissions.contains('reports.cards.template') ||
