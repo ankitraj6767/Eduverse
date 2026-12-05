@@ -61,3 +61,27 @@ test('point selection sealing binds school and session and cannot authorize a pr
   assert.equal(coverChoice.safeParse({...choice,expectedEnabled:true,desired:false}).success,false);
   assert.equal(coverChoice.safeParse({kind:'confirm',locator:selected}).success,false);
 });
+
+test('one-day URL accepts only one exact school date without a caller-selected identity',()=>{
+  assert.equal(coverQuery.safeParse({on:day}).success,true);
+  for(const value of [{on:'2026-02-30'},{on:[day,day]},{on:day,from:day,to:day},
+    {on:day,staffId:id},{on:day,after:id}]){
+    assert.equal(coverQuery.safeParse(value).success,false);
+  }
+});
+
+test('exact point can retain only its own earlier list cursor and dates inside its encrypted selection',async()=>{
+  const selected=ownCoverLocatorFrom(exactOwnCoveredPeriod.parse({...raw,yearId:id,classId:id,termId:id,periodId:id,
+    id:'770d154f-abbc-4fd5-b908-000000000002'}));
+  const range={from:day,to:day};
+  const choice={kind:'point' as const,locator:selected,returnTo:{range,after:id}};
+  const key=new Uint8Array(32).fill(75);
+  const ticket=await sealOwnCover(key,'one',school,choice);
+  assert.ok(!ticket.includes(id)&&!ticket.includes(day));
+  assert.deepEqual(await openOwnCover(key,'one',school,ticket),choice);
+  assert.equal(await openOwnCover(key,'two',school,ticket),null);
+  assert.equal(await openOwnCover(key,'one',other,ticket),null);
+  assert.equal(coverChoice.safeParse({...choice,returnTo:{range:{from:'2026-11-28',to:'2026-11-28'},after:id}}).success,false);
+  assert.equal(coverChoice.safeParse({...choice,returnTo:{range,after:selected.id}}).success,false);
+  assert.equal(coverChoice.safeParse({...choice,returnTo:{range,after:id,href:'https://invalid.example/'}}).success,false);
+});

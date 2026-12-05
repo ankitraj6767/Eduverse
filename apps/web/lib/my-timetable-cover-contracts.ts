@@ -35,12 +35,16 @@ export function confirmedOwnCoverProjection(raw:unknown,selected:OwnCoverLocator
 }
 const span=({from,to}:{from:string;to:string})=>from<=to&&Date.parse(to)-Date.parse(from)<=30*DAY;
 export const coverRange=z.strictObject({from:calendarDay,to:calendarDay}).refine(span);
+export const coverDay=z.strictObject({on:calendarDay});
 export const coverAddress=z.strictObject({selection:opaque});
-export const coverQuery=z.union([coverAddress,coverRange,z.strictObject({})]);
+export const coverQuery=z.union([coverAddress,coverRange,coverDay,z.strictObject({})]);
+const pointReturn=z.strictObject({range:coverRange,after:id.optional()});
 export const coverChoice=z.discriminatedUnion('kind',[
   z.object({kind:z.literal('overlay'),range:coverRange,after:id.optional()}),
   z.object({kind:z.literal('preference'),desired:z.boolean()}),
-  z.strictObject({kind:z.literal('point'),locator:ownCoverLocator}),
+  z.strictObject({kind:z.literal('point'),locator:ownCoverLocator,returnTo:pointReturn.optional()})
+    .refine(({locator,returnTo})=>!returnTo||(
+      locator.coverOn>=returnTo.range.from&&locator.coverOn<=returnTo.range.to&&(!returnTo.after||returnTo.after<locator.id))),
   z.object({kind:z.literal('confirm'),expectedId:id.nullable(),expectedEnabled:z.boolean(),desired:z.boolean()})
     .refine(({expectedId,expectedEnabled,desired})=>expectedEnabled!==desired&&(expectedId!==null||!expectedEnabled)),
 ]);
