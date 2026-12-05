@@ -75,6 +75,11 @@ class _EventSeatReceipt {
       revision == other.revision;
 }
 
+/// The exact linked read intentionally does not disclose why a 404 occurred.
+class LinkedEventRegistrationUnavailable implements Exception {
+  const LinkedEventRegistrationUnavailable();
+}
+
 class EventRegistrationSnapshot {
   const EventRegistrationSnapshot._(
     this.event,
@@ -388,10 +393,17 @@ extension EventRegistrationDirectory on SchoolDirectory {
     }
     _eventProof(school, event);
     final path = _memberRegistrationPath(school, event);
-    final result = await _getObject(
-      child == null ? path : '$path/children/${child._student}',
+    final result = await _read<EventRegistrationSnapshot>(
+      child == null ? path : '${path}/children/${child._student}',
       cancel: cancel,
-      parse: (row) => EventRegistrationSnapshot._parse(freshEvent, child, row),
+      requireCompleteResponse: child != null,
+      onNotFound: child == null
+          ? null
+          : () => throw const LinkedEventRegistrationUnavailable(),
+      parse: (value) {
+        if (value is! Map<String, Object?>) throw _invalid;
+        return EventRegistrationSnapshot._parse(freshEvent, child, value);
+      },
     );
     _eventProof(school, event);
     return result;

@@ -279,69 +279,97 @@ class _EventRegistrationViewState extends State<_EventRegistrationView> {
       );
 
   Widget _seat({EventRegistrationChild? child}) =>
-      _WorkspacePager<EventRegistrationSnapshot, Never>(
-        load: (_, cancel) => widget.runtime.directory.eventRegistration(
-          widget.school,
-          widget.event,
-          child: child,
-          cancel: cancel,
-        ),
+      _WorkspacePager<({EventRegistrationSnapshot? snapshot}), Never>(
+        load: (_, cancel) async {
+          try {
+            final snapshot = await widget.runtime.directory.eventRegistration(
+              widget.school,
+              widget.event,
+              child: child,
+              cancel: cancel,
+            );
+            return (snapshot: snapshot);
+          } on LinkedEventRegistrationUnavailable {
+            return (snapshot: null);
+          }
+        },
         signOut: widget.runtime.session.signOut,
         errorTitle: 'This event registration could not be verified',
-        content: (snapshot, page, first, _) => _List(
-          count: 4,
-          item: (_, index) => switch (index) {
-            0 => _Heading(
-              child == null
-                  ? 'My event registration'
-                  : 'Linked event registration',
-              snapshot.event.title,
-            ),
-            1 => _WorkspacePageStart(
-              page: page,
-              first: first,
-              label: 'Refresh event registration',
-            ),
-            2 => _EventSeatSummary(snapshot, guardian: child != null),
-            _ =>
-              child != null
-                  ? const SizedBox.shrink()
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (snapshot.canRegister)
-                          OutlinedButton(
-                            onPressed: () {
-                              final review = ReviewedEventRegistration.review(
-                                snapshot,
-                              );
-                              if (review == null) return;
-                              setState(() {
-                                _reserve = review;
-                                _stage = _EventRegistrationStage.confirm;
-                              });
-                            },
-                            child: const Text('Review event registration'),
-                          ),
-                        if (snapshot.canCancel)
-                          OutlinedButton(
-                            onPressed: () {
-                              final review = ReviewedEventCancellation.review(
-                                snapshot,
-                              );
-                              if (review == null) return;
-                              setState(() {
-                                _cancellation = review;
-                                _stage = _EventRegistrationStage.confirm;
-                              });
-                            },
-                            child: const Text('Review event cancellation'),
-                          ),
-                      ],
-                    ),
-          },
-        ),
+        content: (value, page, first, _) {
+          final snapshot = value.snapshot;
+          if (snapshot == null) return _linkedUnavailable(first);
+          return _List(
+            count: 4,
+            item: (_, index) => switch (index) {
+              0 => _Heading(
+                child == null
+                    ? 'My event registration'
+                    : 'Linked event registration',
+                snapshot.event.title,
+              ),
+              1 => _WorkspacePageStart(
+                page: page,
+                first: first,
+                label: 'Refresh event registration',
+              ),
+              2 => _EventSeatSummary(snapshot, guardian: child != null),
+              _ =>
+                child != null
+                    ? const SizedBox.shrink()
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (snapshot.canRegister)
+                            OutlinedButton(
+                              onPressed: () {
+                                final review = ReviewedEventRegistration.review(
+                                  snapshot,
+                                );
+                                if (review == null) return;
+                                setState(() {
+                                  _reserve = review;
+                                  _stage = _EventRegistrationStage.confirm;
+                                });
+                              },
+                              child: const Text('Review event registration'),
+                            ),
+                          if (snapshot.canCancel)
+                            OutlinedButton(
+                              onPressed: () {
+                                final review = ReviewedEventCancellation.review(
+                                  snapshot,
+                                );
+                                if (review == null) return;
+                                setState(() {
+                                  _cancellation = review;
+                                  _stage = _EventRegistrationStage.confirm;
+                                });
+                              },
+                              child: const Text('Review event cancellation'),
+                            ),
+                        ],
+                      ),
+            },
+          );
+        },
       );
+
+  Widget _linkedUnavailable(VoidCallback retry) => _List(
+    count: 2,
+    item: (_, index) => index == 0
+        ? _Heading('Linked event registration', widget.event.title)
+        : Semantics(
+            liveRegion: true,
+            child: _Notice(
+              'Linked registration could not be verified',
+              'No eligibility or registration status was confirmed for this linked child and event.',
+              actions: [
+                ('Check this linked registration again', retry),
+                ('Choose another linked child', () { _back(); }),
+              ],
+            ),
+          ),
+  );
 
   Widget _confirmation() {
     final cancelling = _cancellation != null;
@@ -503,7 +531,9 @@ class _EventSeatSummary extends StatelessWidget {
                 children: [
                   Text(
                     snapshot.state == null
-                        ? 'No registration is recorded.'
+                        ? (guardian
+                              ? 'No registration is visible for this linked child and event.'
+                              : 'No registration is recorded.')
                         : 'Status: ${snapshot.state!.label}',
                   ),
                   if (!guardian)
