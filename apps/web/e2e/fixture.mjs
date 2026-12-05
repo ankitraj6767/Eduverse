@@ -2864,7 +2864,7 @@ const requestHandler = async (request, response) => {
     ...operationalFollowUpsFixture.memberSchools,
     ...orphanHelpdeskRecoveryFixture.memberSchools,
     ...workspaceQuickLinksFixture.memberSchools,
-    studentRecordSampleFixture.membership(),
+    ...studentRecordSampleFixture.memberships(),
     ...staffTerminologyFixture.memberSchools,
     ...placementProvenanceFixture.memberSchools,
     ...invoiceIntegrityFixture.memberSchools,
@@ -4452,6 +4452,8 @@ const requestHandler = async (request, response) => {
     students.set(updated.studentNumber, updated);
     return json(200, updated);
   }
+  if (studentRecordSampleFixture.readOnlyRoster(path.pathname))
+    return request.method === 'GET' ? json(200, []) : json(405, {});
   if (path.pathname === '/api/v1/schools/' + foreign + '/students') return json(403, {});
   if (path.pathname === '/api/v1/schools/' + school + '/students') {
     if (request.method === 'POST') {

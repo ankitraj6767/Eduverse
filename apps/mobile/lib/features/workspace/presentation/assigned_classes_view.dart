@@ -177,7 +177,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         open: _selectClassTool,
         openTimetable: _openAssignedTimetable,
         openAnnouncements: school.canPublishClassNotices
-            ? () => setState(() => _showClassAnnouncements = true)
+            ? _openStaffClassAnnouncements
             : null,
       ),
     };

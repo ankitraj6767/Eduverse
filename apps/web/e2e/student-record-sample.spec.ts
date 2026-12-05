@@ -1,7 +1,7 @@
 import {expect,test} from '@playwright/test';
 
 const school='/workspace/b14c6f25-732a-4aa0-90a1-cdf19dd047f9';
-const readOnly='/workspace/343b14d5-3481-46e7-9c0c-3b00ec53d29c';
+const readOnly='/workspace/b14c6f25-732a-4aa0-90a1-cdf19dd047fa';
 const nonmember='/workspace/da2dac93-a7d3-4498-a5ed-0082d4b42eb8';
 const suffix='/student-record-sample.csv';
 const control='http://127.0.0.1:8024/health/student-record-sample';
@@ -33,7 +33,7 @@ test('student CSV sample downloads fictional bytes and refuses an already displa
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 
     await page.goto(readOnly);
-    await expect(page.getByRole('heading',{name:'Maple Academy'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Fictional Read-only CSV School'})).toBeVisible();
     await expect(page.getByText('Add student',{exact:true})).toHaveCount(0);
     await expect(link).toHaveCount(0);
     for(const scope of [readOnly,nonmember]){

@@ -334,6 +334,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openAssignedTimetable() => setState(() => _showTimetable = true);
 
+  void _openStaffClassAnnouncements() =>
+      setState(() => _showClassAnnouncements = true);
+
   void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
     _lessonPeriod = null;
     _timetableTerm = term;

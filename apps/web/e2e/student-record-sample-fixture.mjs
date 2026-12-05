@@ -1,12 +1,20 @@
 // Test only: a fictional tenant with no learner records or persistent changes.
 const id='b14c6f25-732a-4aa0-90a1-cdf19dd047f9';
+const readOnlyId='b14c6f25-732a-4aa0-90a1-cdf19dd047fa';
 
 export function createStudentRecordSampleFixture(){
   let canCreate=true;
   return {
-    membership(){
-      return {id,slug:'fixture-student-record-sample',displayName:'Fictional Student CSV School',
-        permissions:canCreate?['students.create']:[]};
+    memberships(){
+      return [
+        {id,slug:'fixture-student-record-sample',displayName:'Fictional Student CSV School',
+          permissions:canCreate?['students.create']:[]},
+        {id:readOnlyId,slug:'fixture-student-record-read-only',displayName:'Fictional Read-only CSV School',
+          permissions:['students.read']},
+      ];
+    },
+    readOnlyRoster(pathname){
+      return pathname==='/api/v1/schools/'+readOnlyId+'/students';
     },
     async health(request,read,json){
       if(request.method!=='POST')return json(405,{message:'Use POST to set the synthetic sample grant.'});
