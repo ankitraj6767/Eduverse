@@ -93,7 +93,7 @@ export default async function LinkedExamResult({ params, searchParams }: {
           {result.gradeLabel && <><dt className="hint">Grade</dt><dd>{result.gradeLabel}</dd></>}
         </dl> : <p className="hint">No released result is available for this exam.</p>}
         {result&&query.view==='self'&&<p><a className="button secondary"
-          href={ownExamPrintUrl(school.id,session.id,query.after)}>Open print view for my result</a></p>}
+          href={ownExamPrintUrl(school.id,session.id,result.version,query.after)}>Open print view for my result</a></p>}
         {child && <a className="text-link" href={choice(undefined, query.childAfter)}>Choose a different child</a>}
       </> : <>
         <p className="hint">Choose a linked child to view their released result.</p>

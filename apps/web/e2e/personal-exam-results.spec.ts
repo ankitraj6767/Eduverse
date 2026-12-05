@@ -81,7 +81,8 @@ test('own private print needs a fresh released result and a separate deliberate 
   await page.goto('/workspace');
   await page.getByRole('button',{name:'Continue to school sign-in'}).click();
   const rows=async()=>(await(await request.get(stats)).json()) as Array<{exam:string;child?:string}>;
-  const exact=calendar+'/'+exam+'/result/print';
+  const printPath=calendar+'/'+exam+'/result/print';
+  const exact=printPath+'?version=1';
   const reset=(released:boolean)=>request.post(stats,{data:{released}});
   expect((await reset(true)).ok()).toBeTruthy();
   try{
@@ -103,13 +104,27 @@ test('own private print needs a fresh released result and a separate deliberate 
     await expect(page.locator('html')).toHaveAttribute('data-exam-printed','yes');
     expect((await rows()).slice(before.length)).toEqual([{exam}]);
 
+    await page.goto(printPath+'?version=2');
+    await expect(page.getByRole('status')).toContainText('does not match the result currently released');
+    await expect(page.getByRole('article')).toHaveCount(0);
+    await expect(print).toHaveCount(0);
+    await expect(page.locator('html')).not.toHaveAttribute('data-exam-printed','yes');
+    expect((await rows()).slice(before.length)).toEqual([{exam},{exam}]);
+
+    const mismatched=await rows();
+    await page.goto(printPath);
+    await expect(page.getByRole('status')).toContainText('Review your current released result');
+    await expect(page.getByRole('article')).toHaveCount(0);
+    await expect(print).toHaveCount(0);
+    expect(await rows()).toEqual(mismatched);
+
     expect((await reset(false)).ok()).toBeTruthy();
-    await page.reload();
+    await page.goto(exact);
     await expect(page.getByRole('heading',{name:'No result was opened'})).toBeVisible();
     await expect(print).toHaveCount(0);
     await expect(page.getByText('8.10 out of 10.00')).toHaveCount(0);
     const revoked=await rows();
-    expect((await page.goto(exact+'?child='+child))?.status()).toBe(404);
+    expect((await page.goto(exact+'&child='+child))?.status()).toBe(404);
     expect(await rows()).toEqual(revoked);
   }finally{await reset(true);}
 });
