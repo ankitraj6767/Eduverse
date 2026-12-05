@@ -660,6 +660,109 @@ void main() {
     },
   );
 
+  test(
+    'one exact reservation read uses only the linked scope and bounded cursor',
+    () async {
+      var afterRead = false;
+      var revokeAfter = false;
+      var reply = <Map<String, Object?>>[_reservation(1, canCancel: false)];
+      var replyCode = 200;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == childrenPath && revokeAfter && afterRead) {
+          return (200, [child(2)]);
+        }
+        if (r.path == _reservations(1) && r.queryParameters['limit'] == 1) {
+          afterRead = true;
+          return (replyCode, reply);
+        }
+        return _standard(r);
+      });
+      dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) {
+        if (response.requestOptions.path == _cap ||
+            response.requestOptions.queryParameters['limit'] == 1) {
+          response.headers.set('Cache-Control', 'no-store');
+        }
+        handler.next(response);
+      }));
+      final (access, selectedChild) = await authorized(adapter);
+      final selected = (await directory.guardianConferencePage(
+        school, access, selectedChild, ConferenceLane.reservations,
+      )).choices.single;
+      final slot = (await directory.guardianConferencePage(
+        school, access, selectedChild, ConferenceLane.slots,
+      )).choices.single;
+      Future<GuardianConferenceReservationStatus> check(
+        [ConferenceChoice? target]
+      ) => directory.checkGuardianConferenceReservation(
+        school, access, selectedChild, target ?? selected, cancel: CancelToken(),
+      );
+
+      adapter.requests.clear();
+      await expectLater(check(slot), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests, isEmpty);
+      final current = await check();
+      expect(current.schedule?.label, 'Synthetic meeting 1');
+      expect(current.canCancel, isFalse);
+      expect(adapter.requests.map((r) => r.path),
+          [_cap, childrenPath, _reservations(1), _cap, childrenPath]);
+      final exactGet = adapter.requests[2];
+      expect(exactGet.queryParameters, {'limit': 1, 'after': _reservationId(0)});
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+
+      reply = [_reservation(2)];
+      expect((await check()).schedule, isNull);
+      reply = [];
+      expect((await check()).schedule, isNull);
+      reply = [_reservation(1), _reservation(2)];
+      await expectLater(check(), failure(DirectoryFailureKind.invalidResponse));
+      reply = [_reservation(1)];
+      replyCode = 206;
+      await expectLater(check(), failure(DirectoryFailureKind.invalidResponse));
+      replyCode = 200;
+      afterRead = false;
+      revokeAfter = true;
+      await expectLater(check(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.where((r) => r.path == _reservations(2)), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'ongoing reservation can be checked without showing an old result',
+    (tester) async {
+      var missing = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _reservations(1)) {
+          if (r.queryParameters['limit'] == 1 && missing) return (200, []);
+          return (200, [_reservation(1, canCancel: false)]);
+        }
+        return _standard(r);
+      });
+      dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) {
+        if (response.requestOptions.path == _cap ||
+            response.requestOptions.queryParameters['limit'] == 1) {
+          response.headers.set('Cache-Control', 'no-store');
+        }
+        handler.next(response);
+      }));
+      await open(tester, adapter);
+      await choose(tester, 'My reservations');
+      await tapList(tester, 'Check reservation');
+      expect(find.text('Current reservation status'), findsOneWidget);
+      expect(find.text('Synthetic meeting 1'), findsOneWidget);
+      expect(find.text('Review cancellation'), findsNothing);
+      missing = true;
+      await tapList(tester, 'Check this reservation again');
+      expect(find.text('This exact reservation could not be verified as current.'),
+          findsOneWidget);
+      expect(find.text('Synthetic meeting 1'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      final points = adapter.requests.where((r) => r.queryParameters['limit'] == 1);
+      expect(points.map((r) => r.path), [_reservations(1), _reservations(1)]);
+      expect(points.every((r) => r.queryParameters['after'] == _reservationId(0)), isTrue);
+    },
+  );
+
   testWidgets(
     'unconfirmed action asks for own read-only reconciliation without retrying',
     (tester) async {

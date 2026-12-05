@@ -19,6 +19,8 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
   ({GuardianConferenceAccess access, ConferenceChild child})? _audience;
   ConferenceLane? _lane;
   ConferenceChoice? _review;
+  ConferenceChoice? _checking;
+  ({ConferenceCursor after, int page})? _reservationReturn;
   String? _reviewChildName;
   String? _message;
   ConferenceActionIssue? _error;
@@ -41,11 +43,14 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
         _error = null;
         _lane = ConferenceLane.reservations;
         _message = null;
+      } else if (_checking != null) {
+        _checking = null;
       } else if (_review != null) {
         _review = null;
         _reviewChildName = null;
       } else if (_lane != null) {
         _lane = null;
+        _reservationReturn = null;
         _message = null;
       } else {
         _audience = null;
@@ -97,6 +102,7 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
         _review = null;
         _reviewChildName = null;
         _lane = ConferenceLane.reservations;
+        _reservationReturn = null;
         _message = lane == ConferenceLane.slots
             ? 'The school confirmed your reservation.'
             : 'The school confirmed your cancellation.';
@@ -130,6 +136,10 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
     final review = _review;
     final lane = _lane;
     if (review != null && lane != null) return _reviewPage(review, lane);
+    final checking = _checking;
+    if (audience != null && checking != null) {
+      return _reservationStatus(audience, checking);
+    }
     if (audience == null) {
       return _WorkspacePager<GuardianConferenceAccess, Never>(
         load: (_, cancel) =>
@@ -147,6 +157,9 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
     }
     if (lane == null) return _menu();
     return _WorkspacePager<ConferencePage, ConferenceCursor>(
+      initialPosition: lane == ConferenceLane.reservations
+          ? _reservationReturn
+          : null,
       load: (after, cancel) => runtime.directory.guardianConferencePage(
         school,
         audience.access,
@@ -200,26 +213,100 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
               );
             }
             final choice = data.choices[index - 3];
+            final reviewAction = slot || choice.canCancel
+                ? OutlinedButton(
+                    onPressed: () => setState(() {
+                      _message = null;
+                      _review = choice;
+                      _reviewChildName = data.verifiedChildName;
+                    }),
+                    child: Text(
+                      slot ? 'Review reservation' : 'Review cancellation',
+                    ),
+                  )
+                : null;
             return _ConferenceScheduleCard(
               choice.schedule,
-              action: (slot || choice.canCancel)
-                  ? OutlinedButton(
-                      onPressed: () => setState(() {
-                        _message = null;
-                        _review = choice;
-                        _reviewChildName = data.verifiedChildName;
-                      }),
-                      child: Text(
-                        slot ? 'Review reservation' : 'Review cancellation',
-                      ),
-                    )
-                  : null,
+              action: slot
+                  ? reviewAction
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        OutlinedButton(
+                          onPressed: () => setState(() {
+                            _message = null;
+                            _checking = choice;
+                            final after = choice.previousPage;
+                            _reservationReturn = after == null
+                                ? null
+                                : (after: after, page: page);
+                          }),
+                          child: const Text('Check reservation'),
+                        ),
+                        ?reviewAction,
+                      ],
+                    ),
             );
           },
         );
       },
     );
   }
+
+  Widget _reservationStatus(
+    ({GuardianConferenceAccess access, ConferenceChild child}) audience,
+    ConferenceChoice selected,
+  ) => _WorkspacePager<GuardianConferenceReservationStatus, Never>(
+    load: (_, cancel) => widget.runtime.directory
+        .checkGuardianConferenceReservation(
+          widget.school,
+          audience.access,
+          audience.child,
+          selected,
+          cancel: cancel,
+        ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Reservation could not be verified',
+    content: (value, _, refresh, _) {
+      final schedule = value.schedule;
+      return _List(
+        count: schedule == null ? 3 : 4,
+        item: (_, index) {
+          if (index == 0) {
+            return _Heading(
+              'Current reservation status',
+              '${widget.school.displayName} · ${value.verifiedChildName}',
+            );
+          }
+          if (index == 1) {
+            return Text(
+              schedule == null
+                  ? 'This exact reservation could not be verified as current.'
+                  : value.canCancel
+                  ? 'The school lists this reservation as current and allows cancellation.'
+                  : 'The school lists this reservation as current. Cancellation is not available.',
+            );
+          }
+          if (index == 2 && schedule != null) {
+            return _ConferenceScheduleCard(schedule);
+          }
+          return Wrap(
+            spacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: refresh,
+                child: const Text('Check this reservation again'),
+              ),
+              TextButton(
+                onPressed: _back,
+                child: const Text('Back to reservations'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
 
   Widget _menu() => _List(
     count: 3,
