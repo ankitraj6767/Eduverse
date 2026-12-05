@@ -238,10 +238,23 @@ extension MemberLibraryReservationActions on SchoolDirectory {
     LibraryCatalogAccess access,
     ReviewedLibraryCancellation review, {
     required CancelToken cancel,
+  }) => currentOwnLibraryReservation(
+    school,
+    access,
+    review.reservation,
+    cancel: cancel,
+  );
+
+  /// Rechecks an explicitly selected own hold, never a linked learner's row
+  /// or a cancellation request. A missing exact record does not prove why.
+  Future<MemberLibraryReservation?> currentOwnLibraryReservation(
+    SchoolMembership school,
+    LibraryCatalogAccess access,
+    MemberLibraryReservation selected, {
+    required CancelToken cancel,
   }) async {
     final scope = _libraryScope(school);
-    final selected = review.reservation;
-    if (!selected._own ||
+    if (!selected.canCheckCurrentHold ||
         selected._scope != scope ||
         access._scope != scope) {
       throw _forbidden;

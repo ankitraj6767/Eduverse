@@ -42,7 +42,11 @@ class MemberLibraryReservation {
   final int? position;
   final DateTime expiresOn;
 
-  bool get canReviewCancellation =>
+  LibraryReservationCursor? get ownHistoryCursor => _own ? _before : null;
+
+  bool get canReviewCancellation => canCheckCurrentHold;
+
+  bool get canCheckCurrentHold =>
       _own &&
       _revision == 0 &&
       (state == LibraryReservationState.waiting ||
