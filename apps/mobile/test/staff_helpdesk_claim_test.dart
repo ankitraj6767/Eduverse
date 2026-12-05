@@ -1,0 +1,457 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable;
+
+import 'my_children_test.dart' show membershipPath, otherMember;
+import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _root = '/api/v1/schools/$schoolId/helpdesk';
+const _queue = '$_root/queue';
+const _ticket = '1a0a1000-1200-4000-8000-000000000001';
+const _otherTicket = '1a0a1000-1200-4000-8000-000000000002';
+const _category = '1a0a1000-1200-4000-8000-000000000004';
+const _request = '$_queue/$_ticket';
+const _title = 'Synthetic printer request';
+const _neverDraw = 'Private fixture body: must not be displayed';
+const _read = 'helpdesk.queue.read';
+const _manage = 'helpdesk.queue.manage';
+
+final _schoolWire = {
+  ...allowedSchool,
+  'permissions': [_read, _manage],
+};
+final _otherWire = {
+  ...otherMember,
+  'permissions': [_read, _manage],
+};
+
+class _HelpdeskWire implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  List<RequestOptions> get writes =>
+      requests.where((request) => request.method == 'PUT').toList();
+  bool reader = true, manager = true, enabled = true;
+  bool claimed = false, loseReply = false, partial = false;
+  bool duplicate = false, noCacheProof = false, foreign = false;
+  bool wrongReceipt = false, disagreeAtReadback = false, capRange = false;
+  int revision = 3;
+
+  Map<String, Object?> _row(String id, {required bool assigned}) => {
+    'id': id,
+    'categoryId': _category,
+    'categoryLabel': 'Facilities',
+    'title': _title,
+    'body': _neverDraw,
+    'state': assigned ? 'IN_PROGRESS' : 'OPEN',
+    'resolution': null,
+    'createdAt': '2026-01-01T00:00:00Z',
+    'closedAt': null,
+    'revision': assigned ? revision + 1 : revision,
+    'assignedToMe': assigned,
+  };
+
+  ResponseBody _respond(
+    Object? payload, {
+    int status = 200,
+    bool ranged = false,
+    bool noStore = true,
+    bool duplicate = false,
+  }) {
+    final encoded = jsonEncode(payload);
+    final raw = duplicate
+        ? encoded.replaceFirst(
+            '"revision":$revision',
+            '"revision":9,"revision":$revision',
+          )
+        : encoded;
+    return ResponseBody.fromString(
+      raw,
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        if (noStore) 'cache-control': ['no-store'],
+        if (ranged) 'content-range': ['bytes 0-99/200'],
+      },
+    );
+  }
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    if (path == membershipPath) {
+      return _respond([
+        {
+          ..._schoolWire,
+          'permissions': [if (reader) _read, if (manager) _manage],
+        },
+        _otherWire,
+      ]);
+    }
+    if (path == '$_root/capabilities') {
+      return _respond(
+        {'canRead': reader, 'canManage': manager, 'canConfigure': false},
+        status: enabled ? 200 : 404,
+        ranged: capRange,
+      );
+    }
+    if (path == _queue && request.method == 'GET') {
+      return _respond(
+        claimed ? [] : [_row(_ticket, assigned: false)],
+        status: partial ? 206 : 200,
+        noStore: !noCacheProof,
+        duplicate: duplicate,
+      );
+    }
+    if (path == _request && request.method == 'GET') {
+      return _respond(
+        _row(
+          foreign ? _otherTicket : _ticket,
+          assigned: claimed,
+        )..addAll(claimed && disagreeAtReadback ? {'assignedToMe': false} : {}),
+        ranged: partial,
+        noStore: !noCacheProof,
+        duplicate: duplicate,
+      );
+    }
+    if (path == '$_request/claim' && request.method == 'PUT') {
+      claimed = true;
+      if (loseReply) {
+        throw DioException.connectionError(
+          requestOptions: request,
+          reason: 'Synthetic response interruption',
+        );
+      }
+      return _respond({
+        'id': wrongReceipt ? _otherTicket : _ticket,
+        'revision': revision + 1,
+        'state': 'IN_PROGRESS',
+        'assignedToMe': true,
+      });
+    }
+    throw StateError('Unexpected synthetic request: ${request.method} $path');
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Matcher _claimIssue(StaffHelpdeskClaimIssue issue) => throwsA(
+  isA<StaffHelpdeskClaimFailure>().having(
+    (error) => error.issue,
+    'issue',
+    issue,
+  ),
+);
+
+void main() {
+  late Dio dio;
+  late WorkspaceSession session;
+  late SchoolDirectory directory;
+  late _HelpdeskWire adapter;
+  final school = SchoolMembership.fromJson(_schoolWire);
+  final other = SchoolMembership.fromJson(_otherWire);
+  final manageOnly = SchoolMembership.fromJson({
+    ..._schoolWire,
+    'permissions': [_manage],
+  });
+
+  setUp(() {
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    directory = SchoolDirectory(dio, session);
+    adapter = _HelpdeskWire();
+    dio.httpClientAdapter = adapter;
+  });
+
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn() async {
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<StaffHelpdeskQueueItem> open() async =>
+      (await directory.openStaffHelpdeskQueue(
+        school,
+        cancel: CancelToken(),
+      )).items.single;
+
+  Future<StaffHelpdeskClaimReview> review() async => directory
+      .reviewStaffHelpdeskClaim(school, await open(), cancel: CancelToken());
+
+  test(
+    'confirms only one CAS and reads the same next assigned revision',
+    () async {
+      await signIn();
+      final item = await review();
+      expect(adapter.writes, isEmpty);
+      await directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      );
+      final request = adapter.writes.single;
+      expect(request.path, '$_request/claim');
+      expect(request.data, {'expectedRevision': 3});
+      expect(request.followRedirects, isFalse);
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.queryParameters, isEmpty);
+      expect(
+        adapter.requests.firstWhere((r) => r.path == _queue).queryParameters,
+        {'state': 'OPEN', 'limit': 12},
+      );
+      final writeIndex = adapter.requests.indexOf(request);
+      expect(
+        adapter.requests
+            .skip(writeIndex + 1)
+            .where((r) => r.path == _request)
+            .single
+            .method,
+        'GET',
+      );
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        _claimIssue(StaffHelpdeskClaimIssue.alreadyAttempted),
+      );
+      expect(adapter.writes, hasLength(1));
+    },
+  );
+
+  test('lost response leaves exact read-only recovery and one write', () async {
+    await signIn();
+    final item = await review();
+    adapter.loseReply = true;
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      _claimIssue(StaffHelpdeskClaimIssue.unconfirmed),
+    );
+    final index = adapter.requests.length;
+    expect(
+      await directory.checkStaffHelpdeskClaim(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      StaffHelpdeskClaimRecord.assigned,
+    );
+    expect(
+      await directory.checkStaffHelpdeskClaim(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      StaffHelpdeskClaimRecord.assigned,
+    );
+    expect(
+      adapter.requests.skip(index).every((r) => r.method == 'GET'),
+      isTrue,
+    );
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      _claimIssue(StaffHelpdeskClaimIssue.alreadyAttempted),
+    );
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test(
+    'malformed receipt or disagreeing readback never proves an assignment',
+    () async {
+      await signIn();
+      final item = await review();
+      adapter.wrongReceipt = true;
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        _claimIssue(StaffHelpdeskClaimIssue.unconfirmed),
+      );
+      adapter.disagreeAtReadback = true;
+      expect(
+        await directory.checkStaffHelpdeskClaim(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        StaffHelpdeskClaimRecord.different,
+      );
+      expect(adapter.writes, hasLength(1));
+    },
+  );
+
+  test('denies missing read, revoked live grant, foreign scope and stale selection before write', () async {
+    await signIn();
+    await expectLater(
+      directory.openStaffHelpdeskQueue(manageOnly, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests, isEmpty);
+    final item = await review();
+    final index = adapter.requests.length;
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        other,
+        item,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests, hasLength(index));
+    adapter.manager = false;
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    adapter.manager = true;
+    adapter.revision++;
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      _claimIssue(StaffHelpdeskClaimIssue.notSent),
+    );
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('fails closed on incomplete, uncached, malformed, disabled or foreign answers', () async {
+    await signIn();
+    adapter.partial = true;
+    await expectLater(open(), failure(DirectoryFailureKind.unavailable));
+    adapter.partial = false;
+    adapter.noCacheProof = true;
+    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+    adapter.noCacheProof = false;
+    adapter.duplicate = true;
+    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+    adapter.duplicate = false;
+    adapter.capRange = true;
+    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+    adapter.capRange = false;
+    adapter.enabled = false;
+    await expectLater(open(), failure(DirectoryFailureKind.forbidden));
+    adapter.enabled = true;
+    final item = await open();
+    adapter.foreign = true;
+    await expectLater(
+      directory.reviewStaffHelpdeskClaim(school, item, cancel: CancelToken()),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('withholds action for a live read-only account and clears old review on foreground epoch', () async {
+    await signIn();
+    adapter.manager = false;
+    final page = await directory.openStaffHelpdeskQueue(
+      school,
+      cancel: CancelToken(),
+    );
+    expect(page.canReviewClaims, isFalse);
+    await expectLater(
+      directory.reviewStaffHelpdeskClaim(
+        school,
+        page.items.single,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    adapter.manager = true;
+    final item = await review();
+    session.suspendProtectedReads();
+    final index = adapter.requests.length;
+    await expectLater(
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        item,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests, hasLength(index));
+    expect(adapter.writes, isEmpty);
+  });
+
+  testWidgets(
+    'staff route confirms separately; lost reply offers only a GET check',
+    (tester) async {
+      await signIn();
+      adapter.loseReply = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      final entry = find.text('Staff helpdesk queue').hitTestable();
+      await tester.scrollUntilVisible(
+        entry,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text(_title), findsOneWidget);
+      expect(find.text(_neverDraw), findsNothing);
+      await tester.tap(find.text('Review claim'));
+      await tester.pumpAndSettle();
+      expect(adapter.writes, isEmpty);
+      expect(find.text('Open · Revision 3'), findsOneWidget);
+      await tester.tap(find.text('Confirm exact claim'));
+      await tester.pumpAndSettle();
+      expect(adapter.writes, hasLength(1));
+      expect(find.text('Confirm exact claim'), findsNothing);
+      expect(find.text(_neverDraw), findsNothing);
+      await tester.tap(find.text('Check this exact claim'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'At the next revision, the ticket is in progress and assigned to you.',
+        ),
+        findsOneWidget,
+      );
+      expect(adapter.writes, hasLength(1));
+    },
+  );
+}

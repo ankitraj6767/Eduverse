@@ -4,6 +4,7 @@ import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {IncompleteHostelBedPage,availableHostelBeds,currentHostelAllocation,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
 import {HOSTEL_BED_PAGE,hostelStaffAllocationQuery,staffHostelAllocationPath} from '../../../../../../lib/hostel-allocation-staff-contracts';
+import {hostelTransferPath} from '../../../../../../lib/hostel-transfer-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
 import {exactHostelStudent} from './access';
@@ -45,6 +46,8 @@ export default async function StudentHostelAllocation({params,searchParams}:{
         <p>{current.buildingLabel} · {current.roomLabel} · {current.bedCode}</p>
         <p>Allocated <time dateTime={current.allocatedOn}>{current.allocatedOn}</time> (school local).</p>
         {!eligible&&<p>This student is not eligible for a new allocation. You may still release this exact allocation.</p>}
+        {eligible&&<p><a className="button secondary" href={hostelTransferPath(school.id,student.id,{source:current.id})}
+          referrerPolicy="no-referrer">Review a room transfer</a></p>}
         <details className="attendance-roster">
           <summary>Review release</summary>
           <ReviewedHostelBed key={current.id} {...context} mode="release" bed={current}/>

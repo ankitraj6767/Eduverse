@@ -54,6 +54,7 @@ part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
 part 'staff_helpdesk_categories_view.dart';
+part 'staff_helpdesk_claim_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
@@ -142,6 +143,7 @@ enum _WorkspaceArea {
   curriculumObjectives,
   helpdesk,
   staffHelpdeskCategories,
+  staffHelpdeskClaims,
   stock,
   stockAlerts,
   assets,
@@ -290,6 +292,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   CertificateChild? _certificateChild;
   ReleasedBonafide? _certificateRecord;
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
+  final _staffHelpdeskClaims = GlobalKey<_StaffHelpdeskClaimViewState>();
   final _stock = GlobalKey<_SchoolStockViewState>();
   final _assets = GlobalKey<_SchoolAssetsViewState>();
   final _facilities = GlobalKey<_SchoolFacilitiesViewState>();
@@ -414,6 +417,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_assets.currentState?._back() ?? false) {
         return;
       } else if (_stock.currentState?._back() ?? false) {
+        return;
+      } else if (_staffHelpdeskClaims.currentState?._back() ?? false) {
         return;
       } else if (_helpdesk.currentState?._back() ?? false) {
         return;
@@ -761,6 +766,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffHelpdeskClaims => _StaffHelpdeskClaimView(
+                  key: _staffHelpdeskClaims,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffHelpdeskCategories =>
                   _StaffHelpdeskCategoriesView(
                     key: ValueKey(('staff-helpdesk-categories', school.id)),
@@ -880,6 +890,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   stock: () => setState(() => _area = _WorkspaceArea.stock),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),
+                  staffHelpdeskClaims: () => setState(
+                    () => _area = _WorkspaceArea.staffHelpdeskClaims,
+                  ),
                   staffHelpdeskCategories: () => setState(
                     () => _area = _WorkspaceArea.staffHelpdeskCategories,
                   ),

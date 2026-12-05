@@ -40,6 +40,7 @@ class _SchoolTools extends StatelessWidget {
     required this.curriculumObjectives,
     required this.helpdesk,
     required this.staffHelpdeskCategories,
+    required this.staffHelpdeskClaims,
     required this.stock,
     required this.stockAlerts,
     required this.assets,
@@ -89,6 +90,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback curriculumObjectives;
   final VoidCallback helpdesk;
   final VoidCallback staffHelpdeskCategories;
+  final VoidCallback staffHelpdeskClaims;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
   final VoidCallback assets;
@@ -360,6 +362,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read private room details and permitted schedules.',
           allowed: true,
           open: facilities,
+        ),
+      if (school.canReadStaffHelpdeskQueue)
+        _tool(
+          icon: Icons.inbox_outlined,
+          label: 'Staff helpdesk queue',
+          description: 'Review open requests and claim an exact ticket when authorized.',
+          allowed: true,
+          open: staffHelpdeskClaims,
         ),
       if (school.canViewHelpdeskConfiguration)
         _tool(

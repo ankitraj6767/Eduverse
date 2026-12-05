@@ -74,6 +74,7 @@ part 'staff_canteen_publish.dart';
 part 'member_certificates.dart';
 part 'member_helpdesk.dart';
 part 'staff_helpdesk_categories.dart';
+part 'staff_helpdesk_claim.dart';
 part 'member_helpdesk_notes.dart';
 part 'member_hostel.dart';
 part 'member_learning.dart';
