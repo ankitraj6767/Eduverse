@@ -79,6 +79,9 @@ class _StaffCanteenView extends StatefulWidget {
 class _StaffCanteenViewState extends State<_StaffCanteenView> {
   StaffCanteenCategory? _category;
   StaffCanteenMenu? _menu;
+  final _servingDateInput = TextEditingController();
+  bool _lookupServingDate = false;
+  String? _servingDate;
   ({StaffCanteenCursor after, int page})? _categoryPosition;
   ({StaffCanteenCursor after, int page})? _menuPosition;
 
@@ -99,8 +102,19 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
   }
 
 
+  @override
+  void dispose() {
+    _servingDateInput.dispose();
+    super.dispose();
+  }
+
   bool _back() {
-    if (_menu != null) {
+    if (_servingDate != null) {
+      setState(() => _servingDate = null);
+    } else if (_lookupServingDate) {
+      _servingDateInput.clear();
+      setState(() => _lookupServingDate = false);
+    } else if (_menu != null) {
       setState(() => _menu = null);
     } else if (_category != null) {
       setState(() {
@@ -120,6 +134,62 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
     final date = menu.servingOn.toIso8601String().split('T').first;
     return Text(
       '${menu.state.label} · $date · ${menu.startsAt}–${menu.endsAt} · ${menu.timezone}',
+    );
+  }
+
+  Widget _servingDateLookup(StaffCanteenCategory category) {
+    final date = _servingDate;
+    if (date == null) {
+      return _page([
+        Text(category.label),
+        const Text('Find a saved menu by school-local serving date.'),
+        TextField(
+          controller: _servingDateInput,
+          decoration: const InputDecoration(
+            labelText: 'School-local serving date',
+            hintText: 'YYYY-MM-DD',
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        OutlinedButton(
+          onPressed: staffCanteenServingDateValid(_servingDateInput.text)
+              ? () {
+                  FocusScope.of(context).unfocus();
+                  setState(() => _servingDate = _servingDateInput.text);
+                }
+              : null,
+          child: const Text('Check serving date'),
+        ),
+      ]);
+    }
+    final runtime = widget.runtime;
+    return _WorkspacePager<StaffCanteenServingDate, Never>(
+      load: (_, cancel) => _readPage(
+        cancel,
+        () => runtime.directory.staffCanteenMenuOnDate(
+          widget.school, category, date, cancel: cancel,
+        ),
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Saved menu for this serving date could not be verified',
+      content: (result, _, refresh, _) {
+        final menu = result.menu;
+        return _page([
+          _Heading('Saved serving-date menu', date),
+          if (menu == null)
+            const Text('No current draft or published menu is recorded for this date.')
+          else ...[
+            Text(menu.categoryLabel),
+            _schedule(menu),
+            for (final food in result.foods) Text(food),
+            const Text('Saved food names only. This does not verify service.'),
+          ],
+          OutlinedButton(
+            onPressed: refresh,
+            child: const Text('Check this serving date again'),
+          ),
+        ]);
+      },
     );
   }
 
@@ -173,6 +243,8 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
           ),
         ]),
       );
+    } else if (_lookupServingDate) {
+      content = _servingDateLookup(category);
     } else if (selected == null) {
       content = _WorkspacePager<
         StaffCanteenPage<StaffCanteenMenu>,
@@ -189,6 +261,10 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
         errorTitle: 'Saved meal schedules could not be verified',
         content: (page, number, first, next) => _page([
           Text(category.label),
+          OutlinedButton(
+            onPressed: () => setState(() => _lookupServingDate = true),
+            child: const Text('Find menu by serving date'),
+          ),
           for (final row in page.rows)
             ListTile(
               title: Text(row.categoryLabel),
@@ -269,7 +345,13 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
         if (category != null)
           OutlinedButton(
             onPressed: _back,
-            child: Text(selected == null ? 'Back to meal categories' : 'Back to saved menus'),
+            child: Text(
+              _servingDate != null
+                  ? 'Back to serving date entry'
+                  : _lookupServingDate || selected != null
+                  ? 'Back to saved menus'
+                  : 'Back to meal categories',
+            ),
           ),
         Expanded(child: content),
       ],

@@ -81,6 +81,16 @@ final class StaffCanteenMenu {
 }
 
 typedef StaffCanteenMenuDetail = ({StaffCanteenMenu menu, List<String> foods});
+typedef StaffCanteenServingDate = ({StaffCanteenMenu? menu, List<String> foods});
+
+bool staffCanteenServingDateValid(String value) {
+  try {
+    _date({'servingOn': value}, 'servingOn');
+    return true;
+  } on DirectoryFailure {
+    return false;
+  }
+}
 
 extension StaffCanteenDirectory on SchoolDirectory {
   _StaffMealScope _staffMealScope(SchoolMembership school) => (
@@ -222,6 +232,59 @@ extension StaffCanteenDirectory on SchoolDirectory {
     final page = _staffMealPage(rows, (row) => row._id, scope, category._id, after);
     await _proveStaffMealRead(school, scope, cancel);
     return page;
+  }
+
+  Future<StaffCanteenServingDate> staffCanteenMenuOnDate(
+    SchoolMembership school,
+    StaffCanteenCategory category,
+    String servingDate, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _staffMealScope(school);
+    if (category._scope != scope) throw _forbidden;
+    final date = _date({'servingOn': servingDate}, 'servingOn');
+    await _proveStaffMealRead(school, scope, cancel);
+    final base = '${_staffMealPath(school)}/categories/${category._id}';
+    final point = _staffMealObject(
+      await _staffMealRead(
+        '$base/current-on-date',
+        cancel,
+        query: {'day': servingDate},
+      ),
+      const {'schoolId', 'categoryId', 'servingOn', 'current'},
+    );
+    if (_id(point, 'schoolId') != school.id ||
+        _id(point, 'categoryId') != category._id ||
+        _date(point, 'servingOn') != date) {
+      throw _invalid;
+    }
+    StaffCanteenMenu? menu;
+    final recorded = point['current'];
+    if (recorded != null) {
+      final row = _staffMealObject(recorded, const {'id', 'state', 'revision'});
+      final id = _id(row);
+      final revision = _staffMealRevision(row);
+      final state = switch (row['state']) {
+        'DRAFT' => StaffCanteenMenuState.draft,
+        'PUBLISHED' => StaffCanteenMenuState.published,
+        _ => throw _invalid,
+      };
+      _assertStaffMealScope(school, scope, cancel);
+      final exact = _staffMealMenu(
+        await _staffMealRead('$base/menus/$id', cancel),
+        scope,
+        category._id,
+      );
+      if (exact._id != id ||
+          exact._revision != revision ||
+          exact.servingOn != date ||
+          exact.state != state) {
+        throw _invalid;
+      }
+      menu = exact;
+    }
+    await _proveStaffMealRead(school, scope, cancel);
+    return (menu: menu, foods: menu?._foods ?? const <String>[]);
   }
 
   Future<StaffCanteenMenuDetail> staffCanteenMenu(
