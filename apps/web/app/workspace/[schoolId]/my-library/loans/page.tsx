@@ -7,7 +7,7 @@ import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { memberLibraryAvailable } from '../../../../../lib/member-library-api';
 import { memberLibraryLoans } from '../../../../../lib/member-library-loan-api';
 import {
-  MEMBER_LIBRARY_LOAN_PAGE, memberLibraryLoanQuery, memberLibraryLoanUrl, type MemberLibraryLoanQuery,
+  MEMBER_LIBRARY_LOAN_PAGE, memberLibraryLoanPointUrl, memberLibraryLoanQuery, memberLibraryLoanUrl, type MemberLibraryLoanQuery,
 } from '../../../../../lib/member-library-loan-contracts';
 import { memberLibraryUrl } from '../../../../../lib/member-library-contracts';
 import { ownStudent } from '../../../../../lib/student-homework-api';
@@ -89,8 +89,9 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
           <div><dt>Due date</dt><dd><time dateTime={loan.dueOn}>{loan.dueOn}</time></dd></div>
           <div><dt>Returned</dt><dd>{loan.returnedOn ? <time dateTime={loan.returnedOn}>{loan.returnedOn}</time> : 'No return recorded'}</dd></div>
         </dl>
-        {view === 'self' && <p><a className="button secondary" href={route() + '/' + loan.cursor}
-          aria-label={'Check due and return status for ' + loan.title}>Check due and return status</a></p>}
+        <p><a className="button secondary" referrerPolicy="no-referrer"
+          href={memberLibraryLoanPointUrl(school.id, loan.cursor, { child: selected?.studentId, childAfter, after })}
+          aria-label={'Check due and return status for ' + loan.title}>Check due and return status</a></p>
       </li>)}</ul> : <p>{after ? 'No additional loans are recorded on this page.' : 'No library loans have been recorded.'}</p>}
       <Pages label="Library loan pages" first={after && route({ view, child, childAfter })}
         next={results.length > MEMBER_LIBRARY_LOAN_PAGE && last ? route({ view, child, childAfter, after: last.cursor }) : undefined} />

@@ -3,8 +3,10 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
 import { ApiError } from '../../../../../../lib/api';
 import { memberLibraryAvailable } from '../../../../../../lib/member-library-api';
-import { exactOwnLibraryLoan } from '../../../../../../lib/member-library-loan-api';
-import { memberLibraryLoanUrl } from '../../../../../../lib/member-library-loan-contracts';
+import { linkedChildren } from '../../../../../../lib/guardian-api';
+import { CHILD_PAGE_SIZE } from '../../../../../../lib/guardian-contracts';
+import { exactLinkedMemberLibraryLoan, exactOwnLibraryLoan } from '../../../../../../lib/member-library-loan-api';
+import { memberLibraryLoanPointQuery, memberLibraryLoanPointUrl, memberLibraryLoanUrl } from '../../../../../../lib/member-library-loan-contracts';
 import { isMemberOwnLoanCursor } from '../../../../../../lib/member-own-loan-exact';
 import { ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
@@ -15,25 +17,46 @@ export const metadata: Metadata = {
 };
 export const dynamic = 'force-dynamic';
 
-export default async function OwnLoanStatus({ params }: {
-  params: Promise<{ schoolId: string; loanCursor: string }>;
-}) {
-  const { schoolId, loanCursor } = await params;
-  if (!isMemberOwnLoanCursor(loanCursor)) notFound();
-  const { school, token } = await signedSchool(schoolId);
-  if (!await academicView(memberLibraryAvailable(token, school.id))) notFound();
-  await academicView(ownStudent(token, school.id));
-  const loan = await academicView(exactOwnLibraryLoan(token, school.id, loanCursor).catch((cause: unknown) => {
+function currentRead<T>(request: Promise<T>) {
+  return academicView(request.catch((cause: unknown) => {
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
     return undefined;
   }));
+}
+
+export default async function LoanStatus({ params, searchParams }: {
+  params: Promise<{ schoolId: string; loanCursor: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { schoolId, loanCursor } = await params;
+  const input = memberLibraryLoanPointQuery.safeParse(await searchParams);
+  if (!isMemberOwnLoanCursor(loanCursor) || !input.success || (input.data.after && input.data.after >= loanCursor)) notFound();
+  const { child, childAfter, after } = input.data;
+  const { school, token } = await signedSchool(schoolId);
+  if (!await academicView(memberLibraryAvailable(token, school.id))) notFound();
+  const linked = async (student: string) => {
+    const rows = await currentRead(linkedChildren(token, school.id, childAfter, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true }));
+    if (!rows) return false;
+    if (rows.filter(({ studentId }) => studentId === student).length !== 1 ||
+        !rows.slice(0, CHILD_PAGE_SIZE).some(({ studentId }) => studentId === student)) notFound();
+    return true;
+  };
+  const loan = await (async () => {
+    if (child) {
+      if (!await linked(child)) return undefined;
+      const observed = await currentRead(exactLinkedMemberLibraryLoan(token, school.id, child, loanCursor));
+      return observed && await linked(child) ? observed : undefined;
+    }
+    await academicView(ownStudent(token, school.id));
+    return currentRead(exactOwnLibraryLoan(token, school.id, loanCursor));
+  })();
   if (loan === null) notFound();
 
-  const history = memberLibraryLoanUrl(school.id, { view: 'self' });
-  const current = memberLibraryLoanUrl(school.id) + '/' + loanCursor;
+  const history = memberLibraryLoanUrl(school.id, { view: child ? 'children' : 'self', child, childAfter, after });
+  const current = memberLibraryLoanPointUrl(school.id, loanCursor, input.data);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Library loan status">
     <RevalidatePrivatePage />
-    <p><a href={history}>Back to my loans</a></p>
+    <p><a href={history}>{child ? 'Back to this child’s loans' : 'Back to my loans'}</a></p>
     {loan === undefined ? <section className="panel" aria-labelledby="own-loan-unavailable">
       <h2 id="own-loan-unavailable">Loan status unavailable</h2>
       <p role="alert">The current due or return status could not be verified. No loan details are shown.</p>
