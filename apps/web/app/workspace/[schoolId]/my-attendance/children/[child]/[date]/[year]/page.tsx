@@ -10,7 +10,7 @@ import { linkedChildren } from '../../../../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../../../../lib/guardian-contracts';
 import { ownAttendancePoint } from '../../../../../../../../lib/own-attendance-point';
 import { HomeworkFrame } from '../../../../../homework/frame';
-import { RevalidatePrivatePage } from '../../../../../my-report-cards/print-controls';
+import { RetainedAttendanceGuard } from '../../../../history-guard';
 
 export const metadata: Metadata = {
   title: 'Linked child attendance mark', robots: { index: false, follow: false }, referrer: 'no-referrer',
@@ -41,8 +41,8 @@ export default async function LinkedChildAttendanceMark({ params, searchParams }
 
   const back = familyAttendanceUrl(school.id, { mode: 'children', child, childAfter }, { from: date, to: date });
   const retry = linkedAttendancePointUrl(school.id, child, date, year, childAfter);
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Linked child attendance mark" caption="Private school portal">
-    <RevalidatePrivatePage />
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Linked child attendance mark" caption="Private school portal"
+    beforeMain={<RetainedAttendanceGuard />}>
     <p><a href={back}>Back to linked-child attendance for this date</a></p>
     {mark === undefined ? <section className="panel" aria-labelledby="linked-mark-unavailable">
       <h2 id="linked-mark-unavailable">Attendance mark unavailable</h2>
