@@ -27,6 +27,7 @@ part 'academic_catalogue_view.dart';
 part 'admissions_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';
+part 'staff_class_announcements_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
@@ -226,6 +227,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _agendaKey = GlobalKey<_StaffClassAgendaViewState>();
   AssignedClass? _assigned;
   bool _showTimetable = false;
+  bool _showClassAnnouncements = false;
+  final _classAnnouncements = GlobalKey<_StaffClassAnnouncementsViewState>();
   AssignedTimetableTerm? _timetableTerm;
   TimetablePeriod? _lessonPeriod;
   final _lessonPlanView = GlobalKey<_AssignedLessonPlanViewState>();
@@ -330,6 +333,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   void _selectClassTool(_ClassTool tool) => setState(() => _classTool = tool);
 
   void _openAssignedTimetable() => setState(() => _showTimetable = true);
+
+  void _openStaffClassAnnouncements() =>
+      setState(() => _showClassAnnouncements = true);
 
   void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
     _lessonPeriod = null;
@@ -494,6 +500,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _lessonPeriod = null;
       } else if (_timetableTerm != null) {
         _timetableTerm = null;
+      } else if (_showClassAnnouncements) {
+        if (_classAnnouncements.currentState?._back() ?? false) return;
+        _showClassAnnouncements = false;
       } else if (_showTimetable) {
         _showTimetable = false;
       } else if (_classAgenda != null) {
