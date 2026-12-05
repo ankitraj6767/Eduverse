@@ -23,6 +23,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -47,19 +48,27 @@ class ReportHistoricalDraftReproofTest {
     void exactHistoricalStaffDraftNeverSubstitutesAndReprovesDraftGrantAfterAssignmentLockWait()throws Exception{
         var fixture=seed();
         var report=fixture.path(fixture.learner());
-        draft(fixture,report,FIRST,0);
-        transition(report,REVIEWER,"APPROVE",0,1);
-        transition(report,PUBLISHER,"RELEASE",1,1);
+        String initialCard=draft(fixture,report,FIRST,0);
+        assertReview(report,REVIEWER,initialCard,1,0,null,null);
+        assertReviewResponse(transition(report,REVIEWER,"APPROVE",0,1),initialCard,1,1,1,null);
+        assertReview(report,PUBLISHER,initialCard,1,1,1,null);
+        assertReviewResponse(transition(report,PUBLISHER,"RELEASE",1,1),initialCard,1,2,1,1);
+        assertReview(report,REVIEWER,initialCard,1,2,1,1);
         draft(fixture,report,SECOND,1);
+        assertReview(report,REVIEWER,initialCard,2,2,1,1);
         transition(report,REVIEWER,"APPROVE",2,2);
+        assertReview(report,PUBLISHER,initialCard,2,3,2,1);
         transition(report,PUBLISHER,"RELEASE",3,2);
+        assertReview(report,REVIEWER,initialCard,2,4,2,2);
         var v1=request(get(report).param("version","1"),READER,null).andExpect(status().isOk())
             .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.version").value(1))
             .andExpect(jsonPath("$.cardRevision").value(2)).andExpect(jsonPath("$.content.teacherRemarks").value(FIRST))
             .andReturn().getResponse().getContentAsString();
         String cardId=UUID.fromString(json.readTree(v1).get("id").asText()).toString();
+        assertThat(cardId).isEqualTo(initialCard);
         assertExact(report,cardId,2,SECOND);
         transition(report,PUBLISHER,"WITHDRAW",4,2);
+        assertReview(report,REVIEWER,initialCard,2,5,2,null);
         assertExact(report,cardId,1,FIRST);
         assertExact(report,cardId,2,SECOND);
         request(get(report).param("version","3"),READER,null).andExpect(status().isNotFound());
@@ -152,15 +161,40 @@ class ReportHistoricalDraftReproofTest {
             .andExpect(jsonPath("$.cardRevision").value(2)).andExpect(jsonPath("$.content.teacherRemarks").value(remark));
     }
 
-    private void draft(Fixture f,String report,String remark,int previous)throws Exception{
-        request(put(report),AUTHOR,"""
+    private String draft(Fixture f,String report,String remark,int previous)throws Exception{
+        var body=request(put(report),AUTHOR,"""
             {"templateId":"%s","expectedRevision":%d,"teacherRemarks":"%s"}
             """.formatted(f.template(),previous,remark)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.version").value(previous+1));
+            .andExpect(jsonPath("$.version").value(previous+1)).andReturn().getResponse().getContentAsString();
+        return UUID.fromString(json.readTree(body).path("id").asText()).toString();
     }
 
-    private void transition(String report,String actor,String action,int expected,int version)throws Exception{
-        request(put(report+"/review"),actor,"""
+    private void assertReview(String report,String actor,String card,int current,int revision,
+            Integer approved,Integer released)throws Exception{
+        assertReviewResponse(request(get(report+"/review"),actor,null).andExpect(status().isOk()),
+            card,current,revision,approved,released);
+    }
+
+    private static void assertReviewResponse(ResultActions result,String card,int current,int revision,
+            Integer approved,Integer released)throws Exception{
+        result.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.current.id").value(card)).andExpect(jsonPath("$.current.version").value(current))
+            .andExpect(jsonPath("$.current.cardRevision").value(current))
+            .andExpect(jsonPath("$.review.reviewRevision").value(revision));
+        // For nullable fields, absence is an incomplete response, not evidence of a null pointer.
+        assertReviewPointer(result,"$.review.approvedVersion",approved);
+        assertReviewPointer(result,"$.review.releasedVersion",released);
+    }
+
+    private static void assertReviewPointer(ResultActions result,String path,Integer expected)throws Exception{
+        result.andExpect(jsonPath(path).hasJsonPath());
+        if(expected==null) result.andExpect(jsonPath(path).value(nullValue()));
+        else result.andExpect(jsonPath(path).value(expected));
+    }
+
+    private ResultActions transition(String report,String actor,String action,int expected,int version)throws Exception{
+        return request(put(report+"/review"),actor,"""
             {"action":"%s","expectedReviewRevision":%d,"version":%d}
             """.formatted(action,expected,version)).andExpect(status().isOk())
             .andExpect(jsonPath("$.review.reviewRevision").value(expected+1));

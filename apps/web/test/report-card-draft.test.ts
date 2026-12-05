@@ -72,6 +72,7 @@ class FixtureApiError extends Error {
 
 function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
   readError?:Error;renderState?:Reply;clientUncertain?:boolean;templateId?:string;
+  contextResponse?:ResponseInit;draftResponse?:ResponseInit;receiptResponse?:ResponseInit;
   rosterSource?:ReturnType<typeof discoveryContracts.draftRosterSource>;
   editorTemplate?:templateContracts.ReportTemplate;
 }={}){
@@ -88,13 +89,13 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
       if(url===path+'/context'){
         if(opts.readError)throw opts.readError;
         return Response.json({classId:id,classLabel:'Grade 7',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
-          startsOn:'2026-01-01',endsOn:'2026-03-01'});
+          startsOn:'2026-01-01',endsOn:'2026-03-01'},opts.contextResponse);
       }
       assert.equal(url,path);
-      if(!method)return Response.json(draftBefore);
+      if(!method)return Response.json(draftBefore,opts.draftResponse);
       assert.equal(method,'PUT');
       if(receipt instanceof Error)throw receipt;
-      return Response.json(receipt);
+      return Response.json(receipt,opts.receiptResponse);
     },
   };
   const deps=(name:string):unknown=>{
@@ -178,6 +179,46 @@ test('a lost response preserves copyable remarks, forces exact reload, and preve
   await lost.dispatch(uncertain,confirmedDraft());
   assert.equal(lost.clientCalls(),1);
   assert.deepEqual(lost.calls,[]);
+});
+
+test('draft context and current snapshot require a complete JSON 200 before any save',async()=>{
+  const incomplete:ResponseInit[]=[
+    {status:202},
+    {status:206},
+    {headers:{'Content-Range':'bytes 0-9/100'}},
+    {headers:{'Content-Type':'text/plain'}},
+  ];
+  for (const envelope of incomplete) for (const [read,expected] of [
+    ['contextResponse',1],['draftResponse',2],
+  ] as const) {
+    const f=fixture(draftAfter,{[read]:envelope});
+    assert.deepEqual(await f.actions.appendDraft(scope,confirmedDraft()),{
+      kind:'error',message:'The current draft or template could not be checked. Try again.',
+    });
+    assert.deepEqual(f.calls,expectedCalls.slice(0,expected));
+    assert.deepEqual(f.revalidated,[]);
+  }
+});
+
+test('an incomplete draft write receipt prompts exact recovery rather than reporting or resending a save',async()=>{
+  for (const envelope of [
+    {status:202}, {status:206},
+    {headers:{'Content-Range':'bytes 0-9/100'}},
+    {headers:{'Content-Type':'text/plain'}},
+  ] as ResponseInit[]) {
+    const f=fixture(draftAfter,{receiptResponse:envelope});
+    f.markup();
+    const result=await f.dispatch({kind:'idle'},confirmedDraft());
+    assert.deepEqual(result,uncertain);
+    assert.deepEqual(await f.dispatch(result,confirmedDraft()),uncertain);
+    assert.deepEqual(f.calls,expectedCalls);
+    assert.deepEqual(f.revalidated,[]);
+  }
+  const jsonWithCharset:ResponseInit={headers:{'Content-Type':'Application/JSON; charset=UTF-8','Cache-Control':'no-store'}};
+  const f=fixture(draftAfter,{contextResponse:jsonWithCharset,draftResponse:jsonWithCharset,receiptResponse:jsonWithCharset});
+  assert.equal((await f.actions.appendDraft(scope,confirmedDraft())).kind,'success');
+  assert.deepEqual(f.calls,expectedCalls);
+  assert.deepEqual(f.revalidated,[draftUrl]);
 });
 
 test('failed prechecks and explicit denials still do not claim or retry a save',async()=>{

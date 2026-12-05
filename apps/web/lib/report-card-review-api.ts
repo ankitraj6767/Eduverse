@@ -18,25 +18,28 @@ export function isReportReviewReadUnavailable(error: unknown) {
     (error instanceof DOMException && error.name === 'TimeoutError');
 }
 
-export async function reviewedReport(token: string, scope: ReportCardScope) {
-  const result = await response(path(scope), token);
-  // The current draft and review pointers are one synchronous exact snapshot.
-  // An accepted or partial envelope cannot establish its read basis.
-  if (result.status !== 200 || result.headers.has('Content-Range')) {
+async function completeReview(result: Response): Promise<ReviewedReport> {
+  // Both the read basis and the write receipt must prove one complete
+  // synchronous snapshot. Invalid content cannot establish review state.
+  if (result.status !== 200 || result.headers.has('Content-Range') ||
+      result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
     await result.body?.cancel().catch(() => {});
     throw new IncompleteReviewResponse();
   }
-  return reviewedReportSchema.parse(await result.json());
+  const payload: unknown = await result.json().catch(() => {
+    throw new IncompleteReviewResponse();
+  });
+  const parsed = reviewedReportSchema.safeParse(payload);
+  if (!parsed.success) throw new IncompleteReviewResponse();
+  return parsed.data;
 }
+
+export async function reviewedReport(token: string, scope: ReportCardScope) {
+  return completeReview(await response(path(scope), token));
+}
+
 export async function changeReportReview(token: string, scope: ReportCardScope, input: ReportReviewInput, previous: ReviewedReport) {
-  const receipt = await response(path(scope), token, input, 'PUT');
-  // The server returns the completed review receipt synchronously. An
-  // accepted or partial response leaves the outcome unknown.
-  if (receipt.status !== 200 || receipt.headers.has('Content-Range')) {
-    await receipt.body?.cancel().catch(() => {});
-    throw new Error('Incomplete report review receipt');
-  }
-  const result = reviewedReportSchema.parse(await receipt.json());
+  const result = await completeReview(await response(path(scope), token, input, 'PUT'));
   // Both endpoints read the same immutable stored snapshot for the same
   // version. Only withdrawal may legitimately return a newer private draft.
   const sameVersion = result.current.version === previous.current.version;

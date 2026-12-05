@@ -55,12 +55,36 @@ test('guardian proves one child and opts into an exact range, with descending pa
   await next.click();
   await expect(table.getByRole('cell', { name: 'Guardian tie lower' })).toBeVisible();
   await expect(table.getByRole('row')).toHaveCount(2);
+  const reportsBefore = await (await request.get(familyLinks)).json();
   const raw = await page.goto(linked + dates);
   expect(raw?.headers()['cache-control']).toContain('no-store');
   await page.setViewportSize({ width: 320, height: 780 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const reportPath = orchard + '/my-report-cards?mode=children&child=' + child;
+  const reportLink = page.getByRole('link', { name: 'View released report cards for this linked child', exact: true });
+  await expect(reportLink).toHaveAttribute('href', reportPath);
+  await expect(reportLink).toHaveAttribute('referrerpolicy', 'no-referrer');
+  await reportLink.focus();
+  await reportLink.hover();
+  expect(await (await request.get(familyLinks)).json()).toEqual(reportsBefore);
+
+  const reportNavigation = page.waitForRequest((entry) => entry.isNavigationRequest() && entry.url().endsWith(reportPath));
+  await reportLink.click();
+  expect((await (await reportNavigation).allHeaders()).referer).toBeUndefined();
+  const reports = page.getByRole('region', { name: 'Released reports Linked child: Synthetic Learner', exact: true });
+  await expect(reports.getByRole('link', { name: /Open report card/ }).first()).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+  const reportsAfter = [...reportsBefore, { detail: false, linkedChild: child, term: null }];
+  expect(await (await request.get(familyLinks)).json()).toEqual(reportsAfter);
+
+  await page.goto(linked + dates);
+  await expect(reportLink).toBeVisible();
   try {
     expect((await request.post(familyLinks, { data: { linked: false } })).ok()).toBeTruthy();
+    const deniedNavigation = page.waitForResponse((entry) => entry.request().isNavigationRequest() && entry.url().endsWith(reportPath));
+    await reportLink.click();
+    expect((await deniedNavigation).status()).toBe(404);
+    expect(await (await request.get(familyLinks)).json()).toEqual(reportsAfter);
     expect((await page.goto(linked + dates))?.status()).toBe(404);
     await expect(page.getByRole('table')).toHaveCount(0);
   } finally { await request.post(familyLinks, { data: { linked: true } }); }

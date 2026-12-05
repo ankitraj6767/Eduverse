@@ -10,8 +10,9 @@ const inputText = z.string().regex(/^(0|[1-9][0-9]{0,15})$/).transform(Number);
 const action = z.enum(['APPROVE', 'RELEASE', 'WITHDRAW']);
 const status = z.object({
   reviewRevision: reviewVersion,
-  approvedVersion: reportVersion.nullish().transform((value) => value ?? null),
-  releasedVersion: reportVersion.nullish().transform((value) => value ?? null),
+  // A missing pointer is unknown, not proof that no version is approved or released.
+  approvedVersion: reportVersion.nullable(),
+  releasedVersion: reportVersion.nullable(),
 });
 export const reviewedReportSchema = z.object({ review: status, current: reportCardDraftSchema })
   .refine(({ current, review }) => current.version === current.cardRevision &&

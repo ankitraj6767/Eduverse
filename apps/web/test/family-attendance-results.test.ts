@@ -282,6 +282,33 @@ test('a verified guardian can explicitly compare the same dates for another link
     assert.doesNotMatch(await fixture({status}).render({...next,childAfter}),/Choose another linked child for these dates/);
 });
 
+test('verified linked-child attendance can open only that child’s released reports without eager reads', async () => {
+  const childAfter = id(10);
+  const f = fixture();
+  const html = await f.render({ ...next, child: other, childAfter });
+  const anchor = html.match(/<a\b[^>]*>View released report cards for this linked child<[/]a>/)?.[0];
+  assert.ok(anchor);
+  assert.match(anchor, /\breferrerpolicy="no-referrer"/i);
+  const href = anchor.match(/\bhref="([^"]+)"/)?.[1];
+  assert.ok(href);
+  const target = new URL(href.replaceAll('&amp;', '&'), 'https://fixture.example.test');
+  assert.equal(target.pathname, '/workspace/' + school + '/my-report-cards');
+  assert.deepEqual(Object.fromEntries(target.searchParams), { mode: 'children', child: other, childAfter });
+  assert.deepEqual(f.linkedReads, [{ limit: '25', after: childAfter }]);
+  assert.deepEqual(f.calls, ['/api/v1/me/schools', scope.replace(child,other) + '?' + new URLSearchParams({
+    from: selection.from, to: selection.to, limit: '25', after: cursor,
+  })]);
+
+  const cta = /View released report cards for this linked child/;
+  assert.match(await fixture({ rows: [] }).render(), cta);
+  assert.doesNotMatch(await fixture().render({ mode: 'children', child }), cta);
+  assert.doesNotMatch(await fixture({ own: true }).render({ ...selection, mode: 'student', child: undefined }), cta);
+  for (const status of [403, 503, 206, new Response('[]', { headers: { 'Content-Range': 'items 0-0/2' } })])
+    assert.doesNotMatch(await fixture({ status }).render(), cta);
+  await assert.rejects(fixture({ linked: false }).render(), noAccess);
+  await assert.rejects(fixture().render({ ...selection, child: id(99) }), noAccess);
+});
+
 test('a complete bounded attendance range summarizes recorded marks by exact stored status, not by unique day',async()=>{
   const rows=[
     {...historic,cursor:'2025-09-09~'+id(11),date:'2025-09-09',status:'ABSENT',yearLabel:'2025–26'},

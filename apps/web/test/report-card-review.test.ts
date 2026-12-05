@@ -141,7 +141,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
     hookIndex=0;refIndex=0;effects.length=0;visibleReply=state;pending=isPending;
     return forms.ReportReviewForm({scope,report,canApprove:true,canPublish:true,reloadHref:reviewContracts.reportCardReviewUrl(scope)});
   };
-  return {actions,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls,
+  return {actions,reviewApi,requests,revalidations,clientUpdates,view,clientCalls:()=>clientCalls,
     focus:{body,inside,outside,document,recover,domForm,focuses:()=>focuses,commit:(link?:ReactElement<FormElementProps>)=>{
       if(link?.props.ref)link.props.ref.current=recover;
       effects.forEach(effect=>effect());
@@ -435,6 +435,69 @@ test('a well-shaped but incomplete PUT receipt cannot confirm approval, release 
   }
 });
 
+const withoutPointer = (value: Reviewed, key: 'approvedVersion' | 'releasedVersion') => ({
+  ...value, review: Object.fromEntries(Object.entries(value.review).filter(([name]) => name !== key)),
+});
+
+test('first review requires both explicit pointers and separates the approver from the publisher', async () => {
+  const initial = {...report, review: {reviewRevision: 0, approvedVersion: null, releasedVersion: null}};
+  const accepted = {...report, review: {reviewRevision: 1, approvedVersion: 2, releasedVersion: null}};
+  const released = {...report, review: {reviewRevision: 2, approvedVersion: 2, releasedVersion: 2}};
+  for (const exact of [initial, accepted, released]) {
+    assert.deepEqual(reviewContracts.reviewedReportSchema.parse(exact), exact);
+    for (const key of ['approvedVersion', 'releasedVersion'] as const) {
+      assert.equal(reviewContracts.reviewedReportSchema.safeParse(withoutPointer(exact,key)).success, false);
+    }
+  }
+  const author = wire(initial,accepted,{permissions:[REPORT_CARD_DRAFT]});
+  assert.equal((await author.actions.saveReportReview(reportScope,confirm('APPROVE',2,0))).kind,'error');
+  assert.deepEqual(author.requests,[]);
+  const reviewer = wire(initial,accepted,{permissions:[REPORT_CARD_APPROVE]});
+  assert.equal((await reviewer.actions.saveReportReview(reportScope,confirm('RELEASE',2,0))).kind,'error');
+  assert.equal((await reviewer.actions.saveReportReview(reportScope,confirm('APPROVE',2,0))).kind,'success');
+  assert.deepEqual(reviewer.requests,[['GET',null],['PUT',{action:'APPROVE',version:2,expectedReviewRevision:0}]]);
+  const publisher = wire(accepted,released,{permissions:[REPORT_CARD_PUBLISH]});
+  assert.equal((await publisher.actions.saveReportReview(reportScope,confirm('APPROVE',2,1))).kind,'error');
+  assert.equal((await publisher.actions.saveReportReview(reportScope,confirm('RELEASE',2,1))).kind,'success');
+  assert.deepEqual(publisher.requests,[['GET',null],['PUT',{action:'RELEASE',version:2,expectedReviewRevision:1}]]);
+});
+
+test('ordinary review loader treats missing pointers, invalid JSON and wrong media as unavailable', async () => {
+  const envelopes = () => [
+    Response.json(withoutPointer(approved,'approvedVersion')),
+    Response.json(withoutPointer(approved,'releasedVersion')),
+    new Response('{',{headers:{'Content-Type':'application/json'}}),
+    new Response(JSON.stringify(approved),{headers:{'Content-Type':'text/plain'}}),
+  ];
+  for (const envelope of envelopes()) {
+    const f = wire(approved,afterRelease,{readEnvelope:envelope});
+    await assert.rejects(f.reviewApi.reviewedReport(token,reportScope),f.reviewApi.isReportReviewReadUnavailable);
+    assert.deepEqual(f.requests,[['GET',null]]);
+  }
+  for (const envelope of envelopes()) {
+    const f = wire(approved,afterRelease,{readEnvelope:envelope});
+    assert.match((await f.actions.saveReportReview(reportScope,confirm('RELEASE',2))).message??'',/current report review could not be checked/);
+    assert.deepEqual(f.requests,[['GET',null]]);
+    assert.deepEqual(f.revalidations,[]);
+  }
+  const complete = wire(approved,afterRelease,{readEnvelope:Response.json(approved,{headers:{'Content-Type':'application/json; charset=UTF-8'}})});
+  assert.deepEqual(await complete.reviewApi.reviewedReport(token,reportScope),approved);
+});
+
+test('missing review receipt pointers never confirm an approval or withdrawal that should explicitly return null', async () => {
+  const previous = {...report, review:{...state,releasedVersion:null}};
+  const accepted = {...afterApprove, review:{...afterApprove.review,releasedVersion:null}};
+  for (const [action,version,before,receipt] of [
+    ['APPROVE',2,previous,accepted],
+    ['WITHDRAW',1,approved,afterWithdrawal],
+  ] as const) {
+    const incomplete = wire(before,receipt,{writeEnvelope:Response.json(withoutPointer(receipt,'releasedVersion'))});
+    assert.deepEqual(await incomplete.actions.saveReportReview(reportScope,confirm(action,version)),unconfirmed);
+    assert.deepEqual(incomplete.requests,[['GET',null],['PUT',{action,version,expectedReviewRevision:4}]]);
+    assert.deepEqual(incomplete.revalidations,[]);
+  }
+});
+
 test('same-version immutable report content must agree before confirming approval or release',async()=>{
   const withChangedRemark=(receipt:Reviewed):Reviewed=>({...receipt,current:{...receipt.current,
     content:{...receipt.current.content,teacherRemarks:'Different synthetic snapshot'}}});
@@ -470,7 +533,7 @@ test('unchanged immutable snapshot is independent of JSON property order',async(
   };
   const body=JSON.stringify(afterRelease,reorder);
   assert.notEqual(body,JSON.stringify(afterRelease));
-  const f=wire(approved,afterRelease,{writeEnvelope:new Response(body,{status:200})});
+  const f=wire(approved,afterRelease,{writeEnvelope:new Response(body,{status:200,headers:{'Content-Type':'application/json'}})});
   assert.equal((await f.actions.saveReportReview(reportScope,confirm('RELEASE',2))).kind,'success');
   assert.deepEqual(f.revalidations,[webPath]);
 });
