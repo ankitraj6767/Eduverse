@@ -62,6 +62,11 @@ export default async function MyTransportStop({ params, searchParams }: {
     ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id, { kind: 'page', after: lastChild.studentId })) : null;
   const root = memberTransportUrl(school.id);
   const chooser = memberTransportUrl(school.id, 'children');
+  // Returning to the roster keeps its cursor, not the selected child or trip date.
+  const returnToChooser = selected && requested?.after
+    ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
+      { kind: 'page', after: requested.after }))
+    : chooser;
   // Re-select only the child confirmed in this request, using the history audience.
   const tripsPath = assignment === undefined ? null : selected
     ? memberTransportTripUrl(school.id, 'children', await sealTransportTripSelection(key(), token, school.id,
@@ -98,7 +103,7 @@ export default async function MyTransportStop({ params, searchParams }: {
     </section>}
     {canRead && assignment !== undefined && <section className="panel" aria-labelledby="transport-assignment">
       <h2 id="transport-assignment">{assignment && selected ? 'Assigned stop for ' + selected.displayName : 'Assigned stop'}</h2>
-      <p><a href={selected ? chooser : root}>{selected ? 'Choose another linked child' : 'Back to transport choices'}</a></p>
+      <p><a href={selected ? returnToChooser : root}>{selected ? 'Choose another linked child' : 'Back to transport choices'}</a></p>
       {assignment ? <>
         <dl className={styles.stop}>
           <div><dt>Route</dt><dd>{assignment.routeLabel}</dd></div>
