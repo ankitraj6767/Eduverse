@@ -45,6 +45,10 @@ test('guardian proves one child and opts into an exact range, with descending pa
   await expect(table).toBeVisible();
   await expect(table.getByRole('row').nth(1).getByRole('rowheader')).toHaveText('2025-09-30');
   await expect(table.getByRole('cell', { name: 'Guardian tie middle' })).toBeVisible();
+  const middle = table.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Guardian tie middle', exact: true }) });
+  await expect(table.getByRole('columnheader', { name: 'Mark details', exact: true })).toBeVisible();
+  await expect(middle.getByRole('cell', { name: 'Guardian tie middle', exact: true })).toBeVisible();
+  await expect(middle.getByRole('link', { name: /^Check recorded attendance for Synthetic Learner,/ })).toHaveCount(1);
   await expect(table.getByRole('cell', { name: 'Guardian tie lower' })).toHaveCount(0);
   await expect(table.getByRole('rowheader', { name: '2025-09-01' })).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Unnecessary private fixture reason');
