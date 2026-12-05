@@ -1,0 +1,68 @@
+openapi: 3.1.0
+info:
+  title: Eduverse learner-owned recorded regular periods
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/my-timetable/day:
+    get:
+      summary: Read recorded regular periods for one explicitly selected civil date
+      description: >
+        Requires an unrevoked own learner account, active school and membership, exactly one
+        recorded placement whose academic year contains the date, and exactly one covering term.
+        Staff permission and guardian relationships do not authorize this route. This is a
+        weekly-pattern projection only, not an enrollment, publication, holiday, exam,
+        substitution, cancellation, or attendance determination. No date defaults apply.
+      security:
+        - bearer: []
+      parameters:
+        - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+        - name: 'on'
+          in: query
+          required: true
+          description: Exactly one real date in YYYY-MM-DD form, 1900–9999, with no other query parameters.
+          schema: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
+      responses:
+        '200':
+          description: The exact verified scope, with zero or more recorded periods for the selected weekday.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedLearnerDay'}
+        '400':
+          description: Missing, repeated, malformed, out-of-range date, or unexpected query parameter.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+        '401': {description: No valid authentication.}
+        '404':
+          description: Empty-body unavailable response for unproven, ambiguous, changed or oversized scope.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    RecordedLearnerDay:
+      type: object
+      additionalProperties: false
+      required: [schoolId, 'on', yearId, classId, termId, regularPeriods]
+      properties:
+        schoolId: {type: string, format: uuid}
+        'on': {type: string, format: date}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        regularPeriods:
+          type: array
+          maxItems: 500
+          items: {$ref: '#/components/schemas/RecordedLearnerPeriod'}
+    RecordedLearnerPeriod:
+      type: object
+      additionalProperties: false
+      required: [id, subjectCode, subjectLabel, startsAt, endsAt]
+      properties:
+        id: {type: string, format: uuid}
+        subjectCode: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,23}$'}
+        subjectLabel: {type: string, maxLength: 100}
+        startsAt: {type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'}
