@@ -498,6 +498,11 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
         ),
       );
       if (!current()) throw signedOut;
+      if (response.headers.map.keys.any(
+        (header) => header.toLowerCase() == 'content-range',
+      )) {
+        throw unconfirmed;
+      }
       final body = response.data;
       if (body is! Map<String, Object?>) throw unconfirmed;
       final row = OwnStaffLeave._parse(scope, body);
