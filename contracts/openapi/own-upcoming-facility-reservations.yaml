@@ -1,0 +1,77 @@
+openapi: 3.1.0
+info:
+  title: Eduverse Own Upcoming Facility Reservations
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/mine/upcoming:
+    get:
+      summary: Read your own upcoming reservations starting in one exact room date window
+      operationId: ownUpcomingFacilityReservations
+      description: >
+        Requires the existing facilities.reservations.book permission, active school membership and the
+        enabled facilities module. One authoritative database clock identifies strictly future BOOKED
+        starts. The exact day range is interpreted in the current school's IANA time zone; each row
+        retains the start, end offsets and time zone originally stored. No other owners, reserved
+        period availability, booking permissions, cancellations, effects or occupancy are inferred
+        by this response. Unknown or duplicate query parameters are rejected.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: category, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: facility, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: First school-local day, not before today.
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: Last school-local day, at most 90 days after today and at most 31 days inclusive with from.
+      responses:
+        '200':
+          description: Complete own window as observed by the database. An empty list verifies no matching own starts only.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, categoryId, facilityId, from, to, windowTimezone, reservations]
+                properties:
+                  schoolId: { type: string, format: uuid }
+                  categoryId: { type: string, format: uuid }
+                  facilityId: { type: string, format: uuid }
+                  from: { type: string, format: date }
+                  to: { type: string, format: date }
+                  windowTimezone: { type: string }
+                  reservations:
+                    type: array
+                    maxItems: 100
+                    description: Sorted by start instant and then UUID. Includes no owner or peer fields.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, startsAt, endsAt, timezone, state, revision]
+                      properties:
+                        id: { type: string, format: uuid }
+                        startsAt: { type: string, format: date-time }
+                        endsAt: { type: string, format: date-time }
+                        timezone: { type: string }
+                        state: { type: string, const: BOOKED }
+                        revision: { type: integer, const: 0 }
+        '400': { description: Invalid exact date selection; no reservation data. }
+        '401': { description: Authentication required; no reservation data. }
+        '403': { description: Current permission unavailable; no reservation data. }
+        '404': { description: Exact selected room unavailable; no reservation data. }
+        '422':
+          description: >
+            Own window cannot be returned whole within the bound. Select fewer days.
+            No reservation data, partial results, or availability claim.
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }

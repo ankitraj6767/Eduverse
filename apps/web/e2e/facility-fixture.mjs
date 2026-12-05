@@ -10,27 +10,45 @@ const seed = { id:reservation, startsAt:fallDay+'T01:45:00-04:00', endsAt:fallDa
 export function createFacilitiesFixture({ school, accessToken }) {
   const calls = [];
   let mode = null, today = '2027-10-01', rows = [{ ...seed }], operations = new Map();
+  const upcomingModes = ['own-upcoming','own-upcoming-empty','own-upcoming-partial','own-upcoming-overflow'];
   const tracePath = '/health/facilities';
   const catalogueGrants = () => mode === 'catalog' ? ['facilities.catalog.read'] : null;
   function observe(path, request) {
-    if (mode !== 'catalog' || request.headers.authorization !== 'Bearer ' + accessToken() ||
+    if ((mode !== 'catalog' && !upcomingModes.includes(mode)) || request.headers.authorization !== 'Bearer ' + accessToken() ||
         !path.pathname.startsWith('/api/v1/schools/')) return;
     const route = path.pathname.split('/').slice(5);
     if (route.some((segment) => segment.includes('calendar'))) calls.push({ action:'calendar-request' });
-    if (route[0] === 'facilities' && route.includes('reservations')) calls.push({ action:'reservation-request' });
+    if (route[0] === 'facilities' && route.includes('reservations') &&
+        !path.pathname.endsWith('/reservations/mine/upcoming')) calls.push({ action:'reservation-request' });
     if (route[0] === 'facilities' && request.method !== 'GET') calls.push({ action:'facility-write-request' });
   }
   async function health(request, read, json) {
     if (request.method === 'GET') return json(200,calls);
     if (request.method !== 'POST') return json(405,{});
     const body = JSON.parse(await read(request));
-    if (![null,'off','book','schedule','scheduler','catalog','own-receipt','own-receipt-partial'].includes(body.mode)) return json(400,{});
+    if (![null,'off','book','schedule','scheduler','catalog','own-receipt','own-receipt-partial',...upcomingModes].includes(body.mode)) return json(400,{});
     if (body.reset) { calls.length = 0; rows = [{ ...seed }]; operations = new Map(); }
     if (body.schoolToday) today = body.schoolToday;
     mode = body.mode;
     return json(200,{ mode });
   }
   async function api(path, request, read, json, response) {
+    const upcoming = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/reservations\/mine\/upcoming$/);
+    if (upcoming && upcomingModes.includes(mode)) {
+      const [, tenant, cat, facility] = upcoming;
+      const exact = tenant === school && cat === category && facility === room && path.search === '?from=' + fallDay + '&to=' + fallDay;
+      calls.push({ action:'own-upcoming', method:request.method, exact });
+      response.setHeader('Cache-Control','no-store');
+      if (!exact || request.method !== 'GET' || request.headers.authorization !== 'Bearer ' + accessToken()) {
+        response.writeHead(404); response.end(); return true;
+      }
+      if (mode === 'own-upcoming-overflow') { response.writeHead(422); response.end(); return true; }
+      if (mode === 'own-upcoming-partial') response.setHeader('Content-Range','bytes 0-10/500');
+      const { id, startsAt, endsAt, state, revision } = seed;
+      json(200,{ schoolId:tenant, categoryId:cat, facilityId:facility, from:fallDay, to:fallDay, windowTimezone:timezone,
+        reservations:mode === 'own-upcoming-empty' ? [] : [{ id, startsAt, endsAt, timezone, state, revision }] });
+      return true;
+    }
     const ownMatch = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/reservations\/([0-9a-f-]+)\/own-cancellation$/);
     if (ownMatch && ['own-receipt','own-receipt-partial'].includes(mode)) {
       const [, tenant, cat, facility, target] = ownMatch;
@@ -54,14 +72,14 @@ export function createFacilitiesFixture({ school, accessToken }) {
     const reply = (status, body = {}) => { json(status, body); return true; };
     if (request.headers.authorization !== 'Bearer ' + accessToken() || mode === 'off') return reply(403);
     if (type === 'capabilities') {
-      if (['own-receipt','own-receipt-partial'].includes(mode) && request.method === 'GET')
+      if (['own-receipt','own-receipt-partial',...upcomingModes].includes(mode) && request.method === 'GET')
         response.setHeader('Cache-Control','no-store');
       if (mode === 'catalog' && request.method === 'GET') {
         response.setHeader('Cache-Control','no-store');
         calls.push({ action:'capabilities' });
       }
       return reply(200,{ canReadCatalogue:mode==='catalog', canManageCatalogue:false,
-        canReadReservations:['schedule','scheduler'].includes(mode), canBook:['book','own-receipt','own-receipt-partial'].includes(mode), canManageReservations:mode==='scheduler',
+        canReadReservations:['schedule','scheduler'].includes(mode), canBook:['book','own-receipt','own-receipt-partial',...upcomingModes].includes(mode), canManageReservations:mode==='scheduler',
         schoolToday:today, timezone });
     }
     if (cat && cat !== category || facility && facility !== room) return reply(404);
