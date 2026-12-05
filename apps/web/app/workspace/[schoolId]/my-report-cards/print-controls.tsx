@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -15,6 +15,37 @@ export function RevalidatePrivatePage() {
   }, []);
   return null;
 }
+/** Conceal retained family report UI before relying on a fresh authorized document. */
+export function RetainedReportGuard() {
+  useLayoutEffect(() => {
+    const report = document.getElementById('content');
+    const checking = document.getElementById('checking-current-report-access');
+    if (!report || !checking) return;
+
+    const conceal = () => {
+      report.inert = true;
+      report.hidden = true;
+      report.style.setProperty('display', 'none', 'important');
+      checking.hidden = false;
+    };
+    const save = (event: PageTransitionEvent) => { if (event.persisted) conceal(); };
+    let reloadRequested = false;
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted || reloadRequested) return;
+      reloadRequested = true;
+      conceal();
+      window.location.reload();
+    };
+    window.addEventListener('pagehide', save);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, []);
+  return <p id="checking-current-report-access" className="workspace-main" role="status" hidden>Checking current report access…</p>;
+}
+
 export function PrintReport() {
   const ready = useSyncExternalStore(subscribe, client, server);
   return <button type="button" className="button secondary" disabled={!ready} onClick={() => window.print()}>Print report card</button>;
