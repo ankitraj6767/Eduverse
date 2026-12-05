@@ -214,6 +214,38 @@ test('recorded and current stops stay distinct when returning to the exact selec
   assert.doesNotMatch(present,/Past stop/);
 });
 
+test('choosing another child returns to the same opaque roster page without reusing a child or date',async()=>{
+  for(const route of ['stop','trips'] as const){
+    const f=fixture();
+    const selected = route==='stop'
+      ? await stopTicket.sealTransportSelection(key,session,schoolId,exact)
+      : await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+    const html=await f.page(route,{view:'children',selection:selected,...(route==='trips'?{day}:{})});
+    const back=fromHtml(html,'Choose another linked child');
+    assert.deepEqual([...back.searchParams.keys()],['view','selection']);
+    assert.doesNotMatch(back.href,new RegExp([selectedId,cursor,session,day].join('|')));
+    const ticket=back.searchParams.get('selection')!;
+    const read=route==='stop'?stopTicket.openTransportSelection:tripTicket.openTransportTripSelection;
+    const otherAudience=route==='stop'?tripTicket.openTransportTripSelection:stopTicket.openTransportSelection;
+    assert.notEqual(ticket,selected);
+    assert.deepEqual(await read(key,ticket,session,schoolId),{kind:'page',after:cursor});
+    assert.equal(await otherAudience(key,ticket,session,schoolId),null);
+    const reentry=fixture();
+    const reloaded=await reentry.page(route,queryOf(back));
+    assert.match(reloaded,/Choose a linked child/);
+    assert.match(reloaded,/Synthetic peer child/);
+    assert.doesNotMatch(reloaded,/Choose transport service date|Assigned stop for|Past stop/);
+    assert.deepEqual(reentry.calls.map(([kind])=>kind),['membership','api','links']);
+    assert.deepEqual(reentry.calls.at(-1),['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1]);
+    assert.deepEqual(queryOf(fromHtml(reloaded,'First page')),{view:'children'});
+
+    const first = route==='stop'
+      ? await stopTicket.sealTransportSelection(key,session,schoolId,{kind:'child',studentId:selectedId})
+      : await tripTicket.sealTransportTripSelection(key,session,schoolId,{kind:'child',studentId:selectedId});
+    assert.deepEqual(queryOf(fromHtml(await fixture().page(route,{view:'children',selection:first}),'Choose another linked child')),
+      {view:'children'});
+  }
+});
 test('self navigation persists only explicit own scope while an unselected chooser remains generic',async()=>{
   const f=fixture({self:true});
   const current=await f.page('stop',{view:'self'});

@@ -73,6 +73,11 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     : null;
   const root = memberTransportTripUrl(school.id);
   const chooser = memberTransportTripUrl(school.id, 'children');
+  // Returning to the roster keeps its cursor, not the selected child or trip date.
+  const returnToChooser = selected && requested?.after
+    ? memberTransportTripUrl(school.id, 'children', await sealTransportTripSelection(key(), token, school.id,
+      { kind: 'page', after: requested.after }))
+    : chooser;
   const stopPath = selected
     ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
       { kind: 'child', studentId: selected.studentId, after: requested?.after }))
@@ -102,7 +107,7 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     </section>}
     {canRead && <section className="panel" aria-labelledby="trip-date">
       <h2 id="trip-date">{selected ? 'Trips for ' + selected.displayName : 'My recorded trips'}</h2>
-      <p><a href={selected ? chooser : root}>{selected ? 'Choose another linked child' : 'Back to trip choices'}</a></p>
+      <p><a href={selected ? returnToChooser : root}>{selected ? 'Choose another linked child' : 'Back to trip choices'}</a></p>
       <form className={styles.dateForm} action={root} method="get" aria-label="Choose transport service date">
         <input type="hidden" name="view" value={view} />
         {selection && <input type="hidden" name="selection" value={selection} />}

@@ -70,6 +70,60 @@ test('guardian explicitly chooses an exactly linked child through opaque pages, 
   }
 });
 
+test('guardian returns to the same linked roster page from both transport views', async ({ page, context, request }) => {
+  const tripTrace = 'http://127.0.0.1:8024/health/member-transport-trips';
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  expect((await request.post(trace, { data: { mode: 'normal', reset: true } })).ok()).toBeTruthy();
+  expect((await request.post(tripTrace, { data: { mode: 'normal', reset: true } })).ok()).toBeTruthy();
+  const roster = page.getByRole('region', { name: 'Choose a linked child', exact: true });
+  const first = page.getByRole('navigation', { name: 'Linked child pages' }).getByRole('link', { name: 'First page' });
+  const chooseAnother = page.getByRole('link', { name: 'Choose another linked child', exact: true });
+  try {
+    await page.goto(school);
+    await page.getByRole('link', { name: 'My transport stop' }).click();
+    await page.getByRole('link', { name: 'Choose a linked child' }).click();
+    await expect(roster.getByRole('listitem')).toHaveCount(24);
+    await page.getByRole('navigation', { name: 'Linked child pages' }).getByRole('link', { name: 'Next page' }).click();
+    await expect(roster.getByRole('listitem')).toHaveCount(1);
+    const choose = roster.getByRole('link', { name: 'View stop for Synthetic Learner' });
+    const selected = await choose.getAttribute('href');
+    expect(selected).toBeTruthy();
+    await choose.click();
+    await expect(page.getByRole('heading', { name: 'Assigned stop for Synthetic Learner' })).toBeVisible();
+    await chooseAnother.click();
+    await expect(roster).toBeVisible();
+    await expect.soft(roster.getByRole('listitem'), 'current-stop return retains page 2').toHaveCount(1, { timeout: 2_000 });
+    await expect.soft(roster.getByRole('link', { name: 'View stop for Synthetic Learner' })).toBeVisible({ timeout: 2_000 });
+    await expect.soft(first).toBeVisible({ timeout: 2_000 });
+    expect(await (await request.get(trace)).json()).toEqual([child]);
+
+    await page.goto(selected!);
+    await page.getByRole('link', { name: 'Recorded transport trips' }).click();
+    const date = '2026-11-25';
+    await expect(page.getByLabel('School-local service date')).toHaveValue('');
+    await page.getByLabel('School-local service date').fill(date);
+    await page.getByRole('button', { name: 'Show recorded trips' }).click();
+    await expect(page.getByRole('heading', { name: 'Recorded trips for ' + date })).toBeVisible();
+    await chooseAnother.click();
+    await expect(roster).toBeVisible();
+    await expect.soft(roster.getByRole('listitem'), 'trip-history return retains page 2').toHaveCount(1, { timeout: 2_000 });
+    await expect.soft(roster.getByRole('link', { name: 'View trips for Synthetic Learner' })).toBeVisible({ timeout: 2_000 });
+    await expect.soft(first).toBeVisible({ timeout: 2_000 });
+    expect(page.url()).not.toContain(child);
+    expect(page.url()).not.toContain(orderedChild(24));
+    expect(new URL(page.url()).searchParams.has('day')).toBe(false);
+    expect(await (await request.get(tripTrace)).json()).toEqual([{ child, day: date }]);
+    if (await first.isVisible()) {
+      await first.click();
+      await expect(roster.getByRole('listitem')).toHaveCount(24);
+    }
+  } finally {
+    await request.post(trace, { data: { mode: null } });
+    await request.post(tripTrace, { data: { mode: null } });
+  }
+});
+
 test('default-off discovery and separate student self access do not imply live tracking or an assignment', async ({ page, context, request }) => {
   await page.goto(base + '?view=self');
   await expect(page).toHaveURL(/\/workspace$/);
