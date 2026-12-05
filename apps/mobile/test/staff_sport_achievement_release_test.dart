@@ -125,6 +125,7 @@ void main() {
 
   setUp(() async {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    await session.restore();
     await session.signIn();
     adapter = _RecognitionAdapter();
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))..httpClientAdapter = adapter;
