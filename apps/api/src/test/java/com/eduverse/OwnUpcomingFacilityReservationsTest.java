@@ -60,6 +60,7 @@ class OwnUpcomingFacilityReservationsTest {
                     insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                     values (?,?,'Synthetic own room window','#164E63','Asia/Kolkata','en-IN',false)
                     """,school,"synthetic-own-facility-"+school);
+                update(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'facilities',true,1)",school);
                 grant(db,school,OWNER,"facilities.reservations.book");
                 grant(db,school,PEER,"facilities.reservations.book");
                 grant(db,school,READER,"facilities.reservations.read");
@@ -130,9 +131,9 @@ class OwnUpcomingFacilityReservationsTest {
         alter(EAST,"update school_membership set active=false where school_id=? and subject=?",EAST,OWNER);
         try{readFailure(window(at,today,end),OWNER,403);}
         finally{alter(EAST,"update school_membership set active=true where school_id=? and subject=?",EAST,OWNER);}
-        alter(EAST,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'facilities',false,1)",EAST);
+        alter(EAST,"update school_module_setting set enabled=false,revision=revision+1 where school_id=? and module_key='facilities'",EAST);
         try{readFailure(window(at,today,end),OWNER,403);}
-        finally{alter(EAST,"delete from school_module_setting where school_id=? and module_key='facilities'",EAST);}
+        finally{alter(EAST,"update school_module_setting set enabled=true,revision=revision+1 where school_id=? and module_key='facilities'",EAST);}
         assertThat(count(EAST,"audit_event")).isEqualTo(eastAudit);
         assertThat(count(WEST,"audit_event")).isEqualTo(westAudit);
         assertThat(count(EAST,"school_facility_reservation")).isEqualTo(eastBookings);
