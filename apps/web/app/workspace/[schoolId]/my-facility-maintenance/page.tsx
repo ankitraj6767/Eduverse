@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
-import { getMyMaintenanceCaps, getMyMaintenanceDetail, getMyMaintenanceHistory, readOwnMaintenanceStatus, UnverifiedOwnMaintenanceStatus } from '../../../../lib/my-facility-maintenance-api';
+import { getMyMaintenanceCaps, getMyMaintenanceHistory, readOwnMaintenanceStatus, UnverifiedOwnMaintenanceStatus } from '../../../../lib/my-facility-maintenance-api';
 import { MY_MAINTENANCE_PAGE, canCancelMyMaintenance, maintenanceKindLabel, maintenanceStateLabel, myMaintenanceQuery,
   myMaintenanceUrl, type MyMaintenanceChoice, type MyMaintenanceItem } from '../../../../lib/my-facility-maintenance-contracts';
 import { openMyMaintenance, sealMyMaintenance } from '../../../../lib/my-facility-maintenance-ticket';
@@ -41,13 +41,13 @@ export default async function OwnFacilityMaintenance({params,searchParams}:{
   const link=async(chosen:MyMaintenanceChoice)=>myMaintenanceUrl(school.id,await sign(chosen));
   const exact=view?{category:view.category,facility:view.facility}:null;
   const result=view?.kind==='history'?await academicView(getMyMaintenanceHistory(token,school.id,view,view.after)):[];
-  const report=view?.kind==='detail'||view?.kind==='status-check'?
+  const report=view?.kind==='detail'||view?.kind==='status-check'||view?.kind==='cancel'?
     await academicView(readOwnMaintenanceStatus(token,school.id,view,view.request)).catch((cause:unknown)=>{
       if(cause instanceof UnverifiedOwnMaintenanceStatus ||
          cause instanceof ApiError&&[429,502,503,504].includes(cause.status) ||
          cause instanceof DOMException&&cause.name==='TimeoutError')return null;
       throw cause;
-    }):view?.kind==='cancel'?await academicView(getMyMaintenanceDetail(token,school.id,view,view.request)):null;
+    }):null;
   const comparison=view?.kind==='status-check'&&report?compareOwnMaintenanceStatus(view.last,report):'unverified';
   const rows=result.slice(0,MY_MAINTENANCE_PAGE);
   const [history,reportForm,detail,cancelLink,cancelReview,next,statusLink,statusBack]=await Promise.all([
@@ -108,6 +108,12 @@ export default async function OwnFacilityMaintenance({params,searchParams}:{
         <h2 id="exact-maintenance-unavailable">Request details unavailable</h2>
         <p role="alert">Could not verify the current request. No request details are shown.</p>
         <p><a className="button secondary" href={myMaintenanceUrl(school.id,selection)}>Retry this exact request</a></p>
+      </section>}
+      {exact&&view?.kind==='cancel'&&!report&&<section className="panel" aria-labelledby="exact-maintenance">
+        <h2 id="exact-maintenance">Review exact cancellation</h2>
+        <p role="alert">Could not verify the current request. Cancellation is not available until this review is verified.</p>
+        <p><a className="button secondary" href={myMaintenanceUrl(school.id,selection)}>Retry this exact cancellation review</a></p>
+        {detail&&<p><a href={detail}>Back to current request</a></p>}
       </section>}
       {exact&&report&&view?.kind!=='status-check'&&<section className="panel" aria-labelledby="exact-maintenance"><h2 id="exact-maintenance">
         {view?.kind==='cancel'?'Review exact cancellation':'Maintenance request details'}</h2>
