@@ -31,7 +31,7 @@ export function ownRegularTimetableApiPath(selected: RegularSelection) {
   return classApi(selected) + '/terms/' + selected.termId + '/my-regular-timetable';
 }
 
-async function completeJson(reply: Response, bound: number, requireNoStore: boolean): Promise<unknown> {
+export async function readCompleteTimetableJson(reply: Response, bound: number, requireNoStore: boolean): Promise<unknown> {
   const mime = (reply.headers.get('content-type') ?? '').trim();
   const cache = (reply.headers.get('cache-control') ?? '').toLowerCase().split(',').map((p) => p.trim());
   const length = reply.headers.get('content-length');
@@ -95,13 +95,13 @@ function validPeriod(value: unknown): value is OwnRegularPeriod {
 function uniqueIds(items: { id: string }[]) { return new Set(items.map(({ id }) => id)).size === items.length; }
 
 export async function verifiedOwnRegularTerms(reply: Response, within: Window): Promise<RegularTerm[] | null> {
-  const data = await completeJson(reply, 65_536, false);
+  const data = await readCompleteTimetableJson(reply, 65_536, false);
   // The existing term picker endpoint stops at 100 without any continuation.
   if (!Array.isArray(data) || data.length >= 100 || !data.every((row) => validTerm(row, within)) || !uniqueIds(data)) return null;
   return data;
 }
 export async function verifiedOwnRegularTimetable(reply: Response, selected: RegularSelection, within: Window): Promise<OwnRegularTimetable | null> {
-  const data = await completeJson(reply, 524_288, true);
+  const data = await readCompleteTimetableJson(reply, 524_288, true);
   if (!exact(data, ['schoolId', 'yearId', 'classId', 'termId', 'termStartsOn', 'termEndsOn', 'periods']) ||
       data.schoolId !== selected.schoolId || data.yearId !== selected.yearId || data.classId !== selected.classId ||
       data.termId !== selected.termId || !validWindow(data.termStartsOn, data.termEndsOn, within) ||

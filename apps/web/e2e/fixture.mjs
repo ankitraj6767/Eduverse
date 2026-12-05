@@ -35,6 +35,7 @@ import { createStockCodeLookupFixture } from './stock-code-lookup-fixture.mjs';
 import { createStaffLibraryReservationsFixture } from './staff-library-reservations-fixture.mjs';
 import { createStaffLibraryInventorySummaryFixture } from './staff-library-inventory-summary-fixture.mjs';
 import { createOwnRegularTimetableFixture } from './own-regular-timetable-fixture.mjs';
+import { createLearnerDayTimetableFixture } from './learner-day-timetable-fixture.mjs';
 import { createStaffMaintenanceFixture } from './staff-maintenance-fixture.mjs';
 import { createStaffEventCapacityFixture } from './staff-event-capacity-fixture.mjs';
 import { createStaffSurveyAdminFixture } from './staff-survey-admin-fixture.mjs';
@@ -679,6 +680,7 @@ resetCorrections();
 const accessToken = 'synthetic-fixture-bearer';
 const stockCodeLookupFixture = createStockCodeLookupFixture(() => accessToken);
 const staffLibraryInventorySummary = createStaffLibraryInventorySummaryFixture({ school: libraryReadSchool, staffToken: accessToken });
+const learnerDayTimetable = createLearnerDayTimetableFixture();
 const ownRegularTimetable = createOwnRegularTimetableFixture({ schoolId: instructorSchool, yearId: instructorYear, classId: instructorClasses[1].classId, term: instructorTerm, staffToken: accessToken });
 const reportTemplateConfigure = 'reports.cards.template';
 const reportTemplateDraft = 'reports.cards.draft';
@@ -1008,6 +1010,7 @@ const requestHandler = async (request, response) => {
   function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (staffCanteenArchive?.route(path, request, response, json)) return;
+  learnerDayTimetable.observe(path, request);
   // Observe native calls only while the separate synthetic Facilities catalogue lane is active.
   facilitiesFixture.observe(path, request);
   if (await admissionPlacementFixture?.route(path, request, response, read, json)) return;
@@ -2151,6 +2154,7 @@ const requestHandler = async (request, response) => {
   const student = request.headers.authorization === 'Bearer ' + studentToken;
   if (student && path.pathname === '/api/v1/me/schools')
     return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
+  if (await learnerDayTimetable.route({ path, request, response, read, json, school, student })) return;
   const studentIdentityPath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student$/);
   if (studentIdentityPath) {
     if (!student || studentIdentityPath[1] !== school) return json(404, {});

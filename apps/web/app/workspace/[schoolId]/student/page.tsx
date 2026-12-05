@@ -7,6 +7,7 @@ import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { studentAssignmentFingerprint } from '../../../../lib/student-feedback-api';
 import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
 import { ownHomeworkQuery } from '../../../../lib/student-homework-contracts';
+import { learnerDayPagePath } from '../../../../lib/learner-day-timetable';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import { StudentAnswerForm } from './form';
@@ -73,6 +74,7 @@ export default async function StudentWorkspace({ params, searchParams }: {
       </section> : <StudentAnswerForm key={selected.id} schoolId={school.id} workId={selected.id} initial={saved} feedbackBase={base}
         assignmentFingerprint={studentAssignmentFingerprint(selected)} after={after} />}
     </section>}
+    {!selected && <p><a className="button secondary" href={learnerDayPagePath(school.id)}>Check regular periods for a date</a></p>}
     {!selected && <section className={'panel ' + styles.panel} aria-labelledby="student-homework-label">
       <h2 id="student-homework-label">Published assignments</h2>
       {displayed.length ? <>
