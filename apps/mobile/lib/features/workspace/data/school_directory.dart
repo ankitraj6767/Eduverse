@@ -67,6 +67,7 @@ part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';
+part 'staff_class_announcements.dart';
 part 'member_canteen.dart';
 part 'staff_canteen.dart';
 part 'member_certificates.dart';
@@ -438,6 +439,8 @@ class SchoolDirectory {
   final Object _assignedTransportAuthority = Object();
   final Object _campusCatalogueAuthority = Object();
   final Object _announcementsAuthority = Object();
+  final _classNoticeAttempts = <_ClassNoticeAttempt>{};
+  int? _classNoticeAttemptGeneration;
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();
   final Object _operationsAuthority = Object();
@@ -719,6 +722,7 @@ class SchoolDirectory {
     int? rawJsonByteLimit,
     bool requireCompleteResponse = false,
     bool requirePrivateNoStore = false,
+    bool requireJsonMediaType = false,
     ExactOwnReportRead? exactOwnReport,
     required T Function(Object?) parse,
   }) async {
@@ -753,6 +757,17 @@ class SchoolDirectory {
 
     void checkCompleteResponse(Response<Object?> response) {
       checkPrivateNoStore(response);
+      if (requireJsonMediaType) {
+        final mediaTypes = response.headers.map.entries
+            .where((row) => row.key.toLowerCase() == 'content-type')
+            .expand((row) => row.value)
+            .toList(growable: false);
+        if (mediaTypes.length != 1 ||
+            mediaTypes.single.split(';').first.trim().toLowerCase() !=
+                Headers.jsonContentType) {
+          throw _invalid;
+        }
+      }
       if (requireCompleteResponse &&
           (response.statusCode != 200 ||
               response.headers.map.keys.any(

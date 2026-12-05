@@ -2839,8 +2839,36 @@ class SchoolDirectoryTest {
             String publish=notices+"/"+exact+"/publication";
             mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
                 .contentType(MediaType.APPLICATION_JSON).content(published)).andExpect(status().isConflict());
+            String reviewedPublication=published.replace(":0",":1");
+            mvc.perform(get(school+"/my-classes").with(staff)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].yearId").value(year.toString()))
+                .andExpect(jsonPath("$[0].classId").value(cls.toString()));
+            mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",other.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(reviewedPublication)).andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                sql.execute("delete from class_staff where school_id='"+B+"' and class_id='"+cls+"' and subject='announcement-teacher'");
+                try {
+                    mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                        .contentType(MediaType.APPLICATION_JSON).content(reviewedPublication)).andExpect(status().isForbidden());
+                    mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+                } finally {
+                    sql.execute("insert into class_staff values ('"+B+"','"+year+"','"+cls+"','announcement-teacher',false)");
+                }
+            }
             mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
-                .contentType(MediaType.APPLICATION_JSON).content(published.replace(":0",":1"))).andExpect(status().isOk());
+                .contentType(MediaType.APPLICATION_JSON).content(reviewedPublication)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.id").value(exact)).andExpect(jsonPath("$.state").value("PUBLISHED"))
+                .andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(put(publish).with(staff).param("year",year.toString()).param("schoolClass",cls.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(reviewedPublication)).andExpect(status().isConflict());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement();
+                var count=sql.executeQuery("select count(*) from audit_event where school_id='"+B+"' and action='announcements.published' and resource_id='"+exact+"'")) {
+                assertThat(count.next()).isTrue();
+                assertThat(count.getLong(1)).isEqualTo(1);
+            }
             mvc.perform(get(child).with(guardian)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$[0].classId").doesNotExist())
                 .andExpect(jsonPath("$[?(@.audience == 'CLASS')].body").value(org.hamcrest.Matchers.hasItem("Bring a blue notebook.")));
