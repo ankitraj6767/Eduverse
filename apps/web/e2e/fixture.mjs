@@ -496,6 +496,7 @@ const familyReceiptFixtureId = '0e719ba0-bfbd-404c-983c-3849bb98b18c';
 let familyReceiptScenario = 'inactive';
 const familyReceiptCalls = [];
 let familyInvoiceRecovery = null;
+let familyInvoiceRecoveryVariant = null;
 const familyReceiptRows = Array.from({ length: 25 }, (_, n) => {
   const id = '93be99a5-2978-4c3a-9d5a-' + String(n + 1).padStart(12, '0');
   return { id, receiptReference: 'RCPT-' + id.replace(/-/g, '').toUpperCase(), method: n % 2 === 0 ? 'BANK_TRANSFER' : 'CHEQUE',
@@ -1160,11 +1161,15 @@ const requestHandler = async (request, response) => {
   }
   if (path.pathname === '/health/family-invoice-detail-recovery') {
     if (request.method === 'PUT') {
+      const input = JSON.parse((await read(request)) || '{}');
+      if (input.variant !== undefined && !['partial', 'ranged', 'wrong-media'].includes(input.variant)) return json(400, {});
       familyInvoiceRecovery = { unavailable: true, details: [], lists: 0, receipts: 0, writes: 0 };
+      familyInvoiceRecoveryVariant = input.variant ?? null;
     } else if (request.method === 'PATCH' && familyInvoiceRecovery) {
       familyInvoiceRecovery.unavailable = false;
     } else if (request.method === 'DELETE') {
       familyInvoiceRecovery = null;
+      familyInvoiceRecoveryVariant = null;
     } else if (request.method !== 'GET') return json(405, {});
     return json(200, familyInvoiceRecovery);
   }
@@ -2434,15 +2439,26 @@ const requestHandler = async (request, response) => {
     const exactFixture = family && id === familyReceiptFixtureId;
     const issuedFixture = exactFixture && ['receipts', 'empty', 'revoked'].includes(familyReceiptScenario);
     const visible = rows.find(({invoice}) => invoice.id === id);
+    const fixtureInvoice = issuedFixture ? { invoice: { id, reference: 'FEE-RECEIPTS-01', studentName: 'Synthetic Receipt Learner',
+      currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' },
+      lines: [{ label: 'Fixture term fee', amountMinor: 1234, dueOn: '2026-11-30' }] } : null;
     if (exactFixture && familyInvoiceRecovery) {
-      const status = issuedFixture ? (familyInvoiceRecovery.unavailable ? 503 : 200) : visible ? 200 : 404;
-      familyInvoiceRecovery.details.push({ invoiceId: id, query: Object.fromEntries(path.searchParams), status });
+      const variant = issuedFixture && familyInvoiceRecovery.unavailable ? familyInvoiceRecoveryVariant : null;
+      const status = variant === 'partial' ? 206 : variant ? 200 :
+        issuedFixture ? (familyInvoiceRecovery.unavailable ? 503 : 200) : visible ? 200 : 404;
+      familyInvoiceRecovery.details.push({ invoiceId: id, query: Object.fromEntries(path.searchParams), status, ...(variant ? { variant } : {}) });
       if (status === 503) return json(503, { error: 'Private invoice fixture availability reason' });
+      if (variant) {
+        const body = JSON.stringify(fixtureInvoice);
+        const bytes = Buffer.byteLength(body);
+        response.writeHead(status, {
+          'Content-Type': variant === 'wrong-media' ? 'text/plain' : 'application/json',
+          ...(variant === 'wrong-media' ? {} : { 'Content-Range': `bytes 0-${bytes - 1}/${bytes + 1}` }),
+        });
+        return response.end(body);
+      }
     }
-    if (issuedFixture)
-      return json(200, { invoice: { id, reference: 'FEE-RECEIPTS-01', studentName: 'Synthetic Receipt Learner',
-        currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' },
-        lines: [{ label: 'Fixture term fee', amountMinor: 1234, dueOn: '2026-11-30' }] });
+    if (fixtureInvoice) return json(200, fixtureInvoice);
     return visible ? json(200, { invoice: toFamily(visible), lines: visible.lines }) : json(404, {});
   }
   if (family && path.pathname === '/api/v1/me/schools')

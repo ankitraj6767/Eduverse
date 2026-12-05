@@ -4,7 +4,7 @@ import { academicView, signedSchool } from '../../../../../lib/academic-view';
 import { ApiError } from '../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../lib/contracts';
 import { familyReceiptCursor } from '../../../../../lib/family-receipt-contracts';
-import { familyInvoice } from '../../../../../lib/fee-invoices';
+import { familyInvoice, IncompleteFamilyInvoiceRead } from '../../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../../lib/fee-plan-contracts';
 import { InvoiceLines } from '../../fees/invoices/lines';
 import { FamilyInvoiceFrame, FamilyInvoiceIssueTime } from '../frame';
@@ -20,8 +20,9 @@ export default async function FamilyInvoicePage({ params, searchParams }: {
   const listCursor = schoolIdSchema.optional().safeParse(query.invoiceAfter);
   if (!id.success || !listCursor.success) notFound();
   const { school, token } = await signedSchool(schoolId);
-  const result = await academicView(familyInvoice(token, school.id, id.data)).catch((error: unknown) => {
-    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+  const result = await academicView(familyInvoice(token, school.id, id.data, { requireCompleteResponse: true })).catch((error: unknown) => {
+    if (error instanceof IncompleteFamilyInvoiceRead ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
         (error instanceof DOMException && error.name === 'TimeoutError')) return null;
     throw error;
   });

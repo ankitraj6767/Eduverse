@@ -58,12 +58,16 @@ export async function familyInvoices(token: string, schoolId: string, after?: st
   }
   return rows;
 }
+export class IncompleteFamilyInvoiceRead extends Error {
+  constructor() { super('Incomplete issued invoice proof'); }
+}
+
 export async function familyInvoice(token: string, schoolId: string, invoiceId: string,
     { requireCompleteResponse = false }: { requireCompleteResponse?: boolean } = {}) {
   const result = await response(item(familyBase(schoolId), invoiceId), token);
   if (requireCompleteResponse && !completeFamilyReceiptPoint(result)) {
     void result.body?.cancel().catch(() => {});
-    throw new Error('Incomplete issued invoice proof');
+    throw new IncompleteFamilyInvoiceRead();
   }
   const value = familyInvoiceSchema.parse(await result.json());
   if (value.invoice.id !== invoiceId) throw new Error('Unexpected family invoice');
