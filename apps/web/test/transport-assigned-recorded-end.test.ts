@@ -29,7 +29,7 @@ const denied=new Error('Synthetic hard denial');
 const json=(value:unknown,extra:ResponseInit={})=>new Response(JSON.stringify(value),
   {...extra,headers:{'Content-Type':'application/json','Cache-Control':'no-store',...extra.headers}});
 const proof=(patch={})=>json({canRead:true,canPlan:false,schoolToday:day,timezone:zone,...patch});
-class ApiError extends Error { constructor(readonly status:number){super('Synthetic API boundary');} }
+class ApiError extends Error { readonly status:number; constructor(status:number){super('Synthetic API boundary');this.status=status;} }
 
 function harness(opts:{
   reply?:()=>Response; cap?:(position:number)=>Response; routes?:Array<typeof routeRow>;
