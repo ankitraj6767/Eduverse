@@ -27,6 +27,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -103,6 +104,23 @@ class SchoolFacilities {
             body.offset("startsAt"),body.offset("endsAt"),body.operation());
         return result(booked.created()?HttpStatus.CREATED:HttpStatus.OK,booked.receipt());
     }
+    @GetMapping(BOOKINGS+"/mine/upcoming")
+    ResponseEntity<OwnUpcomingFacilityReservations> ownUpcoming(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,@PathVariable UUID facility,@RequestParam MultiValueMap<String,String> dates) {
+        try {
+            if(!dates.keySet().equals(Set.of("from","to")))throw SchoolFacilityService.invalid();
+            return ok(service.ownUpcoming(SchoolDirectory.subject(jwt),school,category,facility,
+                exactDay(dates.get("from")),exactDay(dates.get("to"))));
+        } catch(ResponseStatusException denied) {
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+        }
+    }
+    private static LocalDate exactDay(List<String> values) {
+        if(values==null||values.size()!=1||!values.getFirst().matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"))
+            throw SchoolFacilityService.invalid();
+        try {return LocalDate.parse(values.getFirst());}
+        catch(java.time.format.DateTimeParseException malformed) {throw SchoolFacilityService.invalid();}
+    }
     @GetMapping(BOOKINGS+"/{reservation}/own-cancellation")
     ResponseEntity<OwnFacilityCancellation> ownCancellation(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID category,@PathVariable UUID facility,@PathVariable UUID reservation) {
@@ -145,6 +163,8 @@ record PrivateFacilityBooking(UUID id,String startsAt,String endsAt,String timez
 }
 record FacilityReceipt(UUID id,long revision) {}
 record OwnFacilityCancellation(UUID id,String state,long revision) {}
+record OwnUpcomingFacilityReservations(UUID schoolId,UUID categoryId,UUID facilityId,LocalDate from,LocalDate to,
+    String windowTimezone,List<PrivateFacilityBooking> reservations) {}
 record FacilityBookResult(FacilityReceipt receipt,boolean created) {}
 record StoredFacilityBooking(UUID id,OffsetDateTime startsAt,OffsetDateTime endsAt,String timezone,String state,long revision,
     boolean owned) {}
@@ -227,6 +247,7 @@ record FacilityInput(Map<String,JsonNode> fields) {
 class SchoolFacilityService {
     private static final String CAT_READ="facilities.catalog.read", CAT_MANAGE="facilities.catalog.manage",
         SCHEDULE="facilities.reservations.read", BOOK="facilities.reservations.book", MANAGE="facilities.reservations.manage";
+    private static final int OWN_WINDOW_LIMIT=100;
     private static final String CATS=" from school_facility_category where school_id=:school";
     private static final String ROOMS=" from school_facility where school_id=:school and category_id=:category";
     private static final String BOOKINGS=" from school_facility_reservation where school_id=:school and category_id=:category and facility_id=:facility";
@@ -416,6 +437,33 @@ class SchoolFacilityService {
             """),school,category,facility).param("reservation",reservation).query(FacilityReceipt.class).single();
         audit(actor,school,saved.id(),facility,"facility.reservation.cancelled");
         return saved;
+    }
+    @Transactional
+    OwnUpcomingFacilityReservations ownUpcoming(String actor,UUID school,UUID category,UUID facility,LocalDate from,LocalDate to) {
+        access(actor,school,BOOK);
+        var zone=zone(school,true);
+        room(school,category,facility," for share");
+        schools.require(actor,school,BOOK);
+        // The request is scoped by current school-local days; booking clocks retain their stored offsets.
+        var observed=now();
+        var today=observed.atZoneSameInstant(zone).toLocalDate();
+        if(from.isBefore(today)||to.isAfter(today.plusDays(90))||from.isAfter(to)||ChronoUnit.DAYS.between(from,to)>30)
+            throw invalid();
+        var start=from.atStartOfDay(zone).toOffsetDateTime();
+        var end=to.plusDays(1).atStartOfDay(zone).toOffsetDateTime();
+        var rows=roomQ(db.sql("select "+BOOKING_FIELDS+",starts_offset_seconds,ends_offset_seconds"+BOOKINGS+
+            " and owner_subject=:actor and state='BOOKED' and starts_at>:observed"+
+            " and starts_at>=:start and starts_at<:end order by starts_at,id limit :probe"),school,category,facility)
+            .param("actor",actor).param("observed",observed).param("start",start).param("end",end)
+            .param("probe",OWN_WINDOW_LIMIT+1)
+            .query((rs,row)->PrivateFacilityBooking.fromStored(rs.getObject("id",UUID.class),
+                rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),
+                rs.getInt("starts_offset_seconds"),rs.getInt("ends_offset_seconds"),
+                rs.getString("timezone"),rs.getString("state"),rs.getLong("revision"))).list();
+        schools.require(actor,school,BOOK);
+        // Refuse to return any rows instead of pretending a truncated list is complete.
+        if(rows.size()>OWN_WINDOW_LIMIT)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        return new OwnUpcomingFacilityReservations(school,category,facility,from,to,zone.getId(),rows);
     }
     @Transactional
     java.util.Optional<OwnFacilityCancellation> ownCancellation(String actor,UUID school,UUID category,UUID facility,UUID reservation) {

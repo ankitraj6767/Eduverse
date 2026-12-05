@@ -16,6 +16,7 @@ import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { BookingControls, CancellationControls, CatalogueControls, ScheduleControls } from './controls';
 import { ProposedStartTime } from './proposed-start-form';
 import { OwnCancellationCheck } from './own-cancellation-form';
+import { OwnUpcomingReservations } from './own-upcoming-form';
 import styles from './facilities.module.css';
 
 export const metadata: Metadata = {
@@ -224,6 +225,9 @@ export default async function SchoolFacilities({ params, searchParams }: {
         {view.action === 'book' ? <BookingControls key={selection} school={school.id} caps={caps} exact={view.exact} />
           : <CancellationControls key={selection} school={school.id} exact={view.exact} />}
       </section>}
+      {view?.kind === 'reservation-form' && view.action === 'book' && selection && caps.canBook &&
+        <OwnUpcomingReservations key={selection} school={school.id} selection={selection}
+          exact={view.exact} schoolToday={caps.schoolToday} timezone={caps.timezone} />}
       {view?.kind === 'schedule' && <section className="panel" aria-labelledby="schedule-list">
         <h2 id="schedule-list">Private facility schedule</h2>
         <p>Requested school-local dates: {view.from} to {view.to}. Each row keeps its original booked timezone and offsets.</p>
