@@ -21,6 +21,7 @@ class _StudentHomeworkView extends StatelessWidget {
     required this.school,
     required this.runtime,
     required this.returnPage,
+    required this.openRegularPeriods,
     required this.select,
     super.key,
   });
@@ -28,7 +29,9 @@ class _StudentHomeworkView extends StatelessWidget {
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final _StudentHomeworkReturnPage? returnPage;
-  final void Function(_StudentWorkSelection, _StudentHomeworkReturnPage?) select;
+  final void Function(int account, int epoch) openRegularPeriods;
+  final void Function(_StudentWorkSelection, _StudentHomeworkReturnPage?)
+  select;
 
   bool _scopeCurrent(int account, int epoch) {
     final session = runtime.session;
@@ -54,7 +57,10 @@ class _StudentHomeworkView extends StatelessWidget {
         (after != null && returning != null && !_positionCurrent(returning))) {
       throw const DirectoryFailure(DirectoryFailureKind.forbidden);
     }
-    final student = await runtime.directory.myStudent(school, cancel: cancel);
+    final student = await runtime.directory.proveLearnerDayTimetableAccess(
+      school,
+      cancel: cancel,
+    );
     final page = await runtime.directory.myStudentHomework(
       school,
       student,
@@ -105,7 +111,7 @@ class _StudentHomeworkView extends StatelessWidget {
                   epoch: epoch,
                 );
           return _List(
-            count: result.tasks.length + 3,
+            count: result.tasks.length + 4,
             item: (context, index) {
               if (index == 0) {
                 return _Heading(
@@ -120,7 +126,22 @@ class _StudentHomeworkView extends StatelessWidget {
                   label: 'Refresh my homework',
                 );
               }
-              if (index == result.tasks.length + 2) {
+              if (index == 2) {
+                if (!_scopeCurrent(account, epoch)) {
+                  return const SizedBox.shrink();
+                }
+                return LearnerDayTimetableEntry(
+                  key: ValueKey((school.id, account, epoch)),
+                  school: school,
+                  runtime: runtime,
+                  open: () {
+                    if (_scopeCurrent(account, epoch)) {
+                      openRegularPeriods(account, epoch);
+                    }
+                  },
+                );
+              }
+              if (index == result.tasks.length + 3) {
                 return _WorkspacePageEnd(
                   page: page,
                   empty: result.tasks.isEmpty
@@ -131,7 +152,7 @@ class _StudentHomeworkView extends StatelessWidget {
                   onNext: result.next == null ? null : () => next(result.next!),
                 );
               }
-              final task = result.tasks[index - 2];
+              final task = result.tasks[index - 3];
               final info = task.assignment;
               final due = MaterialLocalizations.of(
                 context,
