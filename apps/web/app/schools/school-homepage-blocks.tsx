@@ -1,4 +1,4 @@
-import { publicFormSummary } from '../../lib/applicant-contracts';
+import { publicFormSummary, SCHOOL_ADMISSION_LIST_ID } from '../../lib/applicant-contracts';
 import { slugSchema } from '../../lib/contracts';
 import type { SchoolHomepageBlock } from '../../lib/school-homepage-contracts';
 import styles from './school-homepage-blocks.module.css';
@@ -7,7 +7,7 @@ import type { z } from 'zod';
 // Null means the live form list is unavailable, not known empty.
 type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null };
 const sectionNames = { ABOUT: 'About', ADMISSIONS: 'Admissions', FAQ: 'Frequently asked questions' } as const;
-export const SCHOOL_ADMISSION_LIST_ID = 'school-open-applications';
+export { SCHOOL_ADMISSION_LIST_ID } from '../../lib/applicant-contracts';
 
 export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
   blocks: readonly SchoolHomepageBlock[];

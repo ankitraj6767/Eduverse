@@ -292,3 +292,110 @@ test('unscored, missing, denied or guardian views do not receive a percentage', 
   assert.doesNotMatch((await renderResult('family',true,true)).html,/Percentage of exam points/);
   await assert.rejects(renderResult('self',false,true,{examUnavailable:true}),missingPage);
 });
+
+type PrintFixture = {
+  version?: number; available?: boolean; deny?: boolean; visible?: boolean;
+  wire?: (body: object) => Response; calls?: unknown[][];
+};
+async function renderPrint(input: Record<string,string|string[]|undefined>,opts:PrintFixture={}) {
+  const calls=opts.calls??[];
+  const scopeApi=load<typeof import('../lib/personal-exam-result-api.ts')>('../lib/personal-exam-result-api.ts',{
+    'server-only':{},'./personal-exam-result-contracts':resultContracts,
+    './personal-exam-print-response':ownPrintResponse,
+    './api':{ApiError:FixtureApiError,response:async(path:string,key:string,_body?:unknown,method='GET')=>{
+      assert.equal(method,'GET');
+      assert.equal(_body,undefined);
+      calls.push(['result',path,key]);
+      if(opts.available===false)throw new FixtureApiError(404);
+      const body={...scored,version:opts.version??2,gradeLabel:opts.version===3?'Replacement grade':'Reviewed grade'};
+      return opts.wire?.(body)??Response.json(body,{headers:{'Cache-Control':'private, no-store'}});
+    }},
+  });
+  const l='../../../../../../../lib/';
+  const route=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/print/page.tsx')>(
+    '../app/workspace/[schoolId]/my-exams/[examId]/result/print/page.tsx',{
+      'next/navigation':{notFound:()=>{throw missingPage;}},
+      [l+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async (school:string)=>{
+        assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
+      }},
+      [l+'api']:{ApiError:FixtureApiError},
+      [l+'contracts']:contracts,[l+'personal-exam-contracts']:examContracts,
+      [l+'personal-exam-result-api']:scopeApi,[l+'personal-exam-result-contracts']:resultContracts,
+      [l+'personal-exam-print-response']:ownPrintResponse,
+      [l+'student-homework-api']:{ownStudent:async(key:string,school:string)=>{
+        calls.push(['student',key,school]);if(opts.deny)throw missingPage;
+        return {displayName:'Synthetic own learner'};
+      }},
+      [l+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor?:string)=>{
+        calls.push(['calendar',key,school,cursor]);return opts.visible===false?[]:[
+          {id,title:examTitle,subjectLabel:'Synthetic exam subject',examOn:examDate},
+        ];
+      }},
+      './controls':{PrintOwnExamResult:()=>createElement('button',null,'Print this released result')},
+      './own-exam-print.module.css':{},
+    });
+  const html=renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:id,examId:id}),searchParams:Promise.resolve(input)}));
+  return {html,calls};
+}
+
+const ownReviewPath=(cursor?:string)=>personalExamResultUrl(id,id,{view:'self',after:cursor}).replaceAll('&','&amp;');
+function expectNoPrintContent(html:string) {
+  assert.match(html,/No result was opened/);
+  assert.doesNotMatch(html,/<article|Print this released result|Synthetic exact exam title|Synthetic exam subject|Reviewed grade|Replacement grade|8\.10/);
+}
+test('own result print link carries the released version already shown and the exact calendar cursor',async()=>{
+  const reviewed=await renderResult('self',false,true);
+  const href=reviewed.html.match(/href="([^"]+)">Open print view for my result<\/a>/)?.[1];
+  assert.ok(href);
+  const next=new URL(href.replaceAll('&amp;','&'),'http://127.0.0.1');
+  assert.equal(next.pathname,'/workspace/'+id+'/my-exams/'+id+'/result/print');
+  assert.deepEqual(Object.fromEntries(next.searchParams),{version:'2',after});
+  const matched=await renderPrint(Object.fromEntries(next.searchParams));
+  assert.match(matched.html,/<article/);
+  assert.match(matched.html,/>Released version<\/dt><dd>2<\/dd>/);
+  assert.match(matched.html,/8\.10 out of 10\.00|Reviewed grade/);
+  assert.match(matched.html,/Print this released result/);
+  assert.deepEqual(matched.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+});
+test('the selected print version cannot be silently replaced, nor fetched historically',async()=>{
+  const reviewed=await renderResult('self',false,true);
+  const href=reviewed.html.match(/href="([^"]+)">Open print view for my result<\/a>/)?.[1];
+  assert.ok(href);
+  const selected=Object.fromEntries(new URL(href.replaceAll('&amp;','&'),'http://127.0.0.1').searchParams);
+  for(const version of [1,3]){
+    const f=await renderPrint(selected,{version});
+    assert.match(f.html,/does not match the result currently released/);
+    assert.ok(f.html.includes('href="'+ownReviewPath(after)+'"'));
+    expectNoPrintContent(f.html);
+    assert.deepEqual(f.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+  }
+  const withdrawn=await renderPrint({version:'2',after},{available:false});
+  assert.match(withdrawn.html,/No released result is available to print/);
+  expectNoPrintContent(withdrawn.html);
+});
+test('legacy unpinned print URL reopens same learner review without reading or printing a mark',async()=>{
+  const legacy=await renderPrint({after});
+  assert.match(legacy.html,/Review your current released result/);
+  assert.ok(legacy.html.includes('href="'+ownReviewPath(after)+'"'));
+  expectNoPrintContent(legacy.html);
+  assert.deepEqual(legacy.calls,[['student',token,id],['calendar',token,id,after]]);
+  for(const query of [{version:'02'}, {version:['2','2']}, {version:'9007199254740992'}, {version:'2',child},{version:'2',view:'family'}]) {
+    const calls:unknown[][]=[];
+    await assert.rejects(renderPrint(query,{calls}),missingPage);
+    assert.deepEqual(calls,[]);
+  }
+  for(const opts of [{deny:true},{visible:false}]){
+    const calls:unknown[][]=[];
+    await assert.rejects(renderPrint({},{...opts,calls}),missingPage);
+    assert.equal(calls.some(([kind])=>kind==='result'),false);
+  }
+});
+test('manual retry of an incomplete current result preserves the pinned version instead of defaulting to whichever is current',async()=>{
+  const f=await renderPrint({version:'2',after},{wire:body=>Response.json(body,{status:206,headers:{'Cache-Control':'no-store'}})});
+  expectNoPrintContent(f.html);
+  assert.match(f.html,/could not be verified/);
+  const href=f.html.match(/href="([^"]+)">Check this exact result again<\/a>/)?.[1];
+  assert.ok(href);
+  const link=new URL(href.replaceAll('&amp;','&'),'http://127.0.0.1');
+  assert.deepEqual(Object.fromEntries(link.searchParams),{version:'2',after});
+});

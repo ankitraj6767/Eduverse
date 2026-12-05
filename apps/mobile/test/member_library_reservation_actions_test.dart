@@ -607,6 +607,92 @@ void main() {
     },
   );
 
+  test('an own hold check never accepts a linked or expired selection', () async {
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _rows) {
+        return (200, [_hold(1, state: 'EXPIRED', position: null)]);
+      }
+      return _standard(r);
+    });
+    final access = await authorized(adapter);
+    final own = await directory.memberLibraryReservations(school, access);
+    final children = await directory.libraryReservationChildren(school, access);
+    final linked = await directory.memberLibraryReservations(
+      school,
+      access,
+      child: children.children.single,
+    );
+    for (final row in [own.rows.single, linked.rows.single]) {
+      expect(row.canCheckCurrentHold, isFalse);
+      final begin = adapter.requests.length;
+      await expectLater(
+        directory.currentOwnLibraryReservation(
+          school,
+          access,
+          row,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.length, begin);
+    }
+  });
+
+  testWidgets(
+    'checks one current own hold and restores the original history page',
+    (tester) async {
+      var exact = _hold(52);
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _rows && r.queryParameters['limit'] == 1) {
+          return (200, [exact]);
+        }
+        if (r.path == _rows && r.queryParameters['after'] == _holdId(50)) {
+          return (200, [_hold(51)]);
+        }
+        if (r.path == _rows && r.queryParameters['after'] == null) {
+          return (200, List.generate(50, (index) => _hold(index + 1)));
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'My reservations');
+      final next = find.text('Next page').hitTestable();
+      await tester.scrollUntilVisible(
+        next,
+        420,
+        maxScrolls: 160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      final begin = adapter.requests.length;
+      await tap(tester, 'Check current hold');
+      final point = adapter.requests.skip(begin).singleWhere(
+        (r) => r.path == _rows,
+      );
+      expect(point.method, 'GET');
+      expect(point.queryParameters, {'limit': 1, 'after': _holdId(50)});
+      expect(find.text('Selected reservation'), findsOneWidget);
+      expect(find.textContaining('This exact reservation'), findsOneWidget);
+      expect(find.text(_title), findsNothing);
+      expect(find.text('Review reservation cancellation'), findsNothing);
+
+      exact = _hold(51, state: 'READY', position: 1);
+      await tap(tester, 'Check the same reservation again');
+      expect(find.text('Status: Ready'), findsOneWidget);
+      expect(find.text('Review reservation cancellation'), findsNothing);
+      final beforeReturn = adapter.requests.length;
+      await tap(tester, 'Return to my reservations');
+      final resumed = adapter.requests.skip(beforeReturn).singleWhere(
+        (r) => r.path == _rows,
+      );
+      expect(resumed.queryParameters, {'limit': 50, 'after': _holdId(50)});
+      expect(find.text('Check current hold'), findsOneWidget);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test(
     'a later-page cancellation reads only its exact retained terminal record',
     () async {

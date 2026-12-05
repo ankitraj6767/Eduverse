@@ -144,6 +144,9 @@ class ConferenceChoice {
   final String _id;
   final ConferenceSchedule schedule;
   final bool canCancel;
+
+  /// Return navigation is opaque and still reauthorizes the original lane.
+  ConferenceCursor? get previousPage => _before;
 }
 
 class ConferencePage {
@@ -152,6 +155,12 @@ class ConferencePage {
   final List<ConferenceChoice> choices;
   final ConferenceCursor? next;
 }
+
+typedef GuardianConferenceReservationStatus = ({
+  String verifiedChildName,
+  ConferenceSchedule? schedule,
+  bool canCancel,
+});
 
 enum ConferenceActionIssue { denied, signedOut, stale, notSent, unconfirmed }
 
@@ -174,11 +183,13 @@ extension GuardianConferenceDirectory on SchoolDirectory {
   Future<GuardianConferenceAccess> conferenceAccess(
     SchoolMembership school, {
     CancelToken? cancel,
+    bool exactPrivateResponse = false,
   }) async {
     final scope = _conferenceScope(school);
     final enabled = await _getObject(
       '${_conferenceRoot(school)}/capabilities',
       cancel: cancel,
+      exactPrivateResponse: exactPrivateResponse,
       parse: (body) {
         final flag = body['enabled'];
         if (flag is! bool) throw _invalid;
@@ -298,6 +309,84 @@ extension GuardianConferenceDirectory on SchoolDirectory {
     );
   }
 
+  Future<GuardianConferenceReservationStatus> checkGuardianConferenceReservation(
+    SchoolMembership school,
+    GuardianConferenceAccess access,
+    ConferenceChild child,
+    ConferenceChoice selected, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _conferenceScope(school);
+    if (access._scope != scope ||
+        child._scope != scope ||
+        selected._scope != scope ||
+        selected._child != child._student ||
+        selected._lane != ConferenceLane.reservations) {
+      throw _forbidden;
+    }
+
+    void current() {
+      if (cancel.isCancelled || scope != _conferenceScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    Future<LinkedChild> prove() async {
+      current();
+      final fresh = await conferenceAccess(
+        school,
+        cancel: cancel,
+        exactPrivateResponse: true,
+      );
+      if (fresh._scope != scope) throw _forbidden;
+      final links = await _readLinkedChildren(
+        school,
+        after: child._previous,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      current();
+      final linked = links.children
+          .where((row) => row._studentId == child._student)
+          .firstOrNull;
+      if (links.familyAccess?._scope != _familyScope(school) ||
+          linked == null) {
+        throw _forbidden;
+      }
+      return linked;
+    }
+
+    await prove();
+    final after = _guardianConferencePredecessor(selected._id);
+    final detail = await _read<({ConferenceSchedule schedule, bool canCancel})?>(
+      '${_conferenceRoot(school)}/children/${child._student}/reservations',
+      query: {'limit': 1, 'after': ?after},
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      parse: (body) {
+        if (body is! List || body.length > 1) throw _invalid;
+        if (body.isEmpty) return null;
+        final row = body.single;
+        if (row is! Map<String, Object?>) throw _invalid;
+        // A later UUID can occupy the bounded slot after a removal. Never
+        // display it or interpret a missing match as cancellation.
+        if (_id(row) != selected._id) return null;
+        final canCancel = row['canCancel'];
+        if (row['active'] != true || canCancel is! bool) throw _invalid;
+        return (schedule: ConferenceSchedule._parse(row), canCancel: canCancel);
+      },
+    );
+    final linked = await prove();
+    return (
+      verifiedChildName: linked.displayName,
+      schedule: detail?.schedule,
+      canCancel: detail?.canCancel ?? false,
+    );
+  }
+
   Future<void> applyGuardianConferenceAction(
     SchoolMembership school,
     GuardianConferenceAccess access,
@@ -404,4 +493,14 @@ extension GuardianConferenceDirectory on SchoolDirectory {
       throw unconfirmed;
     }
   }
+}
+
+String? _guardianConferencePredecessor(String id) {
+  // PostgreSQL compares UUIDs by unsigned bytes. A nil ID sorts first.
+  final value = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (value == BigInt.zero) return null;
+  final hex = (value - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20)}';
 }

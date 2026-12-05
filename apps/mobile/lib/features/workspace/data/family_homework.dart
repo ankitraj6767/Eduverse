@@ -63,6 +63,7 @@ extension FamilyHomeworkDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-homework',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
       cancel: cancel,
+      requireCompleteResponse: true,
       parse: FamilyHomework._parse,
     );
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
@@ -73,7 +74,11 @@ extension FamilyHomeworkDirectory on SchoolDirectory {
       if (_session.protectedReadsSuspended || scope != _familyScope(school)) {
         throw _forbidden;
       }
-      final currentFamily = await myChildren(school, cancel: cancel);
+      final currentFamily = await _readLinkedChildren(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
       if (currentFamily.familyAccess?._scope != scope ||
           scope != _familyScope(school)) {
         throw _forbidden;

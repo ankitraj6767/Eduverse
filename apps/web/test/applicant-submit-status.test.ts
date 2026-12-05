@@ -319,7 +319,7 @@ test('a temporarily unavailable private receipt offers one neutral exact retry w
       assert.deepEqual(recovered.writes,[]);
       const signedOut=fixture(exactReceipt,{readback:exactReceipt,publicDefinition,signed:false});
       assert.doesNotMatch(await signedOut.renderFreshStatus(),/APP-[A-Z0-9]+|Submit application|Try checking application status again/);
-      assert.deepEqual(signedOut.reads,[[formApi,null]]);
+      assert.deepEqual(signedOut.reads,publicDefinition===404?[[formApi,null],[publicFormsApi,null]]:[[formApi,null]]);
     }
   }
 });
@@ -497,7 +497,7 @@ test('configured forms give staff a stable exact applicant link and a closed for
   assert.match(publicView,/not currently accepting applications/);
   assert.match(publicView,/Sign in to check application status/);
   assert.doesNotMatch(publicView,/Application reference|APP-[A-Z0-9]+|Submit application/);
-  assert.deepEqual(anonymous.reads,[[formApi,null]]);
+  assert.deepEqual(anonymous.reads,[[formApi,null],[publicFormsApi,null]]);
 
   const owner=fixture(exactReceipt,{publicDefinition:404,readback:{...exactReceipt,outcome:'ADMITTED'}});
   const signedView=await owner.renderFreshStatus(linkedSlug,linkedKey);

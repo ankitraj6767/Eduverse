@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { installPrivateHistoryConcealment } from '../private-history';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -15,6 +16,12 @@ export function RevalidatePrivatePage() {
   }, []);
   return null;
 }
+/** Conceal retained family report UI before relying on a fresh authorized document. */
+export function RetainedReportGuard() {
+  useLayoutEffect(() => installPrivateHistoryConcealment(window, document, 'checking-current-report-access'), []);
+  return <p id="checking-current-report-access" className="workspace-main" role="status" hidden>Checking current report access…</p>;
+}
+
 export function PrintReport() {
   const ready = useSyncExternalStore(subscribe, client, server);
   return <button type="button" className="button secondary" disabled={!ready} onClick={() => window.print()}>Print report card</button>;

@@ -438,6 +438,15 @@ test('verified applicant submits a configured private application without school
           await guardian.goto('/workspace');
           await expect(guardian.getByRole('heading',{name:'No schools are linked yet',exact:true})).toBeVisible();
           expect((await guardian.goto(attendancePath+selectedChild+recordedRange))?.status()).toBe(404);
+          // The identical report URL is private until this authenticated guardian redeems the invitation.
+          const beforeJoinReports=await guardian.goto(reportPath+selectedChild);
+          if (!beforeJoinReports) throw new Error('Expected the exact pre-join report response.');
+          expect(beforeJoinReports.status()).toBe(404);
+          expect(beforeJoinReports.url()).toBe(baseURL+reportPath+selectedChild);
+          expect(beforeJoinReports.headers()['cache-control']).toContain('no-store');
+          expect((await beforeJoinReports.text()).includes(applicantName)).toBe(false);
+          await expect(guardian.getByRole('heading',{name:'Released reports',exact:true})).toHaveCount(0);
+          await expect(guardian.getByRole('button',{name:/Download PDF|Print report card|Check report availability/})).toHaveCount(0);
 
           await guardian.goto(issuedLink);
           await expect(guardJoin.getByLabel('School ID',{exact:true})).toHaveValue(cedar);
@@ -474,6 +483,13 @@ test('verified applicant submits a configured private application without school
           await expect(mark.getByRole('cell',{name:'Present',exact:true})).toBeVisible();
           await expect(mark.getByRole('cell',{name:className+' · Section A',exact:true})).toBeVisible();
           await expect(mark.getByRole('cell',{name:yearName,exact:true})).toBeVisible();
+          if (!fresh) throw new Error('Expected the exact linked attendance response.');
+          const linkedAttendance=new URL(fresh.url());
+          expect(fresh.request().method()).toBe('GET');
+          expect(linkedAttendance.origin===baseURL&&linkedAttendance.pathname===attendancePath&&
+            linkedAttendance.searchParams.size===4&&linkedAttendance.searchParams.get('mode')==='children'&&
+            linkedAttendance.searchParams.get('child')===studentId&&linkedAttendance.searchParams.get('from')===schoolDay&&
+            linkedAttendance.searchParams.get('to')===schoolDay&&!linkedAttendance.hash).toBe(true);
           await test.step('diag:released-reports-for-the-same-newly-enrolled-child',async()=>{
             const reportLink=results.getByRole('link',{name:'View released report cards for this linked child',exact:true});
             await expect(reportLink).toHaveAttribute('href',reportPath+selectedChild);
@@ -484,6 +500,12 @@ test('verified applicant submits a configured private application without school
             expect(response.status()).toBe(200);
             expect(response.headers()['cache-control']).toContain('no-store');
             const released=guardian.getByRole('region',{name:'Released reports Linked child: '+applicantName,exact:true});
+            await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
+            // Availability is a separate explicit read, not evidence that a report was issued or delivered.
+            await released.getByRole('button',{name:'Check report availability',exact:true}).click();
+            await expect(released.getByRole('status').and(released.getByText(
+              'No availability was found for this selection. Released reports may still be listed.',{exact:true}
+            ))).toBeVisible();
             await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
             await expect(released.getByRole('link',{name:/Open report card/})).toHaveCount(0);
             await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
@@ -521,12 +543,63 @@ test('verified applicant submits a configured private application without school
           expect((await guardian.goto(attendancePath+unlinkedChild+recordedRange))?.status()).toBe(404);
           expect((await guardian.goto('/workspace/'+willow+'/my-attendance'+selectedChild+recordedRange))?.status()).toBe(404);
           expect((await guardian.goto(exactSetup.href))?.status()).toBe(404);
-        } finally { await distinct.close(); }
 
-        // Separately read the persisted relationship in the original staff scope.
-        expect((await staff.reload())?.status()).toBe(200);
-        await expect(enrolled).toContainText('1 active guardian account was returned for this student.');
-        await expect(staff.getByLabel('Private invitation code',{exact:true})).toHaveCount(0);
+          // Re-read the single relationship in the original admissions scope before opening management.
+          expect((await staff.reload())?.status()).toBe(200);
+          await expect(enrolled).toContainText('1 active guardian account was returned for this student.');
+          await expect(staff.getByLabel('Private invitation code',{exact:true})).toHaveCount(0);
+          expect((await staff.goto(exactStudent.pathname))?.status()).toBe(200);
+          await expect(staff.getByRole('heading',{name:applicantName,exact:true})).toBeVisible();
+          const manage=staff.getByRole('navigation',{name:'Student record tools',exact:true})
+            .getByRole('link',{name:'Guardian access',exact:true});
+          const managePath=exactStudent.pathname+'/guardians';
+          await expect(manage).toHaveAttribute('href',managePath);
+          await manage.click();
+          await expect(staff).toHaveURL(baseURL+managePath);
+          const links=staff.getByRole('region',{name:'Linked guardian accounts',exact:true});
+          const row=links.getByRole('listitem');
+          await expect(row).toHaveCount(1);
+          await row.getByText('Revoke access',{exact:true}).click();
+          const revoke=row.getByRole('form',{name:/^Revoke guardian /});
+          await revoke.getByRole('checkbox',{name:'Confirm removing this guardian’s access',exact:true}).check();
+
+          let revokePosts=0;
+          const observeRevoke=(req:Request)=>{
+            if(req.method()==='POST'&&req.url()===baseURL+managePath)revokePosts++;
+          };
+          staff.on('request',observeRevoke);
+          try {
+            await revoke.getByRole('button',{name:'Confirm revoke',exact:true}).click();
+            const empty=links.getByText('No active guardian accounts are listed on this page.',{exact:true});
+            await expect(empty).toBeVisible();
+            const readback=await staff.reload();
+            expect(readback?.url()).toBe(baseURL+managePath);
+            expect(readback?.request().method()).toBe('GET');
+            expect(readback?.status()).toBe(200);
+            expect(readback?.headers()['cache-control']).toContain('no-store');
+            await expect(empty).toBeVisible();
+            await expect(row).toHaveCount(0);
+            expect(revokePosts).toBe(1);
+          } finally { staff.off('request',observeRevoke); }
+
+          // The same authenticated guardian still has the school membership, not this learner's relationship.
+          const chooser=await guardian.goto('/workspace');
+          expect(chooser?.status()).toBe(200);
+          await expect(guardian.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();
+          await expect(guardian.getByRole('link',{name:/Cedar School/})).toHaveAttribute('href','/workspace/'+cedar);
+          for (const url of [linkedAttendance.href,baseURL+reportPath+selectedChild]) {
+            const denied=await guardian.goto(url);
+            expect(denied?.url()).toBe(url);
+            expect(denied?.request().method()).toBe('GET');
+            expect(denied?.status()).toBe(404);
+            expect(denied?.headers()['cache-control']).toContain('no-store');
+            expect((await denied?.text())?.includes(applicantName)).toBe(false);
+            await expect(guardian.getByRole('region',{name:'Recorded attendance',exact:true})).toHaveCount(0);
+            await expect(guardian.getByRole('cell',{name:'Present',exact:true})).toHaveCount(0);
+            await expect(guardian.getByRole('heading',{name:'Released reports',exact:true})).toHaveCount(0);
+            await expect(guardian.getByRole('button',{name:/Download PDF|Print report card|Check report availability/})).toHaveCount(0);
+          }
+        } finally { await distinct.close(); }
       });
     } finally { staff.off('request',observePlacement); }
   } finally { await registrar.close(); }

@@ -20,6 +20,27 @@ export async function publishedForms(school: string) {
   } catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
 }
 
+// A missing public detail is deliberately ambiguous. A complete positive
+// response from the school's public catalogue is enough for navigation only.
+export async function hasOtherPublishedForms(school: string, form: string): Promise<boolean> {
+  const path = root(school);
+  const current = applicantFormKey.parse(form);
+  try {
+    const result = await response(path);
+    const media = result.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+    if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
+      void result.body?.cancel().catch(() => {});
+      return false;
+    }
+    const list = z.array(publicFormSummary).max(100).safeParse(await result.json());
+    return list.success && list.data.some(({formKey}) => formKey !== current);
+  } catch (error) {
+    if (error instanceof ApiError || error instanceof SyntaxError || error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return false;
+    throw error;
+  }
+}
+
 export class IncompletePublishedApplicationForm extends Error {
   constructor() { super('Incomplete published application form'); }
 }

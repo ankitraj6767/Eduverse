@@ -250,7 +250,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AdmissionCaseLink? _admission;
   FeePlanLink? _feePlan;
   ExamResultSelection? _examResult;
-  _StudentExamReturn? _studentExamReturn;
+  _ExamScheduleReturn? _studentExamReturn;
   ReportCardChild? _reportChild;
   _ReportChildPage? _reportChildReturnPage;
   ReportCardSelection? _reportCard;
@@ -258,6 +258,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ReportAvailabilityAccess? _reportAvailability;
   GuardianExamSelection? _guardianExam;
   GuardianExamChildSelection? _guardianExamChild;
+  _ExamScheduleReturn? _guardianExamReturn;
+  _GuardianExamChooserReturn? _guardianExamChooserReturn;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
   StudentPlacement? _placementProvenance;
@@ -494,8 +496,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _guardianExamChild = null;
       } else if (_guardianExam != null) {
         _guardianExam = null;
+        _guardianExamChooserReturn = null;
       } else if (_familyExams != null) {
         _familyExams = null;
+        _guardianExamReturn = null;
       } else if (_examResult != null) {
         _examResult = null;
       } else if (_learnerDayTimetable != null) {
@@ -571,11 +575,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _reportReturnPage = null;
         _reportChildReturnPage = null;
         _studentExamReturn = null;
+        _guardianExamReturn = null;
+        _guardianExamChooserReturn = null;
       } else {
         _school = null;
         _reportReturnPage = null;
         _reportChildReturnPage = null;
         _studentExamReturn = null;
+        _guardianExamReturn = null;
+        _guardianExamChooserReturn = null;
         _load();
       }
     });
@@ -1332,7 +1340,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         runtime: widget.runtime,
         exam: exam,
-        select: (child) => setState(() => _guardianExamChild = child),
+        returnFromResult: _guardianExamChooserReturn,
+        select: (child, position) => setState(() {
+          _guardianExamChooserReturn = position;
+          _guardianExamChild = child;
+        }),
       );
     }
     final selection = _examResult;
@@ -1349,12 +1361,19 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       school: school,
       runtime: widget.runtime,
       asGuardian: asGuardian,
-      returnFromStudentResult: asGuardian == null ? _studentExamReturn : null,
+      returnFromStudentResult: asGuardian == null && _guardianExamReturn == null
+          ? _studentExamReturn
+          : null,
+      returnFromGuardianResult: _guardianExamReturn,
       openResult: (exam, position) => setState(() {
         _studentExamReturn = position;
         _examResult = exam;
       }),
-      openGuardianResult: (exam) => setState(() => _guardianExam = exam),
+      openGuardianResult: (exam, position) => setState(() {
+        _guardianExamReturn = position;
+        _guardianExamChooserReturn = null;
+        _guardianExam = exam;
+      }),
     );
   }
 

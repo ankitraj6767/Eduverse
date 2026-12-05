@@ -611,6 +611,66 @@ void main() {
   );
 
   testWidgets(
+    'linked exact 404 gives neutral retry and another child without inferring eligibility',
+    (tester) async {
+      var missing = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap) return (200, _roles(own: false));
+        if (r.path == childrenPath) return (200, [child(1), child(2)]);
+        if (r.path == _linked(1, 1)) {
+          return missing
+              ? (404, null)
+              : (200, _snapshot(registered: true, guardian: true));
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Linked child registration');
+      await tap(tester, 'Linked child 1');
+      expect(find.text('Linked registration could not be verified'), findsOneWidget);
+      expect(find.text('Status: Registered'), findsNothing);
+      expect(find.text('No registration is recorded.'), findsNothing);
+      expect(find.text('No registration is visible for this linked child and event.'),
+          findsNothing);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(find.text('Review event registration'), findsNothing);
+
+      missing = false;
+      await tap(tester, 'Check this linked registration again');
+      expect(find.text('Status: Registered'), findsOneWidget);
+      missing = true;
+      await tap(tester, 'Refresh event registration');
+      expect(find.text('Linked registration could not be verified'), findsOneWidget);
+      await tap(tester, 'Choose another linked child');
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 2'), findsOneWidget);
+      final reads = adapter.requests.where((r) => r.path.startsWith(_seat(1)));
+      expect(reads.map((r) => r.path),
+          [_linked(1, 1), _linked(1, 1), _linked(1, 1)]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'a complete guardian receipt without a visible seat does not prove absence',
+    (tester) async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap) return (200, _roles(own: false));
+        if (r.path == _linked(1, 1)) return (200, _snapshot(guardian: true));
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Linked child registration');
+      await tap(tester, 'Linked child 1');
+      expect(find.text('No registration is visible for this linked child and event.'),
+          findsOneWidget);
+      expect(find.text('No registration is recorded.'), findsNothing);
+      expect(find.text('Review event registration'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'app-lock cancels pending write and never reveals late registered state',
     (tester) async {
       final waiting = Completer<(int, Object?)>();

@@ -17,6 +17,7 @@ import { staffCertificateCapability } from '../../../../../lib/staff-certificate
 import { CERT_GRANTS, certificateGrants, certificatePath } from '../../../../../lib/staff-certificate-contracts';
 import { getStaffRecognitionCapability } from '../../../../../lib/staff-recognition-api';
 import { RECOGNITION_GRANTS, recognitionGrants, staffRecognitionPath } from '../../../../../lib/staff-recognition-contracts';
+import { canReadRecordedPlacementHistory, recordedPlacementHistoryPath } from '../../../../../lib/recorded-placement-history';
 import { studentRecord } from '../../../../../lib/student-record-api';
 import { STUDENT_READ, STUDENT_UPDATE } from '../../../../../lib/student-record-contracts';
 import { EduverseMark } from '../../../../mark';
@@ -70,6 +71,8 @@ export default async function StudentProfile({ params, searchParams }: {
   const admissionReturn = entry?.student === record.id && !entry.target ? entry.admissionReturn : undefined;
   const placementPath = canPlace
     ? academicPlacementPath(school.id, (admissionReturn && receivedSelection) || await sealAcademicPlacement(key(), token, school.id, record.id)) : null;
+  const historyPath = canReadRecordedPlacementHistory(school.permissions)
+    ? recordedPlacementHistoryPath(school.id,record.id,from.data) : null;
   const directoryPath = '/workspace/' + school.id + (from.data ? '?' + new URLSearchParams({ after: from.data }) : '');
   const guardianPath = '/workspace/' + school.id + '/students/' + record.id + '/guardians' +
     (from.data ? '?' + new URLSearchParams({ from: from.data }) : '');
@@ -84,7 +87,8 @@ export default async function StudentProfile({ params, searchParams }: {
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
       {admissionReturn && <p><Link className="text-link" href={admissionPlacementReturnPath(school.id, admissionReturn)}
         prefetch={false}>Back to this admission case</Link></p>}
-      {(placementPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+      {(placementPath || historyPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+        {historyPath && <Link className="button secondary" href={historyPath} prefetch={false}>Recorded academic placements <span aria-hidden="true">→</span></Link>}
         {placementPath && <Link className="button secondary" href={placementPath} prefetch={false}>Place this student <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={guardianPath}>Guardian access <span aria-hidden="true">→</span></Link>}
         {canAssignTransport && <a className="button secondary" href={staffAssignmentPath(school.id, record.id)}>Transport assignment <span aria-hidden="true">→</span></a>}
