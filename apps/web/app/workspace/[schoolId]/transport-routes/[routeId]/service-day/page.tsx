@@ -4,6 +4,7 @@ import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {staffTransportDetail} from '../../../../../../lib/transport-staff-api';
 import {transportDetailQuery,transportId,transportStaffReadPath} from '../../../../../../lib/transport-staff-contracts';
+import {assignedRecordedEndHref} from '../../../../../../lib/transport-assigned-recorded-end';
 import {staffTripCapability} from '../../../../../../lib/transport-trip-api';
 import {recordedServiceDayTripPath,tripStateLabel,type TripRecord} from '../../../../../../lib/transport-trip-contracts';
 import {mayOpenRouteServiceDay,readRouteServiceDay,routeServiceDayPath} from '../../../../../../lib/transport-service-day-api';
@@ -46,8 +47,10 @@ export default async function RouteServiceDay({params,searchParams}:{
   }
   const row=(label:string,trip:TripRecord|null)=>{
     const link=trip?recordedServiceDayTripPath(school.id,route.id,scope,caps.schoolToday,trip):null;
+    const end=trip?assignedRecordedEndHref(school.id,route.id,scope,caps.schoolToday,trip):null;
     return <div><dt>{label} trip</dt><dd>{trip?tripStateLabel[trip.state]:'No '+label.toLowerCase()+' trip shown for your access'}
-      {link&&<p><a href={link} className="text-link">Open this recorded {label.toLowerCase()} trip</a></p>}</dd></div>;
+      {link&&<p><a href={link} className="text-link">Open this recorded {label.toLowerCase()} trip</a></p>}
+      {end&&<p><a href={end} className="text-link" aria-label={'Check recorded end for '+label.toLowerCase()+' trip'}>Check recorded end</a></p>}</dd></div>;
   };
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="School-day trips for this route" caption="Staff transport">
     <p><a href={transportStaffReadPath(school.id,scope,route.id)}>Back to exact route plan</a></p>
