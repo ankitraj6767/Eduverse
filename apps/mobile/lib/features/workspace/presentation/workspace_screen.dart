@@ -20,6 +20,7 @@ import '../data/released_report_selection.dart' show releasedReportReturnPage;
 import '../data/school_directory.dart';
 import '../data/unconfirmed_homework_read.dart';
 import '../data/workspace_providers.dart';
+import 'learner_day_timetable_view.dart';
 
 part 'workspace_appearance_view.dart';
 part 'academic_browse.dart';
@@ -270,6 +271,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showFamilyReceipts = false;
   _ClassTool? _classTool;
   _StudentWorkSelection? _studentWork;
+  ({SchoolMembership school, int account, int epoch})? _learnerDayTimetable;
   _StudentHomeworkReturnPage? _studentHomeworkReturnPage;
   final _submissionForm = GlobalKey<_StudentHomeworkSubmissionViewState>();
   final _assignedAttendance = GlobalKey<_ClassAttendanceViewState>();
@@ -496,6 +498,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyExams = null;
       } else if (_examResult != null) {
         _examResult = null;
+      } else if (_learnerDayTimetable != null) {
+        _learnerDayTimetable = null;
       } else if (_studentWork != null) {
         _submissionForm.currentState?._forget();
         _studentWork = null;
@@ -859,6 +863,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
                   studentHomework: () => setState(() {
+                    _learnerDayTimetable = null;
                     _studentHomeworkReturnPage = null;
                     _area = _WorkspaceArea.studentHomework;
                   }),
@@ -1354,6 +1359,34 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _studentHomeworkPage(SchoolMembership school) {
+    final selected = _learnerDayTimetable;
+    final runtime = widget.runtime;
+    final session = runtime.session;
+    bool current(int account, int epoch) =>
+        mounted &&
+        identical(_school, school) &&
+        identical(widget.runtime, runtime) &&
+        _area == _WorkspaceArea.studentHomework &&
+        _studentWork == null &&
+        session.phase == SessionPhase.signedIn &&
+        !session.protectedReadsSuspended &&
+        session.generation == account &&
+        session.protectedReadEpoch == epoch;
+
+    if (selected != null) {
+      if (!identical(school, selected.school) ||
+          !current(selected.account, selected.epoch)) {
+        return const _Notice(
+          'Learner access could not be verified',
+          'Go back and start a new check in My homework.',
+        );
+      }
+      return LearnerDayTimetableView(
+        key: ValueKey((school.id, selected.account, selected.epoch)),
+        school: school,
+        runtime: runtime,
+      );
+    }
     final work = _studentWork;
     if (work == null) {
       return _StudentHomeworkView(
@@ -1361,6 +1394,17 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         runtime: widget.runtime,
         returnPage: _studentHomeworkReturnPage,
+        openRegularPeriods: (account, epoch) {
+          if (current(account, epoch)) {
+            setState(
+              () => _learnerDayTimetable = (
+                school: school,
+                account: account,
+                epoch: epoch,
+              ),
+            );
+          }
+        },
         select: (selection, position) => setState(() {
           _studentHomeworkReturnPage = position;
           _studentWork = selection;
