@@ -97,6 +97,7 @@ part 'school_stock_alerts_view.dart';
 part 'school_stock_view.dart';
 part 'staff_leave_view.dart';
 part 'student_homework_feedback_view.dart';
+part 'staff_homework_draft_release_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'placement_transition_context_view.dart';
@@ -232,6 +233,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showTimetable = false;
   bool _showClassAnnouncements = false;
   final _classAnnouncements = GlobalKey<_StaffClassAnnouncementsViewState>();
+  bool _showStaffHomeworkDraftRelease = false;
+  final _staffHomeworkDraftRelease =
+      GlobalKey<_StaffHomeworkDraftReleaseViewState>();
   AssignedTimetableTerm? _timetableTerm;
   TimetablePeriod? _lessonPeriod;
   final _lessonPlanView = GlobalKey<_AssignedLessonPlanViewState>();
@@ -340,6 +344,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openStaffClassAnnouncements() =>
       setState(() => _showClassAnnouncements = true);
+
+  void _openStaffHomeworkDraftRelease() =>
+      setState(() => _showStaffHomeworkDraftRelease = true);
 
   void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
     _lessonPeriod = null;
@@ -509,6 +516,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showClassAnnouncements) {
         if (_classAnnouncements.currentState?._back() ?? false) return;
         _showClassAnnouncements = false;
+      } else if (_showStaffHomeworkDraftRelease) {
+        if (_staffHomeworkDraftRelease.currentState?._back() ?? false) return;
+        _showStaffHomeworkDraftRelease = false;
       } else if (_showTimetable) {
         _showTimetable = false;
       } else if (_classAgenda != null) {

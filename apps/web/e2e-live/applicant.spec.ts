@@ -399,7 +399,14 @@ test('verified applicant submits a configured private application without school
         expect(issuedLink==='/join-school?school='+cedar&&!issuedLink.includes(code)).toBe(true);
         if (!issuedLink) throw new Error('Expected the private school-join handoff.');
         const attendancePath='/workspace/'+cedar+'/my-attendance';
+        const reportPath='/workspace/'+cedar+'/my-report-cards';
+        // The ordinary live-auth matrix seeds a real synthetic Cedar peer and
+        // a separate Willow school; neither is linked to this guardian.
+        const cedarPeer='ab410000-0000-4000-8000-000000000001';
+        const willow='ab100000-0000-4000-8000-000000000002';
+        expect(studentId).not.toBe(cedarPeer);
         const selectedChild='?'+new URLSearchParams({mode:'children',child:studentId});
+        const unlinkedChild='?'+new URLSearchParams({mode:'children',child:cedarPeer});
         const recordedRange='&'+new URLSearchParams({from:schoolDay,to:schoolDay});
 
         // The originally signed-in applicant does not match the invitation email.
@@ -469,7 +476,6 @@ test('verified applicant submits a configured private application without school
           await expect(mark.getByRole('cell',{name:yearName,exact:true})).toBeVisible();
           await test.step('diag:released-reports-for-the-same-newly-enrolled-child',async()=>{
             const reportLink=results.getByRole('link',{name:'View released report cards for this linked child',exact:true});
-            const reportPath='/workspace/'+cedar+'/my-report-cards';
             await expect(reportLink).toHaveAttribute('href',reportPath+selectedChild);
             const [response]=await Promise.all([
               guardian.waitForResponse(reply=>reply.request().isNavigationRequest()&&reply.url()===baseURL+reportPath+selectedChild),
@@ -483,8 +489,37 @@ test('verified applicant submits a configured private application without school
             await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
             await expect(guardian.getByRole('button',{name:/Download PDF|Print report card/})).toHaveCount(0);
           });
-          expect((await guardian.goto(attendancePath+'?mode=children&child=ab410000-0000-4000-8000-000000000001'+recordedRange))?.status()).toBe(404);
-          expect((await guardian.goto('/workspace/ab100000-0000-4000-8000-000000000002/my-attendance'+selectedChild+recordedRange))?.status()).toBe(404);
+          await test.step('diag:released-reports-deny-unlinked-child-and-cross-school',async()=>{
+            // Change one boundary at a time from the successful report URL:
+            // an existing peer in Cedar, then the newly enrolled child under Willow.
+            const deniedPaths=[reportPath+unlinkedChild,'/workspace/'+willow+'/my-report-cards'+selectedChild];
+            let reportWrites=0;
+            const observeReports=(req:Request)=>{
+              const url=new URL(req.url());
+              if(url.origin===baseURL&&/\/my-report-cards(?:\/|$)/.test(url.pathname)&&
+                !['GET','HEAD'].includes(req.method()))reportWrites++;
+            };
+            guardian.on('request',observeReports);
+            try {
+              for(const path of deniedPaths){
+                const denied=await guardian.goto(path);
+                if(!denied)throw new Error('Expected a response to the exact report request.');
+                expect(denied.status()).toBe(404);
+                expect(denied.url()).toBe(baseURL+path);
+                expect(denied.request().method()).toBe('GET');
+                expect(denied.headers()['cache-control']).toContain('no-store');
+                await expect(guardian.getByRole('heading',{name:'Released reports',exact:true})).toHaveCount(0);
+                await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
+                await expect(guardian.getByRole('link',{name:/Open report card|View reports for/})).toHaveCount(0);
+                await expect(guardian.getByRole('button',{name:/Download PDF|Print report card|Check report availability/})).toHaveCount(0);
+                const html=await denied.text();
+                expect(!html.includes(applicantName)&&!html.includes('Synthetic JWT Cedar')).toBe(true);
+              }
+              expect(reportWrites).toBe(0);
+            } finally { guardian.off('request',observeReports); }
+          });
+          expect((await guardian.goto(attendancePath+unlinkedChild+recordedRange))?.status()).toBe(404);
+          expect((await guardian.goto('/workspace/'+willow+'/my-attendance'+selectedChild+recordedRange))?.status()).toBe(404);
           expect((await guardian.goto(exactSetup.href))?.status()).toBe(404);
         } finally { await distinct.close(); }
 
