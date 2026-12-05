@@ -189,6 +189,98 @@ void main() {
     }
   });
 
+  test(
+    'rejects incomplete assignment and empty relationship responses',
+    () async {
+      var homeworkStatus = 200;
+      var childrenStatus = 200;
+      String? rangedPath;
+      var rows = <Object?>[_assignment(1)];
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          childrenPath => (childrenStatus, [child(1)]),
+          _homework => (homeworkStatus, rows),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (response.requestOptions.path == rangedPath) {
+              response.headers.set('Content-Range', 'bytes 0-3/200');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await signIn();
+      final access = (await directory.myChildren(school)).familyAccess!;
+      final incomplete = failure(DirectoryFailureKind.invalidResponse);
+      for (final responseRows in [
+        <Object?>[_assignment(1)],
+        <Object?>[],
+      ]) {
+        rows = responseRows;
+        for (final (code, withRange) in [(206, false), (200, true)]) {
+          homeworkStatus = code;
+          rangedPath = withRange ? _homework : null;
+          adapter.requests.clear();
+          await expectLater(directory.myHomework(school, access), incomplete);
+          expect(adapter.requests.map((r) => r.path), [_homework]);
+        }
+      }
+
+      homeworkStatus = 200;
+      for (final (code, withRange) in [(206, false), (200, true)]) {
+        childrenStatus = code;
+        rangedPath = withRange ? childrenPath : null;
+        adapter.requests.clear();
+        await expectLater(directory.myHomework(school, access), incomplete);
+        expect(adapter.requests.map((r) => r.path), [_homework, childrenPath]);
+      }
+      childrenStatus = 200;
+      rangedPath = null;
+      expect((await directory.myHomework(school, access)).assignments, isEmpty);
+      rows = [_assignment(1)];
+      expect(
+        (await directory.myHomework(school, access)).assignments.single.title,
+        'Plant growth exercise 1',
+      );
+    },
+  );
+
+  testWidgets('does not render assignments before a whole response', (
+    tester,
+  ) async {
+    var status = 206;
+    final assignment = _assignment(1);
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        _memberships => (200, [activeMember]),
+        childrenPath => (200, [child(1)]),
+        _homework => (status, [assignment]),
+        _ => (404, null),
+      },
+    );
+    await openChildren(tester, adapter);
+    await openHomework(tester);
+    expect(find.text('Family homework could not be loaded'), findsOneWidget);
+    expect(find.text('Plant growth exercise 1'), findsNothing);
+    expect(
+      find.text('No published homework is shared with this account.'),
+      findsNothing,
+    );
+
+    status = 200;
+    final before = adapter.requests.length;
+    await tester.tap(find.text('Try again').hitTestable());
+    await tester.pumpAndSettle();
+    expect(adapter.requests.skip(before).map((r) => r.path), [_homework]);
+    expect(find.text('Plant growth exercise 1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('unlinked account has no entry and sends no homework requests', (
     tester,
   ) async {
