@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -17,6 +18,7 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
 const _calendar = '/api/v1/schools/$schoolId/my-calendar';
+const _ownStudent = '/api/v1/schools/$schoolId/my-student';
 const _eventAccess =
     '/api/v1/schools/$schoolId/calendar-event-registration/capabilities';
 const _start = '2028-02-28';
@@ -31,6 +33,49 @@ Map<String, Object?> _event(int i) => {
   'classLabel': i == 1 ? null : 'Synthetic class',
   'section': i == 1 ? null : 'B',
 };
+
+final _closureRead = '$_calendar/closures/${_event(1)['id']}';
+
+String _closureBody({
+  Object? id,
+  String startsOn = '2028-02-29',
+  String endsOn = '2028-03-01',
+  String scope = 'SCHOOL_WIDE',
+}) =>
+    '{"scope":"$scope","endsOn":"$endsOn","id":"${id ?? _event(1)['id']}",'
+    '"startsOn":"$startsOn"}';
+
+ResponseBody _closureResponse({
+  String? body,
+  int status = 200,
+  String contentType = 'application/json',
+  String? cacheControl = 'private, no-store',
+  String? contentRange,
+}) => ResponseBody.fromString(
+  body ?? _closureBody(),
+  status,
+  headers: {
+    Headers.contentTypeHeader: [contentType],
+    if (cacheControl != null) 'cache-control': [cacheControl],
+    if (contentRange != null) 'content-range': [contentRange],
+  },
+);
+
+class _ClosureAdapter extends DirectoryAdapter {
+  _ClosureAdapter(super.reply, this.exact);
+  final FutureOr<ResponseBody> Function() exact;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _closureRead) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return exact();
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -227,6 +272,321 @@ void main() {
         _calendar,
         _membership,
       ]);
+    },
+  );
+
+  test(
+    'own school-wide action is opt-in and reproof binds exact page',
+    () async {
+      final adapter = _ClosureAdapter(
+        (request) => switch (request.path) {
+          _ownStudent => (200, {'displayName': 'Synthetic own learner'}),
+          _calendar => (
+            200,
+            [
+              _event(1),
+              {..._event(2), 'kind': 'CLOSURE'},
+              _event(3),
+            ],
+          ),
+          _ => standard(request),
+        },
+        _closureResponse,
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final plain = await directory.myCalendar(school, range);
+      expect(plain.canCheckOwnSchoolWideClosure(plain.events.first), isFalse);
+
+      final page = await directory.myCalendar(
+        school,
+        range,
+        includeOwnSchoolWideClosureCheck: true,
+      );
+      expect(page.events.map(page.canCheckOwnSchoolWideClosure), [
+        true,
+        false,
+        false,
+      ]);
+      expect(page.canCheckOwnSchoolWideClosure(plain.events.first), isFalse);
+      expect(adapter.requests.map((r) => r.path), [
+        _membership,
+        _calendar,
+        _membership,
+        _calendar,
+        _ownStudent,
+      ]);
+
+      final taken = adapter.requests.length;
+      await directory.checkOwnSchoolWideClosure(
+        school,
+        range,
+        page,
+        page.events.first,
+      );
+      final reads = adapter.requests.skip(taken).toList();
+      expect(reads.map((r) => r.path), [
+        _ownStudent,
+        _membership,
+        _calendar,
+        _closureRead,
+        _ownStudent,
+      ]);
+      expect(reads[2].queryParameters, {
+        'from': _start,
+        'to': _end,
+        'limit': 50,
+      });
+      expect(reads[3].queryParameters, isEmpty);
+      expect(
+        reads.every(
+          (r) =>
+              r.method == 'GET' &&
+              r.data == null &&
+              r.followRedirects == false &&
+              r.headers['Cache-Control'] == 'no-store' &&
+              r.headers['Authorization'] == 'Bearer access-initial',
+        ),
+        isTrue,
+      );
+      session.suspendProtectedReads();
+      expect(page.canCheckOwnSchoolWideClosure(page.events.first), isFalse);
+    },
+  );
+
+  test(
+    'unlinked or incomplete learner proof never enables a union row',
+    () async {
+      await signIn();
+      for (final studentReply in [
+        (404, null),
+        (206, {'displayName': 'Synthetic learner'}),
+        (200, {'displayName': ''}),
+      ]) {
+        final adapter = DirectoryAdapter(
+          (r) => r.path == _ownStudent ? studentReply : standard(r),
+        );
+        dio.httpClientAdapter = adapter;
+        final data = await directory.myCalendar(
+          school,
+          range,
+          includeOwnSchoolWideClosureCheck: true,
+        );
+        expect(data.events, hasLength(1));
+        expect(data.canCheckOwnSchoolWideClosure(data.events.single), isFalse);
+        await expectLater(
+          directory.checkOwnSchoolWideClosure(
+            school,
+            range,
+            data,
+            data.events.single,
+          ),
+          failure(DirectoryFailureKind.forbidden),
+        );
+        expect(adapter.requests.map((r) => r.path), [
+          _membership,
+          _calendar,
+          _ownStudent,
+        ]);
+      }
+    },
+  );
+
+  test('only complete exact no-store closure responses prove the row', () async {
+    await signIn();
+    for (final response in [
+      _closureResponse(status: 206),
+      _closureResponse(contentRange: 'items 0-0/2'),
+      _closureResponse(cacheControl: 'public, no-store'),
+      _closureResponse(cacheControl: null),
+      _closureResponse(contentType: 'text/plain'),
+      _closureResponse(body: _closureBody(scope: 'CLASS')),
+      _closureResponse(body: _closureBody(id: _event(2)['id'])),
+      _closureResponse(body: _closureBody(startsOn: _start)),
+      _closureResponse(body: _closureBody(endsOn: _end)),
+      _closureResponse(
+        body:
+            '{"scope":"CLASS","scope":"SCHOOL_WIDE","id":"${_event(1)['id']}",'
+            '"startsOn":"2028-02-29","endsOn":"2028-03-01"}',
+      ),
+      _closureResponse(
+        body:
+            '{"scope":"SCHOOL_WIDE",'
+            '"learner":"Never expected","id":"${_event(1)['id']}",'
+            '"startsOn":"2028-02-29","endsOn":"2028-03-01"}',
+      ),
+    ]) {
+      final adapter = _ClosureAdapter(
+        (r) => r.path == _ownStudent
+            ? (200, {'displayName': 'Synthetic learner'})
+            : standard(r),
+        () => response,
+      );
+      dio.httpClientAdapter = adapter;
+      final data = await directory.myCalendar(
+        school,
+        range,
+        includeOwnSchoolWideClosureCheck: true,
+      );
+      await expectLater(
+        directory.checkOwnSchoolWideClosure(
+          school,
+          range,
+          data,
+          data.events.single,
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.last.path, _closureRead);
+      expect(
+        adapter.requests.where((r) => r.path == _ownStudent),
+        hasLength(2),
+      );
+    }
+  });
+
+  test(
+    'page cancellation, date replay, scope revocation and post-read loss fail closed',
+    () async {
+      var currentRecord = _event(1);
+      var hasOwnStudent = true;
+      final adapter = _ClosureAdapter(
+        (r) => switch (r.path) {
+          _ownStudent when hasOwnStudent => (
+            200,
+            {'displayName': 'Synthetic learner'},
+          ),
+          _calendar => (200, [currentRecord]),
+          _ => standard(r),
+        },
+        () {
+          hasOwnStudent = false;
+          return _closureResponse();
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final pageCancel = CancelToken();
+      final data = await directory.myCalendar(
+        school,
+        range,
+        cancel: pageCancel,
+        includeOwnSchoolWideClosureCheck: true,
+      );
+      final row = data.events.single;
+      final differentRange = SchoolCalendarRange.tryParse(
+        _start,
+        '2028-03-03',
+      )!;
+      final beforeReplay = adapter.requests.length;
+      await expectLater(
+        directory.checkOwnSchoolWideClosure(school, differentRange, data, row),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(beforeReplay));
+      currentRecord = {
+        ..._event(1),
+        'classLabel': 'Other class',
+        'section': 'A',
+      };
+      await expectLater(
+        directory.checkOwnSchoolWideClosure(school, range, data, row),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests.where((r) => r.path == _closureRead), isEmpty);
+      currentRecord = _event(1);
+      await expectLater(
+        directory.checkOwnSchoolWideClosure(school, range, data, row),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _closureRead),
+        hasLength(1),
+      );
+      expect(adapter.requests.last.path, _ownStudent);
+      pageCancel.cancel();
+      expect(data.canCheckOwnSchoolWideClosure(row), isFalse);
+      final beforeCancel = adapter.requests.length;
+      await expectLater(
+        directory.checkOwnSchoolWideClosure(school, range, data, row),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(beforeCancel));
+    },
+  );
+
+  testWidgets(
+    'only explicit own-closure checks show dated readback; refresh drops it',
+    (tester) async {
+      var exactChecks = 0;
+      final adapter = _ClosureAdapter(
+        (r) => r.path == _ownStudent
+            ? (200, {'displayName': 'Never display own proof name'})
+            : standard(r),
+        () => _closureResponse(status: ++exactChecks == 1 ? 404 : 200),
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      expect(exactChecks, 0);
+      await tapInList(tester, 'Check this closure');
+      const unavailable =
+          'Could not verify this closure. This does not mean school is open.';
+      const confirmed =
+          'The school-wide closure is still recorded for the dates shown.';
+      expect(find.text(unavailable), findsOneWidget);
+      expect(find.text(confirmed), findsNothing);
+      await tapInList(tester, 'Check this closure again');
+      expect(exactChecks, 2);
+      expect(find.text(unavailable), findsNothing);
+      expect(find.text(confirmed), findsOneWidget);
+      expect(find.text('Never display own proof name'), findsNothing);
+      expect(find.text(_event(1)['id']! as String), findsNothing);
+      expect(find.text('School closed today'), findsNothing);
+      await tapInList(tester, 'Refresh calendar', -120);
+      expect(find.text(confirmed), findsNothing);
+      expect(exactChecks, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'leaving the foreground discards pending own closure confirmation',
+    (tester) async {
+      final pending = Completer<ResponseBody>();
+      final adapter = _ClosureAdapter(
+        (r) => r.path == _ownStudent
+            ? (200, {'displayName': 'Synthetic learner'})
+            : standard(r),
+        () => pending.future,
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      final action = find.text('Check this closure').hitTestable();
+      await tester.scrollUntilVisible(action, 100);
+      await tester.tap(action);
+      await tester.pump();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      final exact = adapter.requests.last;
+      expect(exact.path, _closureRead);
+      expect(exact.cancelToken!.isCancelled, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(exact.cancelToken!.isCancelled, isTrue);
+      pending.complete(_closureResponse());
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Check this closure'), findsNothing);
+      expect(
+        find.text(
+          'The school-wide closure is still recorded for the dates shown.',
+        ),
+        findsNothing,
+      );
     },
   );
 

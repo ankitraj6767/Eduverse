@@ -1,11 +1,17 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
+import { StudentCsvLocalPreview } from './student-csv-local-preview';
 import { addStudent, type CreateState } from './actions';
 
 export function NewStudent({ schoolId }: { schoolId: string }) {
   const [state, action, pending] = useActionState<CreateState, FormData>(addStudent.bind(null, schoolId), { kind: 'idle' });
-  return <details className="panel create-student">
+  const details = useRef<HTMLDetailsElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    setExpanded(details.current?.open === true);
+  }, []);
+  return <details ref={details} className="panel create-student" onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary>Add student</summary>
     <form action={action} className="student-form">
       <div><label htmlFor="student-number">Student number</label>
@@ -21,5 +27,6 @@ export function NewStudent({ schoolId }: { schoolId: string }) {
     <p className="hint"><a className="text-link" href={'/workspace/'+encodeURIComponent(schoolId)+'/student-record-sample.csv'}>
       Download sample student CSV
     </a>. The file contains a fictional example for these two fields. Eduverse does not upload or import it.</p>
+    {expanded && <StudentCsvLocalPreview key={schoolId} />}
   </details>;
 }
