@@ -1,6 +1,6 @@
 'use client';
 import {useActionState,useState,useSyncExternalStore} from 'react';
-import {staffLeaveAdminPath,type LeaveAdminDecision,type StaffLeaveAdminCategory,type StaffLeaveReviewItem}
+import {staffLeaveAdminPath,staffLeaveExactPath,type LeaveAdminDecision,type StaffLeaveAdminCategory,type StaffLeaveReviewItem}
   from '../../../../lib/staff-leave-admin-contracts';
 import styles from '../homework/homework.module.css';
 import {createReviewedLeaveCategory,decideReviewedStaffLeave,saveReviewedLeaveCategory,type LeaveAdminSave} from './actions';
@@ -9,11 +9,11 @@ const subscribe=()=>()=>{};
 const clientReady=()=>true;
 const serverReady=()=>false;
 const idle:LeaveAdminSave={kind:'idle'};
-const done=(state:LeaveAdminSave)=>state.kind==='saved'||state.kind==='stale';
+const done=(state:LeaveAdminSave)=>state.kind==='saved'||state.kind==='stale'||state.kind==='uncertain';
 function Result({state,url}:{state:LeaveAdminSave;url:string}){
   return <>
     {state.message&&<p role={state.kind==='saved'?'status':'alert'}>{state.message}</p>}
-    {done(state)&&<p><a href={url}>{state.kind==='stale'?'Reload the exact leave workspace':'Refresh leave workspace'}</a></p>}
+    {done(state)&&<p><a href={url}>{state.kind==='uncertain'?'Check this exact request without resending':state.kind==='stale'?'Reload the exact leave workspace':'Refresh leave workspace'}</a></p>}
   </>;
 }
 export function LeaveCategoryForm({school,after,row}:{school:string;after?:string;row?:StaffLeaveAdminCategory}){
@@ -41,7 +41,7 @@ export function LeaveCategoryForm({school,after,row}:{school:string;after?:strin
     <Result state={state} url={staffLeaveAdminPath(school,'categories',undefined,after)}/>
   </form>;
 }
-export function LeaveDecisionForm({school,row}:{school:string;row:StaffLeaveReviewItem}){
+export function LeaveDecisionForm({school,row,queueAfter}:{school:string;row:StaffLeaveReviewItem;queueAfter?:string}){
   const [decision,setDecision]=useState<LeaveAdminDecision|''>('');
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
@@ -63,6 +63,6 @@ export function LeaveDecisionForm({school,row}:{school:string;row:StaffLeaveRevi
       </>}
       <button className="button primary" type="submit" disabled={!decision||!checked}>{busy?'Checking…':verb+' reviewed request'}</button>
     </fieldset>
-    <Result state={state} url={staffLeaveAdminPath(school,'review',row.id)}/>
+    <Result state={state} url={staffLeaveExactPath(school,row.id,queueAfter,state.kind==='uncertain')}/>
   </form>;
 }

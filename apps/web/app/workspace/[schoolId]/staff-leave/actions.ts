@@ -3,13 +3,13 @@ import {revalidatePath} from 'next/cache';
 import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
 import {appOrigin} from '../../../../lib/auth';
-import {createStaffLeaveAdminCategory,decideStaffLeaveReview,exactStaffLeaveReview,listStaffLeaveAdminCategories,saveStaffLeaveAdminCategory}
+import {createStaffLeaveAdminCategory,decideStaffLeaveReview,exactStaffLeaveReview,listStaffLeaveAdminCategories,saveStaffLeaveAdminCategory,UnconfirmedStaffLeaveDecision}
   from '../../../../lib/staff-leave-admin-api';
 import {LEAVE_ADMIN_PAGE,canDecideStaffLeave,createStaffLeaveCategory,editStaffLeaveCategory,leaveAdminDecision,leaveAdminId,
   sameStaffLeaveSnapshot,staffLeaveAdminPath,staffLeaveReviewItem} from '../../../../lib/staff-leave-admin-contracts';
 import {staffLeaveAdminAccess} from './access';
 
-export type LeaveAdminSave={kind:'idle'|'saved'|'error'|'stale';message?:string};
+export type LeaveAdminSave={kind:'idle'|'saved'|'error'|'stale'|'uncertain';message?:string};
 const stale:LeaveAdminSave={kind:'stale',message:'The exact record or revision changed. Reload and review before trying again.'};
 const denied:LeaveAdminSave={kind:'error',message:'This exact leave action is not available to your account.'};
 const confirmed=async(form:FormData)=>(await headers()).get('origin')===appOrigin()&&form.get('confirmed')==='yes';
@@ -62,5 +62,8 @@ export async function decideReviewedStaffLeave(school:string,reviewed:unknown,fo
     revalidatePath(staffLeaveAdminPath(access.school.id,'review'));
     return {kind:'saved',message:decision.data==='APPROVE'?'Exact leave request approved in Eduverse. No notice was sent.':
       'Exact leave request rejected in Eduverse. No notice was sent.'};
-  }catch(cause){return failure(cause);}
+  }catch(cause){
+    if(cause instanceof UnconfirmedStaffLeaveDecision)return {kind:'uncertain',message:'The decision was not confirmed. Check the exact recorded state without resending.'};
+    return failure(cause);
+  }
 }
