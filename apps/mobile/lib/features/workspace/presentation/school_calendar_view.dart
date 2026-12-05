@@ -252,7 +252,7 @@ class _CalendarEventCard extends StatelessWidget {
                 onPressed: open,
                 child: const Text('View event registration'),
               ),
-            if (closureCheck case final check?) check,
+            ?closureCheck,
           ],
         ),
       ),
