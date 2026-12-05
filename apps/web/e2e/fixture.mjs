@@ -921,6 +921,7 @@ let guardianReportAdvance = 'idle';
 let guardianReplacementListOutage = false;
 let ownReportAdvance = 'idle';
 let familyReportListOutage = false;
+let familyReportLinkProof = 'normal';
 const familyReportRequests = [];
 let familyAttendanceEnabled = true;
 const familyAttendanceCalls = [];
@@ -1986,6 +1987,8 @@ const requestHandler = async (request, response) => {
     if (typeof body.replacementListOutage === 'boolean') guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
+    if (['normal', 'outage', 'sibling-only'].includes(body.linkProof))
+      familyReportLinkProof = body.linkProof;
     if (typeof body.crossCheckReview === 'boolean') {
       guardianReviewCrossCheck = body.crossCheckReview
         ? { reviewRevision: 0, approvedVersion: 1, releasedVersion: 1 }
@@ -2468,10 +2471,15 @@ const requestHandler = async (request, response) => {
   if (family && path.pathname === '/api/v1/me/schools')
     return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
   if (student && path.pathname === '/api/v1/schools/' + school + '/my-children') return json(200, []);
-  if (family && path.pathname === '/api/v1/schools/' + school + '/my-children')
+  if (family && path.pathname === '/api/v1/schools/' + school + '/my-children') {
+    const selected = { studentId: fixtureStudentId, displayName: 'Synthetic Learner' };
+    const sibling = { studentId: 'd36ab583-65cb-4dd6-82fa-afc117433481', displayName: 'Synthetic sibling canary' };
+    if (familyReportLinkProof === 'outage') return json(503, { message: 'Synthetic linkage failure canary' });
+    if (familyReportLinkProof === 'sibling-only') return json(200, [sibling]);
     return json(200, familyReportLinked ? [guardianReviewCrossCheck
       ? { studentId: reportReviewStudent, displayName: 'Synthetic review learner' }
-      : { studentId: fixtureStudentId, displayName: 'Synthetic Learner' }] : []);
+      : selected] : []);
+  }
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   const correctionReviewer = request.headers.authorization === 'Bearer ' + correctionReviewerToken;
   if (correctionReviewer && path.pathname === '/api/v1/me/schools')
