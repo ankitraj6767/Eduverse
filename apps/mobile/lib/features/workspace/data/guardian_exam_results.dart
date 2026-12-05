@@ -39,10 +39,16 @@ class GuardianExamChildSelection {
 }
 
 class GuardianExamChildrenPage {
-  const GuardianExamChildrenPage._(this.children, this.next);
+  const GuardianExamChildrenPage._(
+    this.children,
+    this.next,
+    this.sourcePageCursor,
+  );
 
   final List<GuardianExamChildSelection> children;
   final GuardianExamChildCursor? next;
+  // Navigation only: the linked page will be fetched and verified again.
+  final GuardianExamChildCursor? sourcePageCursor;
 }
 
 class GuardianExamResult {
@@ -97,6 +103,7 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
       childCursor == null
           ? null
           : GuardianExamChildCursor._(scope, exam._examId, childCursor),
+      after,
     );
   }
 

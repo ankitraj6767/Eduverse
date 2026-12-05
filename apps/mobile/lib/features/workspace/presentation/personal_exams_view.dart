@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-typedef _StudentExamReturn = ({PersonalExamCursor? after, int page});
+typedef _ExamScheduleReturn = ({PersonalExamCursor? after, int page});
 
 class _PersonalExamsView extends StatelessWidget {
   const _PersonalExamsView({
@@ -9,15 +9,18 @@ class _PersonalExamsView extends StatelessWidget {
     required this.openResult,
     required this.openGuardianResult,
     this.returnFromStudentResult,
+    this.returnFromGuardianResult,
     this.asGuardian,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final void Function(ExamResultSelection, _StudentExamReturn) openResult;
-  final ValueChanged<GuardianExamSelection> openGuardianResult;
-  final _StudentExamReturn? returnFromStudentResult;
+  final void Function(ExamResultSelection, _ExamScheduleReturn) openResult;
+  final void Function(GuardianExamSelection, _ExamScheduleReturn)
+      openGuardianResult;
+  final _ExamScheduleReturn? returnFromStudentResult;
+  final _ExamScheduleReturn? returnFromGuardianResult;
   final FamilyAccess? asGuardian;
 
   @override
@@ -29,9 +32,10 @@ class _PersonalExamsView extends StatelessWidget {
       after: after,
       asGuardian: asGuardian,
       requireStudent: returnFromStudentResult != null,
+      requireGuardian: returnFromGuardianResult != null,
       cancel: cancel,
     ),
-    initialPosition: switch (returnFromStudentResult) {
+    initialPosition: switch (returnFromGuardianResult ?? returnFromStudentResult) {
       (after: final after?, page: final page) => (after: after, page: page),
       _ => null,
     },
@@ -106,7 +110,10 @@ class _PersonalExamsView extends StatelessWidget {
                   ),
                 if (linked != null)
                   OutlinedButton(
-                    onPressed: () => openGuardianResult(linked),
+                    onPressed: () => openGuardianResult(
+                      linked,
+                      (after: data.sourcePageCursor, page: page),
+                    ),
                     child: const Text('View linked result'),
                   ),
               ],
