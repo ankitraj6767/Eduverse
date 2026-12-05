@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createHostelAttendanceFixture } from './hostel-attendance-fixture.mjs';
 import { createStockAlertsFixture } from './stock-alerts-fixture.mjs';
+import { createStockCodeLookupFixture } from './stock-code-lookup-fixture.mjs';
 import { createStaffLibraryReservationsFixture } from './staff-library-reservations-fixture.mjs';
 import { createStaffLibraryInventorySummaryFixture } from './staff-library-inventory-summary-fixture.mjs';
 import { createOwnRegularTimetableFixture } from './own-regular-timetable-fixture.mjs';
@@ -669,6 +670,7 @@ function resetCorrections() {
 resetCorrections();
 
 const accessToken = 'synthetic-fixture-bearer';
+const stockCodeLookupFixture = createStockCodeLookupFixture(() => accessToken);
 const staffLibraryInventorySummary = createStaffLibraryInventorySummaryFixture({ school: libraryReadSchool, staffToken: accessToken });
 const ownRegularTimetable = createOwnRegularTimetableFixture({ schoolId: instructorSchool, yearId: instructorYear, classId: instructorClasses[1].classId, term: instructorTerm, staffToken: accessToken });
 const reportTemplateConfigure = 'reports.cards.template';
@@ -1058,6 +1060,7 @@ const requestHandler = async (request, response) => {
   if(path.pathname==='/health/staff-leave-admin')return json(200,fixtureLeaveAdminCalls);
   if(path.pathname==='/health/hostel-roll-call')return hostelAttendanceFixture.health(request,read,json);
   if (path.pathname === '/health/stock-alerts') return stockAlertsFixture.health(json);
+  if (await stockCodeLookupFixture.route(path,request,response,read,json)) return;
   if (await staffLibraryInventorySummary.route({ path, request, response, read, json })) return;
   if (await ownRegularTimetable.route({ path, request, response, read, json })) return;
   if (path.pathname === '/health/staff-library-reservations') return staffLibraryReservationsFixture.health(json);
@@ -2884,6 +2887,7 @@ const requestHandler = async (request, response) => {
     ...staffMaintenanceFixture.memberSchools,
     ...staffLibraryReservationsFixture.memberSchools,
     ...stockAlertsFixture.memberSchools,
+    ...stockCodeLookupFixture.memberships(),
     ...hostelAttendanceFixture.memberSchools,
     ...fixtureLeaveAdminSchools.map((id,i)=>({id,slug:'fictional-leave-staff-'+i,displayName:'Fictional Staff Leave School '+i,
       permissions:fixtureLeaveAdminPermissions(id)})),

@@ -35,6 +35,49 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/schools/{school}/inventory/stock/code-lookup:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    post:
+      operationId: lookupSchoolStockItemByCode
+      summary: Read the exact item matching one canonical stock code in the selected school
+      description: This operation does not mutate stock. Supply the code only in the JSON body.
+        Requires the inventory module and inventory.stock.read, independently of manage permission.
+        A retired item is returned with active false.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockCodeLookup'
+      responses:
+        '200':
+          description: Authorized exact no-store result, using the same projection as item detail.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolStockItem'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No exact item returned in the authorized school. Does not say whether
+            the code is registered elsewhere.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '415':
+          description: Only application/json request bodies are supported.
   /api/v1/schools/{school}/inventory/stock/items:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -327,6 +370,18 @@ components:
           type: boolean
         canManage:
           type: boolean
+      additionalProperties: false
+    StockCodeLookup:
+      type: object
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Outer whitespace is stripped. The remaining value must match the
+            case-insensitive ASCII stock code grammar before normalization to uppercase.
       additionalProperties: false
     StockItemReceipt:
       type: object

@@ -2,7 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import {
-  STOCK_REGISTER_PAGE, orderedStockItems, orderedStockLedger, stockCapability, stockItem, stockItemReceipt,
+  STOCK_REGISTER_PAGE, exactStockCodeItem, stockCodeLookupInput, orderedStockItems, orderedStockLedger, stockCapability, stockItem, stockItemReceipt,
   stockMovement, stockMovementReceipt, type StockRegisterChoice, type StockReview,
 } from './stock-register-contracts';
 
@@ -23,6 +23,50 @@ export async function getStockItem(token: string, school: string, reference: str
   const item = stockItem.parse(await (await response(itemPath(school, reference), token)).json());
   if (item.id !== reference) throw new Error('Unexpected private stock item');
   return item;
+}
+export class StockCodeLookupUnavailable extends Error {}
+async function wholePrivateStockCodeJson(reply: Response): Promise<unknown> {
+  const unavailable = () => new StockCodeLookupUnavailable('Exact stock item could not be verified');
+  if (reply.status !== 200 || reply.redirected || !reply.body || reply.headers.has('Content-Range') ||
+      reply.headers.get('Cache-Control')?.trim().toLowerCase() !== 'no-store' ||
+      reply.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw unavailable();
+  }
+  const maximum = 4096;
+  const reader = reply.body.getReader();
+  const bytes = new Uint8Array(maximum);
+  let offset = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      if (next.value.byteLength > maximum - offset) throw unavailable();
+      bytes.set(next.value, offset);
+      offset += next.value.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset)));
+  } catch {
+    void reader.cancel().catch(() => {});
+    throw unavailable();
+  } finally {
+    reader.releaseLock();
+  }
+}
+export async function getStockCodeLookupCapability(token: string, school: string) {
+  return stockCapability.parse(await wholePrivateStockCodeJson(await response(root(school) + '/capabilities', token)));
+}
+export async function getExactStockCodeItem(token: string, school: string, code: string) {
+  const expected = stockCodeLookupInput.parse(code);
+  const row = exactStockCodeItem.parse(await wholePrivateStockCodeJson(
+    await response(root(school) + '/code-lookup', token, { code: expected }, 'POST')));
+  if (row.code !== expected) throw new StockCodeLookupUnavailable();
+  return row;
+}
+export async function getVerifiedStockCodeDetail(token: string, school: string, id: string) {
+  const row = exactStockCodeItem.parse(await wholePrivateStockCodeJson(await response(itemPath(school, id), token)));
+  if (row.id !== id) throw new StockCodeLookupUnavailable();
+  return row;
 }
 export class StockMovementReadUnavailable extends Error {}
 function requireCompleteMovementRead(reply: Response) {
