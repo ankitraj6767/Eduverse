@@ -33,7 +33,8 @@ test('student CSV sample downloads fictional bytes and refuses an already displa
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 
     await page.goto(readOnly);
-    await expect(page.getByRole('heading',{name:'Fictional Read-only CSV School'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Student directory',exact:true})).toBeVisible();
+    await expect(page.getByRole('navigation',{name:'Breadcrumb'}).getByText('Fictional Read-only CSV School',{exact:true})).toBeVisible();
     await expect(page.getByText('Add student',{exact:true})).toHaveCount(0);
     await expect(link).toHaveCount(0);
     for(const scope of [readOnly,nonmember]){
@@ -44,7 +45,8 @@ test('student CSV sample downloads fictional bytes and refuses an already displa
     }
 
     await page.goto(school);
-    await expect(page.getByRole('heading',{name:'Fictional Student CSV School'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'School workspace',exact:true})).toBeVisible();
+    await expect(page.getByRole('navigation',{name:'Breadcrumb'}).getByText('Fictional Student CSV School',{exact:true})).toBeVisible();
     await page.getByText('Add student',{exact:true}).click();
     await expect(link).toHaveAttribute('href',school+suffix);
     await expect(page.getByText('The file contains a fictional example for these two fields.',{exact:false})).toBeVisible();
