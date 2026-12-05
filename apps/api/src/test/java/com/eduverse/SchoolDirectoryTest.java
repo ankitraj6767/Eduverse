@@ -1887,7 +1887,13 @@ class SchoolDirectoryTest {
             String id=id(mvc.perform(post(homework).with(tutor).contentType(MediaType.APPLICATION_JSON).content(item))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.published").value(false))
                 .andReturn().getResponse().getContentAsString());
-            mvc.perform(get(homework).with(tutor)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+            org.springframework.test.web.servlet.ResultMatcher wholePrivateJson=result -> {
+                content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON).match(result);
+                header().string("Cache-Control",org.hamcrest.Matchers.containsString("no-store")).match(result);
+                header().doesNotExist("Content-Range").match(result);
+            };
+            mvc.perform(get(homework).with(tutor)).andExpect(status().isOk()).andExpect(wholePrivateJson)
+                .andExpect(jsonPath("$.length()").value(1));
             mvc.perform(get(family).with(parent)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
             String publish=homework+"/"+id+"/publication";
             String body="{\"published\":true,\"expectedRevision\":0}";
@@ -1911,30 +1917,93 @@ class SchoolDirectoryTest {
                 .andExpect(status().isConflict());
             mvc.perform(get(submit).with(learner)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.answer").value("Synthetic written response"));
-            mvc.perform(get(homework+"/"+id+"/submissions").with(tutor)).andExpect(status().isOk())
+            var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+            var submitted=mapper.readTree(mvc.perform(get(homework+"/"+id+"/submissions").with(tutor))
+                .andExpect(status().isOk()).andExpect(wholePrivateJson)
                 .andExpect(jsonPath("$[0].studentName").value("Synthetic Homework Student"))
-                .andExpect(jsonPath("$[0].revision").value(1));
+                .andExpect(jsonPath("$[0].revision").value(1))
+                .andReturn().getResponse().getContentAsString()).get(0);
+            var submittedAt=java.time.OffsetDateTime.parse(submitted.path("submittedAt").asText());
             mvc.perform(get(homework.replace(firstClass,otherClass)+"/"+id+"/submissions").with(tutor)).andExpect(status().isForbidden());
             String feedback=homework+"/"+id+"/submissions/"+student+"/feedback";
             String draft=own+"/"+id+"/feedback";
             String grade="{\"submissionRevision\":1,\"expectedRevision\":0,\"score\":8,\"maxScore\":10,\"comment\":\"Good synthetic work\"}";
             mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON)
                 .content(grade.replace("\"score\":8","\"score\":12"))).andExpect(status().isBadRequest());
-            mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON).content(grade))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.published").value(false));
+            var initialFeedback=mapper.readTree(mvc.perform(put(feedback).with(tutor)
+                .contentType(MediaType.APPLICATION_JSON).content(grade))
+                .andExpect(status().isOk()).andExpect(wholePrivateJson).andExpect(jsonPath("$.published").value(false))
+                .andExpect(jsonPath("$.submissionRevision").value(1)).andExpect(jsonPath("$.revision").value(1))
+                .andReturn().getResponse().getContentAsString());
+            var initialGradedAt=java.time.OffsetDateTime.parse(initialFeedback.path("gradedAt").asText());
+            assertThat(initialGradedAt.isBefore(submittedAt)).isFalse();
+            String edit=grade.replace("\"expectedRevision\":0","\"expectedRevision\":1")
+                .replace("\"score\":8","\"score\":9").replace("Good synthetic work","More precise synthetic feedback");
+            mvc.perform(put(feedback.replace(firstClass,otherClass)).with(tutor).contentType(MediaType.APPLICATION_JSON)
+                .content(edit)).andExpect(status().isForbidden());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var sql=c.createStatement()) {
+                assertThat(sql.executeUpdate("delete from role_permission where school_id='"+B+"' and role_id='"+role+
+                    "' and permission='academics.submissions.grade'")).isEqualTo(1);
+                try {
+                    // Retain the exact assignment and separate read grant.
+                    mvc.perform(get(feedback).with(tutor)).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.revision").value(1)).andExpect(jsonPath("$.published").value(false));
+                    mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON).content(edit))
+                        .andExpect(status().isForbidden());
+                    mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"published\":true,\"expectedRevision\":1}")).andExpect(status().isForbidden());
+                } finally {
+                    sql.execute("insert into role_permission values ('"+B+"','"+role+"','academics.submissions.grade')");
+                }
+            }
+            var savedFeedback=mapper.readTree(mvc.perform(put(feedback).with(tutor)
+                .contentType(MediaType.APPLICATION_JSON).content(edit))
+                .andExpect(status().isOk()).andExpect(wholePrivateJson).andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.published").value(false)).andExpect(jsonPath("$.score").value(9))
+                .andExpect(jsonPath("$.comment").value("More precise synthetic feedback"))
+                .andReturn().getResponse().getContentAsString());
+            String savedGradedAt=savedFeedback.path("gradedAt").asText();
+            assertThat(java.time.OffsetDateTime.parse(savedGradedAt).isBefore(initialGradedAt)).isFalse();
+            mvc.perform(get(feedback).with(tutor)).andExpect(status().isOk()).andExpect(wholePrivateJson)
+                .andExpect(jsonPath("$.submissionRevision").value(1)).andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.gradedAt").value(savedGradedAt));
+            mvc.perform(put(feedback).with(tutor).contentType(MediaType.APPLICATION_JSON).content(edit))
+                .andExpect(status().isConflict());
             mvc.perform(get(draft).with(learner)).andExpect(status().isNotFound());
-            String release="{\"published\":true,\"expectedRevision\":1}";
+            String release="{\"published\":true,\"expectedRevision\":2}";
             mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON).content(release))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
-            mvc.perform(get(draft).with(learner)).andExpect(status().isOk()).andExpect(jsonPath("$.score").value(8));
+                .andExpect(status().isOk()).andExpect(wholePrivateJson).andExpect(jsonPath("$.revision").value(3))
+                .andExpect(jsonPath("$.published").value(true)).andExpect(jsonPath("$.submissionRevision").value(1))
+                .andExpect(jsonPath("$.gradedAt").value(savedGradedAt));
+            mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON).content(release))
+                .andExpect(status().isConflict());
+            mvc.perform(get(draft).with(learner)).andExpect(status().isOk()).andExpect(jsonPath("$.score").value(9))
+                .andExpect(jsonPath("$.comment").value("More precise synthetic feedback"));
             mvc.perform(get(draft).with(parent)).andExpect(status().isNotFound());
             mvc.perform(put(submit).with(learner).contentType(MediaType.APPLICATION_JSON)
                 .content(response.replace("expectedRevision\":0","expectedRevision\":1")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
             mvc.perform(get(draft).with(learner)).andExpect(status().isNotFound());
             mvc.perform(put(feedback+"/publication").with(tutor).contentType(MediaType.APPLICATION_JSON)
-                .content(release.replace("expectedRevision\":1","expectedRevision\":2")))
+                .content(release.replace("expectedRevision\":2","expectedRevision\":3")))
                 .andExpect(status().isConflict());
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var check=c.prepareStatement("""
+                    select count(*) filter (where action='academic.homework.feedback-saved'),
+                           count(*) filter (where action='academic.homework.feedback-published')
+                    from audit_event where school_id=? and actor_subject='homework-tutor'
+                        and resource_id=? and target_resource_id=?
+                    """)) {
+                check.setObject(1,B);check.setObject(2,UUID.fromString(id));check.setObject(3,UUID.fromString(student));
+                try(var counts=check.executeQuery()) {
+                    assertThat(counts.next()).isTrue();
+                    assertThat(counts.getLong(1)).isEqualTo(2); // initial create and one existing draft edit
+                    assertThat(counts.getLong(2)).isEqualTo(1); // replay and resubmission did not publish again
+                }
+            }
             assertThat(app.queryForObject("select count(*) from homework_feedback",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from homework_submission",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from class_homework",Long.class)).isZero();

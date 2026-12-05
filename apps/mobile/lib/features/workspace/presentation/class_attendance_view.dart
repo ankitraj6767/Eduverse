@@ -12,6 +12,7 @@ class _ClassTools extends StatelessWidget {
     this.openTimetable,
     this.openAgenda,
     this.openAnnouncements,
+    this.openHomeworkDraftRelease,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -24,14 +25,18 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openTimetable;
   final VoidCallback? openAgenda;
   final VoidCallback? openAnnouncements;
+  final VoidCallback? openHomeworkDraftRelease;
   final String sectionLabel;
 
   int get _announcementPosition =>
       3 + (openTimetable == null ? 0 : 1) + (openAgenda == null ? 0 : 1);
 
+  int get _homeworkDraftPosition =>
+      _announcementPosition + (openAnnouncements == null ? 0 : 1);
+
   @override
   Widget build(BuildContext context) => _List(
-    count: _announcementPosition + (openAnnouncements == null ? 0 : 1),
+    count: _homeworkDraftPosition + (openHomeworkDraftRelease == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -67,6 +72,16 @@ class _ClassTools extends StatelessWidget {
           onTap: openAnnouncements,
         ),
       ),
+      _ when openHomeworkDraftRelease != null && i == _homeworkDraftPosition =>
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.assignment_outlined),
+            title: const Text('Review homework feedback drafts'),
+            subtitle: const Text('Open existing private feedback for this class.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: openHomeworkDraftRelease,
+          ),
+        ),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),

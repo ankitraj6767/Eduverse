@@ -31,6 +31,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         runtime: runtime,
       );
     }
+    if (_showStaffHomeworkDraftRelease && school.canEditPrivateHomeworkDraft) {
+      return _StaffHomeworkDraftReleaseView(
+        key: _staffHomeworkDraftRelease,
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+      );
+    }
     if (_showTimetable) return _assignedTimetablePage(school, assigned);
     return switch (_classTool) {
       _ClassTool.roster => _PagedStudents(
@@ -178,6 +186,9 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         openTimetable: _openAssignedTimetable,
         openAnnouncements: school.canPublishClassNotices
             ? _openStaffClassAnnouncements
+            : null,
+        openHomeworkDraftRelease: school.canEditPrivateHomeworkDraft
+            ? _openStaffHomeworkDraftRelease
             : null,
       ),
     };
