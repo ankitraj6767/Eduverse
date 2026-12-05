@@ -26,6 +26,7 @@ class _SchoolTools extends StatelessWidget {
     required this.learning,
     required this.transport,
     required this.assignedTransportRoutes,
+    required this.assignedTripClosure,
     required this.campusCatalogue,
     required this.notices,
     required this.hostel,
@@ -47,6 +48,7 @@ class _SchoolTools extends StatelessWidget {
     required this.facilities,
     required this.hostelAttendance,
     required this.staffLeave,
+    required this.staffLeaveReview,
     required this.staffSurveys,
     required this.staffTime,
     required this.staffFollowups,
@@ -76,6 +78,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback learning;
   final VoidCallback transport;
   final VoidCallback assignedTransportRoutes;
+  final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
   final VoidCallback notices;
   final VoidCallback hostel;
@@ -97,6 +100,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback facilities;
   final VoidCallback hostelAttendance;
   final VoidCallback staffLeave;
+  final VoidCallback staffLeaveReview;
   final VoidCallback staffSurveys;
   final VoidCallback staffTime;
   final VoidCallback staffFollowups;
@@ -321,6 +325,14 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: staffLeave,
         ),
+      if (school.canReviewStaffLeave)
+        _tool(
+          icon: Icons.fact_check_outlined,
+          label: 'Review staff leave',
+          description: 'Review a pending request from another staff member.',
+          allowed: true,
+          open: staffLeaveReview,
+        ),
       if (school.canReadStock)
         _tool(
           icon: Icons.inventory_2_outlined,
@@ -472,6 +484,14 @@ class _SchoolTools extends StatelessWidget {
               'Read only the published route plans assigned to your account.',
           allowed: true,
           open: assignedTransportRoutes,
+        ),
+      if (school.canCloseAssignedTransportTrip)
+        _tool(
+          icon: Icons.flag_outlined,
+          label: 'End an assigned trip record',
+          description: 'Review one started trip without opening rider records.',
+          allowed: true,
+          open: assignedTripClosure,
         ),
       if (school.canReadCampusCatalogue)
         _tool(
