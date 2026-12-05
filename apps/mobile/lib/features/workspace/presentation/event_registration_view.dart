@@ -360,13 +360,35 @@ class _EventRegistrationViewState extends State<_EventRegistrationView> {
         ? _Heading('Linked event registration', widget.event.title)
         : Semantics(
             liveRegion: true,
-            child: _Notice(
-              'Linked registration could not be verified',
-              'No eligibility or registration status was confirmed for this linked child and event.',
-              actions: [
-                ('Check this linked registration again', retry),
-                ('Choose another linked child', () { _back(); }),
-              ],
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const _Heading(
+                      'Linked registration could not be verified',
+                      'No eligibility or registration status was confirmed for this linked child and event.',
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonal(
+                          onPressed: retry,
+                          child: const Text('Check this linked registration again'),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: () {
+                            _back();
+                          },
+                          child: const Text('Choose another linked child'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
   );
