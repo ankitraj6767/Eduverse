@@ -16,7 +16,7 @@ function exactKeys(value: unknown, keys: readonly string[]): value is Record<str
 }
 
 function isId(value: unknown): value is string {
-  return typeof value === 'string' && uuid.test(value);
+  return typeof value === 'string' && value.length === 36 && uuid.test(value);
 }
 
 function isDay(value: unknown): value is string {
@@ -38,15 +38,17 @@ export function canCheckOwnCourseExams(view: unknown, ownIdentityVerified: boole
 }
 
 export function ownCourseExamPageInput(courseId: unknown, search: Record<string, unknown>) {
-  if (!isId(courseId) || Object.keys(search).some((key) => key !== 'after')) return null;
-  const { after } = search;
+  if (!isId(courseId) || Object.keys(search).some((key) => key !== 'after' && key !== 'exam')) return null;
+  const { after, exam } = search;
   if (after !== undefined && (!isId(after) || after >= courseId)) return null;
-  return { courseId, after: isId(after) ? after : undefined };
+  if (exam !== undefined && !isId(exam)) return null;
+  return { courseId, after: isId(after) ? after : undefined, ...(isId(exam) ? { exam } : {}) };
 }
 
-export function ownCoursePublishedExamsUrl(school: string, course: string, after?: string) {
+export function ownCoursePublishedExamsUrl(school: string, course: string, after?: string, exam?: string) {
   const path = '/workspace/' + school + '/my-learning/courses/' + course + '/published-exams';
-  return isId(after) && after < course ? path + '?' + new URLSearchParams({ after }) : path;
+  const query = new URLSearchParams({ ...(isId(after) && after < course ? { after } : {}), ...(isId(exam) ? { exam } : {}) });
+  return query.size ? path + '?' + query : path;
 }
 
 export function ownCoursePublishedExamsApiPath(school: string, course: string) {
