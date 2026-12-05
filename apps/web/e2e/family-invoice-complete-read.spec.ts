@@ -27,7 +27,8 @@ for (const [variant, status] of [['partial', 206], ['ranged', 200], ['wrong-medi
       const unavailable = await page.goto(target);
       expect(unavailable?.headers()['cache-control']).toContain('no-store');
       const retry = page.getByRole('link', { name: 'Retry this invoice', exact: true });
-      await expect(page.getByRole('alert')).toHaveText('The invoice details could not be checked. Try again or return to My invoices.');
+      const notice = 'The invoice details could not be checked. Try again or return to My invoices.';
+      await expect(page.getByRole('alert').and(page.getByText(notice, { exact: true }))).toHaveText(notice);
       await expect(retry).toHaveAttribute('href', target);
       await expect(page.getByRole('navigation', { name: 'Breadcrumb', exact: true })
         .getByRole('link', { name: 'My invoices', exact: true })).toHaveAttribute('href', directory);
