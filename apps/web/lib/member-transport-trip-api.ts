@@ -5,12 +5,21 @@ import { ApiError, response } from './api';
 import { calendarDay } from './calendar-event-contracts';
 import { exactTransportTripDay, memberTransportTrips, memberTripWindow, type MemberTransportTrip } from './member-transport-trip-contracts';
 
-export async function readMemberTripWindow(token: string, school: string) {
+function completeDayResponse(result: Response) {
+  return result.status === 200 && !result.headers.has('Content-Range');
+}
+
+export async function readMemberTripWindow(token: string, school: string, options?: { requireCompleteResponse: true }) {
   const path = '/api/v1/schools/' + z.uuid().parse(school) + '/my-transport/trip-window';
   try {
     const result = await response(path, token);
+    const completeEnvelope = completeDayResponse(result);
+    if (options?.requireCompleteResponse && !completeEnvelope) {
+      await result.body?.cancel().catch(() => {});
+      return null;
+    }
     const window = memberTripWindow.parse(await result.json());
-    return { ...window, completeEnvelope: result.status === 200 && !result.headers.has('content-range') };
+    return { ...window, completeEnvelope };
   }
   catch (cause) {
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
@@ -24,7 +33,13 @@ export async function readMemberTransportTrips(token: string, school: string, da
   const path = '/api/v1/schools/' + z.uuid().parse(school) + '/my-transport' +
     (child ? '/children/' + z.uuid().parse(child) : '') + '/trips?' + new URLSearchParams({ day: exactDay });
   try {
-    const rows = memberTransportTrips.parse(await (await response(path, token)).json());
+    const result = await response(path, token);
+    // Guardian history and its empty result require the complete response for this child/date.
+    if (child && !completeDayResponse(result)) {
+      await result.body?.cancel().catch(() => {});
+      return { kind: 'unavailable' };
+    }
+    const rows = memberTransportTrips.parse(await result.json());
     if (!exactTransportTripDay(rows, exactDay)) return { kind: 'unavailable' };
     return { kind: 'records', rows };
   } catch (cause) {

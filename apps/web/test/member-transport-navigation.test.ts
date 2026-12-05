@@ -52,7 +52,8 @@ class ApiError extends Error {
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
   absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404;
   transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
-  windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}};
+  windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}; windowRange?:string;
+  tripEnvelope?:{status:number;range?:string;empty?:boolean}};
 function fixture(options: Options={}) {
   const calls: unknown[][]=[];
   const userSession = options.session === undefined ? session : options.session;
@@ -79,7 +80,7 @@ function fixture(options: Options={}) {
       } else if (path.endsWith('/trip-window')) {
         if(options.windowReply && options.windowReply>=400)throw new ApiError(options.windowReply);
         return Response.json({schoolToday:schoolDate,earliestDay:'2024-01-31',...options.windowDates,timezone:'Asia/Kolkata'},
-          {status:options.windowReply??200});
+          {status:options.windowReply??200, headers:options.windowRange===undefined?{}:{'Content-Range':options.windowRange}});
       } else if(path.endsWith('/trips?day='+schoolDate)) {
         if(options.tripStatus)throw new ApiError(options.tripStatus);
         body=[{serviceOn:schoolDate,routeLabel:'Recorded exact day route',stopLabel:'Recorded exact day stop',direction:'DROP_OFF',
@@ -89,6 +90,11 @@ function fixture(options: Options={}) {
         body=[{serviceOn:day,routeLabel:'Past route',stopLabel:'Past stop',direction:'PICKUP',
           state:'ENDED',attendance:'BOARDED',scheduledTime:'07:45',timezone:'Asia/Kolkata'}];
       } else return assert.fail('Unexpected exact transport path: '+path);
+      if(path.includes('/trips?')) {
+        const envelope=options.tripEnvelope;
+        return Response.json(envelope?.empty ? [] : body,{status:envelope?.status??200,
+          headers:envelope?.range===undefined?{}:{'Content-Range':envelope.range}});
+      }
       return {json:async()=>body};
     },
   };
@@ -384,4 +390,45 @@ test('the exact school-date shortcut appears only for a verified owner and a com
   const chooser=fixture();
   assert.doesNotMatch(await chooser.page('trips',{view:'children'}),/Show records for /);
   assert.deepEqual(apiChoice(chooser,'/trip-window'),[]);
+});
+
+test('a directly opened guardian date requires a complete school-local window before reading that child',async()=>{
+  const selection=await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+  const query={view:'children',selection,day};
+  for(const options of [{windowReply:206},{windowReply:202},{windowRange:'items 0-0/1'},{windowRange:''}]){
+    const f=fixture(options);
+    const html=await f.page('trips',query);
+    assert.match(html,/date window is unavailable/);
+    assert.doesNotMatch(html,/Available dates:|Show records for |Recorded trips for |Past stop|No recorded trips/);
+    assert.equal(apiChoice(f,'/trip-window').length,1);
+    assert.equal(apiChoice(f,'/trips?day='+day).length,0);
+    assert.equal(apiChoice(f,'/assignment').length,0);
+    assert.ok(f.calls.some(([kind,,,after])=>kind==='links'&&after===cursor));
+  }
+  const restored=fixture();
+  assert.match(await restored.page('trips',query),/Past stop/);
+  assert.deepEqual(apiChoice(restored,'/trips?day='+day),[['api',
+    '/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/trips?day='+day,session]]);
+});
+
+test('an incomplete guardian trip result is neither a record nor an empty day and never retries elsewhere',async()=>{
+  const selection=await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+  const query={view:'children',selection,day};
+  const exactGet=[['api','/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/trips?day='+day,session]];
+  for(const envelope of [{status:206},{status:202},{status:200,range:'items 0-0/1'},{status:200,range:''}]){
+    for(const empty of [false,true]){
+      const f=fixture({tripEnvelope:{...envelope,empty}});
+      const html=await f.page('trips',query);
+      assert.match(html,/Trip history is unavailable/);
+      assert.doesNotMatch(html,/Past stop|Past route|No recorded trips|Current stop/);
+      assert.deepEqual(apiChoice(f,'/trips?day='+day),exactGet);
+      assert.deepEqual(apiChoice(f,'/assignment'),[]);
+      assert.equal(f.calls.filter(([kind])=>kind==='own').length,0);
+      assert.ok(html.includes('name="selection" value="'+selection+'"'));
+      assert.ok(html.includes('value="'+day+'"'));
+    }
+  }
+  const empty=fixture({tripEnvelope:{status:200,empty:true}});
+  assert.match(await empty.page('trips',query),/No recorded trips were found for this date/);
+  assert.deepEqual(apiChoice(empty,'/trips?day='+day),exactGet);
 });
