@@ -54,12 +54,16 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const decoded = familyReportQuery.safeParse(await searchParams);
   if (!decoded.success) notFound();
   const { mode, child, childAfter, report, version, after } = decoded.data;
+  const exactChildBookmark = mode === 'children' && !!child && !!report && version !== undefined;
   // Verify the exact link before requesting any report metadata or content.
   // With no selection, a temporary failure to confirm one role must not block a confirmed other role.
   const [own, childPage] = await academicView(Promise.all([
     mode !== 'children' ? optionalChoice(ownStudent(token, school.id), !mode) : null,
     mode !== 'student' ? optionalChoice(
-      reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !child) : null,
+      reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !child).catch((error: unknown) => {
+      if (exactChildBookmark && error instanceof ApiError && error.status === 503) return undefined;
+      throw error;
+    }) : null,
   ]));
   const choicesUnavailable = !mode && (own === undefined || childPage === undefined);
   const hasReportChoice = !!own || !!childPage?.length;
@@ -67,7 +71,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       (mode === 'children' && childPage === null)) notFound();
   const children = childPage?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const selectedChild = child && children.find(({ studentId }) => studentId === child);
-  if (child && !selectedChild) notFound();
+  if (child && !selectedChild && childPage !== undefined) notFound();
   const canList = mode === 'student' || !!selectedChild;
   const loadReportPage = () => academicView(releasedReportSummaries(token, school.id, child, after)).catch((error: unknown) => {
     if (error instanceof InvalidReleasedReportPage) return null;
@@ -85,7 +89,7 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   }) : [];
   const page = records?.slice(0, FAMILY_REPORT_PAGE) ?? [];
   const selected = report ? page.find(({ cursor }) => cursor === report) : undefined;
-  if (records && report && (!selected || version === undefined || version > selected.version)) notFound();
+  if (canList && records && report && (!selected || version === undefined || version > selected.version)) notFound();
   let newerRelease = selected && version !== undefined && version < selected.version ? selected : undefined;
   let detailUnverified = false;
   let exactSelectionUnavailable = false;
@@ -172,8 +176,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       </section>}
       {mode === 'children' && childPage === undefined && <section className={'panel ' + styles.panel} aria-labelledby="linked-students-unverified">
         <h2 id="linked-students-unverified">Could not verify linked students</h2>
-        <p role="alert">No linked student or report was opened. Retry the same linked student page.</p>
-        <a className="button secondary" href={route({ mode: 'children', childAfter })}>Retry this linked student page</a>
+        <p role="alert">{exactChildBookmark ? 'No linked student or report was opened. Retry the same selection.'
+          : 'No linked student or report was opened. Retry the same linked student page.'}</p>
+        <a className="button secondary" href={exactChildBookmark ? route({ ...reportPage, report, version }) : route({ mode: 'children', childAfter })}>
+          {exactChildBookmark ? 'Retry this selection' : 'Retry this linked student page'}
+        </a>
       </section>}
       {mode === 'children' && !selectedChild && childPage !== undefined && <section className={'panel ' + styles.panel}>
         <div className={styles.controls}><a className="button secondary" href={base}>Back to report choices</a></div>

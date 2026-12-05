@@ -296,6 +296,25 @@ test('an unlinked child still cannot read names, reports or their released metad
 const childCursor=id(10),reportCursor=id(20);
 const childLink={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor,report:subject.cursor,version:'1'};
 const listQuery={mode:'children',child:child.studentId,childAfter:childCursor,after:reportCursor};
+test('a temporary exact guardian bookmark outage retains the complete selection without report authority',async()=>{
+  const pending=fixture({linkedReply:503,availability:true});
+  const html=await pending.render(childLink);
+  assert.match(html,/Could not verify linked students/);
+  assert.doesNotMatch(html,/Synthetic student|Private linked-child upstream reason|Open report card|Download PDF|Check report availability/);
+  const retry=html.match(/href="([^"]+)">Retry this selection<\/a>/)?.[1];
+  assert.ok(retry);
+  const same=new URL(retry.replaceAll('&amp;','&'),origin);
+  assert.equal(same.pathname,app);
+  assert.deepEqual(Object.fromEntries(same.searchParams),childLink);
+  assert.deepEqual(pending.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}}]);
+  assert.deepEqual(pending.exactSelections,[]);
+  const restored=fixture();
+  assert.match(await restored.render(Object.fromEntries(same.searchParams)),/Private student name from the report detail/);
+  assert.deepEqual(restored.paths(),[member,linkedApi,reportsApi+'/children/'+child.studentId,childDetailApi]);
+  const revoked=fixture({linkedChildren:[{studentId:id(12),displayName:'Unrelated sibling'}]});
+  await assert.rejects(revoked.render(childLink),denied);
+  assert.deepEqual(revoked.paths(),[member,linkedApi]);
+});
 test('an incomplete linked-child page cannot authorize the chooser, exact report view or PDF',async()=>{
   const expectedProof=[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}}];
   const displayName='Incomplete upstream child canary';
