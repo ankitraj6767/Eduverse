@@ -12,6 +12,14 @@ export function studentFeedbackRoute(base: string, work: string, assignment: str
     assignment, revision: String(revision), ...(after ? { after } : {}),
   });
 }
+// The two read-only destinations bind the same selected assignment and saved revision.
+export const studentSubmissionReceiptQuery = studentFeedbackQuery;
+export function studentSubmissionReceiptRoute(base: string, work: string, assignment: string, revision: number, after?: string) {
+  return base + '/' + work + '/submission-receipt?' + new URLSearchParams({
+    assignment, revision: String(revision), ...(after ? { after } : {}),
+  });
+}
+
 export function classifyReleasedStudentFeedback(input: unknown, expectedRevision: number) {
   const checked = homeworkFeedbackSchema.parse(input);
   if (!checked.published || checked.submissionRevision < expectedRevision) return { kind: 'absent' as const };
