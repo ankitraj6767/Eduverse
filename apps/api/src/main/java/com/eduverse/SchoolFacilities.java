@@ -401,8 +401,20 @@ class SchoolFacilityService {
         var today=observed.atZoneSameInstant(zone).toLocalDate();
         validateTime(start,end,zone,today);
         if(!start.isAfter(observed))throw conflict();
-        if(hasActiveOverlapUnderRoomLock(school,category,facility,start,end))throw conflict();
-        var saved=insertBookingAndAuditInTransaction(actor,school,category,facility,start,end,zone,operation);
+        boolean overlap=roomQ(db.sql("select exists(select 1"+BOOKINGS+
+            " and state='BOOKED' and starts_at>cast(:start as timestamptz)-interval '8 hours' and starts_at<:end and ends_at>:start)"),school,category,facility)
+            .param("start",start).param("end",end).query(Boolean.class).single();
+        if(overlap)throw conflict();
+        var saved=roomQ(db.sql("""
+            insert into school_facility_reservation(school_id,category_id,facility_id,id,owner_subject,operation_id,starts_at,ends_at,
+                timezone,starts_offset_seconds,ends_offset_seconds)
+            values(:school,:category,:facility,:reservation,:actor,:operation,:start,:end,:zone,:startOffset,:endOffset)
+            returning id,revision
+            """),school,category,facility).param("reservation",UUID.randomUUID()).param("actor",actor).param("operation",operation)
+            .param("start",start).param("end",end).param("zone",zone.getId())
+            .param("startOffset",start.getOffset().getTotalSeconds()).param("endOffset",end.getOffset().getTotalSeconds())
+            .query(FacilityReceipt.class).single();
+        audit(actor,school,saved.id(),facility,"facility.reservation.booked");
         return new FacilityBookResult(saved,true);
     }
     @Transactional
@@ -419,32 +431,6 @@ class SchoolFacilityService {
             .query(StoredFacilityBooking.class).optional().orElseThrow(SchoolFacilityService::notFound);
         if(!schools.hasPermission(actor,school,MANAGE)&&!(target.owned()&&schools.hasPermission(actor,school,BOOK)))throw forbidden();
         if(target.revision()!=expected||!target.state().equals("BOOKED")||!target.startsAt().isAfter(now()))throw conflict();
-        return cancelBookingAndAuditInTransaction(actor,school,category,facility,reservation);
-    }
-    // These helpers neither authorize nor acquire locks. Call them only after the
-    // exact room (and cancellation target when applicable) is locked in the caller's transaction.
-    private boolean hasActiveOverlapUnderRoomLock(UUID school,UUID category,UUID facility,OffsetDateTime start,OffsetDateTime end) {
-        return roomQ(db.sql("select exists(select 1"+BOOKINGS+
-            " and state='BOOKED' and starts_at>cast(:start as timestamptz)-interval '8 hours' and starts_at<:end and ends_at>:start)"),school,category,facility)
-            .param("start",start).param("end",end).query(Boolean.class).single();
-    }
-
-    private FacilityReceipt insertBookingAndAuditInTransaction(String actor,UUID school,UUID category,UUID facility,
-        OffsetDateTime start,OffsetDateTime end,ZoneId zone,UUID operation) {
-        var saved=roomQ(db.sql("""
-            insert into school_facility_reservation(school_id,category_id,facility_id,id,owner_subject,operation_id,starts_at,ends_at,
-                timezone,starts_offset_seconds,ends_offset_seconds)
-            values(:school,:category,:facility,:reservation,:actor,:operation,:start,:end,:zone,:startOffset,:endOffset)
-            returning id,revision
-            """),school,category,facility).param("reservation",UUID.randomUUID()).param("actor",actor).param("operation",operation)
-            .param("start",start).param("end",end).param("zone",zone.getId())
-            .param("startOffset",start.getOffset().getTotalSeconds()).param("endOffset",end.getOffset().getTotalSeconds())
-            .query(FacilityReceipt.class).single();
-        audit(actor,school,saved.id(),facility,"facility.reservation.booked");
-        return saved;
-    }
-
-    private FacilityReceipt cancelBookingAndAuditInTransaction(String actor,UUID school,UUID category,UUID facility,UUID reservation) {
         var saved=roomQ(db.sql("""
             update school_facility_reservation set state='CANCELLED',revision=revision+1
             where school_id=:school and category_id=:category and facility_id=:facility and id=:reservation returning id,revision
@@ -452,7 +438,6 @@ class SchoolFacilityService {
         audit(actor,school,saved.id(),facility,"facility.reservation.cancelled");
         return saved;
     }
-
     @Transactional
     OwnUpcomingFacilityReservations ownUpcoming(String actor,UUID school,UUID category,UUID facility,LocalDate from,LocalDate to) {
         access(actor,school,BOOK);
