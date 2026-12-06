@@ -227,17 +227,22 @@ class _AssignedTripClosureViewState extends State<_AssignedTripClosureView> {
             if (index == 0) return _Heading('Started trips', route.label);
             if (index == 1) return const Text(_limit);
             if (index == 2) {
-              return rows.isEmpty
-                  ? const Text(
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (rows.isEmpty)
+                    const Text(
                       'No started trips are listed for this route today.',
-                    )
-                  : Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: OutlinedButton(
-                        onPressed: refresh,
-                        child: const Text('Refresh started trips'),
-                      ),
-                    );
+                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton(
+                      onPressed: refresh,
+                      child: const Text('Refresh started trips'),
+                    ),
+                  ),
+                ],
+              );
             }
             final item = rows[index - 3];
             return Card(

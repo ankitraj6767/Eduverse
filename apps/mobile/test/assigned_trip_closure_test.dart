@@ -33,6 +33,7 @@ class _AssignedTripAdapter implements HttpClientAdapter {
   bool capabilityBroad = false;
   bool oldServer = false;
   bool routeDenied = false;
+  bool listTrips = true;
   bool ranged = false;
   bool withoutNoStore = false;
   bool foreign = false;
@@ -108,7 +109,7 @@ class _AssignedTripAdapter implements HttpClientAdapter {
         ]);
       case _trips:
         if (routeDenied) return _reply(null, status: 404);
-        return _reply([row]);
+        return _reply(listTrips ? [row] : []);
       case _exact:
         if (routeDenied) return _reply(null, status: 404);
         if (duplicate) {
@@ -346,6 +347,79 @@ void main() {
     expect(second, AssignedTripClosureStatus.endRecorded);
     expect(adapter.writes, hasLength(1));
   });
+
+  testWidgets(
+    'an empty assigned route can refresh when its first trip starts',
+    (tester) async {
+      adapter.listTrips = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(String text) async {
+        final target = find.text(text);
+        await tester.scrollUntilVisible(
+          target,
+          120,
+          maxScrolls: 100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(_entry);
+      await tap('Check today’s assigned trips');
+      await tap('Synthetic hill route');
+      expect(
+        find.text('No started trips are listed for this route today.'),
+        findsOneWidget,
+      );
+      expect(
+        adapter.requests.where((request) => request.path == _trips),
+        hasLength(1),
+      );
+
+      adapter.listTrips = true;
+      final beforeRefresh = adapter.requests.length;
+      expect(find.text('Refresh started trips'), findsOneWidget);
+      await tap('Refresh started trips');
+
+      expect(find.text('Started trips'), findsOneWidget);
+      expect(find.text('Synthetic hill route'), findsOneWidget);
+      expect(find.text('Drop-off'), findsOneWidget);
+      expect(
+        find.text('No started trips are listed for this route today.'),
+        findsNothing,
+      );
+      expect(
+        adapter.requests
+            .skip(beforeRefresh)
+            .map((request) => (request.method, request.path)),
+        [
+          ('GET', '/api/v1/me/schools'),
+          ('GET', _capabilities),
+          ('GET', _trips),
+          ('GET', '/api/v1/me/schools'),
+          ('GET', _capabilities),
+        ],
+      );
+      final list = adapter.requests.lastWhere((item) => item.path == _trips);
+      expect(list.queryParameters, {'from': _date, 'to': _date, 'limit': 3});
+      expect(adapter.writes, isEmpty);
+      expect(find.text('Confirm ending this trip record'), findsNothing);
+    },
+  );
 
   testWidgets(
     'normal workspace entry requires explicit review and one confirm',
