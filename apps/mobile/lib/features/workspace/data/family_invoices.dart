@@ -116,10 +116,15 @@ extension FamilyInvoicesDirectory on SchoolDirectory {
   }) async {
     final scope = _familyScope(school);
     if (family._scope != scope || invoice._scope != scope) throw _forbidden;
-    return _getObject(
+    // The exact issued detail also proves access before reading receipts.
+    // A parseable partial response is not a complete invoice or that proof.
+    return _read<FamilyInvoiceDetail>(
       '/api/v1/schools/${school.id}/my-fee-invoices/${invoice._id}',
       cancel: cancel,
+      requireCompleteResponse: true,
+      requireJsonMediaType: true,
       parse: (data) {
+        if (data is! Map<String, Object?>) throw _invalid;
         final header = data['invoice'];
         final items = data['lines'];
         if (header is! Map<String, Object?> ||

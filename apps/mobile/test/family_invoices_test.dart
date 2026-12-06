@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -39,6 +41,34 @@ Map<String, Object?> _invoice(int index) => {
   'issuedAt': '2028-01-12T00:12:11+05:30',
   'totalMinor': 10001,
 };
+
+class _InvoiceProofAdapter extends DirectoryAdapter {
+  _InvoiceProofAdapter(super.reply);
+
+  bool rangedDetail = false;
+  String detailMediaType = 'application/json';
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (status, body) = await reply(options);
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: [
+          options.path == _firstPath ? detailMediaType : 'application/json',
+        ],
+        if (options.path == _firstPath && rangedDetail)
+          'content-range': ['bytes 0-40/100'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -138,6 +168,69 @@ void main() {
         ('GET', _invoices),
         ('GET', _invoices),
       ]);
+    },
+  );
+
+  test(
+    'incomplete issued invoice cannot authorize the selected detail or receipt reads',
+    () async {
+      var status = 200;
+      final adapter = _InvoiceProofAdapter(
+        (request) => switch (request.path) {
+          childrenPath => (200, [child(1)]),
+          _invoices => (200, [_first]),
+          _firstPath => (status, _detail),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final family = (await directory.myChildren(school)).familyAccess!;
+      final issued = (await directory.myFeeInvoices(
+        school,
+        family,
+      )).invoices.single.link;
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      for (final (code, ranged, mediaType) in [
+        (206, false, 'application/json'),
+        (200, true, 'application/json'),
+        (200, false, 'application/problem+json'),
+      ]) {
+        status = code;
+        adapter.rangedDetail = ranged;
+        adapter.detailMediaType = mediaType;
+        final before = adapter.requests.length;
+        await expectLater(
+          directory.readMyFeeInvoice(school, family, issued),
+          invalid,
+        );
+        await expectLater(
+          directory.myRecordedFeeReceipts(school, family, issued),
+          invalid,
+        );
+        await expectLater(
+          directory.checkMyRecordedReceiptReference(
+            school,
+            family,
+            issued,
+            'RCPT-00000000000000000000000000000001',
+          ),
+          invalid,
+        );
+        expect(
+          adapter.requests.skip(before).map((row) => (row.method, row.path)),
+          List.filled(3, ('GET', _firstPath)),
+        );
+      }
+
+      status = 200;
+      adapter.detailMediaType = 'application/json; charset=utf-8';
+      final result = await directory.readMyFeeInvoice(school, family, issued);
+      expect(result.invoice.reference, _firstRef);
+      expect(result.formattedAmount(result.lines.single), 'KWD 10.001');
+      expect(adapter.requests.last.path, _firstPath);
+      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
+      expect(adapter.requests.last.followRedirects, isFalse);
     },
   );
 
