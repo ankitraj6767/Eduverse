@@ -990,3 +990,33 @@ test('reason-specific staff permission denial is preserved before or during scop
   await assert.rejects(noPermission.list(),(error)=>error===denied);
   assert.deepEqual(noPermission.paths(),[membershipPath]);
 });
+
+test('ordinary approve-only staff can reread the exact review after losing an unrelated academic read grant',async()=>{
+  const approve='reports.cards.approve';
+  const richer=fixture({permissions:[approve,'academics.read'],released:true});
+  const bookmarked=link(await richer.list(),'Review report card');
+  assert.equal(bookmarked.path,draft+'/review');
+  assert.deepEqual(Object.keys(bookmarked.query),['reviewRoster']);
+  const currentReads=['/api/v1/me/schools',draftApi+'/review'];
+
+  const outage=fixture({permissions:[approve],reviewStatus:503,released:true});
+  const unavailable=await outage.review({...bookmarked.query,unverifiedNavigation:'must not propagate'});
+  const retry=link(unavailable,'Try checking report review again');
+  assert.deepEqual(retry,bookmarked);
+  assert.match(unavailable,/Review status temporarily unavailable/);
+  assert.doesNotMatch(unavailable,/Synthetic learner|review sources for released|Back to report card draft|Manage release schedule|must not propagate/i);
+  assert.deepEqual(outage.paths(),currentReads);
+
+  const fresh=fixture({permissions:[approve],released:true});
+  const panel=await fresh.review(retry.query);
+  assert.match(panel,/Synthetic learner/);
+  assert.match(panel,/Review status/);
+  assert.doesNotMatch(panel,/Review status temporarily unavailable|Review sources for released version|Back to report card draft|Manage release schedule/);
+  assert.deepEqual(fresh.paths(),currentReads);
+  assert.deepEqual(link(panel,'Back to class report roster'),{path:base,query:discovered});
+
+  // Losing the last ordinary review capability is a distinct denial, not a retry.
+  const noReview=fixture({permissions:['academics.read'],reviewStatus:503,released:true});
+  await assert.rejects(noReview.review(retry.query),denied);
+  assert.deepEqual(noReview.paths(),['/api/v1/me/schools']);
+});

@@ -405,3 +405,40 @@ test('a definite stale report stops repeat download and opens the exact released
   assert.deepEqual(f.requests.map(({path})=>path),[pdfPath,newerPath]);
   assert.deepEqual(f.fired,[]);
 });
+
+test('a revoked linked child cannot replace another child’s pending exact PDF receipt',async()=>{
+  const childA='c15c8e47-6c85-497e-ae3e-709117030a71';
+  const childB='98c13995-d09f-456e-b8fb-e683319c317a';
+  const cardA='a2f5bf0b-e242-4fbf-9827-eba75dfdb7fe';
+  const cardB='bb98e4aa-a417-4477-8d45-d52c53a76c73';
+  const childList=(child:string)=>'/workspace/'+id+'/my-report-cards?mode=children&child='+child;
+  const childPdf=(child:string,report:string)=>'/workspace/'+id+'/my-report-cards/pdf?'+
+    new URLSearchParams({mode:'children',child,report,version:'1'});
+  const a=childPdf(childA,cardA), b=childPdf(childB,cardB);
+  const denied=delayed<ReturnType<typeof pdfReply>>();
+  const authorized=delayed<ReturnType<typeof pdfReply>>();
+  let fetches=0, deniedBodyReads=0;
+  const f=browser(()=>++fetches===1?denied.result:authorized.result);
+  f.render(a,childList(childA));
+  const pendingA=f.currentHandler()();
+  f.render(b,childList(childB));
+  const pendingB=f.currentHandler()();
+
+  denied.finish({...pdfReply(async()=>{deniedBodyReads++;return pdfBlob();}),status:404});
+  await pendingA;
+  assert.deepEqual(f.requests.map(request=>[request.path,request.signal?.aborted]),[[a,true],[b,false]]);
+  assert.equal(deniedBodyReads,0);
+  const pending=f.render(b,childList(childB));
+  assert.match(pending,/Preparing PDF/);
+  assert.doesNotMatch(pending,/check the released reports list|That released report is no longer available|PDF download started/i);
+  assert.equal(f.opened.length,0);
+  assert.equal(f.deadlines.size,1);
+  await f.currentHandler()();
+  assert.equal(fetches,2);
+
+  authorized.finish(pdfReply(async()=>pdfBlob()));
+  await pendingB;
+  assert.deepEqual(f.fired,[['blob:fixture-1',pdfContract.REPORT_PDF_NAME]]);
+  assert.deepEqual(f.changes.map(change=>[change.url,change.state]),[[a,'pending'],[b,'pending'],[b,'started']]);
+  assert.equal(f.deadlines.size,0);
+});
