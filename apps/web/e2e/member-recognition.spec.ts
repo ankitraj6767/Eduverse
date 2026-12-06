@@ -48,6 +48,37 @@ test('student sees exact released recognition only after deliberate selection an
     expect((await page.goto(root))?.status()).toBe(404);
   }finally{await request.post(trace,{data:{mode:null}});}
 });
+test('an incomplete own synthetic sports award stays hidden and can be checked again without changing the selection',async({page,context,request})=>{
+  await login(page,context,'student');
+  await request.post(trace,{data:{mode:'partial-own-sport',reset:true}});
+  const title='Synthetic relay personal-best award';
+  try{
+    await page.goto(root);
+    await page.getByRole('link',{name:'View my recognition'}).click();
+    const list=page.getByRole('region',{name:'My released recognition'});
+    const selected=list.getByRole('link',{name:title,exact:true});
+    const href=(await selected.getAttribute('href'))!;
+    expect(href).not.toContain('fdaa2f4c-1464-4c38-b356-000000000002');
+    await selected.click();
+    const unavailable=page.getByRole('region',{name:'Recognition details unavailable'});
+    await expect(unavailable.getByRole('status')).toContainText('could not be checked right now');
+    await expect(page.getByText(title,{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('region',{name:'Recognition details',exact:true})).toHaveCount(0);
+    const retry=unavailable.getByRole('link',{name:'Check this recognition again'});
+    await expect(retry).toHaveAttribute('href',href);
+    expect(await(await request.get(trace)).json()).toEqual([
+      {action:'list',linked:false,after:''},{action:'detail',linked:false},
+    ]);
+    await request.post(trace,{data:{mode:'on'}});
+    await retry.click();
+    const details=page.getByRole('region',{name:'Recognition details',exact:true});
+    await expect(details.getByRole('heading',{name:title,exact:true})).toBeVisible();
+    await expect(details.getByText('Sport',{exact:true})).toBeVisible();
+    expect(await(await request.get(trace)).json()).toEqual([
+      {action:'list',linked:false,after:''},{action:'detail',linked:false},{action:'detail',linked:false},
+    ]);
+  }finally{await request.post(trace,{data:{mode:null}});}
+});
 test('a guardian links from the verified child row and gets no new identity exposure or access after revocation',async({page,context,request,browser,baseURL})=>{
   await login(page,context,'family');
   const strangerContext=await browser.newContext({baseURL});

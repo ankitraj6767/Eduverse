@@ -17,7 +17,16 @@ export async function getMemberRecognitionList(token:string,school:string,owner:
   return rows;
 }
 export async function getMemberRecognitionDetail(token:string,school:string,owner:RecognitionOwner,record:string){
-  const row=memberRecognitionItem.parse(await(await response(exact(school,owner)+'/'+z.uuid().parse(record),token)).json());
+  const reply=await response(exact(school,owner)+'/'+z.uuid().parse(record),token);
+  const mediaType=reply.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(reply.status!==200||mediaType!=='application/json'||reply.headers.has('content-range'))return null;
+  let body:unknown;
+  try{body=await reply.json();}
+  catch(cause:unknown){
+    if(cause instanceof SyntaxError)return null;
+    throw cause;
+  }
+  const row=memberRecognitionItem.parse(body);
   if(row.id!==record)throw new Error('Unexpected released recognition record');
   return row;
 }

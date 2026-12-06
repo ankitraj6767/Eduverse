@@ -22,9 +22,12 @@ const records = ['2026-11-01', '2026-11-17'].map((recordedOn, i) => ({
   id: id(i + 3), kind: 'ARTS', title: 'Fictional music honour', recordedOn, releasedOn: '2026-11-28',
 }));
 
-function fixture() {
+function fixture(view: 'self' | 'child' = 'child') {
   const calls: string[] = [], cache = new Map<string, Record<string, unknown>>();
   let activeLink = true, detailStatus = 200, detailTimeout = false, wrongRecord = false;
+  const detailPath = view === 'self' ? caps.replace(/\/capabilities$/, '') : exact;
+  const honour = view === 'self' ? { ...records[1]!, kind: 'SPORT', title: 'Synthetic relay personal-best award' } : records[1]!;
+  let detailReply: ((row: typeof honour) => Response) | undefined;
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -34,15 +37,16 @@ function fixture() {
     assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer ' + session);
     calls.push(url.pathname + url.search);
     if (url.pathname === member) return Response.json([{ id: school, slug: 'fictional', displayName: 'Fictional school' }]);
-    if (url.pathname === caps) return Response.json({ canReadSelf: false, canReadLinkedChildren: true });
+    if (url.pathname === caps) return Response.json({ canReadSelf: view === 'self', canReadLinkedChildren: view === 'child' });
     if (url.pathname === roster) return Response.json(activeLink ? [{ studentId: child, displayName: 'Private synthetic learner' }] : []);
     if (url.pathname === exact) {
       const after = url.searchParams.get('after');
       return Response.json(records.filter(({ id }) => !after || id > after));
     }
-    assert.equal(url.pathname, exact + '/' + records[1]!.id);
+    assert.equal(url.pathname, detailPath + '/' + honour.id);
     if (detailTimeout) throw new DOMException('Synthetic wait expired', 'TimeoutError');
-    return detailStatus === 200 ? Response.json(records[wrongRecord ? 0 : 1]) : new Response(null, { status: detailStatus });
+    return detailReply ? detailReply(honour) : detailStatus === 200
+      ? Response.json(wrongRecord ? records[0]! : honour) : new Response(null, { status: detailStatus });
   };
   function load(file: string): Record<string, unknown> {
     const previous = cache.get(file);
@@ -68,6 +72,7 @@ function fixture() {
     setDetailStatus: (status: number) => { detailStatus = status; },
     timeOutDetail: () => { detailTimeout = true; },
     returnWrongRecord: () => { wrongRecord = true; },
+    setDetailReply: (reply?: typeof detailReply) => { detailReply = reply; },
     async render(selection: string) {
       return renderToStaticMarkup(await Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve({ selection }) }));
     } };
@@ -172,4 +177,34 @@ test('an exact TimeoutError is temporary; denial, withdrawal and a mismatched re
   slow.timeOutDetail();
   assert.match(await slow.render(selection), /Recognition details unavailable/);
   assert.deepEqual(slow.calls, [member, caps, roster + '?limit=25', exact + '/' + records[1]!.id]);
+});
+
+
+test('only a complete exact JSON reply shows the selected learner-owned synthetic sport honour', async () => {
+  const audience = { kind: 'self' } as const;
+  const sel = await sealMemberRecognition(key, session, school, { kind: 'detail', owner: audience, record: records[1]!.id });
+  const reads = [member, caps, api + '/my-recognition/' + records[1]!.id];
+  const f = fixture('self');
+  const incomplete: Array<Parameters<typeof f.setDetailReply>[0]> = [
+    (row) => Response.json(row, { status: 206 }),
+    (row) => Response.json(row, { status: 201 }),
+    (row) => Response.json(row, { headers: { 'Content-Range': 'bytes 0-75/250' } }),
+    (row) => new Response(JSON.stringify(row), { headers: { 'Content-Type': 'text/plain' } }),
+    () => new Response('{"id":', { headers: { 'Content-Type': 'application/json' } }),
+  ];
+  for (const reply of incomplete) {
+    f.setDetailReply(reply);
+    const html = await f.render(sel);
+    assert.match(html, /Recognition details unavailable/);
+    assert.doesNotMatch(html, /Synthetic relay personal-best award|2026-11-17|No recognition is released/);
+    assert.equal(follow(html, 'Check this recognition again'), sel);
+    assert.deepEqual(f.calls.splice(0), reads);
+  }
+  f.setDetailReply((row) => Response.json(row, { headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
+  assert.match(await f.render(sel), /Synthetic relay personal-best award/);
+  assert.deepEqual(f.calls.splice(0), reads);
+  f.setDetailReply();
+  f.withdraw();
+  await assert.rejects(f.render(sel), denied);
+  assert.deepEqual(f.calls.splice(0), reads);
 });

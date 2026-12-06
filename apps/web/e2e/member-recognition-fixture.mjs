@@ -1,8 +1,9 @@
 // TEST ONLY: synthetic positively released records for exact self and verified child.
 const id=(n)=>'fdaa2f4c-1464-4c38-b356-'+String(n).padStart(12,'0');
+const syntheticSport='Synthetic relay personal-best award';
 const rows=Array.from({length:25},(_,i)=>({
-  id:id(i+1),kind:i===0?'TEAMWORK':'ACADEMIC',
-  title:i===0?'Project contribution <strong>fixture</strong>':'Synthetic academic recognition '+(i+1),
+  id:id(i+1),kind:i===0?'TEAMWORK':i===1?'SPORT':'ACADEMIC',
+  title:i===0?'Project contribution <strong>fixture</strong>':i===1?syntheticSport:'Synthetic academic recognition '+(i+1),
   recordedOn:'2026-11-26',releasedOn:'2026-11-27',author:'fixture-recognition-author',
 }));
 export function createMemberRecognitionFixture({school,child,studentToken,familyToken,studentActive,guardianActive}){
@@ -13,7 +14,7 @@ export function createMemberRecognitionFixture({school,child,studentToken,family
     if(request.method==='GET')return json(200,calls);
     if(request.method!=='POST')return json(405,{});
     const input=JSON.parse(await read(request));
-    if(![null,'on','off','withdrawn','revoked'].includes(input.mode))return json(400,{});
+    if(![null,'on','off','withdrawn','revoked','partial-own-sport'].includes(input.mode))return json(400,{});
     mode=input.mode;
     if(input.reset)calls.length=0;
     return json(200,{mode});
@@ -34,7 +35,9 @@ export function createMemberRecognitionFixture({school,child,studentToken,family
     if(record){
       calls.push({action:'detail',linked:!!target});
       const row=current.find(({id})=>id===record);
-      return row?send(200,row):send(404);
+      if(!row)return send(404);
+      if(mode==='partial-own-sport'&&!target&&record===id(2))return send(206,row);
+      return send(200,row);
     }
     const after=path.searchParams.get('after')??'',limit=Number(path.searchParams.get('limit')??'30');
     calls.push({action:'list',linked:!!target,after});
