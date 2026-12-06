@@ -313,6 +313,7 @@ const announcementDisabledSchool='32daab0b-bc91-43d7-8f86-a34a64de5db3';
 const seededStaffAnnouncement='c7621b86-5bbb-4cdd-b479-7b15b85937be';
 const staffAnnouncementRecords=new Map();
 const staffAnnouncementChanges=[];
+const staffAnnouncementIncompleteReplies=new Map();
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
 const homeworkManage = 'academics.assignments.manage';
@@ -1135,6 +1136,13 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
+  const announcementReply=path.pathname.match(/^\/health\/staff-announcements\/([0-9a-f-]{36})\/incomplete-publication$/);
+  if(announcementReply){
+    const [,id]=announcementReply;
+    if(request.method==='POST'&&!staffAnnouncementIncompleteReplies.has(id))staffAnnouncementIncompleteReplies.set(id,{attempts:0});
+    else if(request.method!=='GET')return json(405,{});
+    return json(200,staffAnnouncementIncompleteReplies.get(id)??null);
+  }
   if(path.pathname==='/health/transport-supervisor-revoke')return supervisorRevokeFixture.health(request.method,json);
   if(path.pathname==='/health/transport-supervisor'){
     if(request.method==='POST'){
@@ -3492,6 +3500,8 @@ const requestHandler = async (request, response) => {
     }
     if(!current||request.method!=='PUT')return json(404,{});
     const patch=JSON.parse(await read(request));
+    const incomplete=operation==='publication'?staffAnnouncementIncompleteReplies.get(id):null;
+    if(incomplete)incomplete.attempts++;
     if(current.revision!==patch.expectedRevision)return json(409,{});
     if(operation==='draft'){
       if(current.state!=='DRAFT')return json(409,{});
@@ -3504,6 +3514,11 @@ const requestHandler = async (request, response) => {
       current.state=patch.state;current.revision++;
       current.publishedAt??='2026-11-26T09:20:00Z';
       staffAnnouncementChanges.push({id,event:patch.state,year,cls});
+      if(incomplete?.attempts===1){
+        response.writeHead(200,{'Content-Type':'application/json','Content-Range':'bytes 0-10/512'});
+        response.end(JSON.stringify(projection(current)));
+        return;
+      }
       return json(200,projection(current));
     }
     return json(405,{});

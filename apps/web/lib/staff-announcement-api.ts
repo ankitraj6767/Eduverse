@@ -55,9 +55,15 @@ export async function editStaffAnnouncement(token:string,scope:AnnouncementScope
 }
 export async function changeStaffAnnouncement(token:string,scope:AnnouncementScope,before:StaffAnnouncement,input:z.output<typeof announcementPublicationInput>){
   const result=await response(item(scope,before.id)+'/publication'+exactParams(scope),token,input,'PUT');
+  const mediaType=result.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
+  // An incomplete acknowledgment leaves the outcome unknown. The form requires an exact read, not a second write.
+  if(result.status!==200||result.headers.has('Content-Range')||mediaType!=='application/json'){
+    await result.body?.cancel().catch(()=>{});
+    throw new Error('Announcement status not confirmed');
+  }
   const row=staffAnnouncementSchema.parse(await result.json());
   // A publication transition preserves the exact reviewed text; withdrawal also preserves its original publication time.
-  if(result.status!==200||row.state!==input.state||row.id!==before.id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
+  if(row.state!==input.state||row.id!==before.id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
     row.title!==before.title||row.body!==before.body||(input.state==='WITHDRAWN'&&row.publishedAt!==before.publishedAt))
     throw new Error('Announcement status not confirmed');
   return row;

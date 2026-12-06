@@ -315,6 +315,37 @@ for(const state of ['PUBLISHED','WITHDRAWN'] as const){
   });
 }
 
+for(const state of ['PUBLISHED','WITHDRAWN'] as const){
+  test('staff cannot confirm '+state.toLowerCase()+' from an incomplete publication reply or repeat the write automatically',async()=>{
+    const current=state==='PUBLISHED'?item:published;
+    const confirmed={...current,state,revision:current.revision+1,publishedAt:'2026-11-26T09:00:00Z'};
+    const uncertain:ResponseInit[]=[
+      {status:202},
+      {status:206},
+      {status:200,headers:{'Content-Range':'bytes 0-10/512'}},
+      {status:200,headers:{'Content-Type':'text/plain'}},
+      {status:200,headers:{'Content-Type':'application/json, text/plain'}},
+    ];
+    for(const init of uncertain){
+      const reply=Response.json(confirmed,init);
+      const f=announcementFixture({current,publicationReply:reply});
+      assert.deepEqual(await f.submit('publication',state),{kind:'stale',
+        message:'The change could not be confirmed. Reload the exact announcement before trying again.'});
+      assert.deepEqual(f.paths(),[...reads,itemApi+'/publication']);
+      assert.deepEqual(f.calls.at(-1),{path:itemApi+'/publication',method:'PUT',query,
+        body:JSON.stringify({state,expectedRevision:current.revision})});
+      assert.deepEqual(f.revalidations,[]);
+      assert.equal(reply.bodyUsed,true);
+    }
+    const complete=announcementFixture({current,publicationReply:Response.json(confirmed,
+      {headers:{'Content-Type':'Application/JSON; charset=utf-8'}})});
+    assert.equal((await complete.submit('publication',state)).kind,'success');
+    assert.deepEqual(complete.paths(),[...reads,itemApi+'/publication']);
+    assert.equal(complete.revalidations.length,2);
+  });
+}
+
+
 
 test('the exact draft awaits hydration before its controlled server-rendered text can be edited',async()=>{
   const f=announcementFixture({realEditor:true});

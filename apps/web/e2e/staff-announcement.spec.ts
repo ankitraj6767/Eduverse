@@ -127,3 +127,40 @@ test('only explicit school-wide grants create a draft with a school-wide audienc
   const id=new URL(page.url()).pathname.split('/').at(-1);
   expect((await(await request.get(stats)).json()).filter((row:{id:string})=>row.id===id)).toEqual([{id,event:'create',year:null,cls:null}]);
 });
+
+test('incomplete publication stays unconfirmed until staff manually reads the same saved notice',async({page,request})=>{
+  await login(page);
+  await page.goto(teacher+base+scope);
+  const create=page.getByRole('form',{name:'Create announcement draft'});
+  const title='Synthetic one-time acknowledgment';
+  await create.getByLabel('Announcement title').fill(title);
+  await create.getByLabel('Announcement text').fill('This is in-app class news.');
+  await create.getByRole('button',{name:'Save private announcement draft'}).click();
+  await page.getByRole('link',{name:'Open created announcement draft'}).click();
+  await expect(page.getByRole('heading',{name:title,level:1})).toBeVisible();
+  const exact=page.url();
+  const id=new URL(exact).pathname.split('/').at(-1);
+  const reply=stats+'/'+id+'/incomplete-publication';
+  expect(await(await request.post(reply)).json()).toEqual({attempts:0});
+  const publish=page.getByRole('form',{name:'Review announcement publication'});
+  await publish.getByLabel('I reviewed this exact announcement and audience.').check();
+  await publish.getByRole('button',{name:'Publish in Eduverse'}).click();
+  await expect(publish.getByRole('alert')).toHaveText('The change could not be confirmed. Reload the exact announcement before trying again.');
+  await expect(publish.getByRole('button',{name:'Publish in Eduverse'})).toBeDisabled();
+  await expect(page.getByText('Published in Eduverse only. No notification was sent.',{exact:true})).toHaveCount(0);
+  expect(await(await request.get(reply)).json()).toEqual({attempts:1});
+
+  const reload=publish.getByRole('link',{name:'Reload current announcement (discards unsaved text)'});
+  await expect(reload).toHaveAttribute('href',new URL(exact).pathname+scope);
+  const [readback]=await Promise.all([
+    page.waitForResponse(response=>response.url()===exact&&response.request().method()==='GET'&&response.request().isNavigationRequest()),
+    reload.click(),
+  ]);
+  expect(readback.headers()['cache-control']).toContain('no-store');
+  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Published in Eduverse',{exact:false})).toBeVisible();
+  await expect(publish).toHaveCount(0);
+  await expect(page.getByRole('form',{name:'Review announcement withdrawal'}).getByRole('button',{name:'Withdraw announcement'})).toBeDisabled();
+  expect(await(await request.get(reply)).json()).toEqual({attempts:1});
+  const trail=(await(await request.get(stats)).json()).filter((row:{id:string})=>row.id===id);
+  expect(trail).toEqual([{id,event:'create',year,cls},{id,event:'PUBLISHED',year,cls}]);
+});
