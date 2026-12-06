@@ -1168,7 +1168,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'PUT') {
       const input = JSON.parse((await read(request)) || '{}');
       if (input.variant !== undefined && !['partial', 'ranged', 'wrong-media'].includes(input.variant)) return json(400, {});
-      if (input.target !== undefined && !['invoice', 'ledger'].includes(input.target)) return json(400, {});
+      if (input.target !== undefined && !['invoice', 'ledger', 'point'].includes(input.target)) return json(400, {});
       familyInvoiceRecovery = { unavailable: true, details: [], lists: 0, receipts: 0, writes: 0 };
       familyInvoiceRecoveryVariant = input.variant ?? null;
       familyInvoiceRecoveryTarget = input.target ?? 'invoice';
@@ -2432,7 +2432,8 @@ const requestHandler = async (request, response) => {
     const ledger = { balance: { currency: 'KWD', currencyMinorDigits: 3, invoiceMinor: 1234,
       recordedMinor: empty ? 0 : 480, remainingMinor: empty ? 1234 : 754 },
       payments: (empty ? [] : familyReceiptRows).filter(({ id }) => id > after).slice(0, limit) };
-    if (familyInvoiceRecovery?.unavailable && familyInvoiceRecoveryTarget === 'ledger' && limit === 25) {
+    if (familyInvoiceRecovery?.unavailable && (familyInvoiceRecoveryTarget === 'ledger' && limit === 25 ||
+        familyInvoiceRecoveryTarget === 'point' && limit === 1)) {
       const variant = familyInvoiceRecoveryVariant;
       if (!variant) return json(503, {});
       response.writeHead(variant === 'partial' ? 206 : 200, {

@@ -1,0 +1,12 @@
+.frame { inline-size: min(100% - 2rem, 44rem); margin: 1rem auto; }
+.page { overflow-wrap: anywhere; }
+.actions { margin-block: 1rem; }
+.details { display: grid; gap: .75rem; margin-block: 1rem; }
+.details dt { font-weight: 600; }
+.details dd { margin: 0; }
+
+@media print {
+  .frame { inline-size: 100%; margin: 0; }
+  .actions { display: none !important; }
+  .page { color: #000; }
+}
