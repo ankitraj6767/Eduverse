@@ -202,6 +202,124 @@ class RoutineDayView {
       day!._revision < _routineRevisionMax;
 }
 
+class RoutineHistoryCursor {
+  const RoutineHistoryCursor._(this._view, this._after, this._items);
+  final RoutineDayView _view;
+  final int _after;
+  final Map<RoutineCode, bool> _items;
+}
+
+class RoutineHistoryChange {
+  const RoutineHistoryChange._(this.revision, this.code, this.checked);
+  final int revision;
+  final RoutineCode code;
+  final bool checked;
+}
+
+class RoutineHistoryPage {
+  const RoutineHistoryPage._(this.changes, this.next);
+  final List<RoutineHistoryChange> changes;
+  final RoutineHistoryCursor? next;
+
+  static RoutineHistoryPage _parse(
+    RoutineDayView view,
+    String raw,
+    RoutineHistoryCursor? after,
+  ) {
+    const pageLimit = 12;
+    final day = view.day!;
+    final wire = _routineHistoryObject(raw);
+    if (wire.length != 8 ||
+        wire['id'] != day._key ||
+        RoutineKind._parse(wire['kind']) != view.template.kind ||
+        _date(wire, 'day') != view.template.schoolDay ||
+        _routineRevision(wire, 'templateVersion') != day.templateVersion ||
+        wire['state'] != (day.closed ? 'CLOSED' : 'OPEN') ||
+        _routineRevision(wire, 'revision') != day._revision ||
+        !wire.containsKey('nextAfter')) {
+      throw _invalid;
+    }
+    final last = day.closed ? day._revision - 1 : day._revision;
+    final start = after?._after ?? 1;
+    final remaining = last - start;
+    final rows = wire['changes'];
+    final count = remaining > pageLimit ? pageLimit : remaining;
+    final nextRevision = remaining > pageLimit ? start + pageLimit : null;
+    final wireNext = wire['nextAfter'];
+    if (remaining < 0 ||
+        rows is! List ||
+        rows.length != count ||
+        (nextRevision == null
+            ? wireNext != null
+            : wireNext is! int || wireNext != nextRevision)) {
+      throw _invalid;
+    }
+    final current = {
+      if (after != null)
+        ...after._items
+      else
+        for (final item in day.items) item.code: false,
+    };
+    final changes = <RoutineHistoryChange>[];
+    for (final row in rows) {
+      if (row is! Map<String, Object?> ||
+          row.length != 3 ||
+          _routineRevision(row, 'revision') != start + changes.length + 1 ||
+          row['checked'] is! bool) {
+        throw _invalid;
+      }
+      final code = RoutineCode._parse(row['code']);
+      final checked = row['checked'] as bool;
+      if (!current.containsKey(code) || current[code] == checked) {
+        throw _invalid;
+      }
+      current[code] = checked;
+      changes.add(
+        RoutineHistoryChange._(start + changes.length + 1, code, checked),
+      );
+    }
+    // Start is not an item transition. Carry only the bounded frozen template
+    // item bits over each verified page, then match the actual day at the end.
+    if (nextRevision == null &&
+        day.items.any((item) => current[item.code] != item.checked)) {
+      throw _invalid;
+    }
+    return RoutineHistoryPage._(
+      List.unmodifiable(changes),
+      nextRevision == null
+          ? null
+          : RoutineHistoryCursor._(
+              view,
+              nextRevision,
+              Map.unmodifiable(current),
+            ),
+    );
+  }
+}
+
+Map<String, Object?> _routineHistoryObject(String raw) {
+  final data = jsonDecode(raw);
+  if (data is! Map<String, Object?>) throw _invalid;
+  // jsonDecode validates syntax but would silently keep the last duplicate.
+  // Reuse the existing JSON lexical grammar for closed-envelope key checks.
+  final tokens = releasedResultJsonToken.allMatches(raw).toList();
+  final scopes = <Set<String>?>[];
+  for (var i = 0; i < tokens.length; i++) {
+    final token = tokens[i][0]!;
+    if (token == '{' || token == '[') {
+      if (scopes.length == 3) throw _invalid;
+      scopes.add(token == '{' ? <String>{} : null);
+    } else if (token == '}' || token == ']') {
+      scopes.removeLast();
+    } else if (token.startsWith('"') &&
+        i + 1 < tokens.length &&
+        tokens[i + 1][0] == ':') {
+      if (!scopes.last!.add(jsonDecode(token) as String)) throw _invalid;
+    }
+  }
+  return data;
+}
+
 class ReviewedRoutineChange {
   ReviewedRoutineChange._(this.view, this.item);
   final RoutineDayView view;
@@ -254,6 +372,7 @@ extension StaffOperationalChecklists on SchoolDirectory {
     _RoutineScope scope,
     CancelToken? cancel, {
     DateTime? expectedDay,
+    bool strict = false,
   }) async {
     if (!school.canReadOperationalChecklists ||
         scope != _routineScope(school)) {
@@ -262,6 +381,7 @@ extension StaffOperationalChecklists on SchoolDirectory {
     final result = await _getObject(
       '${_routineRoot(school)}/capabilities',
       cancel: cancel,
+      exactPrivateResponse: strict,
       parse: (row) {
         final canRead = row['canRead'];
         final canComplete = row['canComplete'];
@@ -359,6 +479,80 @@ extension StaffOperationalChecklists on SchoolDirectory {
       throw _invalid;
     }
     return RoutineDayView._(template, run, proof.complete);
+  }
+
+  /// One deliberate frozen day, one bounded item-transition page. The cursor
+  /// can only come from a verified read of this exact selection.
+  Future<RoutineHistoryPage> operationalRoutineHistory(
+    SchoolMembership school,
+    RoutineDayView view, {
+    required CancelToken cancel,
+    RoutineHistoryCursor? after,
+  }) async {
+    final selected = view.template;
+    final day = view.day;
+    final scope = selected._scope;
+    bool current() =>
+        !cancel.isCancelled &&
+        _session.phase == SessionPhase.signedIn &&
+        !_session.protectedReadsSuspended &&
+        scope == _routineScope(school);
+    if (day == null ||
+        !current() ||
+        (after != null && !identical(after._view, view))) {
+      throw _forbidden;
+    }
+    Future<_RoutineProof> reprove() => _routineProof(
+      school,
+      scope,
+      cancel,
+      expectedDay: selected.schoolDay,
+      strict: true,
+    );
+
+    await reprove();
+    if (!current()) throw _forbidden;
+    final history = await _read<RoutineHistoryPage>(
+      '${_routinePath(school, selected)}/history',
+      query: {
+        'run': day._key,
+        'revision': day._revision,
+        'after': ?after?._after,
+      },
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: 12 * 1024,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return RoutineHistoryPage._parse(view, raw, after);
+      },
+    );
+    if (!current()) throw _forbidden;
+    final fresh = await _getObject(
+      _routinePath(school, selected),
+      cancel: cancel,
+      exactPrivateResponse: true,
+      parse: (row) => RoutineDay._parse(selected, row),
+    );
+    if (!current() ||
+        fresh._key != day._key ||
+        fresh.templateVersion != day.templateVersion ||
+        fresh.closed != day.closed ||
+        fresh._revision != day._revision ||
+        fresh.items.length != day.items.length ||
+        Iterable<int>.generate(day.items.length).any(
+          (i) =>
+              fresh.items[i].code != day.items[i].code ||
+              fresh.items[i].checked != day.items[i].checked,
+        )) {
+      throw _forbidden;
+    }
+    await reprove();
+    if (!current()) throw _forbidden;
+    return history;
   }
 
   Future<RoutineReceipt> saveOperationalRoutineChange(

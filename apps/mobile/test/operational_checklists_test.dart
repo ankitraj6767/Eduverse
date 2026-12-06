@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -80,6 +82,77 @@ Map<String, Object?> _receipt(int revision) => {
   _ => (404, null),
 };
 
+const _history = '$_day/history';
+const _historyAction = 'View recorded item changes';
+const _unverifiedHistory = 'Recorded item changes could not be verified';
+const _emptyHistory = 'No item checks or undos were recorded.';
+
+Map<String, Object?> _historyWire({
+  int revision = 14,
+  int after = 1,
+  bool closed = false,
+}) {
+  final last = revision - (closed ? 1 : 0);
+  return {
+    'id': _runId,
+    'kind': 'OPENING',
+    'day': _today,
+    'templateVersion': 1,
+    'state': closed ? 'CLOSED' : 'OPEN',
+    'revision': revision,
+    'changes': [
+      for (var i = after + 1; i <= last && i <= after + 12; i++)
+        {'revision': i, 'code': 'SHARED_AREAS_READY', 'checked': i.isEven},
+    ],
+    'nextAfter': last - after > 12 ? after + 12 : null,
+  };
+}
+
+class _HistoryAdapter extends DirectoryAdapter {
+  _HistoryAdapter(
+    super.reply, {
+    this.historyHeaders = const {
+      'content-type': ['application/json'],
+      'cache-control': ['no-store'],
+    },
+  });
+
+  final Map<String, List<String>> historyHeaders;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (status, wire) = await reply(options);
+    final isHistory = options.path == _history;
+    if (isHistory) {
+      expect(options.method, 'GET');
+      expect(options.data, isNull);
+      expect(data, isNull);
+      expect(options.headers['Cache-Control'], 'no-store');
+      expect(options.followRedirects, isFalse);
+      expect(options.responseType, ResponseType.stream);
+    }
+    return ResponseBody.fromString(
+      isHistory && wire is String
+          ? wire
+          : wire == null
+          ? ''
+          : jsonEncode(wire),
+      status,
+      headers: isHistory
+          ? historyHeaders
+          : const {
+              'content-type': ['application/json'],
+              'cache-control': ['no-store'],
+            },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -144,6 +217,288 @@ void main() {
     await tap(tester, 'Operational checklists');
     await tap(tester, 'Opening routine');
   }
+
+  testWidgets(
+    'frozen item checks are explicit, paged, read-only and stale history requires reopening',
+    (tester) async {
+      var stale = false;
+      final adapter = _HistoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (
+            200,
+            [
+              {
+                ..._member,
+                'permissions': [_read],
+              },
+            ],
+          ),
+          _day => (
+            200,
+            _run(revision: stale ? 15 : 14, checked: true, closed: stale),
+          ),
+          _history when stale => (409, null),
+          _history => (
+            200,
+            _historyWire(after: r.queryParameters['after'] as int? ?? 1),
+          ),
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      expect(find.text('Review undo · Shared areas ready'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _history), isEmpty);
+      await tap(tester, _historyAction);
+      expect(find.text('Checked · Revision 2'), findsOneWidget);
+      expect(find.text(_emptyHistory), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _history)
+            .single
+            .queryParameters,
+        {'run': _runId, 'revision': 14},
+      );
+      await tap(tester, 'Next page');
+      expect(find.text('Checked · Revision 14'), findsOneWidget);
+      expect(find.text('Checked · Revision 2'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _history).last.queryParameters,
+        {'run': _runId, 'revision': 14, 'after': 13},
+      );
+      await tap(tester, 'Back to current routine');
+      await tap(tester, _historyAction);
+      stale = true;
+      await tap(tester, 'Next page');
+      expect(find.text(_unverifiedHistory), findsOneWidget);
+      expect(find.text(_emptyHistory), findsNothing);
+      expect(find.text('Checked · Revision 2'), findsNothing);
+      expect(find.text('Next page'), findsNothing);
+      await tap(tester, 'Back to current routine');
+      expect(
+        find.text('Closed · Read-only · Frozen template version 1'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _history), hasLength(4));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'unstarted day has no history action; verified revision one is empty',
+    (tester) async {
+      var started = false;
+      final adapter = _HistoryAdapter(
+        (r) => switch (r.path) {
+          _day when !started => (404, null),
+          _history => (200, _historyWire(revision: 1)),
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      expect(find.text(_historyAction), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _history), isEmpty);
+      started = true;
+      await tap(tester, 'Refresh routine');
+      await tap(tester, _historyAction);
+      expect(find.text(_emptyHistory), findsOneWidget);
+      expect(find.text(_unverifiedHistory), findsNothing);
+    },
+  );
+
+  test(
+    'continuation requires exact selection and terminal replay matches current item bits',
+    () async {
+      final adapter = _HistoryAdapter(
+        (r) => switch (r.path) {
+          _day => (200, _run(revision: 15, checked: true, closed: true)),
+          _history => (
+            200,
+            _historyWire(
+              revision: 15,
+              after: r.queryParameters['after'] as int? ?? 1,
+              closed: true,
+            ),
+          ),
+          _ => _standard(r),
+        },
+      );
+      await signIn(adapter);
+      final view = await selected();
+      final first = await directory.operationalRoutineHistory(
+        school,
+        view,
+        cancel: CancelToken(),
+      );
+      expect(
+        first.changes.map((v) => v.revision),
+        List.generate(12, (i) => i + 2),
+      );
+      final end = await directory.operationalRoutineHistory(
+        school,
+        view,
+        cancel: CancelToken(),
+        after: first.next,
+      );
+      expect(end.changes.single.revision, 14);
+      expect(end.changes.single.checked, isTrue);
+      expect(end.next, isNull);
+      final distinct = await selected();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.operationalRoutineHistory(
+          school,
+          distinct,
+          after: first.next,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      await expectLater(
+        directory.operationalRoutineHistory(
+          SchoolMembership.fromJson(otherMember),
+          view,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests, hasLength(before));
+    },
+  );
+
+  test(
+    'rejects partial, duplicate, nonalternating or wrong-manifest item evidence',
+    () async {
+      final adapter = _HistoryAdapter(
+        (r) => r.path == _day ? (200, _run(revision: 3)) : _standard(r),
+      );
+      await signIn(adapter);
+      final view = await selected();
+      final valid = _historyWire(revision: 3);
+      final rows = valid['changes'] as List<Map<String, Object?>>;
+      final canonical = jsonEncode(valid);
+      for (final wire in [
+        {...valid, 'id': _templateId},
+        {...valid, 'templateVersion': 2},
+        {...valid, 'revision': 3.0},
+        {...valid, 'nextAfter': 2},
+        {...valid, 'changes': rows.take(1).toList()},
+        {
+          ...valid,
+          'changes': [
+            {...rows[0], 'checked': false},
+            rows[1],
+          ],
+        },
+        {
+          ...valid,
+          'changes': [
+            {...rows[0], 'code': 'EQUIPMENT_STORED'},
+            rows[1],
+          ],
+        },
+        {
+          ...valid,
+          'changes': [
+            {...rows[0], 'actor': 'Do not expose'},
+            rows[1],
+          ],
+        },
+        canonical.replaceFirst('"revision":3', r'"revision":3,"revision":3'),
+      ]) {
+        dio.httpClientAdapter = _HistoryAdapter(
+          (r) => r.path == _history ? (200, wire) : _standard(r),
+        );
+        await expectLater(
+          directory.operationalRoutineHistory(
+            school,
+            view,
+            cancel: CancelToken(),
+          ),
+          invalid,
+        );
+      }
+      dio.httpClientAdapter = _HistoryAdapter(
+        (r) => r.path == _history ? (206, valid) : _standard(r),
+      );
+      await expectLater(
+        directory.operationalRoutineHistory(
+          school,
+          view,
+          cancel: CancelToken(),
+        ),
+        invalid,
+      );
+      dio.httpClientAdapter = _HistoryAdapter(
+        (r) => r.path == _history ? (200, valid) : _standard(r),
+        historyHeaders: const {
+          'content-type': ['application/json'],
+          'cache-control': ['public, no-store'],
+        },
+      );
+      await expectLater(
+        directory.operationalRoutineHistory(
+          school,
+          view,
+          cancel: CancelToken(),
+        ),
+        invalid,
+      );
+    },
+  );
+
+  test(
+    'discard exact history when rechecked day or read authority changes',
+    () async {
+      var responseArrived = false;
+      var changeDay = true;
+      final adapter = _HistoryAdapter(
+        (r) => switch (r.path) {
+          _history => (
+            200,
+            (responseArrived = true) ? _historyWire(revision: 3) : null,
+          ),
+          _day when responseArrived && changeDay => (
+            200,
+            _run(revision: 4, checked: true),
+          ),
+          _day => (200, _run(revision: 3)),
+          _cap when responseArrived && !changeDay => (
+            200,
+            _capability(read: false),
+          ),
+          _ => _standard(r),
+        },
+      );
+      await signIn(adapter);
+      final view = await selected();
+      await expectLater(
+        directory.operationalRoutineHistory(
+          school,
+          view,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(
+        adapter.requests.map((r) => r.path).skip(adapter.requests.length - 3),
+        [_cap, _history, _day],
+      );
+      responseArrived = false;
+      changeDay = false;
+      await expectLater(
+        directory.operationalRoutineHistory(
+          school,
+          view,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(
+        adapter.requests.map((r) => r.path).skip(adapter.requests.length - 4),
+        [_cap, _history, _day, _cap],
+      );
+    },
+  );
 
   test(
     'read and complete are independent; write-only cannot discover templates',

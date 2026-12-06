@@ -19,6 +19,7 @@ class _OperationalChecklistsViewState
     extends State<_OperationalChecklistsView> {
   static const _notice = 'Routine completion is not safety certification.';
   RoutineTemplate? _selected;
+  RoutineDayView? _history;
   ReviewedRoutineChange? _review;
   RoutineReceipt? _receipt;
   RoutineWriteIssue? _problem;
@@ -35,7 +36,7 @@ class _OperationalChecklistsViewState
       });
       return true;
     }
-    if (_review != null) {
+    if (_history != null || _review != null) {
       _reloadDay();
       return true;
     }
@@ -47,6 +48,7 @@ class _OperationalChecklistsViewState
   }
 
   void _catalogue() => setState(() {
+    _history = null;
     _selected = null;
     _review = null;
     _receipt = null;
@@ -54,6 +56,7 @@ class _OperationalChecklistsViewState
   });
 
   void _reloadDay() => setState(() {
+    _history = null;
     _review = null;
     _receipt = null;
     _problem = null;
@@ -61,6 +64,7 @@ class _OperationalChecklistsViewState
 
   @override
   void dispose() {
+    _history = null;
     _request?.cancel();
     _review = null;
     _receipt = null;
@@ -150,6 +154,7 @@ class _OperationalChecklistsViewState
         ),
       );
     }
+    if (_history case final history?) return _historyScreen(history);
     if (_review case final review?) return _reviewScreen(review);
     if (_selected case final template?) return _dayScreen(template);
     return _WorkspacePager<RoutineCatalogue, Never>(
@@ -230,7 +235,7 @@ class _OperationalChecklistsViewState
       final day = view.day;
       final rows = day?.items ?? const <RoutineItem>[];
       return _List(
-        count: 5 + rows.length,
+        count: 6 + rows.length,
         item: (context, index) {
           if (index == 0) {
             return _Heading(
@@ -271,7 +276,18 @@ class _OperationalChecklistsViewState
                     ),
                   );
           }
-          final item = rows[index - 5];
+          if (index == 5) {
+            return day == null
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: OutlinedButton(
+                      onPressed: () => setState(() => _history = view),
+                      child: const Text('View recorded item changes'),
+                    ),
+                  );
+          }
+          final item = rows[index - 6];
           return Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -300,6 +316,80 @@ class _OperationalChecklistsViewState
                       ),
                     ),
                 ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+
+  Widget _historyScreen(
+    RoutineDayView view,
+  ) => _WorkspacePager<({RoutineHistoryPage? history}), RoutineHistoryCursor>(
+    load: (after, cancel) async {
+      try {
+        return (
+          history: await widget.runtime.directory.operationalRoutineHistory(
+            widget.school,
+            view,
+            after: after,
+            cancel: cancel,
+          ),
+        );
+      } on DirectoryFailure catch (error) {
+        if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+        return (history: null);
+      }
+    },
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Recorded item changes could not be loaded',
+    content: (result, page, _, next) {
+      final history = result.history;
+      if (history == null) {
+        return Semantics(
+          liveRegion: true,
+          child: _Notice(
+            'Recorded item changes could not be verified',
+            'Reopen the current routine to check its available history. This view does not change checklist items.',
+            actions: [('Back to current routine', _reloadDay)],
+          ),
+        );
+      }
+      return _List(
+        count: history.changes.length + 3,
+        item: (context, index) {
+          if (index == 0) {
+            return _Heading(
+              'Recorded item changes',
+              '${view.template.kind.label} · ${_schoolDay(context, view.template.schoolDay)}',
+              announceTitle: true,
+            );
+          }
+          if (index == 1) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: _reloadDay,
+                child: const Text('Back to current routine'),
+              ),
+            );
+          }
+          if (index == history.changes.length + 2) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: history.changes.isEmpty
+                  ? 'No item checks or undos were recorded.'
+                  : null,
+              onNext: history.next == null ? null : () => next(history.next!),
+            );
+          }
+          final change = history.changes[index - 2];
+          return Card(
+            child: ListTile(
+              title: Text(change.code.label),
+              subtitle: Text(
+                '${change.checked ? 'Checked' : 'Undone'} · Revision ${change.revision}',
               ),
             ),
           );

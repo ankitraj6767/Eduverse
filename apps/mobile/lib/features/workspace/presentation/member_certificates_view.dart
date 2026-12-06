@@ -1,5 +1,7 @@
 part of 'workspace_screen.dart';
 
+typedef _CertificateReturn = ({MemberCertificateCursor? after, int page});
+
 class _CertificateEntryView extends StatelessWidget {
   const _CertificateEntryView({
     required this.school,
@@ -121,13 +123,15 @@ class _MemberCertificatesView extends StatelessWidget {
     required this.access,
     required this.child,
     required this.select,
+    this.returnPage,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final MemberCertificateAccess access;
   final CertificateChild? child;
-  final ValueChanged<ReleasedBonafide> select;
+  final void Function(ReleasedBonafide, _CertificateReturn) select;
+  final _CertificateReturn? returnPage;
 
   @override
   Widget build(BuildContext context) =>
@@ -141,6 +145,10 @@ class _MemberCertificatesView extends StatelessWidget {
         ),
         signOut: runtime.session.signOut,
         errorTitle: 'School certificates could not be loaded',
+        initialPosition: switch (returnPage) {
+          (after: final after?, page: final page) => (after: after, page: page),
+          _ => null,
+        },
         content: (data, page, first, next) => _List(
           count: data.certificates.length + 3,
           item: (context, index) {
@@ -180,7 +188,8 @@ class _MemberCertificatesView extends StatelessWidget {
                 title: Text('Bonafide · ${item.reference}'),
                 subtitle: Text('Issued: $issued (school date)'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => select(item),
+                onTap: () =>
+                    select(item, (after: data.sourcePageCursor, page: page)),
               ),
             );
           },
@@ -195,6 +204,7 @@ class _MemberCertificateDetailView extends StatelessWidget {
     required this.access,
     required this.child,
     required this.selected,
+    required this.backToList,
   });
 
   final SchoolMembership school;
@@ -202,57 +212,93 @@ class _MemberCertificateDetailView extends StatelessWidget {
   final MemberCertificateAccess access;
   final CertificateChild? child;
   final ReleasedBonafide selected;
+  final VoidCallback backToList;
 
   @override
   Widget build(
     BuildContext context,
-  ) => _WorkspacePager<ReleasedBonafide, Never>(
-    load: (_, cancel) => runtime.directory.memberCertificateDetail(
-      school,
-      access,
-      selected,
-      child: child,
-      cancel: cancel,
-    ),
+  ) => _WorkspacePager<({ReleasedBonafide? record}), Never>(
+    load: (_, cancel) async {
+      try {
+        final record = await runtime.directory.memberCertificateDetail(
+          school,
+          access,
+          selected,
+          child: child,
+          cancel: cancel,
+        );
+        return (record: record);
+      } on DirectoryFailure catch (error) {
+        if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+        return (record: null);
+      }
+    },
     signOut: runtime.session.signOut,
     errorTitle: 'Certificate details could not be loaded',
-    content: (record, page, first, _) => _List(
-      count: 3,
-      item: (context, index) {
-        if (index == 0) {
-          return _Heading('Bonafide certificate details', record.schoolLabel);
-        }
-        if (index == 1) {
-          return _WorkspacePageStart(
-            page: page,
-            first: first,
-            label: 'Refresh certificate details',
-          );
-        }
-        final format = MaterialLocalizations.of(context).formatFullDate;
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 8,
-              children: [
-                Text('Reference: ${record.reference}'),
-                Text('Student: ${record.studentLabel}'),
-                Text('Academic year: ${record.academicYearLabel}'),
-                Text('Class: ${record.classLabel} · Section ${record.section}'),
-                Text(
-                  'Placement captured: ${format(record.capturedOn)} (school date)',
-                ),
-                Text('Issued: ${format(record.issuedOn)} (school date)'),
-                const Text(
-                  'Read-only record. This screen is not a signed certificate.',
-                ),
-              ],
-            ),
+    content: (result, page, first, _) {
+      final record = result.record;
+      if (record == null) {
+        return Semantics(
+          liveRegion: true,
+          child: _Notice(
+            'Certificate details could not be verified',
+            'Retry the same record or return to the released certificates.',
+            actions: [
+              ('Retry this certificate', first),
+              ('Back to released certificates', backToList),
+            ],
           ),
         );
-      },
-    ),
+      }
+      return _List(
+        count: 4,
+        item: (context, index) {
+          if (index == 0) {
+            return _Heading('Bonafide certificate details', record.schoolLabel);
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh certificate details',
+            );
+          }
+          if (index == 2) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: backToList,
+                child: const Text('Back to released certificates'),
+              ),
+            );
+          }
+          final format = MaterialLocalizations.of(context).formatFullDate;
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 8,
+                children: [
+                  Text('Reference: ${record.reference}'),
+                  Text('Student: ${record.studentLabel}'),
+                  Text('Academic year: ${record.academicYearLabel}'),
+                  Text(
+                    'Class: ${record.classLabel} · Section ${record.section}',
+                  ),
+                  Text(
+                    'Placement captured: ${format(record.capturedOn)} (school date)',
+                  ),
+                  Text('Issued: ${format(record.issuedOn)} (school date)'),
+                  const Text(
+                    'Read-only record. This screen is not a signed certificate.',
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
   );
 }

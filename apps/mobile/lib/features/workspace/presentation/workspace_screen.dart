@@ -301,6 +301,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({MemberCertificateAccess access, bool guardian})? _certificateAudience;
   CertificateChild? _certificateChild;
   ReleasedBonafide? _certificateRecord;
+  _CertificateReturn? _certificateReturn;
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
   final _staffHelpdeskClaims = GlobalKey<_StaffHelpdeskClaimViewState>();
   final _stock = GlobalKey<_SchoolStockViewState>();
@@ -454,8 +455,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _certificateRecord = null;
       } else if (_certificateChild != null) {
         _certificateChild = null;
+        _certificateReturn = null;
       } else if (_certificateAudience != null) {
         _certificateAudience = null;
+        _certificateReturn = null;
       } else if (_hostelChild != null) {
         _hostelChild = null;
       } else if (_hostelAudience != null) {
@@ -1047,6 +1050,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         access: audience.access,
         child: child,
         selected: selected,
+        backToList: () => setState(() => _certificateRecord = null),
       );
     }
     return _MemberCertificatesView(
@@ -1054,7 +1058,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       runtime: runtime,
       access: audience.access,
       child: child,
-      select: (record) => setState(() => _certificateRecord = record),
+      returnPage: _certificateReturn,
+      select: (record, position) => setState(() {
+        _certificateRecord = record;
+        _certificateReturn = position;
+      }),
     );
   }
 

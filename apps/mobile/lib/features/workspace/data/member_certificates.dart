@@ -126,10 +126,13 @@ class MemberCertificatesPage {
     this.verifiedChildName,
     this.certificates,
     this.next,
+    this.sourcePageCursor,
   );
   final String? verifiedChildName;
   final List<ReleasedBonafide> certificates;
   final MemberCertificateCursor? next;
+  // Navigation only. The full audience is checked again before reading it.
+  final MemberCertificateCursor? sourcePageCursor;
 }
 
 extension MemberCertificatesDirectory on SchoolDirectory {
@@ -151,6 +154,7 @@ extension MemberCertificatesDirectory on SchoolDirectory {
     final enabled = await _getObject(
       '${_certificatesRoot(school)}/capabilities',
       cancel: cancel,
+      exactPrivateResponse: true,
       parse: (row) {
         final module = row['enabled'];
         final pdf = row['pdfAvailable'];
@@ -215,17 +219,22 @@ extension MemberCertificatesDirectory on SchoolDirectory {
   ) async {
     await _recheckCertificateAccess(school, scope, cancel);
     if (child == null) {
-      final learner = await myStudent(school, cancel: cancel);
+      final learner = await _readMyStudent(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
       if (scope != _certificateScope(school) ||
-          learner._scope != _studentHomeworkScope(school)) {
+          learner?._scope != _studentHomeworkScope(school)) {
         throw _forbidden;
       }
       return null;
     }
-    final links = await myChildren(
+    final links = await _readLinkedChildren(
       school,
       after: child._before,
       cancel: cancel,
+      requireCompleteResponse: true,
     );
     final exact = links.children
         .where((row) => row._studentId == child._student)
@@ -260,12 +269,12 @@ extension MemberCertificatesDirectory on SchoolDirectory {
             (after._scope != scope || after._student != child?._student))) {
       throw _forbidden;
     }
-    final name = await _verifyCertificateAudience(school, scope, child, cancel);
+    var name = await _verifyCertificateAudience(school, scope, child, cancel);
     final rows = await _get(
       _memberCertificatePath(school, child),
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
-      requireCompleteResponse: child == null,
+      requireCompleteResponse: true,
       parse: (row) => ReleasedBonafide._parse(scope, child?._student, row),
     );
     if (scope != _certificateScope(school)) throw _forbidden;
@@ -275,6 +284,10 @@ extension MemberCertificatesDirectory on SchoolDirectory {
           afterId: after?._last,
         )) {
       throw _invalid;
+    }
+    if (child != null) {
+      // A returned guardian page is not a fresh relationship assertion.
+      name = await _verifyCertificateAudience(school, scope, child, cancel);
     }
     return MemberCertificatesPage._(
       name,
@@ -286,6 +299,7 @@ extension MemberCertificatesDirectory on SchoolDirectory {
               rows.last._certificateId,
             )
           : null,
+      after,
     );
   }
 
@@ -307,8 +321,14 @@ extension MemberCertificatesDirectory on SchoolDirectory {
     final record = await _read<ReleasedBonafide>(
       '${_memberCertificatePath(school, child)}/${selected._certificateId}',
       cancel: cancel,
-      requireCompleteResponse: child == null,
-      parse: (row) {
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: 24 * 1024,
+      parse: (wire) {
+        if (wire is! String) throw _invalid;
+        final row = jsonDecode(wire);
         if (row is! Map<String, Object?>) throw _invalid;
         return ReleasedBonafide._parse(scope, child?._student, row);
       },
@@ -316,6 +336,7 @@ extension MemberCertificatesDirectory on SchoolDirectory {
     if (scope != _certificateScope(school) || !record._sameRelease(selected)) {
       throw _forbidden;
     }
+    await _verifyCertificateAudience(school, scope, child, cancel);
     return record;
   }
 }

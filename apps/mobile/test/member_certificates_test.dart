@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -56,6 +58,32 @@ Map<String, Object?> _certificate(int n) => {
   _ => (404, null),
 };
 
+class _CertificateAdapter extends DirectoryAdapter {
+  _CertificateAdapter(super.reply, {this.headers});
+
+  final Map<String, List<String>> Function(RequestOptions)? headers;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (status, result) = await reply(options);
+    return ResponseBody.fromString(
+      result == null ? '' : jsonEncode(result),
+      status,
+      headers:
+          headers?.call(options) ??
+          const {
+            'content-type': ['application/json'],
+            'cache-control': ['no-store'],
+          },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -81,11 +109,12 @@ void main() {
     WidgetTester tester,
     String label, {
     bool settle = true,
+    double step = 140,
   }) async {
     final target = find.text(label).hitTestable();
     await tester.scrollUntilVisible(
       target,
-      140,
+      step,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.tap(target);
@@ -114,7 +143,7 @@ void main() {
   test(
     'exact own published pages and detail reprove module and student; only GET with no-store',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _root
             ? (
                 200,
@@ -154,6 +183,8 @@ void main() {
         _cap,
         _student,
         _detail(1),
+        _cap,
+        _student,
       ]);
       expect(adapter.requests[6].queryParameters, {
         'limit': 50,
@@ -172,7 +203,7 @@ void main() {
     'exact second-page linked child is reverified; revoke skips certificate detail',
     () async {
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => switch (r.path) {
           childrenPath when r.queryParameters['after'] == null => (
             200,
@@ -229,7 +260,7 @@ void main() {
     'different child, school, directory, capability or epoch fails before metadata',
     () async {
       var active = true;
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => switch (r.path) {
           _cap when !active => (403, null),
           _ when r.path == _linked(1) => (
@@ -323,7 +354,7 @@ void main() {
   test(
     'wrong kind, withdrawn rows, invalid local dates and mismatched captured detail fail closed',
     () async {
-      dio.httpClientAdapter = DirectoryAdapter(_standard);
+      dio.httpClientAdapter = _CertificateAdapter(_standard);
       await signIn();
       final access = await directory.certificateAccess(school);
       final selected = (await directory.memberCertificates(
@@ -356,7 +387,7 @@ void main() {
           {..._certificate(1), 'classLabel': 'a\u0000b'},
         ],
       ]) {
-        dio.httpClientAdapter = DirectoryAdapter(
+        dio.httpClientAdapter = _CertificateAdapter(
           (r) => r.path == _root ? (200, invalid) : _standard(r),
         );
         await expectLater(
@@ -364,7 +395,7 @@ void main() {
           failure(DirectoryFailureKind.invalidResponse),
         );
       }
-      dio.httpClientAdapter = DirectoryAdapter(
+      dio.httpClientAdapter = _CertificateAdapter(
         (r) => r.path == _detail(1)
             ? (200, {..._certificate(1), 'studentLabel': 'Different learner'})
             : _standard(r),
@@ -379,7 +410,7 @@ void main() {
   testWidgets(
     'default-off restricts entry without exposing chooser or records',
     (tester) async {
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _cap
             ? (200, {'enabled': false, 'pdfAvailable': false})
             : _standard(r),
@@ -395,7 +426,7 @@ void main() {
   testWidgets(
     'guardian deliberately selects child and certificate; only captured metadata is rendered',
     (tester) async {
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _detail(1, child: 1)
             ? (
                 200,
@@ -445,7 +476,7 @@ void main() {
         var incompleteDetail = true;
         var lostOwnLink = false;
         final exact = _detail(51);
-        final adapter = DirectoryAdapter((request) {
+        final adapter = _CertificateAdapter((request) {
           if (request.path == _student && lostOwnLink) return (404, null);
           if (request.path == _root) {
             final after = request.queryParameters['after'];
@@ -458,10 +489,7 @@ void main() {
                 : (200, [_certificate(51)]);
           }
           if (request.path == exact) {
-            return (
-              incompleteDetail && !ranged ? 206 : 200,
-              _certificate(51),
-            );
+            return (incompleteDetail && !ranged ? 206 : 200, _certificate(51));
           }
           return _standard(request);
         });
@@ -527,7 +555,7 @@ void main() {
         await tapList(tester, 'Bonafide · BONA-2028/51');
         expect(pathsSince(beforeDetail), [_cap, _student, exact]);
         expect(
-          find.text('Certificate details could not be loaded'),
+          find.text('Certificate details could not be verified'),
           findsOneWidget,
         );
         expect(find.text('Bonafide certificate details'), findsNothing);
@@ -537,10 +565,19 @@ void main() {
 
         incompleteDetail = false;
         final beforeDetailRetry = adapter.requests.length;
-        await tester.tap(find.text('Try again'));
+        await tester.tap(find.text('Retry this certificate'));
         await tester.pumpAndSettle();
-        expect(pathsSince(beforeDetailRetry), [_cap, _student, exact]);
-        expect(adapter.requests.last.queryParameters, isEmpty);
+        expect(pathsSince(beforeDetailRetry), [
+          _cap,
+          _student,
+          exact,
+          _cap,
+          _student,
+        ]);
+        expect(
+          adapter.requests.where((r) => r.path == exact).last.queryParameters,
+          isEmpty,
+        );
         expect(find.text('Student: Verified captured learner'), findsOneWidget);
         expect(find.text('Reference: BONA-2028/51'), findsOneWidget);
 
@@ -548,7 +585,10 @@ void main() {
         final beforeDenied = adapter.requests.length;
         await tapList(tester, 'Refresh certificate details');
         expect(pathsSince(beforeDenied), [_cap, _student]);
-        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(
+          find.text('Certificate details could not be verified'),
+          findsOneWidget,
+        );
         expect(find.textContaining('Verified captured learner'), findsNothing);
         expect(find.text('Reference: BONA-2028/51'), findsNothing);
         expect(
@@ -567,10 +607,153 @@ void main() {
   }
 
   testWidgets(
+    'guardian page two survives scoped detail retry and both Back paths, then quietly denies late link loss',
+    (tester) async {
+      var temporaryFailure = true;
+      var loseOnExact = false;
+      var revoked = false;
+      final exact = _detail(51, child: 1);
+      final adapter = _CertificateAdapter((r) {
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == _linked(1)) {
+          return r.queryParameters['after'] == null
+              ? (200, List.generate(50, (i) => _certificate(i + 1)))
+              : (200, [_certificate(51)]);
+        }
+        if (r.path == exact) {
+          if (temporaryFailure) return (503, null);
+          if (loseOnExact) revoked = true;
+          return (200, _certificate(51));
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Linked child’s certificates');
+      await tapList(tester, 'Linked child 1');
+      await tapList(tester, 'Next page', step: 420);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == exact), isEmpty);
+      await tapList(tester, 'Bonafide · BONA-2028/51');
+      expect(
+        find.text('Certificate details could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text('Captured school name'), findsNothing);
+      temporaryFailure = false;
+      await tapList(tester, 'Retry this certificate');
+      expect(find.text('Reference: BONA-2028/51'), findsOneWidget);
+      await tapList(tester, 'Back to released certificates');
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(find.text('Bonafide · BONA-2028/51'), findsOneWidget);
+      await tapList(tester, 'Bonafide · BONA-2028/51');
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(find.text('Bonafide · BONA-2028/1'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _linked(1))
+            .map((r) => r.queryParameters['after']),
+        [null, _id(50), _id(50), _id(50)],
+      );
+      loseOnExact = true;
+      await tapList(tester, 'Bonafide · BONA-2028/51');
+      expect(
+        find.text('Certificate details could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text('Captured school name'), findsNothing);
+      expect(find.textContaining('Verified captured learner'), findsNothing);
+      await tapList(tester, 'Back to released certificates');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Page 2'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _linked(1)), hasLength(4));
+      expect(adapter.requests.where((r) => r.path == exact), hasLength(4));
+      expect(
+        adapter.requests.where(
+          (r) =>
+              r.path == _root ||
+              r.path == _linked(2) ||
+              r.path.endsWith('/pdf'),
+        ),
+        isEmpty,
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'guardian exact metadata requires a complete private 200 on the same record',
+    () async {
+      final exact = _detail(1, child: 1);
+      dio.httpClientAdapter = _CertificateAdapter(_standard);
+      await signIn();
+      final access = await directory.certificateAccess(school);
+      final linked = (await directory.certificateChildren(
+        school,
+        access,
+      )).children.first;
+      final selected = (await directory.memberCertificates(
+        school,
+        access,
+        child: linked,
+      )).certificates.single;
+      const normal = {
+        'content-type': ['application/json'],
+        'cache-control': ['no-store'],
+      };
+      for (final (status, header) in [
+        (206, normal),
+        (
+          200,
+          {
+            ...normal,
+            'content-range': ['bytes 1-99/134'],
+          },
+        ),
+        (
+          200,
+          {
+            ...normal,
+            'cache-control': ['public, no-store'],
+          },
+        ),
+        (
+          200,
+          {
+            ...normal,
+            'content-type': ['text/plain'],
+          },
+        ),
+      ]) {
+        final adapter = _CertificateAdapter(
+          (r) => r.path == exact ? (status, _certificate(1)) : _standard(r),
+          headers: (r) => r.path == exact ? header : normal,
+        );
+        dio.httpClientAdapter = adapter;
+        await expectLater(
+          directory.memberCertificateDetail(
+            school,
+            access,
+            selected,
+            child: linked,
+          ),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(adapter.requests.map((r) => r.path), [
+          _cap,
+          childrenPath,
+          exact,
+        ]);
+      }
+    },
+  );
+
+  testWidgets(
     'ambiguous guardian certificate page shows no choices and can retry the same scope',
     (tester) async {
       var ambiguous = true;
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _linked(1)
             ? (
                 200,
@@ -629,7 +812,7 @@ void main() {
     'withdrawal on refresh clears previous captured learner and dates',
     (tester) async {
       var withdrawn = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _detail(1) && withdrawn ? (404, null) : _standard(r),
       );
       await open(tester, adapter);
@@ -638,7 +821,10 @@ void main() {
       expect(find.text('Student: Verified captured learner'), findsOneWidget);
       withdrawn = true;
       await tapList(tester, 'Refresh certificate details');
-      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(
+        find.text('Certificate details could not be verified'),
+        findsOneWidget,
+      );
       expect(find.text('Student: Verified captured learner'), findsNothing);
       expect(find.text('Bonafide certificate details'), findsNothing);
     },
@@ -648,7 +834,7 @@ void main() {
     'app lock cancels exact linked detail and clears pending selection',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter(
+      final adapter = _CertificateAdapter(
         (r) => r.path == _detail(1, child: 1) ? pending.future : _standard(r),
       );
       await open(tester, adapter);
