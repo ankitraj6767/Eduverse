@@ -280,6 +280,63 @@ extension MemberLearningDirectory on SchoolDirectory {
     );
   }
 
+  /// Deliberate own-course action. No guardian path, alternate selection or
+  /// broader examination-calendar fallback.
+  Future<OwnCourseExamSchedule?> ownCourseExamSchedule(
+    SchoolMembership school,
+    LearningAccess access,
+    PublishedLearningCourse selected, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _learningScope(school);
+    bool current() =>
+        !cancel.isCancelled &&
+        !_session.protectedReadsSuspended &&
+        _session.phase == SessionPhase.signedIn &&
+        scope == _learningScope(school);
+
+    if (access._scope != scope ||
+        selected._scope != scope ||
+        selected._child != null ||
+        !current()) {
+      throw _forbidden;
+    }
+    final learnerScope = _studentHomeworkScope(school);
+    Future<void> requireOwnLearner() async {
+      if (!current()) throw _forbidden;
+      final proof = await _readMyStudent(
+        school,
+        cancel: cancel,
+        requireCompleteResponse: true,
+      );
+      if (!current() || proof?._scope != learnerScope) throw _forbidden;
+    }
+
+    await requireOwnLearner();
+    final schedule = await _read<OwnCourseExamSchedule?>(
+      '${_learningPath(school, null)}/${selected._courseId}/published-exams',
+      cancel: cancel,
+      onNotFound: () => null,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: maxOwnCourseExamWireBytes,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return parseOwnCourseExamSchedule(
+          raw,
+          courseId: selected._courseId,
+          subjectLabel: selected.subjectLabel,
+        );
+      },
+    );
+    if (!current()) throw _forbidden;
+    if (schedule != null) await requireOwnLearner();
+    if (!current()) throw _forbidden;
+    return schedule;
+  }
+
   Future<LearningCourseDetail> learningCourseDetail(
     SchoolMembership school,
     LearningAccess access,

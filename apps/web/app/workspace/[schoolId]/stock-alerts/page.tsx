@@ -1,6 +1,10 @@
 import type {Metadata} from 'next';
 import {notFound,redirect} from 'next/navigation';
 import {academicView} from '../../../../lib/academic-view';
+import {key,sessionToken} from '../../../../lib/auth';
+import {getStockCapability} from '../../../../lib/stock-register-api';
+import {stockRegisterUrl} from '../../../../lib/stock-register-contracts';
+import {sealStockRegister} from '../../../../lib/stock-register-ticket';
 import {listSchoolLowStock} from '../../../../lib/stock-alert-api';
 import {STOCK_ALERT_PAGE,stockAlertPath,stockAlertQuery} from '../../../../lib/stock-alert-contracts';
 import {HomeworkFrame} from '../homework/frame';
@@ -24,13 +28,17 @@ export default async function SchoolLowStock({params,searchParams}:{
   if(after&&!grants.canRead)notFound();
   const all=grants.canRead?await academicView(listSchoolLowStock(token,school.id,after)):[];
   const rows=all.slice(0,STOCK_ALERT_PAGE),next=all.length>STOCK_ALERT_PAGE&&rows.at(-1)?.itemId;
+  const canReviewMoves=grants.canRead&&rows.length>0&&school.permissions.includes('inventory.stock.read')&&
+    await getStockCapability(token,school.id).then(caps=>caps.canRead).catch(()=>false)&&await sessionToken()===token;
+  const history=canReviewMoves ? await Promise.all(rows.map(async row=>stockRegisterUrl(school.id,
+    await sealStockRegister(key(),token,school.id,{kind:'ledger',item:row.itemId})))) : [];
   const format=new Intl.NumberFormat('en');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Internal low-stock alerts" caption="Private inventory cutoffs">
     <p className="lead">These alerts are visible only in Eduverse. They do not send notifications, place orders or change stock quantities.</p>
     {grants.canRead&&<section className={'panel '+styles.panel} aria-labelledby="low-stock-queue">
       <h2 id="low-stock-queue">Items at or below their cutoff</h2>
       <p>Only active items with a configured cutoff appear. An item still appears when its quantity equals the cutoff. Results may change between pages as stock is updated.</p>
-      {rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.itemId}>
+      {rows.length?<ul className={styles.items}>{rows.map((row,index)=><li className={styles.item} key={row.itemId}>
         <h3>{row.label}</h3><p>{row.code} · {row.unitLabel}</p>
         <dl>
           <dt className="hint">On hand</dt><dd>{format.format(row.quantity)}</dd>
@@ -38,6 +46,7 @@ export default async function SchoolLowStock({params,searchParams}:{
         </dl>
         <p>{row.quantity===0&&<><strong>Out of stock</strong><span aria-hidden="true"> · </span>{' '}</>}
           {row.quantity===row.threshold ? 'At cutoff' : format.format(row.threshold-row.quantity)+' below cutoff'}</p>
+        {history[index]&&<p><a href={history[index]} aria-label={'Review movement history for '+row.code}>Review movement history</a></p>}
         {grants.canManage&&<a href={stockAlertPath(school.id,row.itemId)} aria-label={'Configure cutoff for '+row.code}>Configure cutoff</a>}
       </li>)}</ul>:<p>{after?'No more low-stock alerts on this page.':'No active items with a configured cutoff are at or below it.'}</p>}
       {(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">

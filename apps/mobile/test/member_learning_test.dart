@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/own_course_exam_wire.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -73,6 +76,70 @@ Map<String, Object?> _detail([int n = 1]) => {
   _ => (404, null),
 };
 
+const _schoolDay = '2028-02-29';
+const _exactExamTitle = 'Synthetic published examination';
+const _examAction = 'Check class and subject exams';
+const _neutralExam = 'Published examinations could not be verified';
+const _emptyExam = 'No published examinations were returned in this schedule.';
+String get _examRead => '$_courses/${_courseId(1)}/published-exams';
+
+Map<String, Object?> _examRow([int n = 1]) => {
+  'id': '90283ddb-f8a0-45b2-992d-${n.toString().padLeft(12, '0')}',
+  'title': _exactExamTitle,
+  'subjectLabel': 'Synthetic subject',
+  'examOn': _schoolDay,
+  'startsAt': '11:00',
+  'endsAt': '11:40',
+};
+
+Map<String, Object?> _examWire({
+  List<Map<String, Object?>>? rows,
+  bool truncated = false,
+}) => {
+  'courseId': _courseId(1),
+  'fromSchoolDay': _schoolDay,
+  'exams': rows ?? [_examRow()],
+  'truncated': truncated,
+};
+
+class _ExactExamAdapter extends DirectoryAdapter {
+  _ExactExamAdapter(
+    super.reply, {
+    this.examHeaders = const {
+      'content-type': ['application/json'],
+      'cache-control': ['no-store'],
+    },
+  });
+
+  final Map<String, List<String>> examHeaders;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _examRead) return super.fetch(options, data, cancel);
+    requests.add(options);
+    expect(options.method, 'GET');
+    expect(options.followRedirects, isFalse);
+    expect(options.queryParameters, isEmpty);
+    expect(options.headers['Cache-Control'], 'no-store');
+    expect(options.responseType, ResponseType.stream);
+    expect(data, isNull);
+    final (status, result) = await reply(options);
+    return ResponseBody.fromString(
+      result is String
+          ? result
+          : result == null
+          ? ''
+          : jsonEncode(result),
+      status,
+      headers: examHeaders,
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -129,6 +196,268 @@ void main() {
     await tester.pumpAndSettle();
     await tapList(tester, 'Learning courses');
   }
+
+  test(
+    'own selected course rejects a foreign or guardian selection locally',
+    () async {
+      final adapter = _ExactExamAdapter(_standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final own = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final linked = (await directory.learningChildren(
+        school,
+        access,
+      )).children.first;
+      final linkedCourse = (await directory.learningCourses(
+        school,
+        access,
+        child: linked,
+      )).courses.single;
+      final denied = failure(DirectoryFailureKind.forbidden);
+      final count = adapter.requests.length;
+      await expectLater(
+        directory.ownCourseExamSchedule(
+          school,
+          access,
+          linkedCourse,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      await expectLater(
+        directory.ownCourseExamSchedule(
+          SchoolMembership.fromJson(otherMember),
+          access,
+          own,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      await expectLater(
+        SchoolDirectory(
+          dio,
+          session,
+        ).ownCourseExamSchedule(school, access, own, cancel: CancelToken()),
+        denied,
+      );
+      await expectLater(
+        directory.ownCourseExamSchedule(
+          school,
+          access,
+          own,
+          cancel: CancelToken()..cancel(),
+        ),
+        denied,
+      );
+      expect(adapter.requests, hasLength(count));
+    },
+  );
+
+  test(
+    'selected learner exam requires complete private JSON and does not substitute other routes',
+    () async {
+      final response = _ExactExamAdapter(
+        (r) => r.path == _examRead ? (200, _examWire()) : _standard(r),
+      );
+      dio.httpClientAdapter = response;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final own = (await directory.learningCourses(
+        school,
+        access,
+      )).courses.single;
+      final result = await directory.ownCourseExamSchedule(
+        school,
+        access,
+        own,
+        cancel: CancelToken(),
+      );
+      expect(result!.exams.single.title, _exactExamTitle);
+      expect(response.requests.map((r) => r.path).skip(3), [
+        _student,
+        _examRead,
+        _student,
+      ]);
+      for (final (status, headers) in [
+        (
+          200,
+          const {
+            'cache-control': ['public, no-store'],
+            'content-type': ['application/json'],
+          },
+        ),
+        (
+          200,
+          const {
+            'cache-control': ['no-store'],
+            'content-type': ['text/plain'],
+          },
+        ),
+        (
+          200,
+          const {
+            'cache-control': ['no-store'],
+            'content-type': ['application/json'],
+            'content-range': ['bytes 0-20/40'],
+          },
+        ),
+        (
+          206,
+          const {
+            'cache-control': ['no-store'],
+            'content-type': ['application/json'],
+          },
+        ),
+      ]) {
+        final invalid = _ExactExamAdapter(
+          (r) => r.path == _examRead ? (status, _examWire()) : _standard(r),
+          examHeaders: headers,
+        );
+        dio.httpClientAdapter = invalid;
+        await expectLater(
+          directory.ownCourseExamSchedule(
+            school,
+            access,
+            own,
+            cancel: CancelToken(),
+          ),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(invalid.requests.map((r) => r.path), [_student, _examRead]);
+      }
+    },
+  );
+
+  testWidgets(
+    'opens one exact exam schedule, drops stale rows on refresh and retries the same course',
+    (tester) async {
+      var mode = 0;
+      final adapter = _ExactExamAdapter((r) {
+        if (r.path == _student && mode == 2) return (403, null);
+        if (r.path != _examRead) return _standard(r);
+        if (mode == 0) return (200, _examWire());
+        if (mode == 1) {
+          mode =
+              2; // Access disappears before returning the positive payload to UI.
+          return (200, _examWire());
+        }
+        if (mode == 3) return (404, null);
+        return (200, _examWire(rows: []));
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/published-exams')),
+        isEmpty,
+      );
+      await tapList(tester, _examAction);
+      expect(find.text(_exactExamTitle), findsOneWidget);
+      expect(find.text(_emptyExam), findsNothing);
+      expect(
+        adapter.requests.map((r) => r.path).skip(adapter.requests.length - 3),
+        [_student, _examRead, _student],
+      );
+      mode = 1;
+      await tapList(tester, 'Refresh published examinations');
+      expect(find.text(_neutralExam), findsOneWidget);
+      expect(find.text(_exactExamTitle), findsNothing);
+      expect(find.text(_emptyExam), findsNothing);
+      mode = 3;
+      await tapList(tester, 'Retry published examinations');
+      expect(find.text(_neutralExam), findsOneWidget);
+      expect(find.text(_emptyExam), findsNothing);
+      mode = 4;
+      await tapList(tester, 'Retry published examinations');
+      expect(find.text(_emptyExam), findsOneWidget);
+      expect(find.text(_exactExamTitle), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path.endsWith('/published-exams'))
+            .map((r) => r.path),
+        List.filled(4, _examRead),
+      );
+      await tapList(tester, 'Back to course');
+      expect(find.text('Synthetic course 1'), findsOneWidget);
+    },
+  );
+
+  test(
+    'exam wire accepts the closed projection and refuses invalid date, order, shape or scope',
+    () {
+      OwnCourseExamSchedule read(String raw) => parseOwnCourseExamSchedule(
+        raw,
+        courseId: _courseId(1),
+        subjectLabel: 'Synthetic subject',
+      );
+      expect(read(jsonEncode(_examWire())).exams.single.examOn, _schoolDay);
+      expect(read(jsonEncode(_examWire(rows: []))).exams, isEmpty);
+      final thirty = List.generate(30, (i) => _examRow(i + 1));
+      final capped = read(jsonEncode(_examWire(rows: thirty, truncated: true)));
+      expect(capped.truncated, isTrue);
+      expect(capped.exams, hasLength(30));
+      expect(() => capped.exams.clear(), throwsUnsupportedError);
+      for (final data in [
+        {..._examWire(), 'courseId': _courseId(2)},
+        {..._examWire(), 'fromSchoolDay': '2027-02-29'},
+        _examWire(
+          rows: [
+            {..._examRow(), 'subjectLabel': 'Other subject'},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'examOn': '2028-02-28'},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'startsAt': '11:40'},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'endsAt': '24:00'},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'title': 'Invalid\u202e title'},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'title': ''},
+          ],
+        ),
+        _examWire(
+          rows: [
+            {..._examRow(), 'room': 'Not in this projection'},
+          ],
+        ),
+        _examWire(rows: [_examRow(), _examRow()]),
+        _examWire(rows: [_examRow(2), _examRow()]),
+        _examWire(rows: thirty.take(29).toList(), truncated: true),
+        _examWire(rows: [...thirty, _examRow(31)]),
+      ]) {
+        expect(() => read(jsonEncode(data)), throwsFormatException);
+      }
+      final canonical = jsonEncode(_examWire());
+      for (final invalid in [
+        '$canonical false',
+        ' ${List.filled(maxOwnCourseExamWireBytes, ' ').join()}$canonical',
+        canonical.replaceFirst('"truncated":false', '"truncated":0'),
+        canonical.replaceFirst('"title":', '"title":"spoof","title":'),
+        canonical.replaceFirst('"title":', r'"\u0074itle":"spoof","title":'),
+      ]) {
+        expect(() => read(invalid), throwsFormatException);
+      }
+    },
+  );
 
   test(
     'own student proof per page and detail; exact page token and ordered lessons',
@@ -439,6 +768,11 @@ void main() {
       expect(find.text(_lessonBody), findsOneWidget);
       expect(find.text(_subject), findsNothing);
       expect(find.text('Mark lesson complete'), findsNothing);
+      expect(find.text(_examAction), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/published-exams')),
+        isEmpty,
+      );
       expect(find.text('Edit'), findsNothing);
       expect(
         adapter.requests.where((r) => r.path == linkedDetail),
@@ -869,10 +1203,12 @@ void main() {
       expect(find.text('Mark lesson complete'), findsNothing);
       expect(find.text('View course quizzes'), findsNothing);
       expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
-      expect(
-        adapter.requests.skip(recoveryStart).map((r) => r.path),
-        [_student, ownDetail, _student, _cap],
-      );
+      expect(adapter.requests.skip(recoveryStart).map((r) => r.path), [
+        _student,
+        ownDetail,
+        _student,
+        _cap,
+      ]);
     },
   );
 
@@ -972,7 +1308,10 @@ void main() {
       await tapList(tester, 'Find next lesson');
       expect(find.text('Next lesson could not be verified'), findsOneWidget);
       expect(find.text('Second lesson body'), findsNothing);
-      expect(adapter.requests.skip(start).map((r) => r.path), [_student, lookup]);
+      expect(adapter.requests.skip(start).map((r) => r.path), [
+        _student,
+        lookup,
+      ]);
 
       status = 200;
       ranged = true;
@@ -981,7 +1320,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Next lesson could not be verified'), findsOneWidget);
       expect(find.text('Second lesson body'), findsNothing);
-      expect(adapter.requests.skip(start).map((r) => r.path), [_student, lookup]);
+      expect(adapter.requests.skip(start).map((r) => r.path), [
+        _student,
+        lookup,
+      ]);
 
       ranged = false;
       candidate = {...candidate, 'position': 1};
@@ -1284,7 +1626,9 @@ void main() {
       expect(find.text('Open focused lesson reader'), findsNothing);
       expect(find.text('Find next lesson'), findsNothing);
       expect(
-        adapter.requests.where((r) => r.path.endsWith('/first-unmarked-lesson')),
+        adapter.requests.where(
+          (r) => r.path.endsWith('/first-unmarked-lesson'),
+        ),
         isEmpty,
       );
       expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);

@@ -24,6 +24,7 @@ class _LearningCourseDetailView extends StatefulWidget {
 class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   CancelToken? _save;
   bool _showQuizzes = false;
+  bool _showOwnCourseExams = false;
   final _quizzes = GlobalKey<_CourseQuizzesViewState>();
 
   bool _closeQuizzes() {
@@ -57,6 +58,13 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   });
 
   bool _backInsideCourse() {
+    if (_showOwnCourseExams) {
+      setState(() {
+        _showOwnCourseExams = false;
+        _readCycle++;
+      });
+      return true;
+    }
     if (_findingNextLesson) {
       setState(() {
         _findingNextLesson = false;
@@ -86,6 +94,105 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
       _findingNextLesson = true;
       _readCycle++;
     });
+  }
+
+  Widget _ownCourseExamReader() {
+    final runtime = widget.runtime;
+    return _WorkspacePager<({OwnCourseExamSchedule? schedule}), Never>(
+      load: (_, cancel) async {
+        try {
+          return (
+            schedule: await runtime.directory.ownCourseExamSchedule(
+              widget.school,
+              widget.access,
+              widget.course,
+              cancel: cancel,
+            ),
+          );
+        } on DirectoryFailure catch (failure) {
+          if (failure.kind == DirectoryFailureKind.signInRequired) rethrow;
+          // Access loss, an incomplete response and an unavailable selection
+          // never become a confirmed empty schedule or stale exam details.
+          return (schedule: null);
+        }
+      },
+      signOut: runtime.session.signOut,
+      errorTitle: 'Published examinations could not be loaded',
+      content: (data, _, retry, _) {
+        final schedule = data.schedule;
+        if (schedule == null) {
+          return Semantics(
+            liveRegion: true,
+            child: _Notice(
+              'Published examinations could not be verified',
+              'Try the same course again or return to the course.',
+              actions: [
+                ('Retry published examinations', retry),
+                ('Back to course', _backInsideCourse),
+              ],
+            ),
+          );
+        }
+        return _List(
+          count: schedule.exams.length + 3,
+          item: (context, index) {
+            if (index == 0) {
+              return _Heading(
+                'Published examinations for this class and subject',
+                '${widget.school.displayName} · ${widget.course.subjectLabel}',
+                announceTitle: true,
+              );
+            }
+            if (index == 1) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'From ${schedule.fromSchoolDay} (school date). '
+                    'Times are local to the school. '
+                    'This does not confirm exam attendance or results.',
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: retry,
+                        child: const Text('Refresh published examinations'),
+                      ),
+                      OutlinedButton(
+                        onPressed: _backInsideCourse,
+                        child: const Text('Back to course'),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            }
+            if (index == schedule.exams.length + 2) {
+              return Semantics(
+                liveRegion: true,
+                child: Text(
+                  schedule.truncated
+                      ? 'Only the first 30 published entries are shown.'
+                      : schedule.exams.isEmpty
+                      ? 'No published examinations were returned in this schedule.'
+                      : 'End of schedule',
+                ),
+              );
+            }
+            final exam = schedule.exams[index - 2];
+            return Card(
+              child: ListTile(
+                title: Text(exam.title),
+                subtitle: Text(
+                  '${exam.examOn} · ${exam.startsAt}–${exam.endsAt}',
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _nextLessonReader() {
@@ -308,6 +415,9 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   @override
   Widget build(BuildContext context) {
+    if (_showOwnCourseExams && widget.child == null) {
+      return _ownCourseExamReader();
+    }
     if (_showQuizzes) {
       return _CourseQuizzesView(
         key: _quizzes,
@@ -420,18 +530,30 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                   child: Text(detail.course.summary),
                 );
               }
-              if (index == 4 && !lessonsOnly && widget.child == null) {
+              if (index == 4 && widget.child == null) {
                 return Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    if (lessonsOnly)
+                      OutlinedButton(
+                        onPressed: () => _setReadMode(lessonsOnly: false),
+                        child: const Text('Return to course progress'),
+                      )
+                    else ...[
+                      OutlinedButton(
+                        onPressed: _findNextLesson,
+                        child: const Text('Find next lesson'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => setState(() => _showQuizzes = true),
+                        child: const Text('View course quizzes'),
+                      ),
+                    ],
                     OutlinedButton(
-                      onPressed: _findNextLesson,
-                      child: const Text('Find next lesson'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () => setState(() => _showQuizzes = true),
-                      child: const Text('View course quizzes'),
+                      onPressed: () =>
+                          setState(() => _showOwnCourseExams = true),
+                      child: const Text('Check class and subject exams'),
                     ),
                   ],
                 );

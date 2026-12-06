@@ -23,6 +23,7 @@ import 'learner_day_timetable_wire.dart';
 import 'lesson_read_context.dart';
 import 'lesson_school_days.dart';
 import 'library_recovery_hold.dart';
+import 'own_course_exam_wire.dart';
 import 'placement_history_identity.dart';
 import 'recorded_fee_reconciliation.dart';
 import 'released_certificate_identity.dart';
@@ -36,6 +37,7 @@ import 'workspace_quick_links_wire.dart';
 export 'attendance_status.dart' show AttendanceStatus;
 export 'homework_correction_draft.dart' show HomeworkSubmitFailureKind;
 export 'lesson_school_days.dart' show AssignedLessonDays;
+export 'own_course_exam_wire.dart' show OwnCourseExamSchedule;
 export 'released_report_sections.dart' show ReleasedReportSectionKind;
 
 part 'workspace_appearance.dart';

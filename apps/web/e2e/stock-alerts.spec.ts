@@ -22,7 +22,9 @@ test('only alert readers can open the live low-stock keyset; navigation performs
   const entry=page.getByRole('link',{name:'Internal low-stock alerts',exact:true});
   await expect(entry).toBeVisible();
   const before=(await(await request.get(stats)).json()).filter(({tenant}:{tenant:string})=>tenant===full);
-  expect(before.map(({resource}:{resource:string})=>resource)).toEqual(['low-stock/capabilities']);
+  // The fixture now records the ordinary stock-register navigation capability as well.
+  // Neither capability check may enumerate items or movement history.
+  expect(before.map(({resource}:{resource:string})=>resource).sort()).toEqual(['capabilities','low-stock/capabilities']);
   await entry.click();
   await page.getByRole('link',{name:'Configure cutoff for FIX-ZERO'}).click();
   await expect(page.getByRole('heading',{name:'Exact low-stock cutoff'})).toBeVisible();
@@ -71,4 +73,47 @@ test('manage-only can review a known item cutoff without stock disclosure; zero,
   expect(calls.every(({resource}:{resource:string})=>resource==='low-stock/capabilities'||resource.endsWith('/low-stock-threshold'))).toBeTruthy();
   expect(calls.filter(({method}:{method:string})=>method==='PUT').map(({itemId,input}:{itemId:string;input:{threshold:number|null;expectedRevision:number}})=>
     [itemId,input.threshold,input.expectedRevision])).toEqual([[item,0,1],[item,null,2],[retired,null,1]]);
+});
+
+test('dual-read alert staff open the same item movement history only on explicit click',async({page,request})=>{
+  await signIn(page);
+  const seen=async()=>await(await request.get(stats)).json() as Array<{tenant:string;resource:string;method:string;query?:Record<string,string>}>;
+  const start=(await seen()).length;
+  expect((await page.goto(alerts(full)))?.headers()['cache-control']).toContain('no-store');
+  const action=page.getByRole('link',{name:'Review movement history for FIX-ZERO',exact:true});
+  // Wait for the normal page before asking for the new entry; the baseline must fail on this assertion.
+  await expect(page.getByRole('heading',{name:'Fictional first low item'})).toBeVisible();
+  await expect(action).toBeVisible({timeout:5_000});
+  const href=(await action.getAttribute('href'))!;
+  const destination=new URL(href,'https://unused.invalid');
+  expect(destination.pathname).toBe(space(full)+'/inventory-stock');
+  expect([...destination.searchParams.keys()]).toEqual(['selection']);
+  expect(href).not.toContain(item);
+  expect((await seen()).slice(start).filter(x=>x.tenant===full).map(x=>x.resource)).toEqual([
+    'low-stock/capabilities','low-stock','capabilities',
+  ]);
+  const response=page.waitForResponse(r=>r.request().isNavigationRequest()&&r.url().includes(href));
+  await action.click();
+  expect((await response).headers()['cache-control']).toContain('no-store');
+  await expect(page.getByRole('heading',{name:'Movement history',exact:true})).toBeVisible();
+  await expect(page.getByText('Fictional first low item (FIX-ZERO)',{exact:true})).toBeVisible();
+  await expect(page.getByText('Balance: 4 → 0 · Revision 2')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Confirm change'})).toHaveCount(0);
+  const trace=(await seen()).slice(start).filter(x=>x.tenant===full).slice(3);
+  expect(trace.map(({resource,method})=>[resource,method])).toEqual([
+    ['capabilities','GET'],['items/'+item,'GET'],['items/'+item+'/movements','GET'],
+  ]);
+  expect(trace.at(-1)?.query).toEqual({after:'0',limit:'25'});
+
+  for(const school of [reader,'bac44569-1537-422e-86b5-7ea544a0cc5b']){
+    const before=(await seen()).length;
+    await page.goto(alerts(school));
+    await expect(page.getByRole('heading',{name:'Fictional first low item'})).toBeVisible();
+    await expect(page.getByRole('link',{name:/Review movement history/})).toHaveCount(0);
+    const reads=(await seen()).slice(before).filter(x=>x.tenant===school);
+    expect(reads.map(x=>x.resource)).toEqual(school===reader?
+      ['low-stock/capabilities','low-stock']:['low-stock/capabilities','low-stock','capabilities']);
+    expect((await page.goto(href.replace(space(full),space(school))))?.status()).toBe(404);
+    expect((await seen()).slice(before).some(x=>x.tenant===school&&x.resource.startsWith('items'))).toBe(false);
+  }
 });
