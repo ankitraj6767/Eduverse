@@ -4,8 +4,8 @@ import { academicView, signedSchool } from '../../../../../../lib/academic-view'
 import { ApiError } from '../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { familyReceiptCursor, FAMILY_RECEIPT_PAGE } from '../../../../../../lib/family-receipt-contracts';
-import { familyReceipts } from '../../../../../../lib/family-receipts';
-import { familyInvoice } from '../../../../../../lib/fee-invoices';
+import { familyReceipts, IncompleteFamilyReceiptHistoryRead } from '../../../../../../lib/family-receipts';
+import { familyInvoice, IncompleteFamilyInvoiceRead } from '../../../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../../../lib/fee-plan-contracts';
 import { FamilyInvoiceFrame } from '../../frame';
 import styles from './receipts.module.css';
@@ -37,8 +37,8 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     const params = new URLSearchParams({ ...listContext, ...(after ? { after } : {}) });
     return detailPath(invoiceId) + '/receipts' + (params.size ? '?' + params : '');
   };
-  const verified = await academicView(familyInvoice(token, school.id, id.data)).catch((error: unknown) => {
-    if (temporarilyUnavailable(error)) return null;
+  const verified = await academicView(familyInvoice(token, school.id, id.data, { requireCompleteResponse: true })).catch((error: unknown) => {
+    if (error instanceof IncompleteFamilyInvoiceRead || temporarilyUnavailable(error)) return null;
     throw error;
   });
   if (!verified) {
@@ -59,8 +59,8 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     ledger = await academicView(familyReceipts(token, school.id, invoice, cursor.data));
   } catch (cause) {
     // The exact invoice has already been authorized. Recover only from an
-    // upstream availability failure, not a denial or inconsistent ledger.
-    if (!temporarilyUnavailable(cause)) throw cause;
+    // upstream availability or incomplete envelope, not a denial or inconsistent ledger.
+    if (!(cause instanceof IncompleteFamilyReceiptHistoryRead) && !temporarilyUnavailable(cause)) throw cause;
     return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Recorded fee receipts" detail invoiceAfter={listCursor.data}>
       <section className="panel" aria-labelledby="receipt-unavailable">
         <h2 id="receipt-unavailable">Receipts are temporarily unavailable</h2>

@@ -498,6 +498,7 @@ let familyReceiptScenario = 'inactive';
 const familyReceiptCalls = [];
 let familyInvoiceRecovery = null;
 let familyInvoiceRecoveryVariant = null;
+let familyInvoiceRecoveryTarget = null;
 const familyReceiptRows = Array.from({ length: 25 }, (_, n) => {
   const id = '93be99a5-2978-4c3a-9d5a-' + String(n + 1).padStart(12, '0');
   return { id, receiptReference: 'RCPT-' + id.replace(/-/g, '').toUpperCase(), method: n % 2 === 0 ? 'BANK_TRANSFER' : 'CHEQUE',
@@ -1167,13 +1168,16 @@ const requestHandler = async (request, response) => {
     if (request.method === 'PUT') {
       const input = JSON.parse((await read(request)) || '{}');
       if (input.variant !== undefined && !['partial', 'ranged', 'wrong-media'].includes(input.variant)) return json(400, {});
+      if (input.target !== undefined && !['invoice', 'ledger'].includes(input.target)) return json(400, {});
       familyInvoiceRecovery = { unavailable: true, details: [], lists: 0, receipts: 0, writes: 0 };
       familyInvoiceRecoveryVariant = input.variant ?? null;
+      familyInvoiceRecoveryTarget = input.target ?? 'invoice';
     } else if (request.method === 'PATCH' && familyInvoiceRecovery) {
       familyInvoiceRecovery.unavailable = false;
     } else if (request.method === 'DELETE') {
       familyInvoiceRecovery = null;
       familyInvoiceRecoveryVariant = null;
+      familyInvoiceRecoveryTarget = null;
     } else if (request.method !== 'GET') return json(405, {});
     return json(200, familyInvoiceRecovery);
   }
@@ -2425,9 +2429,19 @@ const requestHandler = async (request, response) => {
     const limit = Number(path.searchParams.get('limit') || '50');
     familyReceiptCalls.push({ invoiceId, after, limit });
     const empty = familyReceiptScenario === 'empty';
-    return json(200, { balance: { currency: 'KWD', currencyMinorDigits: 3, invoiceMinor: 1234,
+    const ledger = { balance: { currency: 'KWD', currencyMinorDigits: 3, invoiceMinor: 1234,
       recordedMinor: empty ? 0 : 480, remainingMinor: empty ? 1234 : 754 },
-      payments: (empty ? [] : familyReceiptRows).filter(({ id }) => id > after).slice(0, limit) });
+      payments: (empty ? [] : familyReceiptRows).filter(({ id }) => id > after).slice(0, limit) };
+    if (familyInvoiceRecovery?.unavailable && familyInvoiceRecoveryTarget === 'ledger' && limit === 25) {
+      const variant = familyInvoiceRecoveryVariant;
+      if (!variant) return json(503, {});
+      response.writeHead(variant === 'partial' ? 206 : 200, {
+        'Content-Type': variant === 'wrong-media' ? 'text/plain' : 'application/json',
+        ...(variant === 'wrong-media' ? {} : { 'Content-Range': 'items 0-0/2' }),
+      });
+      return response.end(JSON.stringify(ledger));
+    }
+    return json(200, ledger);
   }
   const familyRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-fee-invoices(?:\/([0-9a-f-]+))?$/);
   if (familyRoute && (family || request.headers.authorization === 'Bearer ' + accessToken)) {
@@ -2450,9 +2464,10 @@ const requestHandler = async (request, response) => {
       currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' },
       lines: [{ label: 'Fixture term fee', amountMinor: 1234, dueOn: '2026-11-30' }] } : null;
     if (exactFixture && familyInvoiceRecovery) {
-      const variant = issuedFixture && familyInvoiceRecovery.unavailable ? familyInvoiceRecoveryVariant : null;
+      const unavailable = familyInvoiceRecovery.unavailable && familyInvoiceRecoveryTarget === 'invoice';
+      const variant = issuedFixture && unavailable ? familyInvoiceRecoveryVariant : null;
       const status = variant === 'partial' ? 206 : variant ? 200 :
-        issuedFixture ? (familyInvoiceRecovery.unavailable ? 503 : 200) : visible ? 200 : 404;
+        issuedFixture ? (unavailable ? 503 : 200) : visible ? 200 : 404;
       familyInvoiceRecovery.details.push({ invoiceId: id, query: Object.fromEntries(path.searchParams), status, ...(variant ? { variant } : {}) });
       if (status === 503) return json(503, { error: 'Private invoice fixture availability reason' });
       if (variant) {

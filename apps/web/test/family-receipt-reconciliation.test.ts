@@ -27,8 +27,8 @@ const receiptApi=invoiceApi+'/recorded-payments';
 const token='synthetic-guardian',origin='http://127.0.0.1:8080';
 const denied=new Error('Synthetic not found');
 
-function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false,invoiceListReplies,exactInvoiceReplies}:{
-  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;invoiceListReplies?:Response[];exactInvoiceReplies?:Response[];
+function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoice,receiptTimeout=false,invoiceListReplies,exactInvoiceReplies,receiptReplies}:{
+  recordedMinor:number;payments:ReturnType<typeof receipt>[];invoiceStatus?:number;invoiceOverride?:typeof invoice;receiptTimeout?:boolean;invoiceListReplies?:Response[];exactInvoiceReplies?:Response[];receiptReplies?:Response[];
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -71,6 +71,7 @@ function fixture({recordedMinor,payments,invoiceStatus=200,invoiceOverride=invoi
         Response.json({invoice:invoiceOverride,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]});
     }
     assert.equal(path,receiptApi);
+    if(receiptReplies?.length) return receiptReplies.shift()!;
     if(timeOutNextReceipt){
       timeOutNextReceipt=false;
       assert.ok(options?.signal instanceof AbortSignal);
@@ -491,5 +492,63 @@ test('guardian invoice denial after its exact receipt point read never renders t
     ]});
     await assert.rejects(f.renderTarget(receiptsPath+'/check',{reference:row.receiptReference}),denied);
     assert.deepEqual(f.calls.map((call)=>call.path),[memberApi,invoiceApi,receiptApi,invoiceApi]);
+  }
+});
+
+test('receipt history requires a complete exact invoice before reading the selected receipt page',async()=>{
+  const balance={currency:'KWD',currencyMinorDigits:3,invoiceMinor:1234,recordedMinor:500,remainingMinor:734};
+  const data={invoice,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]};
+  const context={invoiceAfter:id(6),after:id(10)};
+  const incomplete:ResponseInit[]=[
+    {status:206},
+    {status:200,headers:{'Content-Range':'items 0-0/2'}},
+    {status:200,headers:{'Content-Type':'text/plain'}},
+  ];
+  for(const init of incomplete){
+    const f=fixture({recordedMinor:500,payments:[receipt(11,500)],exactInvoiceReplies:[Response.json(data,init)],
+      receiptReplies:[Response.json({balance,payments:[receipt(11,500)]})]});
+    const html=await f.renderTarget(receiptsPath,context);
+    assert.match(html,/The invoice could not be checked/);
+    assert.match(html,new RegExp(receiptsPath+'\\?'+new URLSearchParams(context).toString().replace('&','&amp;')));
+    assert.doesNotMatch(html,/Invoice balance|Receipt history|INV-SYNTHETIC|KWD 0\.734|Next receipt page/);
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+    const current=await f.renderTarget(receiptsPath,context);
+    assert.match(current,/Invoice balance/);
+    assert.match(current,/KWD 0\.734/);
+    assert.deepEqual(f.calls.slice(2),[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+      {path:receiptApi,query:{limit:'25',after:id(10)}}]);
+  }
+});
+
+test('a valid-looking but incomplete receipt history never presents balances, references or lookahead',async()=>{
+  const balance={currency:'KWD',currencyMinorDigits:3,invoiceMinor:1234,recordedMinor:25,remainingMinor:1209};
+  const payments=Array.from({length:25},(_,i)=>receipt(i+11,1));
+  const context={invoiceAfter:id(6),after:id(10)};
+  const calls=[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after:id(10)}}];
+  const incomplete:ResponseInit[]=[
+    {status:206},
+    {status:200,headers:{'Content-Range':'items 0-24/26'}},
+    {status:200,headers:{'Content-Type':'text/plain'}},
+  ];
+  for(const init of incomplete){
+    const f=fixture({recordedMinor:25,payments,receiptReplies:[Response.json({balance,payments},init)]});
+    const html=await f.renderTarget(receiptsPath,context);
+    assert.match(html,/Receipts are temporarily unavailable/);
+    assert.match(html,new RegExp(receiptsPath+'\\?'+new URLSearchParams(context).toString().replace('&','&amp;')));
+    assert.doesNotMatch(html,/Invoice balance|Receipt history|RCPT-|KWD 1\.209|Next receipt page/);
+    assert.deepEqual(f.calls,calls);
+    const current=await f.renderTarget(receiptsPath,context);
+    assert.match(current,/Invoice balance/);
+    assert.match(current,/KWD 1\.209/);
+    assert.match(current,/Next receipt page/);
+    assert.deepEqual(f.calls,[...calls,...calls]);
+  }
+});
+
+test('receipt history keeps hard ledger denials in the normal denial path, not retry UI',async()=>{
+  for(const status of [401,403,404]){
+    const f=fixture({recordedMinor:0,payments:[],receiptReplies:[new Response(null,{status})]});
+    await assert.rejects(()=>f.render(),error=>error===denied);
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}}]);
   }
 });

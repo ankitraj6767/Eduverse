@@ -174,3 +174,58 @@ test('guardian enters a full reference and checks one bank-independent recorded 
     await expect(result).toHaveCount(0);
   } finally { await request.post(trace, { data: { scenario: 'inactive' } }); }
 });
+
+for (const failure of ['invoice', 'ledger'] as const) {
+  test(`guardian receipt history rejects incomplete ${failure} until explicit same-page retry`, async ({ page, context, request }) => {
+    const control = 'http://127.0.0.1:8024/health/family-invoice-detail-recovery';
+    const invoiceAfter = '1e55254a-d379-4297-8c57-85ff992588ac';
+    const after = '93be99a5-2978-4c3a-9d5a-000000000024';
+    const selected = path + '?' + new URLSearchParams({ invoiceAfter, after });
+    const exactPage = { invoiceId, after, limit: 25 };
+    const exactInvoice = (status: number) => ({ invoiceId, query: {}, status });
+    const first = failure === 'invoice' ? { ...exactInvoice(206), variant: 'partial' } : exactInvoice(200);
+    const ledgersBeforeRetry = failure === 'invoice' ? 0 : 1;
+    await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    await login(page);
+    try {
+      expect((await request.post(trace, { data: { scenario: 'receipts' } })).ok()).toBeTruthy();
+      expect((await request.put(control, { data: { target: failure, variant: 'partial' } })).ok()).toBeTruthy();
+      const reply = await page.goto(selected);
+      expect(reply?.headers()['cache-control']).toContain('no-store');
+      const retry = page.getByRole('link', { name: failure === 'invoice' ? 'Retry this receipt page' : 'Retry receipt page', exact: true });
+      await expect(retry).toHaveAttribute('href', selected);
+      await expect(page.getByRole('link', { name: 'My invoices', exact: true }))
+        .toHaveAttribute('href', school + '/my-invoices?after=' + invoiceAfter);
+      await expect(page.getByRole('region', { name: /Invoice balance|Receipt history/ })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Next receipt page', exact: true })).toHaveCount(0);
+      for (const value of ['FEE-RECEIPTS-01', 'KWD 0.754', 'RCPT-93BE99A529784C3A9D5A000000000025'])
+        expect(await reply?.text()).not.toContain(value);
+      expect(await (await request.get(trace)).json()).toEqual(failure === 'invoice' ? [] : [exactPage]);
+      expect(await (await request.get(control)).json()).toEqual({
+        unavailable: true, details: [first], lists: 0, receipts: ledgersBeforeRetry, writes: 0,
+      });
+
+      expect((await request.patch(control)).ok()).toBeTruthy();
+      await expect(retry).toBeVisible();
+      expect(await (await request.get(control)).json()).toEqual({
+        unavailable: false, details: [first], lists: 0, receipts: ledgersBeforeRetry, writes: 0,
+      });
+      await retry.click();
+      await expect(page).toHaveURL((url) => url.pathname + url.search === selected);
+      const balance = page.getByRole('region', { name: 'Invoice balance' });
+      await expect(balance.getByText('KWD 0.754', { exact: true })).toBeVisible();
+      const history = page.getByRole('region', { name: 'Receipt history' });
+      await expect(history.getByText('RCPT-93BE99A529784C3A9D5A000000000025', { exact: true })).toBeVisible();
+      await expect(history.getByRole('listitem')).toHaveCount(1);
+      await expect(history.getByRole('link', { name: 'Next receipt page', exact: true })).toHaveCount(0);
+      await expect(retry).toHaveCount(0);
+      expect(await (await request.get(trace)).json()).toEqual(failure === 'invoice' ? [exactPage] : [exactPage, exactPage]);
+      expect(await (await request.get(control)).json()).toEqual({
+        unavailable: false, details: [first, exactInvoice(200)], lists: 0, receipts: ledgersBeforeRetry + 1, writes: 0,
+      });
+    } finally {
+      expect((await request.delete(control)).ok()).toBeTruthy();
+      expect((await request.post(trace, { data: { scenario: 'inactive' } })).ok()).toBeTruthy();
+    }
+  });
+}

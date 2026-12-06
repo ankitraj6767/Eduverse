@@ -97,14 +97,16 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
         memberships:async (token:string) => {assert.equal(token,session); calls.push('school'); return [school];},
       };
       if (path === paths.invoice && !(errors.invoiceDetail||errors.invoiceList)) return {
-        familyInvoice:async (token:string,schoolId:string,invoiceId:string) => {
-          assert.deepEqual([token,schoolId,invoiceId],[session,school.id,invoice.id]);
+        IncompleteFamilyInvoiceRead:class extends Error {},
+        familyInvoice:async (token:string,schoolId:string,invoiceId:string,options:unknown) => {
+          assert.deepEqual([token,schoolId,invoiceId,options],[session,school.id,invoice.id,{requireCompleteResponse:true}]);
           calls.push('invoice');
           if (errors.invoiceStatus) throw new FixtureApiError(errors.invoiceStatus);
           return {invoice};
         },
       };
       if (path === paths.receipts) return {
+        IncompleteFamilyReceiptHistoryRead:class extends Error {},
         familyReceipts:async (token:string,schoolId:string,issuedInvoice:unknown,cursorInput:unknown) => {
           assert.deepEqual([token,schoolId,issuedInvoice,cursorInput],[session,school.id,invoice,cursor]);
           calls.push('receipts');
