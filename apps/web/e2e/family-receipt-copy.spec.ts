@@ -34,11 +34,19 @@ test('guardian deliberately prints a fresh privacy-minimized copy of the exact r
     await expect(open).toHaveAttribute('href', copy(recorded));
     await open.focus();
     expect(await (await request.get(trace)).json()).toEqual([point]);
-    const navigation = page.waitForResponse((res) => res.url().endsWith(copy(recorded)));
+    const navigation = page.waitForResponse((res) => res.url().endsWith(copy(recorded))
+      && res.request().isNavigationRequest() && res.request().resourceType() === 'document');
     await open.press('Enter');
     const response = await navigation;
-    expect(response.headers()['cache-control']).toContain('private');
-    expect(response.headers()['cache-control']).toContain('no-store');
+    expect(response.status()).toBe(200);
+    const directives = (response.headers()['cache-control'] ?? '').split(',').map((value) => value.trim().toLowerCase());
+    expect(directives).toContain('no-store');
+    if (test.info().config.metadata.receiptCopyRuntime === 'next-dev') {
+      // Next's dev document renderer deliberately overrides the configured header.
+      expect(directives).toEqual(['no-store']);
+    } else {
+      expect(directives.sort()).toEqual(['no-store', 'private']);
+    }
     await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
     const body = page.getByRole('article', { name: 'Recorded receipt copy' });
     await expect(body.getByText(recorded, { exact: true })).toBeVisible();
