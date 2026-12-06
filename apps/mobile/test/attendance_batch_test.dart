@@ -8,7 +8,13 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Card, ChoiceChip, FilledButton;
+    show
+        AppLifecycleState,
+        Card,
+        ChoiceChip,
+        FilledButton,
+        Scrollable,
+        ScrollableState;
 
 import 'assigned_classes_test.dart'
     show firstAssignment, membershipPath, myClassesPath, staffMember;
@@ -367,6 +373,176 @@ void main() {
     },
   );
 
+  testWidgets(
+    'confirmed ordinary later-page save retries the exact current roster without resending',
+    (tester) async {
+      final cursor = entry(50)['studentNumber'];
+      var saved = false;
+      var available = false;
+      final afterSaveReads = <RequestOptions>[];
+      final adapter = DirectoryAdapter((r) {
+        if (r.method == 'PUT' && r.path == _batch) {
+          saved = true;
+          return setupResponse(r);
+        }
+        if (r.path != projection28) return setupResponse(r);
+        if (saved) {
+          afterSaveReads.add(r);
+          if (!available) {
+            throw DioException.connectionError(
+              requestOptions: r,
+              reason: 'Synthetic connection loss after the acknowledged save',
+            );
+          }
+        }
+        return (
+          200,
+          r.queryParameters['after'] == cursor
+              ? [saved ? entry(51, status: 'LATE', revision: 2) : entry(51)]
+              : List.generate(50, (i) => entry(i + 1)),
+        );
+      });
+      await mount(tester, adapter);
+      final roster = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      // The footer is beyond the existing helper's 50 short drag bound.
+      for (
+        var i = 0;
+        i < 8 && find.text('Next roster page').hitTestable().evaluate().isEmpty;
+        i++
+      ) {
+        roster.position.jumpTo(roster.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      await tap(tester, 'Next roster page');
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      await tap(tester, 'Confirm and save 1 mark');
+
+      expect(afterSaveReads, hasLength(1));
+      expect(afterSaveReads.single.queryParameters['after'], cursor);
+      expect(
+        find.text(
+          'Save confirmed for 1 attendance mark. Current attendance could not be refreshed.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.text('Synthetic student 051'), findsNothing);
+      expect(find.text('Mark attendance'), findsNothing);
+
+      available = true;
+      await tap(tester, 'Try again');
+      expect(afterSaveReads, hasLength(2));
+      expect(afterSaveReads.last.path, projection28);
+      expect(
+        afterSaveReads.last.queryParameters,
+        afterSaveReads.first.queryParameters,
+      );
+      expect(find.text('Synthetic student 051'), findsOneWidget);
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      expect(find.text('Attendance: Present'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      final write = adapter.requests.where((r) => r.method != 'GET').single;
+      expect((write.method, write.path), ('PUT', _batch));
+      expect(write.data, {
+        'marks': [
+          {
+            'studentId': entry(51)['studentId'],
+            'status': 'PRESENT',
+            'expectedRevision': 0,
+          },
+        ],
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'confirmed ordinary save does not show a changed later roster page or switch pages',
+    (tester) async {
+      final cursor = entry(50)['studentNumber'];
+      var saved = false;
+      final afterSaveReads = <RequestOptions>[];
+      final adapter = DirectoryAdapter((r) {
+        if (r.method == 'PUT' && r.path == _batch) {
+          saved = true;
+          return setupResponse(r);
+        }
+        if (r.path != projection28) return setupResponse(r);
+        if (saved) afterSaveReads.add(r);
+        return (
+          200,
+          r.queryParameters['after'] == cursor
+              ? [saved ? entry(52, status: 'LATE', revision: 3) : entry(51)]
+              : List.generate(50, (i) => entry(i + 1)),
+        );
+      });
+      await mount(tester, adapter);
+      final roster = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      for (
+        var i = 0;
+        i < 8 && find.text('Next roster page').hitTestable().evaluate().isEmpty;
+        i++
+      ) {
+        roster.position.jumpTo(roster.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      await tap(tester, 'Next roster page');
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      await tap(tester, 'Confirm and save 1 mark');
+
+      void expectChangedRoster() {
+        expect(
+          find.text(
+            'Save confirmed for 1 attendance mark. Current attendance could not be refreshed.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'The saved roster page changed. No current marks are shown.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Open first roster page'), findsOneWidget);
+        expect(find.text('Synthetic student 001'), findsNothing);
+        expect(find.text('Synthetic student 051'), findsNothing);
+        expect(find.text('Synthetic student 052'), findsNothing);
+        expect(find.text('Saved 1 attendance mark.'), findsNothing);
+        expect(find.text('Mark attendance'), findsNothing);
+      }
+
+      expect(afterSaveReads, hasLength(1));
+      expect(afterSaveReads.single.queryParameters['after'], cursor);
+      expectChangedRoster();
+      await tap(tester, 'Try again');
+      expectChangedRoster();
+      expect(afterSaveReads, hasLength(2));
+      expect(afterSaveReads.every((read) => read.path == projection28), isTrue);
+      expect(
+        afterSaveReads.last.queryParameters,
+        afterSaveReads.first.queryParameters,
+      );
+      final write = adapter.requests.where((r) => r.method != 'GET').single;
+      expect((write.method, write.path), ('PUT', _batch));
+      expect(write.data, {
+        'marks': [
+          {
+            'studentId': entry(51)['studentId'],
+            'status': 'PRESENT',
+            'expectedRevision': 0,
+          },
+        ],
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('leaving selections asks before discarding and never writes', (
     tester,
   ) async {
@@ -636,7 +812,10 @@ void main() {
       // Exit disposes the original editor; re-entry mounts a fresh editor for
       // the same school, class and day instead of continuing the old review.
       await tap(tester, 'Return to official attendance');
-      expect(since(afterFailure), [('GET', myClassesPath), ('GET', projection28)]);
+      expect(since(afterFailure), [
+        ('GET', myClassesPath),
+        ('GET', projection28),
+      ]);
       final beforeReopen = adapter.requests.length;
       await tap(tester, 'Mark attendance');
       expect(since(beforeReopen), [

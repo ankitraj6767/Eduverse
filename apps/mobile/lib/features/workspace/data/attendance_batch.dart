@@ -24,6 +24,21 @@ class AttendanceBatchCursor {
   final String _after;
 }
 
+/// In-memory acknowledgment of exactly one ordinary online save.
+class OrdinaryAttendanceSave {
+  const OrdinaryAttendanceSave._(this._scope, this._page, this._applied);
+  final _BatchScope _scope;
+  final AttendanceBatchCursor? _page;
+  final Map<String, ({AttendanceStatus status, int revision})> _applied;
+
+  int get appliedCount => _applied.length;
+  bool get fromLaterRosterPage => _page != null;
+}
+
+class AttendanceSavedRosterChanged implements Exception {
+  const AttendanceSavedRosterChanged();
+}
+
 class AttendanceBatchLearner {
   const AttendanceBatchLearner._(this._entry);
 
@@ -172,7 +187,7 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     );
   }
 
-  Future<void> saveAssignedAttendanceBatch(
+  Future<OrdinaryAttendanceSave> saveAssignedAttendanceBatch(
     SchoolMembership school,
     AssignedClass assigned,
     AttendanceBatchSheet reviewed,
@@ -291,6 +306,14 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
           throw _invalid;
         }
       }
+      return OrdinaryAttendanceSave._(
+        scope,
+        reviewed._page,
+        Map.unmodifiable({
+          for (final item in expected.entries)
+            item.key: (status: item.value.$1, revision: item.value.$2 + 1),
+        }),
+      );
     } on DioException catch (error) {
       if (!isCurrent()) {
         throw const AttendanceBatchFailure(AttendanceBatchIssue.signedOut);
@@ -308,5 +331,42 @@ extension AssignedAttendanceBatchDirectory on SchoolDirectory {
     } catch (_) {
       throw const AttendanceBatchFailure(AttendanceBatchIssue.unconfirmed);
     }
+  }
+
+  Future<AttendancePage> currentRosterAfterOrdinaryAttendance(
+    SchoolMembership school,
+    AssignedClass assigned,
+    DateTime date,
+    OrdinaryAttendanceSave saved, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _batchScope(school, assigned, date);
+    if (saved._scope != scope) throw _forbidden;
+    final page = await currentAssignedClassAttendance(
+      school,
+      assigned,
+      date,
+      after: saved._page?._after,
+      cancel: cancel,
+    );
+    if (scope != _batchScope(school, assigned, date)) throw _forbidden;
+    if (cancel.isCancelled) throw _unavailable;
+    // The native cursor is an immutable student number, not a snapshot of
+    // placements. A saved learner can subsequently leave the current page.
+    if (saved._page != null) {
+      final rows = {for (final row in page.entries) row.studentId: row};
+      for (final mark in saved._applied.entries) {
+        final row = rows[mark.key];
+        if (row == null) throw const AttendanceSavedRosterChanged();
+        final revision = row._recordedRevision;
+        if (revision == null ||
+            revision < mark.value.revision ||
+            (revision == mark.value.revision &&
+                row.status != mark.value.status)) {
+          throw _invalid;
+        }
+      }
+    }
+    return page;
   }
 }

@@ -86,6 +86,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
                       draft,
                       cancel: cancel,
                     ),
+                official: (date, saved, cancel) =>
+                    runtime.directory.currentRosterAfterOrdinaryAttendance(
+                      school,
+                      assigned,
+                      date,
+                      saved,
+                      cancel: cancel,
+                    ),
               )
             : null,
         reviewedAttendance: assigned.canMarkAttendance

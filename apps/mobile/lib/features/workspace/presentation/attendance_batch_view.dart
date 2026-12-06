@@ -7,12 +7,14 @@ typedef _BatchTools = ({
     CancelToken,
   )
   load,
-  Future<void> Function(
+  Future<OrdinaryAttendanceSave> Function(
     AttendanceBatchSheet,
     Map<AttendanceBatchLearner, AttendanceStatus>,
     CancelToken,
   )
   save,
+  Future<AttendancePage> Function(DateTime, OrdinaryAttendanceSave, CancelToken)
+  official,
 });
 
 class _AttendanceBatchView extends StatefulWidget {
@@ -36,7 +38,7 @@ class _AttendanceBatchView extends StatefulWidget {
   final String title;
   final String section;
   final DateTime date;
-  final ValueChanged<int> onSaved;
+  final ValueChanged<OrdinaryAttendanceSave> onSaved;
   final VoidCallback exitAndRefresh;
 
   @override
@@ -202,11 +204,11 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     try {
       final reviewed = widget.reviewed;
       if (reviewed == null) {
-        await widget.tools.save(sheet, choices, request);
+        final saved = await widget.tools.save(sheet, choices, request);
         if (!_current(request, account, epoch)) return;
         _request = null;
         _draft = {};
-        widget.onSaved(choices.length);
+        widget.onSaved(saved);
       } else {
         final receipt = await reviewed.save(sheet, choices, request);
         if (!_current(request, account, epoch)) return;

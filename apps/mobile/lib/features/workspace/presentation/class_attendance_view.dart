@@ -67,7 +67,9 @@ class _ClassTools extends StatelessWidget {
         child: ListTile(
           leading: const Icon(Icons.campaign_outlined),
           title: const Text('Class announcement drafts'),
-          subtitle: const Text('Review and publish an existing draft for this class.'),
+          subtitle: const Text(
+            'Review and publish an existing draft for this class.',
+          ),
           trailing: const Icon(Icons.chevron_right),
           onTap: openAnnouncements,
         ),
@@ -77,7 +79,9 @@ class _ClassTools extends StatelessWidget {
           child: ListTile(
             leading: const Icon(Icons.assignment_outlined),
             title: const Text('Review homework feedback drafts'),
-            subtitle: const Text('Open existing private feedback for this class.'),
+            subtitle: const Text(
+              'Open existing private feedback for this class.',
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: openHomeworkDraftRelease,
           ),
@@ -157,7 +161,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   bool _showCorrectionRequests = false;
   bool _correctionSent = false;
   bool _showBatch = false;
-  int? _savedBatchCount;
+  OrdinaryAttendanceSave? _ordinarySave;
+  bool _reloadOrdinaryPage = false;
   ReviewedAttendanceAccess? _reviewedMode;
   ReviewedAttendanceReceipt? _reviewedReceipt;
   bool _reloadReviewedPage = false;
@@ -173,19 +178,22 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     return true;
   }
 
-  void _leaveBatch({int? saved, ReviewedAttendanceReceipt? receipt}) {
+  void _leaveBatch({
+    OrdinaryAttendanceSave? saved,
+    ReviewedAttendanceReceipt? receipt,
+  }) {
     _batchForm.currentState?._forget();
     setState(() {
       _showBatch = false;
-      _savedBatchCount = saved;
       _reviewedMode = null;
     });
-    _refreshOfficialMarks(receipt: receipt);
+    _refreshOfficialMarks(saved: saved, receipt: receipt);
   }
 
   void _enterBatch({ReviewedAttendanceAccess? reviewed}) {
     setState(() {
-      _savedBatchCount = null;
+      _ordinarySave = null;
+      _reloadOrdinaryPage = false;
       _reviewedReceipt = null;
       _reloadReviewedPage = false;
       _showBatch = true;
@@ -238,6 +246,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   );
 
   Future<void> _refreshOfficialMarks({
+    OrdinaryAttendanceSave? saved,
     ReviewedAttendanceReceipt? receipt,
   }) async {
     _closeCorrections();
@@ -246,6 +255,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       _request = null;
       _error = null;
       _clear();
+      _ordinarySave = saved;
+      _reloadOrdinaryPage = saved != null;
       _reviewedReceipt = receipt;
       _reloadReviewedPage = receipt != null;
     });
@@ -340,7 +351,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     setState(() {
       _request = null;
       _date = selected;
-      _savedBatchCount = null;
+      _ordinarySave = null;
+      _reloadOrdinaryPage = false;
       _reviewedReceipt = null;
       _reloadReviewedPage = false;
       _error = null;
@@ -368,9 +380,16 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     });
     try {
       final receipt = _reloadReviewedPage ? _reviewedReceipt : null;
-      final page = receipt == null
-          ? await widget.load(date, _cursor, request)
-          : await widget.reviewedAttendance!.official(date, receipt, request);
+      final saved = _reloadOrdinaryPage ? _ordinarySave : null;
+      final page = switch ((receipt, saved)) {
+        (final receipt?, _) => await widget.reviewedAttendance!.official(
+          date,
+          receipt,
+          request,
+        ),
+        (_, final saved?) => await widget.batch!.official(date, saved, request),
+        _ => await widget.load(date, _cursor, request),
+      };
       if (!isCurrent()) return;
       if (page.entries.any(
         (entry) =>
@@ -381,6 +400,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       }
       setState(() {
         _reloadReviewedPage = false;
+        _reloadOrdinaryPage = false;
         _entries.addAll(page.entries);
         _ids.addAll(page.entries.map((entry) => entry.studentId));
         _numbers.addAll(page.entries.map((entry) => entry.studentNumber));
@@ -396,6 +416,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                 error.kind == DirectoryFailureKind.forbidden ||
                 error.kind == DirectoryFailureKind.invalidDate)) {
           _clear();
+          _ordinarySave = null;
+          _reloadOrdinaryPage = false;
           _reviewedReceipt = null;
           _reloadReviewedPage = false;
         }
@@ -498,12 +520,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (_savedBatchCount case final count?)
+              if (_ordinarySave case final saved?)
                 Semantics(
                   liveRegion: true,
-                  child: Text(
-                    'Saved $count attendance ${count == 1 ? 'mark' : 'marks'}.',
-                  ),
+                  child: Text(_ordinarySaveMessage(saved.appliedCount, error)),
                 ),
               if (_reviewedReceipt case final receipt?)
                 Semantics(
@@ -545,13 +565,15 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                 ),
               if (tools != null && correctionDay != null && _request == null)
                 TextButton(
-                  onPressed: _refreshOfficialMarks,
+                  onPressed: () => _refreshOfficialMarks(saved: _ordinarySave),
                   child: const Text('Refresh official attendance'),
                 ),
               if (_canRefreshOrdinary(date))
                 TextButton(
                   onPressed: () {
-                    if (_canRefreshOrdinary(date)) _refreshOfficialMarks();
+                    if (_canRefreshOrdinary(date)) {
+                      _refreshOfficialMarks(saved: _ordinarySave);
+                    }
                   },
                   child: const Text('Refresh official attendance'),
                 ),
@@ -603,6 +625,16 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     );
   }
 
+  String _ordinarySaveMessage(int count, Object? error) {
+    final marks = '$count attendance ${count == 1 ? 'mark' : 'marks'}';
+    if (error != null) {
+      return 'Save confirmed for $marks. Current attendance could not be refreshed.';
+    }
+    return _reloadOrdinaryPage
+        ? 'Save confirmed for $marks. Checking current attendance.'
+        : 'Saved $marks.';
+  }
+
   Widget _summary(
     DateTime? date,
     Object? error,
@@ -629,6 +661,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
           child: Text(
             _reviewedReceipt?.fromLaterRosterPage == true
                 ? 'Students loaded from the reviewed roster page: ${_entries.length}.'
+                : _ordinarySave?.fromLaterRosterPage == true
+                ? 'Students loaded from the saved roster page onward: ${_entries.length}.'
                 : _cursor == null
                 ? 'Students in this roster: ${_entries.length}'
                 : 'Students loaded: ${_entries.length}. More students may be available.',
@@ -679,6 +713,24 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   }
 
   Widget _attendanceError(Object error) {
+    if (error is AttendanceSavedRosterChanged) {
+      return Semantics(
+        liveRegion: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'The saved roster page changed. No current marks are shown.',
+            ),
+            OutlinedButton(onPressed: _load, child: const Text('Try again')),
+            OutlinedButton(
+              onPressed: _refreshOfficialMarks,
+              child: const Text('Open first roster page'),
+            ),
+          ],
+        ),
+      );
+    }
     final kind = error is DirectoryFailure
         ? error.kind
         : DirectoryFailureKind.unavailable;
