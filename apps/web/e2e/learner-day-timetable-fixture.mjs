@@ -1,7 +1,8 @@
 // TEST ONLY: exact synthetic day/result failures; no live credentials or records.
 const controls = '/health/learner-day-timetable';
 const scopePath = /^\/api\/v1\/schools\/([0-9a-f-]+)\/(my-student|my-timetable\/day)$/;
-const modes = [null, 'whole', 'partial', 'ranged', 'wrong-date', 'no-private-cache', 'revoked', '404'];
+const ownHomeworkPath = /^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student-homework$/;
+const modes = [null, 'whole', 'partial', 'ranged', 'wrong-date', 'no-private-cache', 'revoked', '404', 'homework-outage'];
 const selected = '2028-02-29';
 const empty = '2028-03-04';
 export function createLearnerDayTimetableFixture() {
@@ -23,6 +24,11 @@ export function createLearnerDayTimetableFixture() {
         revoked = false;
         if (!input.keepTrace || mode === null) trace = [];
         json(200, { mode }); return true;
+      }
+      const homework = ownHomeworkPath.exec(path.pathname);
+      if (mode === 'homework-outage' && homework?.[1] === school && student && request.method === 'GET') {
+        trace.push({ schoolId: school, endpoint: 'my-student-homework', on: null, method: 'GET', status: 503 });
+        json(503, {}); return true;
       }
       const parts = scopePath.exec(path.pathname);
       if (mode === null || !parts) return false;

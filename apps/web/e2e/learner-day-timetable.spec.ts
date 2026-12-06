@@ -2,7 +2,8 @@ import { expect, test, type Page, type APIRequestContext, type BrowserContext } 
 
 const schoolId = '4b015a56-bceb-48ae-bdcd-536e529ee9e6';
 const foreign = '18fb5383-c059-4782-b33f-052a73d8f850';
-const base = '/workspace/' + schoolId + '/student';
+const workspace = '/workspace/' + schoolId;
+const base = workspace + '/student';
 const screen = base + '/timetable';
 const date = '2028-02-29';
 const empty = '2028-03-04';
@@ -61,6 +62,36 @@ test('ordinary learner dates stay blank until selected, then exact private perio
   } finally { await mode(request, null); }
 });
 
+test('ordinary learner opens an exact timetable date even when homework is unavailable', async ({ page, context, request }) => {
+  await signIn(page, context, 'student');
+  try {
+    await mode(request, 'homework-outage');
+    await page.goto(base);
+    expect(await trace(request)).toEqual([proof(), call('my-student-homework', null, 503)]);
+    await expect(page.getByRole('link', { name: 'Check regular periods for a date' })).toHaveCount(0);
+
+    await mode(request, 'homework-outage');
+    await page.goto(workspace);
+    const entry = page.getByRole('navigation', { name: 'Workspace tools' })
+      .getByRole('link', { name: 'My regular periods by date', exact: true });
+    await expect(entry).toHaveAttribute('href', screen);
+    expect(await trace(request)).toEqual([proof()]);
+    await entry.click();
+    await expect(page.getByRole('heading', { name: 'My regular periods by date' })).toBeVisible();
+    const selected = page.getByLabel('School-local date', { exact: true });
+    await expect(selected).toHaveValue('');
+    expect(await trace(request)).toEqual([proof(), proof()]);
+
+    await selected.fill(date);
+    const response = page.waitForResponse((reply) => reply.url().endsWith(screen + '?on=' + date)
+      && reply.request().isNavigationRequest());
+    await page.getByRole('button', { name: 'Check recorded periods' }).click();
+    expect((await response).headers()['cache-control']).toContain('no-store');
+    await expect(page.getByText('Fixture algebra (MATH_2)', { exact: true })).toBeVisible();
+    expect(await trace(request)).toEqual([proof(), proof(), proof(), lookup(date), proof()]);
+  } finally { await mode(request, null); }
+});
+
 test('incomplete or wrong-scope periods never render and exact retry occurs only on a click', async ({ page, context, request }) => {
   await signIn(page, context, 'student');
   try {
@@ -111,10 +142,13 @@ test('invalid date, duplicate parameters, another school and staff or guardian a
       try {
         const outsider = await other.newPage();
         await signIn(outsider, other, role);
+        await outsider.goto(workspace);
+        await expect(outsider.getByRole('navigation', { name: 'Workspace tools' })
+          .getByRole('link', { name: 'My regular periods by date', exact: true })).toHaveCount(0);
         expect((await outsider.goto(screen + '?on=' + date))?.status()).toBe(404);
         await expect(outsider.getByText('Fixture algebra', { exact: false })).toHaveCount(0);
       } finally { await other.close(); }
     }
-    expect(await trace(request)).toEqual([proof(404), proof(404)]);
+    expect(await trace(request)).toEqual([proof(404), proof(404), proof(404), proof(404)]);
   } finally { await mode(request, null); }
 });
