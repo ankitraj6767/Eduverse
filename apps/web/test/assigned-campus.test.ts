@@ -136,3 +136,55 @@ test('inexact, cacheable, malformed or partial replies provide only deliberate r
     assert.deepEqual(f.calls,[native]);
   }
 });
+
+function chunkedCampus(chunks:Uint8Array[]){
+  const counts={pulls:0,cancels:0};
+  const body=new ReadableStream<Uint8Array>({
+    pull(controller){
+      const chunk=chunks[counts.pulls++];
+      if(chunk)controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel(){counts.cancels++;},
+  },{highWaterMark:0});
+  return {counts,body,reply:new Response(body,{headers:{...noStore,'Content-Type':'application/json'}})};
+}
+
+test('an exact assigned campus can contain UTF-8 characters split between native chunks',async()=>{
+  const label='École 東京';
+  const bytes=new TextEncoder().encode(JSON.stringify({...data,label}));
+  const split=bytes.indexOf(0xc3)+1;
+  assert.ok(split>0);
+  const source=chunkedCampus([bytes.subarray(0,split),bytes.subarray(split)]);
+  const f=setup(()=>source.reply);
+  const result=await f.show({campus});
+  assert.match(result,/Recorded assigned campus/);
+  assert.ok(result.includes(label));
+  assert.deepEqual(f.calls,[native]);
+  assert.deepEqual(source.counts,{pulls:3,cancels:0});
+  assert.equal(source.body.locked,false);
+});
+
+test('oversized padding and broken UTF-8 stop the stream, show no details and permit only manual exact retry',async()=>{
+  const encode=(text:string)=>new TextEncoder().encode(text);
+  const wire=encode(JSON.stringify(data));
+  const prefix=encode(JSON.stringify({...data,label:'ASCII'}).split('ASCII')[0]);
+  for(const chunks of [
+    [wire,new Uint8Array(2048).fill(0x20)],
+    [Uint8Array.from([...prefix,0xc3]),Uint8Array.from([0x28,...encode('"}')])],
+  ]){
+    const source=chunkedCampus(chunks);
+    let fresh=false;
+    const f=setup(()=>fresh?Response.json(data,{headers:noStore}):source.reply);
+    const unavailable=await f.show({campus});
+    assert.match(unavailable,/Current assigned campus information could not be verified/);
+    assert.doesNotMatch(unavailable,/Fictional Assigned Campus|SYNTHETIC-001|Recorded assigned campus/);
+    assert.ok(unavailable.includes('href="'+app+'?campus='+campus+'">Check this campus again</a>'));
+    assert.deepEqual(f.calls,[native]);
+    assert.deepEqual(source.counts,{pulls:2,cancels:1});
+    assert.equal(source.body.locked,false);
+    fresh=true;
+    assert.match(await f.show({campus}),/Fictional Assigned Campus/);
+    assert.deepEqual(f.calls,[native,native]);
+  }
+});
