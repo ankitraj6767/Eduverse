@@ -68,7 +68,7 @@ export async function readOperationsCsv(response:Response,schoolToday:string,day
   const length=response.headers.get('content-length');
   const encoding=response.headers.get('content-encoding')?.toLowerCase();
   const type=response.headers.get('content-type')??'';
-  if(response.status!==200||!/^text\/csv(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(type)||!response.body||
+  if(response.status!==200||response.headers.has('content-range')||!/^text\/csv(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(type)||!response.body||
     (length!==null&&(!/^\d{1,4}$/.test(length)||Number(length)<header.length+2||Number(length)>OPERATIONS_CSV_MAX_BYTES))){
     await response.body?.cancel().catch(()=>{});
     throw new Error('Invalid operations export response');

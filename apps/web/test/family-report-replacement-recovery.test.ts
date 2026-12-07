@@ -29,8 +29,8 @@ const chooser = root + '/my-children';
 const origin = 'http://127.0.0.1:8080';
 const denied = new Error('Synthetic scope no longer available');
 
-function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unchanged' | 'withdrawn' | 'incomplete',
-  opts: { initialNewer?: boolean; guardian?: boolean; loseLinkOnFollow?: boolean } = {}) {
+function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unchanged' | 'withdrawn' | 'incomplete' | 'wrong-media',
+  opts: { initialNewer?: boolean; guardian?: boolean; loseLinkOnFollow?: boolean; wrongDetailMedia?: boolean; wrongFirstListMedia?: boolean } = {}) {
   const calls: string[] = [];
   const childSuffix = opts.guardian ? '/children/' + linked : '';
   let listReads = 0;
@@ -67,20 +67,33 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
         if (reproof === 'unchanged') return Response.json([summary(2)]);
         if (reproof === 'withdrawn') return Response.json([]);
         if (reproof === 'incomplete') return Response.json([summary(3)], { status: 206 });
+        if (reproof === 'wrong-media') return new Response(JSON.stringify([summary(3)]), {
+          headers: { 'Content-Type': 'text/plain' },
+        });
       }
-      return Response.json([summary(listReads === 1 && !opts.initialNewer ? 2 : 3)]);
+      const rows = [summary(listReads === 1 && !opts.initialNewer ? 2 : 3)];
+      if (opts.wrongFirstListMedia && listReads === 1) return new Response(JSON.stringify(rows), {
+        headers: { 'Content-Type': 'text/plain' },
+      });
+      return Response.json(rows);
     }
     assert.equal(path, exactRoot + childSuffix + '/exact');
     const version = new Headers(options?.headers).get('X-Eduverse-Report-Version');
     assert.equal(new Headers(options?.headers).get('X-Eduverse-Report-Cursor'), card);
-    if (listReads === 1) { assert.equal(version, '2'); return new Response(null, { status: 404 }); }
-    assert.equal(version, '3');
-    return Response.json({
-      version: 3, studentName: 'Synthetic private learner', classLabel: 'Class A', section: 'A',
+    const wrongMedia = opts.wrongDetailMedia && listReads === 1;
+    if (!wrongMedia && listReads === 1) { assert.equal(version, '2'); return new Response(null, { status: 404 }); }
+    const detailVersion = wrongMedia ? 2 : 3;
+    assert.equal(version, String(detailVersion));
+    const body = {
+      version: detailVersion, studentName: 'Synthetic private learner', classLabel: 'Class A', section: 'A',
       termLabel: 'Synthetic term', templateLabel: 'Synthetic private template',
       sections: [{ kind: 'TEACHER_REMARKS', heading: 'Remarks' }], exams: [], attendance: [],
       teacherRemarks: 'Synthetic private remark', principalRemarks: null,
+    };
+    if (wrongMedia) return new Response(JSON.stringify(body), {
+      headers: { 'Content-Type': 'text/plain' },
     });
+    return Response.json(body, { headers: { 'Content-Type': 'Application/JSON; charset=utf-8' } });
   };
   const cache = new Map<string, Record<string, unknown>>();
   function load(file: string): Record<string, unknown> {
@@ -215,3 +228,31 @@ for (const kind of ['wrong-term', 'unchanged', 'withdrawn', 'incomplete'] as con
     assert.equal(f.availabilityReads(), 0);
   });
 }
+
+test('a non-JSON report list cannot offer a replacement release even when its rows look valid', async () => {
+  const f = scenario('newer', { initialNewer: true, guardian: true, wrongFirstListMedia: true });
+  const rendered = await f.render('2');
+  assertPrivateReadWasWithheld(rendered);
+  assert.doesNotMatch(rendered, /A newer report version is available|Open current released report/);
+  assert.deepEqual(f.calls, ['/api/v1/me/schools', chooser, list + '/children/' + linked]);
+  assert.equal(f.availabilityReads(), 0);
+});
+
+test('a non-JSON same-child reproof after a lost release cannot confirm a replacement', async () => {
+  const f = scenario('wrong-media', { guardian: true });
+  await assert.rejects(f.render('2'), error => error === denied);
+  assert.deepEqual(f.calls, ['/api/v1/me/schools', chooser, list + '/children/' + linked,
+    exactRoot + '/children/' + linked + '/exact', list + '/children/' + linked]);
+  assert.equal(f.availabilityReads(), 0);
+});
+
+test('a non-JSON exact detail cannot render an HTML report or enable a PDF download', async () => {
+  const f = scenario('newer', { guardian: true, wrongDetailMedia: true });
+  const rendered = await f.render('2');
+  assertPrivateReadWasWithheld(rendered);
+  assert.match(rendered, /Could not verify this released report/);
+  expectQuery(rendered, 'Retry this report', { mode: 'children', child: linked, childAfter, after, report: card, version: '2' });
+  assert.deepEqual(f.calls, ['/api/v1/me/schools', chooser, list + '/children/' + linked,
+    exactRoot + '/children/' + linked + '/exact']);
+  assert.equal(f.availabilityReads(), 0);
+});

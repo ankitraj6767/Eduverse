@@ -36,7 +36,14 @@ export async function draftInvoice(token: string, schoolId: string, planId: stri
 }
 export async function issueInvoice(token: string, schoolId: string, invoiceId: string, expectedRevision: number) {
   const path = item(staffBase(schoolId), invoiceId) + '/issue';
-  const value = feeInvoiceSchema.parse(await (await response(path, token, { expectedRevision }, 'PUT')).json());
+  const result = await response(path, token, { expectedRevision }, 'PUT');
+  const media = result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  // A queued or partial receipt cannot confirm issuance. Do not replay a write that may have committed.
+  if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete issued invoice acknowledgement');
+  }
+  const value = feeInvoiceSchema.parse(await result.json());
   if (value.invoice.id !== invoiceId || value.invoice.state !== 'ISSUED' || value.invoice.revision !== expectedRevision + 1)
     throw new Error('Unexpected issued invoice');
   return value;

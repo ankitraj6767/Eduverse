@@ -408,3 +408,35 @@ test('other admissions navigation does not infer availability from missing, stal
     assert.equal(target.received.some(([path])=>path===cataloguePath),false);
   }
 });
+
+for(const [label,ownReply] of [
+  ['rate limited',429],
+  ['connection failed',new TypeError('Private connection detail')],
+  ['read aborted',new DOMException('Private abort detail','AbortError')],
+] as const){
+  test('owner receipt '+label+' offers only a manual same-form retry',async()=>{
+    const retryPath='/schools/'+school+'/apply/'+formKey;
+    for(const publicReply of [form,404,503]){
+      const interrupted=fixture({publicReply,ownReply});
+      const html=await interrupted.render();
+      assert.match(html,/Application status temporarily unavailable/);
+      assert.match(html,/Check again before trying to submit an application/);
+      assert.doesNotMatch(html,/TEST: applicant form|Application reference|Submitted at|Approved|Under review|not currently accepting|Private .* detail|Untrusted upstream body/);
+      assert.ok(html.includes('href="'+retryPath+'">Try checking application status again</a>'));
+      assert.deepEqual(interrupted.received,ownReads);
+    }
+    const recovered=fixture({publicReply:404,ownReply:receipt});
+    const [, , slug, , key]=retryPath.split('/');
+    const html=await recovered.render(slug,key);
+    assert.match(html,/>Approved</);
+    assert.ok(html.includes(reference));
+    assert.doesNotMatch(html,/TEST: applicant form|Try checking application status again/);
+    assert.deepEqual(recovered.received,ownReads);
+  });
+}
+
+test('denied owner receipt is not downgraded to a transient retry',async()=>{
+  const denied=fixture({ownReply:403});
+  await assert.rejects(denied.render(),{status:403});
+  assert.deepEqual(denied.received,ownReads);
+});

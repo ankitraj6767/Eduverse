@@ -8,6 +8,10 @@ import {
 
 const root = (school: string) => '/api/v1/schools/' + z.uuid().parse(school);
 const childPath = (child?: string) => child ? '/children/' + z.uuid().parse(child) : '';
+function isCompleteReportJson(result: Response) {
+  const media = result.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  return result.status === 200 && !result.headers.has('content-range') && media === 'application/json';
+}
 export async function reportLinkedChildren(token: string, school: string, after?: string, size?: number) {
   const rows = await linkedChildren(token, school, after, size, { requireCompleteResponse: true });
   // Match the existing database's after-exclusive UUID order, including the lookahead.
@@ -23,7 +27,10 @@ export async function reportLinkedChildren(token: string, school: string, after?
 export async function releasedReportSummaries(token: string, school: string, child?: string, after?: string) {
   const options = new URLSearchParams({ limit: String(FAMILY_REPORT_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   const result = await response(root(school) + '/my-report-cards' + childPath(child) + '?' + options, token);
-  if (result.status !== 200 || result.headers.has('content-range')) throw new InvalidReleasedReportPage();
+  if (!isCompleteReportJson(result)) {
+    void result.body?.cancel().catch(() => {});
+    throw new InvalidReleasedReportPage();
+  }
   const body: unknown = await result.json().catch((error: unknown) => {
     if (error instanceof SyntaxError) throw new InvalidReleasedReportPage();
     throw error;
@@ -41,7 +48,7 @@ export async function releasedReport(token: string, school: string, selected: Fa
     cursor: z.uuid().parse(selected.cursor).toLowerCase(),
     version: String(familyReportSummary.shape.version.parse(selected.version)),
   });
-  if (result.status !== 200 || result.headers.has('content-range')) {
+  if (!isCompleteReportJson(result)) {
     void result.body?.cancel().catch(() => {});
     throw new InvalidReleasedReportDetail();
   }

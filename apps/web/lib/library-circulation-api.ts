@@ -22,8 +22,17 @@ export async function schoolLibraryLoans(token:string, school:string, after?:str
   try{return strictCirculationPage(rows.data,({id})=>id,after);}
   catch{throw new UnverifiedLoanLedger();}
 }
+async function readExactLoanRecord(res:Response) {
+  const media = res.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
+  if (res.status !== 200 || res.headers.has('Content-Range') || media !== 'application/json') {
+    void res.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete exact circulation response');
+  }
+  return staffLoanSchema.parse(await res.json());
+}
+
 export async function schoolLibraryLoan(token:string, school:string, loan:string) {
-  const result = staffLoanSchema.parse(await (await response(exactLoan(school, loan), token)).json());
+  const result = await readExactLoanRecord(await response(exactLoan(school, loan), token));
   if (result.id !== loan) throw new Error('Unexpected circulation record');
   return result;
 }
@@ -65,7 +74,7 @@ export async function issueReviewedLoan(token:string, payload:ReviewTicketPayloa
   return {loan:result, fresh:res.status === 201};
 }
 export async function markLibraryReturn(token:string, school:string, loan:string) {
-  const result = staffLoanSchema.parse(await (await response(exactLoan(school, loan) + '/return', token, undefined, 'PUT')).json());
+  const result = await readExactLoanRecord(await response(exactLoan(school, loan) + '/return', token, undefined, 'PUT'));
   if (result.id !== loan || !result.returnedOn) throw new Error('Return not confirmed');
   return result;
 }

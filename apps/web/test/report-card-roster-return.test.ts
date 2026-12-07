@@ -1068,3 +1068,45 @@ test('ordinary approve-only staff can reread the exact review after losing an un
   await assert.rejects(noReview.review(retry.query),denied);
   assert.deepEqual(noReview.paths(),['/api/v1/me/schools']);
 });
+
+for (const [label, outage] of [
+  ['rate limit', 429],
+  ['network loss', new TypeError('Synthetic private upstream failure')],
+  ['request interruption', new DOMException('Synthetic private upstream failure', 'AbortError')],
+] as const) {
+  test('publish-only first report review keeps exact read-only recovery after '+label,async()=>{
+    const publish='reports.cards.publish';
+    const context={version:1,reviewRevision:1};
+    const membershipPath='/api/v1/me/schools';
+    const scopedReview=draftApi+'/review';
+    const healthy=fixture({permissions:[publish],scheduleContext:context});
+    const selected=link(await healthy.list(),'Review report card');
+    assert.equal(selected.path,draft+'/review');
+    assert.deepEqual(Object.keys(selected.query),['reviewRoster']);
+
+    const failed=fixture({permissions:[publish],scheduleContext:context,reviewStatus:outage});
+    const unavailable=await failed.review({...selected.query,otherQuery:'Synthetic unrelated navigation'});
+    assert.match(unavailable,/Review status temporarily unavailable/);
+    assert.doesNotMatch(unavailable,/Synthetic learner|Synthetic private upstream|Synthetic unrelated navigation|Synthetic review form|Manage release schedule/);
+    const retry=link(unavailable,'Try checking report review again');
+    assert.deepEqual(retry,selected);
+    assert.deepEqual(failed.paths(),[membershipPath,scopedReview]);
+
+    const fresh=fixture({permissions:[publish],scheduleContext:context});
+    const exact=await fresh.review(retry.query);
+    assert.match(exact,/Synthetic learner/);
+    assert.match(exact,/<dt>Current draft<\/dt><dd>Version 1<\/dd><dt>Approved<\/dt><dd>Version 1<\/dd><dt>Released<\/dt><dd>None<\/dd>/);
+    assert.match(exact,/Synthetic review form/);
+    assert.deepEqual(link(exact,'Back to class report roster'),{path:base,query:discovered});
+    assert.deepEqual(fresh.paths(),[membershipPath,scopedReview,draftApi+'/schedule/availability']);
+
+    const revoked=fixture({permissions:[],scheduleContext:context,reviewStatus:outage});
+    await assert.rejects(revoked.review(retry.query),denied);
+    assert.deepEqual(revoked.paths(),[membershipPath]);
+    for (const status of [401,403,404]) {
+      const refused=fixture({permissions:[publish],scheduleContext:context,reviewStatus:status});
+      await assert.rejects(refused.review(retry.query),status===401?redirect:denied);
+      assert.deepEqual(refused.paths(),[membershipPath,scopedReview]);
+    }
+  });
+}

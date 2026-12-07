@@ -33,7 +33,9 @@ export default async function PublicApplicationPage({params}: {params:Promise<{s
     }),
     token?privateReceipt(token,slug,formKey).catch((error:unknown)=>{
       // No verified status is not the same as a missing receipt.
-      if (isTemporaryReadFailure(error)) return {kind:'unavailable' as const};
+      if (isTemporaryReadFailure(error) || (error instanceof ApiError && error.status===429) ||
+          error instanceof TypeError || (error instanceof DOMException && error.name==='AbortError'))
+        return {kind:'unavailable' as const};
       throw error;
     }):null,
   ]);

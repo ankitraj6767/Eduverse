@@ -35,7 +35,17 @@ async function completeReview(result: Response): Promise<ReviewedReport> {
 }
 
 export async function reviewedReport(token: string, scope: ReportCardScope) {
-  return completeReview(await response(path(scope), token));
+  const exactPath = path(scope);
+  const result = await response(exactPath, token).catch((error: unknown) => {
+    // An interrupted or throttled read is not a missing report. Preserve the
+    // exact read-only retry; do not reinterpret authorization denials or PUTs.
+    if ((error instanceof ApiError && error.status === 429) || error instanceof TypeError ||
+        (error instanceof DOMException && error.name === 'AbortError')) {
+      throw new IncompleteReviewResponse();
+    }
+    throw error;
+  });
+  return completeReview(result);
 }
 
 export async function changeReportReview(token: string, scope: ReportCardScope, input: ReportReviewInput, previous: ReviewedReport) {
