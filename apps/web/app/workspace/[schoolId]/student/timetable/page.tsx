@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 
 function checked<T>(load: Promise<T>) {
   return academicView(load.catch((error: unknown) => {
-    if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
+    if (error instanceof ApiError && (error.status === 429 || (error.status >= 500 && error.status < 600))) return null;
     if (error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')) return null;
     throw error;
   }));
