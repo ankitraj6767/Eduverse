@@ -208,11 +208,29 @@ test('the terminal-only guard neither suppresses nonterminal eligibility nor cha
 });
 
 for (const operation of ['release', 'withdrawal'] as const) {
+  const release = operation === 'release';
+  const before = { ...rows[20], state: release ? 'APPROVED' : 'RELEASED', issuedOn: release ? null : '2028-03-01', revision: release ? 1 : 2 };
+  const after = { ...before, state: release ? 'RELEASED' : 'WITHDRAWN', issuedOn: '2028-03-01', revision: before.revision + 1 };
+  const exactPath = api + '/' + target;
+  for (const [label, media] of [['wrong media', 'text/plain'], ['missing media', null]] as const) {
+    test('staff never confirms a ' + operation + ' receipt with ' + label, async () => {
+      const receipt = Response.json(after);
+      if (media === null) receipt.headers.delete('Content-Type');
+      else receipt.headers.set('Content-Type', media);
+      const parse = receipt.json.bind(receipt);
+      let parsed = 0;
+      receipt.json = () => { parsed++; return parse(); };
+      const f = fixture({ exactBody: before, transition: { operation, expectedRevision: before.revision, receipt } });
+      const result = await f.change(before, operation);
+      assert.equal(result.kind, 'stale');
+      assert.match(result.message ?? '', /The change was not confirmed. Reload/);
+      assert.equal(parsed, 0);
+      assert.deepEqual(f.writes, [exactPath + '/' + operation]);
+      assert.deepEqual(f.reads, [membership, api + '/capabilities', exactPath, exactPath + '/actions']);
+      assert.deepEqual(f.refreshed, []);
+    });
+  }
   test('staff never confirms an incomplete ' + operation + ' receipt or repeats the write', async () => {
-    const release = operation === 'release';
-    const before = { ...rows[20], state: release ? 'APPROVED' : 'RELEASED', issuedOn: release ? null : '2028-03-01', revision: release ? 1 : 2 };
-    const after = { ...before, state: release ? 'RELEASED' : 'WITHDRAWN', issuedOn: '2028-03-01', revision: before.revision + 1 };
-    const exactPath = api + '/' + target;
     for (const envelope of [
       { status: 200, headers: { 'Content-Range': 'bytes 0-99/200' } },
       { status: 206, headers: { 'Content-Range': 'bytes 0-99/200' } }, { status: 202 },
@@ -231,7 +249,7 @@ for (const operation of ['release', 'withdrawal'] as const) {
       assert.deepEqual(f.refreshed, []);
     }
     const f = fixture({ exactBody: before,
-      transition: { operation, expectedRevision: before.revision, receipt: Response.json(after) } });
+      transition: { operation, expectedRevision: before.revision, receipt: Response.json(after, { headers: { 'Content-Type': 'Application/JSON; charset=UTF-8' } }) } });
     const result = await f.change(before, operation);
     assert.equal(result.kind, 'saved');
     assert.match(result.message ?? '', release ? /Metadata released in Eduverse/ : /Released metadata withdrawn/);

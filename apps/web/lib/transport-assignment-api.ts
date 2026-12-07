@@ -38,8 +38,13 @@ export async function currentTransportAssignment(token:string,school:string,stud
 }
 export async function createTransportAssignment(token:string,school:string,student:string,selection:AssignmentSelection){
   const result=await response(assignment(school,student),token,selection,'POST');
+  const media=result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(result.status!==201||result.headers.has('content-range')||media!=='application/json'){
+    void result.body?.cancel().catch(()=>{});
+    throw new Error('Exact assignment not confirmed');
+  }
   const row=staffAssignmentSchema.parse(await result.json());
-  if(result.status!==201||!row.active||row.routeId!==selection.routeId||row.stopId!==selection.stopId)
+  if(!row.active||row.routeId!==selection.routeId||row.stopId!==selection.stopId)
     throw new Error('Exact assignment not confirmed');
   return row;
 }

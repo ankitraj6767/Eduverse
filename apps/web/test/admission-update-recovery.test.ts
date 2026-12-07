@@ -51,14 +51,19 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic API error'); this.status = status;}
 }
 
-function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string} = {}) {
+function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string; enrollmentMedia?: string|null} = {}) {
   const writes: unknown[][] = [];
   const revalidations: string[] = [], redirects: string[] = [];
   const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
     writes.push([path, token, input, method]);
     const lane = path === intakeUrl ? 'intake' : path.endsWith('/moves') ? 'move' : 'enroll';
+    const headers = new Headers();
+    if (lane === 'enroll') {
+      if (options.enrollmentRange) headers.set('Content-Range', options.enrollmentRange);
+      if (options.enrollmentMedia !== null) headers.set('Content-Type', options.enrollmentMedia ?? 'application/json');
+    }
     return {status: lane === 'move' ? options.moveStatus ?? 200 : lane === 'enroll' ? options.enrollmentStatus ?? 200 : 200,
-      headers: new Headers(lane === 'enroll' && options.enrollmentRange ? {'Content-Range':options.enrollmentRange} : {}),
+      headers,
       json: async () => reply(lane)};
   }};
   const admissions = load('../lib/admissions.ts', {
@@ -266,6 +271,36 @@ test('a queued or partial enrollment acknowledgement locks the form without clai
     assert.equal(view.reloads(),1);
     assert.equal(f.writes.length,1);
   }
+});
+
+for (const [label, enrollmentMedia] of [['wrong media', 'text/plain'], ['missing media', null]] as const) {
+  test('an exact-shaped enrollment response with ' + label + ' stays unconfirmed without resending', async () => {
+    let parsed = 0;
+    const f = fixture(lane => { parsed++; return success(lane); }, {enrollmentMedia});
+    const state = await f.update('enroll');
+    assert.equal(state.kind, 'unconfirmed');
+    assert.equal(parsed, 0);
+    assert.doesNotMatch(state.message ?? '', /Student enrolled|QA\.123|text\/plain/);
+    assert.deepEqual(f.revalidations, []);
+    const view = renderedForm('enroll', state, {change: f.actions.changeAdmissionCase});
+    assert.match(view.html, disabledWrite);
+    assert.equal(view.prevented, true);
+    assert.equal(view.button?.props.children, 'Reload case');
+    const queued = new FormData();
+    queued.set('revision', '7');
+    queued.set('studentNumber', 'QA.123');
+    assert.deepEqual(await view.submit(state, queued), state);
+    view.button?.props.onClick();
+    assert.equal(view.reloads(), 1);
+    assert.deepEqual(f.writes, [[apiUrl + '/enrollment','fixture-token',{studentNumber:'QA.123',expectedRevision:7},'PUT']]);
+  });
+}
+
+test('a standard parameterized JSON enrollment receipt confirms only the tested case and submitted number', async () => {
+  const f = fixture(success, {enrollmentMedia:'Application/JSON; charset=utf-8'});
+  assert.deepEqual(await f.update('enroll'), {kind:'success',message:'Student enrolled.'});
+  assert.deepEqual(f.writes, [[apiUrl + '/enrollment','fixture-token',{studentNumber:'QA.123',expectedRevision:7},'PUT']]);
+  assert.deepEqual(f.revalidations, [queueUrl, caseUrl, '/workspace/' + school]);
 });
 
 test('known rejections keep their original status and 409 keeps its manual reload', async () => {

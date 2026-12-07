@@ -79,7 +79,7 @@ export async function reviseRole(token: string, schoolId: string, roleId: string
 export async function changeRoleAssignment(token: string, schoolId: string, roleId: string, input: z.output<typeof import('./contracts').roleAssignmentSchema>) {
   const path = schoolRolesPath(schoolId) + '/' + roleId + '/members';
   const result = await response(path, token, { subject: input.subject }, input.operation === 'grant' ? 'PUT' : 'DELETE');
-  if (result.status !== 204) throw new ApiError(result.status);
+  if (result.status !== 204 || result.headers.has('content-range')) throw new ApiError(result.status);
 }
 
 const academicPath = (schoolId: string) => '/api/v1/schools/' + schoolId + '/academic-years';

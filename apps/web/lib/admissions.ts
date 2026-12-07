@@ -124,7 +124,13 @@ export async function moveCase(token: string, school: string, id: string, input:
   return result;
 }
 export async function enrollCase(token: string, school: string, id: string, input: z.output<typeof enrollmentInput>) {
-  const result = await completeEnrollmentReceipt(await response(item(school, id) + '/enrollment', token, input, 'PUT'));
+  const receipt = await response(item(school, id) + '/enrollment', token, input, 'PUT');
+  const media = receipt.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (media !== 'application/json') {
+    void receipt.body?.cancel().catch(() => {});
+    throw new IncompleteEnrollmentReceipt();
+  }
+  const result = await completeEnrollmentReceipt(receipt);
   if (result.caseId !== id || result.studentNumber !== input.studentNumber) throw new Error('Unexpected enrollment');
   return result;
 }
