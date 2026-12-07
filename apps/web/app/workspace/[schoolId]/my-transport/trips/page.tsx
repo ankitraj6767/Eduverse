@@ -54,13 +54,12 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
   const canRead = view === 'self' || Boolean(selected);
   const date = calendarDay.safeParse(day);
   // An explicit school-local date is required; never infer today from the browser or host time zone.
-  const window = canRead ? await academicView(readMemberTripWindow(token, school.id,
-    selected ? { requireCompleteResponse: true } : undefined)) : null;
+  const window = canRead ? await academicView(readMemberTripWindow(token, school.id)) : null;
   const inWindow = window && date.success ? withinMemberTripWindow(window, date.data) : null;
   const result = date.success && inWindow ? await academicView(readMemberTransportTrips(token, school.id, date.data, selected?.studentId)) : null;
   const invalidDay = day !== undefined && (!date.success || inWindow === false || result?.kind === 'invalid-day');
   // This is a manual link to the date shown, not a moving "today" or a trip read.
-  const latestDateLink = window?.completeEnvelope && view && day !== window.schoolToday
+  const latestDateLink = window && view && day !== window.schoolToday
     ? memberTransportTripUrl(school.id, view, selection, window.schoolToday) : null;
   const picker = view === 'children' && !selected;
   const childOptions = picker ? await Promise.all(children.map(async ({ studentId, displayName }) => ({

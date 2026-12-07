@@ -9,17 +9,15 @@ function completeDayResponse(result: Response) {
   return result.status === 200 && !result.headers.has('Content-Range');
 }
 
-export async function readMemberTripWindow(token: string, school: string, options?: { requireCompleteResponse: true }) {
+export async function readMemberTripWindow(token: string, school: string) {
   const path = '/api/v1/schools/' + z.uuid().parse(school) + '/my-transport/trip-window';
   try {
     const result = await response(path, token);
-    const completeEnvelope = completeDayResponse(result);
-    if (options?.requireCompleteResponse && !completeEnvelope) {
+    if (!completeDayResponse(result)) {
       await result.body?.cancel().catch(() => {});
       return null;
     }
-    const window = memberTripWindow.parse(await result.json());
-    return { ...window, completeEnvelope };
+    return memberTripWindow.parse(await result.json());
   }
   catch (cause) {
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
@@ -34,8 +32,8 @@ export async function readMemberTransportTrips(token: string, school: string, da
     (child ? '/children/' + z.uuid().parse(child) : '') + '/trips?' + new URLSearchParams({ day: exactDay });
   try {
     const result = await response(path, token);
-    // Guardian history and its empty result require the complete response for this child/date.
-    if (child && !completeDayResponse(result)) {
+    // A partial response cannot confirm a learner's trip rows or an empty day.
+    if (!completeDayResponse(result)) {
       await result.body?.cancel().catch(() => {});
       return { kind: 'unavailable' };
     }

@@ -54,8 +54,10 @@ export default async function MemberAnnouncements({ params, searchParams }: {
   const childAfter = open?.kind === 'children' || open?.kind === 'child' ? open.childAfter : undefined;
   const [own, links] = await academicView(Promise.all([
     showingChildren ? null : optional(ownStudent(token, school.id)),
-    // The unselected feed needs no linked-child preview, but its chooser and exact child do.
-    optional(linkedChildren(token, school.id, childAfter, showingChildren ? CHILD_PAGE_SIZE + 1 : 1), !showingChildren),
+    // A partial linked-child page cannot bind a chooser or an exact child feed.
+    // The independently scoped school feed may still load if its optional preview fails.
+    optional(linkedChildren(token, school.id, childAfter, showingChildren ? CHILD_PAGE_SIZE + 1 : 1,
+      { requireCompleteResponse: true }), !showingChildren),
   ]));
   if (showingChildren && links === null) notFound();
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];

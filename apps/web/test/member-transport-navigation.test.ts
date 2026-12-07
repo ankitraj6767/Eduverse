@@ -464,3 +464,44 @@ test('an incomplete guardian trip result is neither a record nor an empty day an
   assert.match(await empty.page('trips',query),/No recorded trips were found for this date/);
   assert.deepEqual(apiChoice(empty,'/trips?day='+day),exactGet);
 });
+
+test('an own learner cannot open an exact date with an incomplete school-local trip window',async()=>{
+  const input={view:'self',day};
+  for(const options of [{windowReply:206},{windowReply:202},{windowRange:'items 0-0/1'},{windowRange:''}]){
+    const f=fixture({self:true,...options});
+    const html=await f.page('trips',input);
+    assert.match(html,/date window is unavailable/);
+    assert.doesNotMatch(html,/Available dates:|Show records for |Recorded trips for |Past stop|No recorded trips/);
+    assert.deepEqual(apiChoice(f,'/trip-window'),[['api',windowPath,session]]);
+    assert.deepEqual(apiChoice(f,'/trips?day='+day),[]);
+    assert.deepEqual(apiChoice(f,'/assignment'),[]);
+    assert.equal(f.calls.filter(([kind])=>kind==='links').length,0);
+    assert.ok(html.includes('name="view" value="self"')&&html.includes('value="'+day+'"'));
+  }
+  const restored=fixture({self:true});
+  const confirmed=await restored.page('trips',input);
+  assert.match(confirmed,/Past stop/);
+  assert.doesNotMatch(confirmed,/Current stop|Synthetic linked child/);
+  assert.deepEqual(apiChoice(restored,'/trips?day='+day),[['api',
+    '/api/v1/schools/'+schoolId+'/my-transport/trips?day='+day,session]]);
+});
+
+test('an incomplete learner trip result is not a record or an empty day',async()=>{
+  const input={view:'self',day};
+  const exactGet=[['api','/api/v1/schools/'+schoolId+'/my-transport/trips?day='+day,session]];
+  for(const envelope of [{status:206},{status:202},{status:200,range:'items 0-0/1'},{status:200,range:''}]){
+    for(const empty of [false,true]){
+      const f=fixture({self:true,tripEnvelope:{...envelope,empty}});
+      const html=await f.page('trips',input);
+      assert.match(html,/Trip history is unavailable/);
+      assert.doesNotMatch(html,/Past stop|Past route|No recorded trips|Current stop/);
+      assert.deepEqual(apiChoice(f,'/trips?day='+day),exactGet);
+      assert.deepEqual(apiChoice(f,'/assignment'),[]);
+      assert.equal(f.calls.filter(([kind])=>kind==='links').length,0);
+      assert.ok(html.includes('name="view" value="self"')&&html.includes('value="'+day+'"'));
+    }
+  }
+  const empty=fixture({self:true,tripEnvelope:{status:200,empty:true}});
+  assert.match(await empty.page('trips',input),/No recorded trips were found for this date/);
+  assert.deepEqual(apiChoice(empty,'/trips?day='+day),exactGet);
+});

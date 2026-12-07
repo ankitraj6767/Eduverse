@@ -33,8 +33,12 @@ test('student requests a released result explicitly and sees exact points or neu
   try {
     await page.getByRole('link', { name: 'Back to exam calendar' }).click();
     await page.getByRole('link', { name: 'View my result for Linked science exam' }).click();
+    await expect(page.getByRole('heading', { name: 'Result unavailable', exact: true })).toBeVisible();
     await expect(page.getByText('No released result is available for this exam.')).toBeVisible();
     await expect(page.getByText('8.10 out of 10.00')).toHaveCount(0);
+    await expect(page.getByText('Fixture Student', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Linked science exam', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Open print view for my result' })).toHaveCount(0);
   } finally {
     await request.post(stats, { data: { released: true } });
   }
@@ -45,8 +49,11 @@ test('student requests a released result explicitly and sees exact points or neu
   await page.getByRole('link', { name: 'Back to exam calendar' }).click();
   await page.getByRole('link', { name: 'Next page' }).click();
   await page.getByRole('link', { name: 'View my result for Last listed exam' }).click();
-  await expect(page.getByRole('heading', { name: 'Last listed exam' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Result unavailable', exact: true })).toBeVisible();
   await expect(page.getByText('No released result is available for this exam.')).toBeVisible();
+  await expect(page.getByText('Last listed exam', { exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Back to exam calendar' }).click();
+  await expect(page.getByRole('link', { name: 'View my result for Last listed exam' })).toBeVisible();
 });
 
 test('guardian chooses an exact linked child; altered scopes never query any released mark', async ({ page, context, request }) => {

@@ -63,8 +63,9 @@ export default async function LinkedExamResult({ params, searchParams }: {
   const percentage = query.view === 'self' && result ? releasedExamPointsPercentage(result) : null;
   // Only a confirmed result carries the verified session position back to the calendar.
   const back = result ? calendarPage + '#' + personalExamCalendarHeadingId(session.id) : calendarPage;
-  // An unavailable exact child result does not reprove the earlier calendar or learner context.
-  const selectedResultUnavailable = child !== undefined && result === null;
+  // A final native 404 is also returned after the learner or child link is lost.
+  // Earlier profile and calendar reads do not reprove this exact result's scope.
+  const selectedResultUnavailable = student !== undefined && result === null;
   const lastChild = visibleChildren.at(-1);
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">

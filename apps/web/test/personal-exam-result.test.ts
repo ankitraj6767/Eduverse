@@ -137,10 +137,22 @@ test('available selected guardian results and the exact chooser and own-result v
   assert.ok(chooser.html.includes('View result for '+learnerName));
   assert.ok(chooser.html.includes(examTitle));
   assert.deepEqual(chooser.calls,[['children',token,id,childAfter],['calendar',token,id,after]]);
-  const own=await renderResult('self',false,false);
-  assert.ok(own.html.includes('Synthetic own learner'));
-  assert.ok(own.html.includes(examTitle));
+  const own=await renderResult('self',false,true);
+  for(const expected of ['Synthetic own learner',examTitle,examDate,'8.10 out of 10.00','Fixture grade'])
+    assert.ok(own.html.includes(expected));
+  assert.match(own.html,/Open print view for my result/);
   assert.deepEqual(own.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+});
+
+test('an unavailable exact learner result does not reuse the earlier own profile or calendar data', async () => {
+  // A native 404 cannot distinguish a withdrawn mark from a revoked own-student scope.
+  const stale=await renderResult('self',false,false);
+  assert.deepEqual(stale.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+  assert.match(stale.html,/<h2 id="released-exam-title">Result unavailable<[/]h2>/);
+  assert.match(stale.html,/No released result is available for this exam/);
+  for(const prior of ['Synthetic own learner',examTitle,examDate,'Synthetic exam subject','Fixture grade','8.10','Open print view'])
+    assert.ok(!stale.html.includes(prior),'Earlier context was shown following an unavailable own read: '+prior);
+  assert.ok(stale.html.includes('href="/workspace/'+id+'/my-exams?after='+after+'">Back to exam calendar</a>'));
 });
 
 test('an empty later guardian chooser page recovers exact first-page navigation without old exam or learner text or result fetch',async()=>{
