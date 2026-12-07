@@ -45,6 +45,7 @@ async function transfer(request: NextRequest, params: Promise<{schoolId: string;
     try {
       if (!upload) {
         const { mime, bytes } = await downloadSyntheticDocument(token, school.data, admission.data, doc.data, request.signal);
+        request.signal.throwIfAborted();
         return new Response(bytes, {
           headers: { ...privateHeaders, 'Content-Type': mime, 'Content-Length': String(bytes.byteLength),
             'Content-Disposition': 'attachment; filename="' + documentDownloadName(mime) + '"' },

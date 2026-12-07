@@ -3874,7 +3874,7 @@ const requestHandler = async (request, response) => {
     }
     if (request.method === 'GET' && !availability && doc.state === 'CLEAN') {
       response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': fixtureDocumentBytes.length,
-        'Content-Disposition': 'inline; filename="ignore-source-filename.pdf"', 'X-Fixture-Private': 'never forward' });
+        'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="ignore-source-filename.pdf"', 'X-Fixture-Private': 'never forward' });
       return response.end(fixtureDocumentBytes);
     }
     return json(404, {});

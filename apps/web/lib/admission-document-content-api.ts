@@ -76,8 +76,9 @@ export async function uploadSyntheticDocument(token: string, school: string, cas
 export async function downloadSyntheticDocument(token: string, school: string, caseId: string, docId: string,
     signal: AbortSignal) {
   const result = await binaryRequest(token, school, caseId, docId, signal);
-  // A full download cannot be proven from a response that declares a byte range.
-  if (result.headers.has('content-range')) {
+  // The native exact-success path sends bare no-store. A range or canceled request is not an attachment.
+  if (signal.aborted || result.headers.has('content-range') ||
+      result.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store') {
     await result.body?.cancel().catch(() => {});
     throw new Error('Incomplete synthetic attachment response');
   }
@@ -86,7 +87,8 @@ export async function downloadSyntheticDocument(token: string, school: string, c
     await result.body?.cancel().catch(() => {});
     throw new Error('Invalid synthetic attachment type');
   }
-  const bytes = await boundedDocumentBody(result);
+  const bytes = await boundedDocumentBody(result, undefined, signal);
+  signal.throwIfAborted();
   if (!matchesDocumentSignature(mime.data, bytes)) throw new Error('Invalid synthetic attachment bytes');
   return { mime: mime.data, bytes };
 }

@@ -96,7 +96,7 @@ test('exact authorized attachment buffers complete bytes and rejects a truncated
           if (!truncated) controller.enqueue(bytes.slice(9));
           controller.close();
         },
-      }), { headers: { 'Content-Type': 'image/png', 'Content-Length': String(bytes.byteLength) } });
+      }), { headers: { 'Content-Type': 'image/png', 'Content-Length': String(bytes.byteLength), 'Cache-Control': 'no-store' } });
     };
     const cache = new Map<string, Record<string, unknown>>();
     function load(file: string): Record<string, unknown> {

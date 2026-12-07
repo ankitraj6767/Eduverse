@@ -85,13 +85,13 @@ function fixture() {
     return renderToStaticMarkup(await page({
       params: Promise.resolve({ schoolId, caseId, docId }), searchParams: Promise.resolve({}),
     }));
-  }, async follow(admission = caseId) {
+  }, async follow(admission = caseId, signal = new AbortController().signal) {
     const { GET } = load(resolve(web, scope, 'content/route.ts')) as typeof import(
       '../app/workspace/[schoolId]/admissions/[caseId]/test-documents/[docId]/content/route');
     const url = new URL(slotUrl(admission) + '/content', origin);
     // Browser-shaped headers enable only ordinary GET entry. No real session or navigation here.
     return GET({
-      nextUrl: url, signal: new AbortController().signal, headers: new Headers({
+      nextUrl: url, signal, headers: new Headers({
         'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-user': '?1',
       }),
     } as Parameters<typeof GET>[0], { params: Promise.resolve({ schoolId, caseId: admission, docId }) });
@@ -188,7 +188,7 @@ for (const [label, status, range, bytes] of [
       },
       cancel() { cancellations++; },
     }, { highWaterMark: 0 }), {
-      status, headers: { 'content-type': 'image/png', 'content-length': String(bytes.length), 'content-range': range },
+      status, headers: { 'content-type': 'image/png', 'content-length': String(bytes.length), 'cache-control': 'no-store', 'content-range': range },
     });
 
     const received = await f.follow();
@@ -207,7 +207,7 @@ test('the same authorized route still returns a complete private attachment afte
   const f = fixture();
   await openedClean(f);
   f.state.attachment = new Response(Uint8Array.from(png), {
-    headers: { 'content-type': 'image/png', 'content-length': String(png.length) },
+    headers: { 'content-type': 'image/png', 'content-length': String(png.length), 'cache-control': 'no-store' },
   });
 
   const received = await f.follow();
@@ -218,5 +218,69 @@ test('the same authorized route still returns a complete private attachment afte
   assert.equal(received.headers.get('content-disposition'), 'attachment; filename="Eduverse-Synthetic-Admission-Document.png"');
   assert.equal(received.headers.get('content-range'), null);
   assert.deepEqual(Buffer.from(await received.arrayBuffer()), png);
+  assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
+});
+
+for (const policy of [null, 'public, max-age=120', 'no-cache', 'no-store, public']) {
+  test('an exact body with cache policy ' + String(policy) + ' is neither read nor served', async () => {
+    const f = fixture();
+    let pulls = 0;
+    let cancellations = 0;
+    f.state.attachment = new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++;
+        controller.enqueue(Uint8Array.from(png));
+        controller.close();
+      },
+      cancel() { cancellations++; },
+    }, { highWaterMark: 0 }), {
+      headers: { 'content-type': 'image/png', 'content-length': String(png.length),
+        ...(policy === null ? {} : { 'cache-control': policy }) },
+    });
+
+    await unavailableAttachment(await f.follow());
+    assert.equal(pulls, 0);
+    assert.equal(cancellations, 1);
+    assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
+  });
+}
+
+async function unavailableAttachment(received: Response) {
+  assert.equal(received.status, 503);
+  assert.equal(received.headers.get('cache-control'), 'private, no-store');
+  assert.equal(received.headers.get('content-disposition'), null);
+  assert.deepEqual(await received.json(), { message: 'Test document storage is temporarily unavailable.' });
+}
+
+test('aborting an active request cancels the buffered native body without forwarding it or retrying', async () => {
+  const f = fixture();
+  const abort = new AbortController();
+  let pulls = 0;
+  let cancellations = 0;
+  const headers = { 'content-type': 'image/png', 'content-length': String(png.length), 'cache-control': 'no-store' };
+  // This mocked fetch intentionally does not couple the stream to its fetch signal. The actual bounded reader
+  // must enforce the downstream cancellation itself rather than relying only on its transport adapter.
+  f.state.attachment = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (++pulls === 1) {
+        controller.enqueue(Uint8Array.from(png.subarray(0, 8)));
+        abort.abort();
+      } else {
+        controller.enqueue(Uint8Array.from(png.subarray(8)));
+        controller.close();
+      }
+    },
+    cancel() { cancellations++; },
+  }, { highWaterMark: 0 }), { headers });
+
+  await unavailableAttachment(await f.follow(caseId, abort.signal));
+  assert.equal(pulls, 1);
+  assert.equal(cancellations, 1);
+  assert.deepEqual(f.calls.splice(0), [member, gate(caseId), availability, content]);
+
+  f.state.attachment = new Response(Uint8Array.from(png), { headers });
+  const retry = await f.follow();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(Buffer.from(await retry.arrayBuffer()), png);
   assert.deepEqual(f.calls, [member, gate(caseId), availability, content]);
 });
