@@ -17,11 +17,15 @@ const school='b472777a-9863-43c1-bb19-000000000001',entry='b472777a-9863-43c1-bb
 const api='/api/v1/schools/'+school+'/my-staff-time',root='/workspace/'+school+'/my-staff-time';
 const denied=new Error('Synthetic not found');
 
-async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true}:{hasGrant?:boolean}={}){
+const cap=(schoolToday=today,zone=timezone)=>Response.json({enabled:true,schoolToday,timezone:zone});
+async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=cap}:{
+  hasGrant?:boolean;clock?:()=>Response;
+}={}){
   const env={EDUVERSE_API_ORIGIN:origin,EDUVERSE_WEB_ORIGIN:'https://eduverse.example',
     EDUVERSE_SESSION_KEY:Buffer.alloc(32,65).toString('base64url')};
   const session=await seal({accessToken:token},'session',600,Buffer.alloc(32,65));
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
+  let capReads=0;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -33,7 +37,7 @@ async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true}:{hasGr
     calls.push(url.pathname);
     if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
       permissions:hasGrant?['staff_time.self']:[]}]);
-    if(url.pathname===api+'/capabilities')return Response.json({enabled:true,schoolToday:today,timezone});
+    if(url.pathname===api+'/capabilities')return capReads++===0?cap():clock();
     assert.ok(url.pathname.startsWith(api+'/days/'));
     return dayResponse(url.pathname.slice((api+'/days/').length));
   };
@@ -58,13 +62,14 @@ async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true}:{hasGr
     return mod.exports;
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/my-staff-time/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-staff-time/page.tsx');
-  return {calls,async render(day:string){
-    calls.length=0;
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({day})}));
+  return {calls,async render(day?:string){
+    calls.length=0;capReads=0;
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(day===undefined?{}:{day})}));
   }};
 }
 const reads=[member,api+'/capabilities'];
 const dayRead=(day:string)=>[...reads,api+'/days/'+day];
+const currentMissingReads=[...dayRead(today),api+'/capabilities'];
 
 test('an oldest history day closed between the two authorized reads does not claim no check-in was recorded',async()=>{
   const f=await fixture(day=>{
@@ -76,7 +81,7 @@ test('an oldest history day closed between the two authorized reads does not cla
   const html=await f.render(oldest);
   assert.match(html,/Could not confirm a check-in for this date/);
   assert.match(html,/history window may have changed/);
-  assert.doesNotMatch(html,/No check-in was recorded|Synthetic review|Recorded timezone/);
+  assert.doesNotMatch(html,/No check-in was (?:recorded|found)|Synthetic review|Recorded timezone/);
   assert.ok(html.includes('href="'+root+'"'));
   assert.deepEqual(f.calls,dayRead(oldest));
 });
@@ -95,10 +100,10 @@ test('confirmed historical times keep the recorded zone and neither historical r
 test('today, date validation, denied reads and temporary errors keep their old boundary',async()=>{
   const missing=await fixture(()=>new Response(null,{status:404}));
   const current=await missing.render(today);
-  assert.match(current,/No check-in was recorded for this date/);
+  assert.match(current,/No check-in was found for this date/);
   assert.match(current,/Synthetic review: CHECK_IN/);
   assert.doesNotMatch(current,/Could not confirm/);
-  assert.deepEqual(missing.calls,dayRead(today));
+  assert.deepEqual(missing.calls,currentMissingReads);
   assert.match(await missing.render('2026-10-27'),/Choose an exact date within/);
   assert.deepEqual(missing.calls,reads);
   const noGrant=await fixture(()=>assert.fail('An ungranted actor does not read a record.'),{hasGrant:false});
@@ -109,6 +114,34 @@ test('today, date validation, denied reads and temporary errors keep their old b
   const unavailable=await fixture(()=>new Response(null,{status:503}));
   await assert.rejects(unavailable.render(oldest),{status:503});
   for(const f of [rejected,unavailable])assert.deepEqual(f.calls,dayRead(oldest));
+});
+
+test('midnight rollover or a changed timezone cannot show check-in controls for the original date',async()=>{
+  for(const [requested,clock] of [
+    [undefined,()=>cap('2026-11-28')],
+    [today,()=>cap(today,recordZone)],
+  ] as const){
+    const f=await fixture(day=>{
+      assert.equal(day,today);
+      return new Response(null,{status:404});
+    },{clock});
+    const html=await f.render(requested);
+    assert.match(html,/The school date or timezone changed/);
+    assert.match(html,/Could not confirm a check-in for this date. This view is read-only/);
+    assert.ok(html.includes('<h2 id="time-own">My record for <time dateTime="'+today+'">'+today+'</time>'));
+    assert.ok(html.includes('href="'+root+'"'));
+    assert.doesNotMatch(html,/No check-in was (?:found|recorded)|Synthetic review|School today is|2026-11-28|Europe\/London/);
+    assert.deepEqual(f.calls,currentMissingReads);
+  }
+});
+
+test('the extra capability check retains normal access and temporary-error handling',async()=>{
+  for(const status of [401,403,404,503]){
+    const f=await fixture(()=>new Response(null,{status:404}),{clock:()=>new Response(null,{status})});
+    if(status===503)await assert.rejects(f.render(today),{status});
+    else await assert.rejects(f.render(today),err=>err===denied);
+    assert.deepEqual(f.calls,currentMissingReads);
+  }
 });
 
 test('one verified fall-back day shows actual elapsed time between otherwise identical local clocks',async()=>{

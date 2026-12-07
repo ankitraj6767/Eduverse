@@ -25,21 +25,26 @@ export const staffTimeRecord=z.strictObject({
   checkedInAt:instant,checkedOutAt:instant.nullable(),
 }).refine((row)=>(row.state==='OPEN')===(row.checkedOutAt===null)&&
   staffTimeLocalDate(row.checkedInAt,row.timezone)===row.day&&
-  (!row.checkedOutAt||(Date.parse(row.checkedOutAt)>=Date.parse(row.checkedInAt)&&staffTimeLocalDate(row.checkedOutAt,row.timezone)===row.day)));
+  (!row.checkedOutAt||(staffTimeElapsedNanoseconds(row.checkedInAt,row.checkedOutAt)!==null&&staffTimeLocalDate(row.checkedOutAt,row.timezone)===row.day)));
 // Parse whole seconds with their explicit offsets, then preserve the recorded
 // fraction so a sub-millisecond boundary cannot add a full minute.
 const recordedFraction=/\.(\d+)(?=(?:Z|[+-]\d{2}:\d{2})$)/;
 function staffTimeEpochNanoseconds(value:string) {
   const fraction=recordedFraction.exec(value)?.[1]??'';
   if(fraction.length>9)return null;
-  return BigInt(Date.parse(value.replace(recordedFraction,'')))*1_000_000n+BigInt(fraction.padEnd(9,'0'));
+  const whole=Date.parse(value.replace(recordedFraction,''));
+  return Number.isFinite(whole)?BigInt(whole)*1_000_000n+BigInt(fraction.padEnd(9,'0')):null;
+}
+
+function staffTimeElapsedNanoseconds(from:string,to:string) {
+  const start=staffTimeEpochNanoseconds(from),end=staffTimeEpochNanoseconds(to);
+  return start===null||end===null||end<start?null:end-start;
 }
 
 export function staffTimeRecordedInterval(record:Pick<z.output<typeof staffTimeRecord>,'checkedInAt'|'checkedOutAt'>) {
   if(record.checkedOutAt===null)return null;
-  const start=staffTimeEpochNanoseconds(record.checkedInAt), end=staffTimeEpochNanoseconds(record.checkedOutAt);
-  if(start===null||end===null||end<start)return null;
-  const elapsed=end-start;
+  const elapsed=staffTimeElapsedNanoseconds(record.checkedInAt,record.checkedOutAt);
+  if(elapsed===null)return null;
   const minutes=Number(elapsed/60_000_000_000n);
   if(minutes===0)return 'Less than 1 minute';
   const hours=Math.floor(minutes/60), remainder=minutes%60;

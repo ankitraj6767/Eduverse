@@ -68,3 +68,21 @@ test('elapsed span floors the exact pair without guessing the school clock or ro
   assert.equal(interval('2026-11-27T09:00:00.000002Z','2026-11-27T09:00:00.000001Z'),null);
   assert.equal(interval('2026-11-27T09:00:00Z',null),null);
 });
+
+test('closed records enforce exact instant order inside one millisecond and across offsets',()=>{
+  const closed=(checkedInAt:string,checkedOutAt:string,recordDay=day,zone=timezone)=>
+    ({id,day:recordDay,timezone:zone,state:'CLOSED' as const,checkedInAt,checkedOutAt});
+  const micros=closed('2026-11-27T09:00:00.000002Z','2026-11-27T09:00:00.000001Z');
+  const nanos=closed('2026-11-27T09:00:00.000000002Z','2026-11-27T09:00:00.000000001Z');
+  const reversedFold=closed('2026-11-01T01:30:00-05:00','2026-11-01T01:30:00-04:00','2026-11-01','America/New_York');
+  assert.equal(staffTimeRecord.safeParse(micros).success,false);
+  assert.equal(staffTimeRecord.safeParse(nanos).success,false);
+  assert.equal(staffTimeRecord.safeParse(reversedFold).success,false);
+
+  const forward={...nanos,checkedInAt:nanos.checkedOutAt,checkedOutAt:nanos.checkedInAt};
+  const sameInstant=closed('2026-11-27T09:00:00.000000002Z','2026-11-27T14:30:00.000000002+05:30');
+  const fold=closed('2026-11-01T01:30:00-04:00','2026-11-01T01:30:00-05:00','2026-11-01','America/New_York');
+  for(const valid of [forward,sameInstant,fold])assert.deepEqual(staffTimeRecord.parse(valid),valid);
+  assert.equal(staffTimeRecordedInterval(sameInstant),'Less than 1 minute');
+  assert.equal(staffTimeRecordedInterval(fold),'1 hour');
+});

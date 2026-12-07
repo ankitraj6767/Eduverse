@@ -31,8 +31,11 @@ export default async function MyStaffTimePage({params,searchParams}:{
   const allowed=!!day&&staffTimeDateAllowed(day,caps.schoolToday);
   const current=day===caps.schoolToday;
   const record=allowed&&day?await academicView(ownStaffTimeDay(session.token,school.id,day)):null;
+  // A date-addressed 404 can race the independently read school clock.
+  const checkedClock=current&&record===null?await academicView(ownStaffTimeCapability(session.token,school.id)):null;
+  const clockChanged=checkedClock!==null&&(checkedClock.schoolToday!==caps.schoolToday||checkedClock.timezone!==caps.timezone);
   const interval=record?.state==='CLOSED'?staffTimeRecordedInterval(record):null;
-  const action:StaffTimeAction|null=allowed&&current?
+  const action:StaffTimeAction|null=allowed&&current&&!clockChanged?
     !record?'CHECK_IN':record.state==='OPEN'&&record.timezone===caps.timezone?'CHECK_OUT':null : null;
   const ticket=action&&day?await sealOwnStaffTime(key(),session.binding,{
     school:school.id,day,timezone:caps.timezone,action,operationId:randomUUID(),entry:record?.id??null,
@@ -43,19 +46,22 @@ export default async function MyStaffTimePage({params,searchParams}:{
     <p>Review and record your own check-in or check-out. This page does not track your device or location, calculate payroll, or record absence.</p>
     <section className="panel" aria-labelledby="time-choose">
       <h2 id="time-choose">Choose an exact school date</h2>
-      <p>School today is <time dateTime={caps.schoolToday}>{caps.schoolToday}</time> ({caps.timezone}). You can view today or one of the previous 30 school dates.</p>
-      <form action={root} method="get" className={styles.picker} aria-label="Choose staff time date">
-        <label>School date<input type="date" name="day" min={oldestStaffTimeDay(caps.schoolToday)} max={caps.schoolToday} defaultValue={allowed&&day?day:undefined} required/></label>
-        <button type="submit" className="button secondary">Show my record</button>
-        {!current&&<a href={root} className="button secondary">Show today</a>}
-      </form>
+      {clockChanged?<p>The school date or timezone changed while checking this record.</p>:
+        <p>School today is <time dateTime={caps.schoolToday}>{caps.schoolToday}</time> ({caps.timezone}). You can view today or one of the previous 30 school dates.</p>}
+      {clockChanged?<a href={root} className="button secondary">Check the current school date</a>:
+        <form action={root} method="get" className={styles.picker} aria-label="Choose staff time date">
+          <label>School date<input type="date" name="day" min={oldestStaffTimeDay(caps.schoolToday)} max={caps.schoolToday} defaultValue={allowed&&day?day:undefined} required/></label>
+          <button type="submit" className="button secondary">Show my record</button>
+          {!current&&<a href={root} className="button secondary">Show today</a>}
+        </form>}
       {!allowed&&<p role="alert" className="alert">Choose an exact date within the school’s 30-day history window.</p>}
     </section>
     {allowed&&day&&<section className="panel" aria-labelledby="time-own">
       <h2 id="time-own">My record for <time dateTime={day}>{day}</time></h2>
       {!current&&<p className="hint">Past days are read-only. No times are added automatically.</p>}
       {/* A history lookup can return 404 after the school date rolls and the selected day ages out. */}
-      {!record?<p>{current?'No check-in was recorded for this date.':
+      {!record?<p>{clockChanged?'Could not confirm a check-in for this date. This view is read-only.':
+        current?'No check-in was found for this date.':
         'Could not confirm a check-in for this date. The school’s history window may have changed.'}</p>:<>
         <p>Recorded timezone: {record.timezone}.</p>
         <dl className={styles.times}>
