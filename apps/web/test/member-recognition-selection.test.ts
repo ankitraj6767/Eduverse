@@ -27,6 +27,7 @@ function fixture(view: 'self' | 'child' = 'child') {
   let activeLink = true, detailStatus = 200, detailTimeout = false, wrongRecord = false;
   const detailPath = view === 'self' ? caps.replace(/\/capabilities$/, '') : exact;
   const honour = view === 'self' ? { ...records[1]!, kind: 'SPORT', title: 'Synthetic relay personal-best award' } : records[1]!;
+  let rosterEnvelope: ResponseInit | undefined;
   let detailReply: ((row: typeof honour) => Response) | undefined;
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
@@ -38,7 +39,7 @@ function fixture(view: 'self' | 'child' = 'child') {
     calls.push(url.pathname + url.search);
     if (url.pathname === member) return Response.json([{ id: school, slug: 'fictional', displayName: 'Fictional school' }]);
     if (url.pathname === caps) return Response.json({ canReadSelf: view === 'self', canReadLinkedChildren: view === 'child' });
-    if (url.pathname === roster) return Response.json(activeLink ? [{ studentId: child, displayName: 'Private synthetic learner' }] : []);
+    if (url.pathname === roster) return Response.json(activeLink ? [{ studentId: child, displayName: 'Private synthetic learner' }] : [], rosterEnvelope);
     if (url.pathname === exact) {
       const after = url.searchParams.get('after');
       return Response.json(records.filter(({ id }) => !after || id > after));
@@ -72,6 +73,7 @@ function fixture(view: 'self' | 'child' = 'child') {
     setDetailStatus: (status: number) => { detailStatus = status; },
     timeOutDetail: () => { detailTimeout = true; },
     returnWrongRecord: () => { wrongRecord = true; },
+    setRosterEnvelope: (envelope?: ResponseInit) => { rosterEnvelope = envelope; },
     setDetailReply: (reply?: typeof detailReply) => { detailReply = reply; },
     async render(selection: string) {
       return renderToStaticMarkup(await Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve({ selection }) }));
@@ -207,4 +209,28 @@ test('only a complete exact JSON reply shows the selected learner-owned syntheti
   f.withdraw();
   await assert.rejects(f.render(sel), denied);
   assert.deepEqual(f.calls.splice(0), reads);
+});
+
+
+test('guardian recognition cannot rely on a partial linked-child page, but the same exact cursor works after a complete reply', async () => {
+  const f = fixture();
+  const audience = { ...owner, childAfter: id(1) };
+  const list = await sealMemberRecognition(key, session, school, { kind: 'list', owner: audience });
+  const detail = await sealMemberRecognition(key, session, school, { kind: 'detail', owner: audience, record: records[1]!.id });
+  const proof = [member, caps, roster + '?limit=25&after=' + audience.childAfter];
+  for (const envelope of [{ status: 202 }, { status: 206 }, { headers: { 'Content-Range': 'items 0-0/2' } }]) {
+    f.setRosterEnvelope(envelope);
+    for (const selection of [list, detail]) {
+      await assert.rejects(f.render(selection), (cause: unknown) => {
+        assert.equal((cause as { status?: number }).status, 502);
+        return true;
+      });
+      assert.deepEqual(f.calls.splice(0), proof);
+    }
+  }
+  f.setRosterEnvelope();
+  assert.match(await f.render(list), /Fictional music honour/);
+  assert.deepEqual(f.calls.splice(0), [...proof, exact + '?limit=25']);
+  assert.match(await f.render(detail), /Fictional music honour/);
+  assert.deepEqual(f.calls.splice(0), [...proof, exact + '/' + records[1]!.id]);
 });

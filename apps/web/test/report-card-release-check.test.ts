@@ -132,6 +132,24 @@ test('later revisions, approved-only reports and incomplete or cached replies do
   }
 });
 
+test('quoted cache field values cannot certify a fresh release, and the same exact check can recover',async()=>{
+  const f=fixture(),ticket=await f.helper.sealReportReleaseCheck(key,actor,scope,snapshot);
+  f.setRead(()=>Response.json(recorded,{headers:{'Cache-Control':'private="example, no-store, other", max-age=30'}}));
+  const ambiguous=await f.show(ticket);
+  assert.match(ambiguous,/The exact report release could not be checked right now/);
+  assert.match(ambiguous,/Check this exact release again/);
+  assert.doesNotMatch(ambiguous,/currently recorded as released|Synthetic hidden learner|Synthetic private remark|<form/);
+  const href=ambiguous.match(/href="([^"]+)">Check this exact release again<\/a>/)?.[1];
+  assert.equal(href,reviewPath+'/release-check?selection='+ticket);
+  assert.deepEqual(f.calls,['GET']);
+
+  f.setRead(()=>Response.json(recorded,{headers:{'Cache-Control':'private, no-store'}}));
+  const exact=await f.show(new URL(href!,origin).searchParams.get('selection')!);
+  assert.match(exact,/Reviewed report version 2 is currently recorded as released/);
+  assert.doesNotMatch(exact,/Check this exact release again|Synthetic hidden learner|Synthetic private remark|<form/);
+  assert.deepEqual(f.calls,['GET','GET']);
+});
+
 test('other bearers, altered scope and revoked release permission deny before the native point',async()=>{
   const f=fixture(),ticket=await f.helper.sealReportReleaseCheck(key,actor,scope,snapshot);
   const parts=ticket.split('.');

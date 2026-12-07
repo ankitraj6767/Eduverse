@@ -55,9 +55,10 @@ function setup({learner=false}:{learner?:boolean}={}) {
     }
     if(path===links){
       assert.ok(!learner);
-      return json(mode==='revoked' || (++linkReads>1 && mode==='revoked-after') ?
+      linkReads++;
+      return json(mode==='revoked' || (linkReads>1 && ['revoked-after','empty-revoked-after'].includes(mode)) ?
         [{studentId:id(71),displayName:'Other child'}] : [{studentId:child,displayName:'Selected child'}],
-        mode==='partial-link' ? {status:206} : {});
+        mode==='partial-link' || (linkReads>1 && mode==='partial-link-after') ? {status:206} : {});
     }
     if(path===(learner?list:childList)+'?limit=25&after='+before){
       if(mode==='history-denied')return new Response(null,{status:403});
@@ -66,7 +67,7 @@ function setup({learner=false}:{learner?:boolean}={}) {
       if(mode==='history-fragment-empty')return json([],{status:206});
       if(mode==='history-fragment-rows')return json([recorded],{status:206});
       if(mode==='history-range')return json([recorded],{headers:{'Content-Range':'items 0-0/4'}});
-      return json(mode==='history-empty'?[]:[{...recorded,returnedOn:null}]);
+      return json(['history-empty','empty-revoked-after'].includes(mode)?[]:[{...recorded,returnedOn:null}]);
     }
     if(path===list+'/'+loan){
       assert.ok(learner);
@@ -120,7 +121,7 @@ test('ordinary guardian opens a selected row and sees only a freshly recorded re
   const start=await web.history();
   assert.ok(start.includes('href="'+escaped(selectedUrl)+'"'));
   assert.match(start,/No return recorded/);
-  assert.deepEqual(web.calls,[auth,caps,links,childList+'?limit=25&after='+before]);
+  assert.deepEqual(web.calls,[auth,caps,links,childList+'?limit=25&after='+before,links]);
   web.set('whole');
   const detail=await web.point();
   assert.ok(detail.includes('href="'+escaped(history)+'"'));
@@ -188,11 +189,11 @@ test('a partial or interrupted linked-child loan page offers only a deliberate e
     assert.match(recovered,/Selected synthetic loan/);
     assert.ok(recovered.includes('href="'+escaped(selectedUrl)+'"'));
     assert.doesNotMatch(recovered,/Retry this loan history page/);
-    assert.deepEqual(web.calls,[auth,caps,links,exactPage]);
+    assert.deepEqual(web.calls,[auth,caps,links,exactPage,links]);
   }
   web.set('history-empty');
   assert.match(await web.history(),/No additional loans are recorded on this page/);
-  assert.deepEqual(web.calls,[auth,caps,links,exactPage]);
+  assert.deepEqual(web.calls,[auth,caps,links,exactPage,links]);
 });
 
 test('unlinked children and denied native history stay denied; own history keeps its scope',async()=>{
@@ -213,4 +214,31 @@ test('unlinked children and denied native history stay denied; own history keeps
   assert.ok(unavailable.includes('href="'+escaped(app+'?view=self&after='+before)+'"'));
   assert.doesNotMatch(unavailable,/No additional loans|Selected synthetic loan/);
   assert.deepEqual(learner.calls,[auth,caps,api+'/my-student',list+'?limit=25&after='+before]);
+});
+
+
+test('guardian history hides both rows and empty claims when the exact link cannot be reproved',async()=>{
+  const web=setup();
+  const exactPage=childList+'?limit=25&after='+before;
+  for(const [mode,reads] of [
+    ['partial-link',[auth,caps,links]],
+    ['partial-link-after',[auth,caps,links,exactPage,links]],
+  ] as const){
+    web.set(mode);
+    const pending=await web.history();
+    assert.match(pending,/This loan history page could not be verified/);
+    assert.ok(pending.includes('href="'+escaped(history)+'"'));
+    assert.doesNotMatch(pending,/Selected child|Selected synthetic loan|No additional loans|No library loans|Check due and return status/);
+    assert.deepEqual(web.calls,reads);
+  }
+  for(const mode of ['revoked-after','empty-revoked-after']){
+    web.set(mode);
+    await assert.rejects(web.history(),denial);
+    assert.deepEqual(web.calls,[auth,caps,links,exactPage,links]);
+  }
+  web.set('whole');
+  const restored=await web.history();
+  assert.match(restored,/Loans for Selected child/);
+  assert.ok(restored.includes('href="'+escaped(selectedUrl)+'"'));
+  assert.deepEqual(web.calls,[auth,caps,links,exactPage,links]);
 });

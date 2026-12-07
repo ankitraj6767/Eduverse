@@ -41,20 +41,37 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
   const { view, child, childAfter, after } = filter.data;
   const [own, linked] = await academicView(Promise.all([
     view !== 'children' ? optional(ownStudent(token, school.id)) : null,
-    view !== 'self' ? optional(linkedChildren(token, school.id, childAfter, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+    view !== 'self' && !child ? optional(linkedChildren(token, school.id, childAfter, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
   ]));
-  if ((!view && !own && !linked?.length) || (view === 'self' && !own) || (view === 'children' && linked === null)) notFound();
+  if ((!view && !own && !linked?.length) || (view === 'self' && !own) || (view === 'children' && !child && linked === null)) notFound();
   const children = linked?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const lastChild = children.at(-1);
-  const selected = child ? children.find((row) => row.studentId === child) : undefined;
-  if (child && !selected) notFound();
-  const canRead = view === 'self' || Boolean(selected);
+  const exactLinkedChild = async (student: string) => {
+    const proof = await academicView(linkedChildren(token, school.id, childAfter, CHILD_PAGE_SIZE + 1,
+      { requireCompleteResponse: true })).catch((cause: unknown) => {
+      if ((cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
+          (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+      throw cause;
+    });
+    if (proof === null) return null;
+    const selected = proof.slice(0, CHILD_PAGE_SIZE).find(({ studentId }) => studentId === student);
+    if (!selected || proof.filter(({ studentId }) => studentId === student).length !== 1) notFound();
+    return selected;
+  };
+  let selected = child ? await exactLinkedChild(child) : null;
+  const canRead = view === 'self' || Boolean(child);
   // Do not query history on the landing or linked-child picker. The API independently verifies the exact relationship.
-  const results = canRead ? await academicView(memberLibraryLoans(token, school.id, { child, after })).catch((cause: unknown) => {
+  let results = canRead && (!child || selected) ? await academicView(memberLibraryLoans(token, school.id, { child, after })).catch((cause: unknown) => {
     if (cause instanceof UnverifiedLibraryLoanHistory || (cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
         (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
     throw cause;
-  }) : [];
+  }) : canRead ? null : [];
+  // Empty data is not proof that an earlier relationship remains active.
+  // Recheck the same cursor after the history read, before showing any status or names.
+  if (child && results !== null) {
+    selected = await exactLinkedChild(child);
+    if (!selected) results = null;
+  }
   const page = results?.slice(0, MEMBER_LIBRARY_LOAN_PAGE) ?? [];
   const last = page.at(-1);
   const route = (query: MemberLibraryLoanQuery = {}) => memberLibraryLoanUrl(school.id, query);
@@ -70,7 +87,7 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
         {!!linked?.length && <a className="button secondary" href={route({ view: 'children' })}>Choose a linked child</a>}
       </p>
     </section>}
-    {view === 'children' && !selected && <section className="panel" aria-labelledby="loan-picker">
+    {view === 'children' && !child && <section className="panel" aria-labelledby="loan-picker">
       <h2 id="loan-picker">Choose a linked child</h2>
       <p><a href={route()}>Back to loan choices</a></p>
       {children.length ? <ul className="academic-list">{children.map((row) => <li key={row.studentId}>
@@ -82,7 +99,7 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
         next={linked && linked.length > CHILD_PAGE_SIZE && lastChild ? route({ view, childAfter: lastChild.studentId }) : undefined} />
     </section>}
     {canRead && <section className="panel" aria-labelledby="loan-records">
-      <h2 id="loan-records">{selected ? 'Loans for ' + selected.displayName : 'My loans'}</h2>
+      <h2 id="loan-records">{selected && results !== null ? 'Loans for ' + selected.displayName : child ? 'Linked child loans' : 'My loans'}</h2>
       <p><a href={view === 'children' ? route({ view, childAfter }) : route()}>
         {view === 'children' ? 'Choose another linked child' : 'Back to loan choices'}
       </a></p>

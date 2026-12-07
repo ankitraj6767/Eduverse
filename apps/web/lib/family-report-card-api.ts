@@ -48,7 +48,12 @@ export async function releasedReport(token: string, school: string, selected: Fa
     cursor: z.uuid().parse(selected.cursor).toLowerCase(),
     version: String(familyReportSummary.shape.version.parse(selected.version)),
   });
-  if (!isCompleteReportJson(result)) {
+  const cacheControl = result.headers.get('cache-control');
+  // The native exact-read route emits a bare no-store directive. A matching
+  // version in a cached body is not a fresh confirmation of this release.
+  const noStore = cacheControl !== null && !cacheControl.includes('"') &&
+    cacheControl.split(',').some(value => value.trim().toLowerCase() === 'no-store');
+  if (!isCompleteReportJson(result) || !noStore) {
     void result.body?.cancel().catch(() => {});
     throw new InvalidReleasedReportDetail();
   }

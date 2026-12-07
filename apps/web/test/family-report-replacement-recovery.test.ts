@@ -91,9 +91,9 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
       teacherRemarks: 'Synthetic private remark', principalRemarks: null,
     };
     if (wrongMedia) return new Response(JSON.stringify(body), {
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
     });
-    return Response.json(body, { headers: { 'Content-Type': 'Application/JSON; charset=utf-8' } });
+    return Response.json(body, { headers: { 'Content-Type': 'Application/JSON; charset=utf-8', 'Cache-Control': 'no-store' } });
   };
   const cache = new Map<string, Record<string, unknown>>();
   function load(file: string): Record<string, unknown> {

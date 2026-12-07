@@ -32,7 +32,8 @@ export default async function MemberRecognition({params,searchParams}:{
   if(view?.owner.kind==='self'&&!caps.canReadSelf)notFound();
   if(view?.owner.kind==='child'){
     if(!caps.canReadLinkedChildren)notFound();
-    const now=await academicView(linkedChildren(token,school.id,view.owner.childAfter,CHILD_PAGE_SIZE+1));
+    const now=await academicView(linkedChildren(token,school.id,view.owner.childAfter,CHILD_PAGE_SIZE+1,
+      {requireCompleteResponse:true}));
     const child=view.owner.child;
     if(!now.slice(0,CHILD_PAGE_SIZE).some(({studentId})=>studentId===child))notFound();
   }

@@ -48,7 +48,12 @@ export default async function MemberLearning({ params, searchParams }: {
   if (child && !selected) notFound();
   const canRead = view === 'self' || Boolean(selected);
   const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after })) : [];
-  const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child)) : null;
+  const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child).catch((cause: unknown) => {
+    if (selected && ((cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && ['TimeoutError', 'AbortError'].includes(cause.name)) ||
+        (cause instanceof TypeError && cause.message === 'fetch failed' && cause.cause instanceof Error))) return null;
+    throw cause;
+  })) : null;
   const progress = detail ? await academicView(readLearningProgress(token, school.id, detail.course.id, child).catch((cause: unknown) => {
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
     return null;
@@ -60,7 +65,7 @@ export default async function MemberLearning({ params, searchParams }: {
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
   // Guardian courses are listed after an exclusive ID cursor. An equal or
   // later cursor cannot be the origin page of this verified exact course.
-  const courseReturnAfter = selected && detail && after && after >= detail.course.id ? undefined : after;
+  const courseReturnAfter = selected && course && after && after >= course ? undefined : after;
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School learning">
     <RevalidatePrivatePage />
@@ -83,7 +88,7 @@ export default async function MemberLearning({ params, searchParams }: {
       <Pages label="Linked child pages" first={childAfter && route({ view })}
         next={links && links.length > CHILD_PAGE_SIZE && lastChild ? route({ view, childAfter: lastChild.studentId }) : undefined} />
     </section>}
-    {canRead && !detail && <section className="panel" aria-labelledby="learning-courses">
+    {canRead && !course && <section className="panel" aria-labelledby="learning-courses">
       <h2 id="learning-courses">{selected ? 'Courses for ' + selected.displayName : 'My courses'}</h2>
       <p><a href={view === 'children' ? route({ view, childAfter }) : route()}>
         {view === 'children' ? 'Choose another linked child' : 'Back to learning choices'}
@@ -95,6 +100,12 @@ export default async function MemberLearning({ params, searchParams }: {
       </li>)}</ul> : <p>{after ? 'No more courses are available on this page.' : 'No published courses are available for the current class placement.'}</p>}
       <Pages label="Course pages" first={after && route({ view, child, childAfter })}
         next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
+    </section>}
+    {selected && course && !detail && <section className="panel" aria-labelledby="linked-course-unavailable">
+      <h2 id="linked-course-unavailable">Published course unavailable</h2>
+      <p role="status">We couldn’t check this course. No course material or completion is shown.</p>
+      <p><a className="button secondary" href={route(input.data)}>Retry this course</a></p>
+      <p><a href={route({ view, child, childAfter, after: courseReturnAfter })}>Back to courses</a></p>
     </section>}
     {detail && <section className="panel" aria-labelledby="learning-detail">
       <p><a href={route({ view, child, childAfter, after: courseReturnAfter })}>Back to courses</a></p>

@@ -31,6 +31,7 @@ function fixture() {
   const reads: string[] = [];
   let readAnswer: () => Response = () => Response.json(answer);
   let submitted = true;
+  let listed: (() => Response) | undefined;
   const fetchFixture: typeof fetch = async (url, init) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -41,7 +42,7 @@ function fixture() {
     if (url.pathname === member) return Response.json([{ id: school, slug: 'fictional-school', displayName: 'Fictional school' }]);
     if (url.pathname === own) return Response.json({ displayName: 'Fictional learner' });
     if (url.pathname === listing)
-      return Response.json([{ ...assignment, submissionRevision: submitted ? 3 : null }]);
+      return listed ? listed() : Response.json([{ ...assignment, submissionRevision: submitted ? 3 : null }]);
     assert.equal(url.pathname + url.search, exact);
     return readAnswer();
   };
@@ -77,6 +78,7 @@ function fixture() {
   };
   return { reads, change: (next: () => Response) => { readAnswer = next; },
     notSubmitted: () => { submitted = false; },
+    changeList: (next?: () => Response) => { listed = next; },
     page: (query: Query) => Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve(query) })
       .then(renderToStaticMarkup) };
 }
@@ -176,4 +178,34 @@ test('accepted and partial exact saved answers remain unverified even if their r
     assert.match(resumed, /Submit revised answer/);
     assert.deepEqual(f.reads.splice(0), reads);
   }
+});
+
+
+test('a conflicting or stale learner keyset cannot claim a submission status or open a receipt', async () => {
+  const f = fixture();
+  const reloadList = page + '?after=' + after;
+  const listReads = [member, own, listing + '?limit=31&after=' + after];
+  for (const rows of [
+    [{ ...assignment, submissionRevision: null }, assignment],
+    [{ ...assignment, id: id(43) }, assignment],
+    [{ ...assignment, id: after }, assignment],
+  ]) {
+    f.changeList(() => Response.json(rows));
+    for (const selection of [{ after, work }, { after }]) {
+      const markup = await f.page(selection);
+      assert.match(markup, /role="status">We couldn’t verify this page of assignments/);
+      assert.doesNotMatch(markup, /Fictional exact assignment|Not submitted|>Submitted<|View submission receipt|textarea|Next page/);
+      const retry = markup.match(/href="([^"]+)">Reload this assignment page<\/a>/)?.[1]?.replaceAll('&amp;', '&');
+      assert.equal(retry, selection.work ? anchor : reloadList);
+      assert.deepEqual(f.reads.splice(0), listReads);
+    }
+  }
+  f.changeList();
+  const ready = await f.page(Object.fromEntries(new URL(reloadList, origin).searchParams));
+  assert.match(ready, />Submitted</);
+  assert.deepEqual(f.reads.splice(0), listReads);
+  const selected = await f.page(Object.fromEntries(new URL(anchor, origin).searchParams));
+  assert.match(selected, /View submission receipt/);
+  assert.match(selected, /Fictional saved answer/);
+  assert.deepEqual(f.reads.splice(0), [...listReads, exact]);
 });

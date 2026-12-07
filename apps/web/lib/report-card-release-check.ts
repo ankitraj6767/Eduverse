@@ -44,7 +44,10 @@ export async function readExactReportRelease(token:string,check:Proof){
   const path='/api/v1/schools/'+schoolId+'/academic-years/'+yearId+'/terms/'+termId+'/students/'+studentId+'/report-card/review';
   try {
     const wire=await response(path,token);
-    const noStore=wire.headers.get('Cache-Control')?.split(',')
+    const cacheControl=wire.headers.get('Cache-Control');
+    // The native review emits bare no-store. A comma inside a quoted field
+    // cannot serve as a directive boundary for exact release evidence.
+    const noStore=cacheControl!==null&&!cacheControl.includes('"')&&cacheControl.split(',')
       .some(value=>value.trim().toLowerCase()==='no-store');
     if(wire.status!==200||wire.headers.has('Content-Range')||!noStore||
       wire.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){

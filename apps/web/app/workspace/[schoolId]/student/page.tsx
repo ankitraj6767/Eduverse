@@ -38,7 +38,20 @@ export default async function StudentWorkspace({ params, searchParams }: {
       </section>
     </HomeworkFrame>;
   }
+  const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
+  const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
   const records = await academicView(ownHomework(token, school.id, after));
+  // The native page is a strict UUID keyset. An ambiguous status must not open an answer editor or receipt.
+  if (!records.every((row, index) =>
+    row.id.toLowerCase() > (records[index - 1]?.id ?? after ?? '').toLowerCase())) {
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Student workspace">
+      <section className={'panel ' + styles.panel} aria-labelledby="homework-status-unavailable">
+        <h2 id="homework-status-unavailable">Homework status unavailable</h2>
+        <p role="status">We couldn’t verify this page of assignments. No submission status is shown.</p>
+        <p><a className="button secondary" href={work ? open(work) : returnUrl}>Reload this assignment page</a></p>
+      </section>
+    </HomeworkFrame>;
+  }
   const visible = records.slice(0, HOMEWORK_PAGE);
   const last = visible.at(-1);
   const selected = work ? visible.find((row) => row.id === work) : undefined;
@@ -55,8 +68,6 @@ export default async function StudentWorkspace({ params, searchParams }: {
     })
     : undefined;
   const answerChanged = saved != null && saved.revision !== selected?.submissionRevision;
-  const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
-  const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Student workspace">
     <p className="lead">Signed in as {student.displayName}. Only published work for your classes appears here.</p>

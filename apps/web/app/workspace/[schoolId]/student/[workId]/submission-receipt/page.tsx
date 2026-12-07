@@ -20,7 +20,8 @@ export const dynamic = 'force-dynamic';
 function receiptRead<T>(request: Promise<T>) {
   return academicView(request.catch((error: unknown) => {
     if ((error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
-        (error instanceof DOMException && error.name === 'TimeoutError') ||
+        (error instanceof DOMException && ['TimeoutError', 'AbortError'].includes(error.name)) ||
+        (error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error) ||
         error instanceof ZodError || error instanceof SyntaxError) return null;
     throw error;
   }));

@@ -25,8 +25,8 @@ const unavailable=/Lesson completion is unavailable right now/;
 const absent='Not marked complete.';
 
 function fixture({mode='children',progress=verifiedProgress,progressStatus=200,linked=true,content=course,
-  providedLessons=lessons,progressReply}:{
-  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;progressReply?:Response;
+  providedLessons=lessons,progressReply,detailReply}:{
+  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;progressReply?:Response;detailReply?:Response|Error;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -44,7 +44,10 @@ function fixture({mode='children',progress=verifiedProgress,progressStatus=200,l
     if(path===member)return Response.json([{...school,permissions:[]}]);
     if(path===learning+'/capabilities')return Response.json({enabled:true});
     if(path===ownerPath)return mode==='children'?Response.json(linked?[child]:[]):Response.json({displayName:'Synthetic learner'});
-    if(path===coursePath)return Response.json({course:content,lessons:providedLessons});
+    if(path===coursePath){
+      if(detailReply instanceof Error)throw detailReply;
+      return detailReply??Response.json({course:content,lessons:providedLessons});
+    }
     assert.equal(path,coursePath+'/progress');
     return progressReply??(progressStatus!==200?new Response(null,{status:progressStatus}):Response.json(progress));
   };
@@ -78,8 +81,8 @@ function fixture({mode='children',progress=verifiedProgress,progressStatus=200,l
   const entry=load(resolve(web,'app/workspace/[schoolId]/my-learning/page.tsx')) as {
     default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
   };
-  return {calls,coursePath,ownerPath,paths:()=>calls.map(({path})=>path),async render(){
-    const query=mode==='children'?{view:mode,child:child.studentId,course:course.id}:{view:mode,course:course.id};
+  return {calls,coursePath,ownerPath,paths:()=>calls.map(({path})=>path),async render(where?:Record<string,string>){
+    const query=where??(mode==='children'?{view:mode,child:child.studentId,course:course.id}:{view:mode,course:course.id});
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query as Record<string,string>)}));
   }};
 }
@@ -146,4 +149,39 @@ test('partial and pending successful progress replies cannot imply incomplete le
         {path:f.ownerPath,query:mode==='children'?{limit:'25'}:{}},{path:f.coursePath,query:{}},{path:f.coursePath+'/progress',query:{}}]);
     }
   }
+});
+
+
+test('a temporary linked-course failure keeps exact course retry and origin pages without requesting progress',async()=>{
+  const choice={view:'children',child:child.studentId,childAfter:id(10),after:id(20),course:course.id};
+  const base='/workspace/'+school.id+'/my-learning';
+  const retry=base+'?'+new URLSearchParams(choice);
+  const {course:_exact,...back}=choice;
+  const fn=(html:string,label:string)=>html.match(new RegExp('href="([^"]+)">'+label+'</a>'))?.[1]?.replaceAll('&amp;','&');
+  for(const failure of [new Response(null,{status:429}),new Response(null,{status:503}),
+    new DOMException('Synthetic wait expired','TimeoutError'),
+    new TypeError('fetch failed',{cause:new Error('Synthetic socket closed')})]){
+    const f=fixture({detailReply:failure});
+    const pending=await f.render(choice);
+    assert.match(pending,/role="status">We couldn’t check this course/);
+    assert.doesNotMatch(pending,/Synthetic linked learner|Synthetic course|First lesson|Lessons|completion\. |Read course|No more courses|Mark .* complete/);
+    assert.equal(fn(pending,'Retry this course'),retry);
+    assert.equal(fn(pending,'Back to courses'),base+'?'+new URLSearchParams(back));
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:learning+'/capabilities',query:{}},
+      {path:f.ownerPath,query:{limit:'25',after:choice.childAfter}},{path:f.coursePath,query:{}}]);
+  }
+  for(const status of [401,403,404]){
+    const f=fixture({detailReply:new Response(null,{status})});
+    await assert.rejects(f.render(choice),denied);
+    assert.deepEqual(f.paths(),[member,learning+'/capabilities',f.ownerPath,f.coursePath]);
+  }
+  const impl=fixture({detailReply:new TypeError('Synthetic implementation error')});
+  await assert.rejects(impl.render(choice),/Synthetic implementation error/);
+  const healthy=fixture();
+  const html=await healthy.render(Object.fromEntries(new URL(retry,origin).searchParams));
+  assert.match(html,/Synthetic course/);
+  assert.match(html,/1 of 2 lessons completed/);
+  assert.doesNotMatch(html,/Retry this course|Mark .* complete/);
+  assert.equal(fn(html,'Back to courses'),base+'?'+new URLSearchParams(back));
+  assert.deepEqual(healthy.paths(),[member,learning+'/capabilities',healthy.ownerPath,healthy.coursePath,healthy.coursePath+'/progress']);
 });

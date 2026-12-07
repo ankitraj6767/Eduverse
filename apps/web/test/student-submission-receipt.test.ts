@@ -166,3 +166,36 @@ test('a revoked own account or selected final endpoint stays denied; invalid URL
   await assert.rejects(f.render(),denied);
   assert.deepEqual(f.calls,[member,own,list]);
 });
+
+
+test('interrupted owner, assignment and saved-answer GETs offer only a same-version manual receipt retry',async()=>{
+  for(const [stage,reads] of [
+    ['profile',[member,own]],['list',[member,own,list]],['answer',[member,own,list,exact]],
+  ] as const){
+    for(const lost of [new DOMException('Private fixture abort','AbortError'),
+      new TypeError('fetch failed',{cause:Object.assign(new Error('Private fixture disconnect'),{code:'UND_ERR_SOCKET'})})]){
+      const f=fixture();
+      const good=f.state[stage];
+      f.state[stage]=()=>{throw lost;};
+      const waiting=await f.render();
+      assert.match(waiting,/role="status">Could not verify this saved submission/);
+      assert.doesNotMatch(waiting,/Private fixture|Synthetic submitted assignment|Fictional saved response|Version 2|View feedback|<form|textarea/);
+      const retry=href(waiting,'Retry this exact receipt');
+      assert.equal(retry.pathname,receiptPath);
+      assert.deepEqual(Object.fromEntries(retry.searchParams),f.query);
+      assert.deepEqual(f.calls,reads);
+
+      f.state[stage]=good;
+      const ready=await f.render(Object.fromEntries(retry.searchParams));
+      assert.match(ready,/Fictional saved response/);
+      assert.doesNotMatch(ready,/Retry this exact receipt|View feedback|<form|textarea/);
+      assert.deepEqual(f.calls,[member,own,list,exact]);
+    }
+  }
+  for(const error of [new TypeError('Synthetic implementation failure'),new TypeError('fetch failed')]){
+    const f=fixture();
+    f.state.answer=()=>{throw error;};
+    await assert.rejects(f.render(),(cause:unknown)=>cause===error);
+    assert.deepEqual(f.calls,[member,own,list,exact]);
+  }
+});

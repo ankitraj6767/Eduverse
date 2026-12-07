@@ -111,7 +111,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===ownDetailApi||path===childDetailApi){
       if(detail instanceof Error)throw detail;
       if(detail instanceof Response)return detail;
-      return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail);
+      return typeof detail==='number'?new Response('Internal body',{status:detail}):Response.json(detail,{headers:{'Cache-Control':'no-store'}});
     }
     assert.ok(path===reportsApi||linkedChildren.some(row=>path===reportsApi+'/children/'+row.studentId),path);
     reportLists++;
@@ -488,8 +488,9 @@ test('revoked links, wrong or off-page cursor, future versions, and unrelated or
   await assert.rejects(behind.render({...childLink,version:'2'}),denied);
 });
 test('a detail GET never opens partial, pending, unreadable or temporarily unavailable report content',async()=>{
-  for(const detail of [Response.json(detailFor(),{status:206}),Response.json(detailFor(),{status:202}),
-    new Response('{"secret":"Private malformed report bytes"'),{...detailFor(),version:0},503,
+  for(const detail of [Response.json(detailFor(),{status:206,headers:{'Cache-Control':'no-store'}}),
+    Response.json(detailFor(),{status:202,headers:{'Cache-Control':'no-store'}}),
+    new Response('{"secret":"Private malformed report bytes"',{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}}),{...detailFor(),version:0},503,
     new DOMException('Private upstream reason','TimeoutError')]){
     const f=fixture({rows:[subject],detail,availability:true});
     const html=await f.render(childLink);
@@ -866,7 +867,7 @@ test('only a complete linked list can select the exact historical report for det
   for(const rawList of [
     Response.json([subject,alternative],{status:202}),
     Response.json([subject,alternative],{status:206}),
-    Response.json([subject,alternative],{headers:{'Content-Range':'bytes 0-255/512'}}),
+    Response.json([subject,alternative],{headers:{'Content-Range':'bytes 0-255/512','Cache-Control':'no-store'}}),
   ]){
     const f=fixture({rawList,detail:previous,availability:true});
     const html=await f.render(childLink);
@@ -973,7 +974,7 @@ test('the exact released report links directly to each included section before t
     {kind:'TEACHER_REMARKS',heading:'School record'},
   ],exams:Array.from({length:100},(_,index)=>({examTitle:'Synthetic exam '+(index+1),subjectLabel:'Mathematics',
     status:'SCORED',points:9,maximumPoints:10})),attendance:[{status:'PRESENT',recordedDays:10}]};
-  const f=fixture({rows:[subject],detail:Response.json(detail)});
+  const f=fixture({rows:[subject],detail:Response.json(detail,{headers:{'Cache-Control':'no-store'}})});
   const html=await f.render(childLink);
   const navigation=html.match(/<nav[^>]*aria-label="Jump to a report section"[^>]*>(.*?)<\/nav>/)?.[1];
   assert.ok(navigation);
@@ -1045,4 +1046,37 @@ test('default report chooser never softens stale session, malformed reads or no 
   assert.match(healthy,/>Choose a linked child<\/a>/);
   assert.match(healthy,/>View my report cards<\/a>/);
   assert.doesNotMatch(healthy,/Retry report choices/);
+});
+
+
+test('matching cached detail does not open a report and the same exact revision can be manually rechecked',async()=>{
+  const ownQuery={mode:'student',after:reportCursor,report:subject.cursor,version:'1'};
+  for(const query of [childLink,ownQuery]){
+    const isChild=query.mode==='children';
+    const exactPaths=[member,isChild?linkedApi:ownApi,isChild?reportsApi+'/children/'+child.studentId:reportsApi,
+      isChild?childDetailApi:ownDetailApi];
+    for(const headers of [{},{'Cache-Control':'private, max-age=60'},
+      {'Cache-Control':'private="example, no-store, other"'}] as HeadersInit[]){
+      let decoded=0;
+      const reply=Response.json(detailFor(),{headers});
+      const parse=reply.json.bind(reply);
+      reply.json=async()=>{decoded++;return parse();};
+      const f=fixture({rows:[subject],detail:reply,availability:true});
+      const html=await f.render(query);
+      assert.match(html,/Could not verify this released report/);
+      assert.doesNotMatch(html,/Private student name|Synthetic private remark|Download PDF|Print report card|Open current released report|Check report availability/);
+      assert.equal(decoded,0);
+      assert.deepEqual(f.paths(),exactPaths);
+      const href=html.match(/href="([^"]+)">Retry this report<\/a>/)?.[1];
+      assert.ok(href);
+      const target=new URL(href.replaceAll('&amp;','&'),origin);
+      assert.equal(target.pathname,app);
+      assert.deepEqual(Object.fromEntries(target.searchParams),query);
+      const good=fixture({rows:[subject],detail:Response.json(detailFor(),{headers:{'Cache-Control':'private, No-Store'}})});
+      const fresh=await good.render(Object.fromEntries(target.searchParams));
+      assert.match(fresh,/Private student name from the report detail/);
+      assert.match(fresh,/Download PDF/);
+      assert.deepEqual(good.paths(),exactPaths);
+    }
+  }
 });
