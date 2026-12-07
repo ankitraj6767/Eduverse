@@ -8,6 +8,17 @@ const query = new URLSearchParams({ mode: 'children', child, report: '12f96c77-4
 const report = base + '?' + query;
 const pdf = base + '/pdf?' + query;
 const toggle = 'http://127.0.0.1:8024/health/report-pdf';
+const reportState = 'http://127.0.0.1:8024/health/family-reports';
+
+async function resetReportFixture(request: import('@playwright/test').APIRequestContext) {
+  expect((await request.post(toggle, { data: { mode: 'ok' } })).ok()).toBe(true);
+  expect((await request.post(reportState, { data: { linked: true, advanceAfterList: false } })).ok()).toBe(true);
+}
+
+// Hooks get a separate cleanup timeout. The next test also establishes its
+// own fixture state, even if a previous browser test was interrupted.
+test.beforeEach(async ({ request }) => { await resetReportFixture(request); });
+test.afterEach(async ({ request }) => { await resetReportFixture(request); });
 
 test('explicit authorized PDF download returns only a complete bounded private attachment; busy, malformed and unconfirmed results offer print', async ({ page, context, request }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
@@ -42,53 +53,63 @@ test('explicit authorized PDF download returns only a complete bounded private a
   expect((await readFile(await download.path())).subarray(0, 8).toString()).toBe('%PDF-1.4');
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toBeVisible();
 
-  try {
-    for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked']) {
-      expect((await request.post(toggle, { data: { mode } })).ok()).toBeTruthy();
-      const failed = page.waitForResponse(isDownload);
-      await button.click();
-      expect((await failed).status()).toBe(503);
-      await expect(page.getByRole('alert').filter({ hasText: 'You can print the report instead.' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Print report card' })).toBeVisible();
-      await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
-    }
-    // Leave the original control open, but restore the working generator before revoking the link.
-    expect((await request.post(toggle, { data: { mode: 'ok' } })).ok()).toBeTruthy();
-    expect((await request.post('http://127.0.0.1:8024/health/family-reports', { data: { linked: false } })).ok()).toBeTruthy();
-    const pdfBaseline = await request.get(toggle);
-    expect(pdfBaseline.ok()).toBe(true);
-    const beforeRevokedClick = await pdfBaseline.json();
-    expect(beforeRevokedClick).toEqual({ requests: expect.any(Number) });
-    const pdfRequests: Array<{ pathname: string; params: Record<string, string>; method: string }> = [];
-    let revokedDownloads = 0;
-    page.on('download', () => { revokedDownloads++; });
-    page.on('request', item => {
-      const target = new URL(item.url());
-      if (target.origin === origin && target.pathname.endsWith('/my-report-cards/pdf')) {
-        pdfRequests.push({ pathname: target.pathname, params: Object.fromEntries(target.searchParams), method: item.method() });
-      }
-    });
-    await expect(button).toBeEnabled();
-    const removed = page.waitForResponse(isDownload);
+  for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked']) {
+    expect((await request.post(toggle, { data: { mode } })).ok()).toBeTruthy();
+    const failed = page.waitForResponse(isDownload);
     await button.click();
-    const revoked = await removed;
-    expect(revoked.status()).toBe(404);
-    expect(revoked.headers()['cache-control']).toBe('private, no-store');
-    expect(revoked.headers()['content-type']).toMatch(/^application\/json(?:;|$)/);
-    expect(revoked.headers()['content-disposition']).toBeUndefined();
-    // An exact neutral body rules out private report fields or partial PDF bytes.
-    expect(await revoked.json()).toEqual({ message: 'That exact released report is no longer available.' });
-    await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+    expect((await failed).status()).toBe(503);
+    await expect(page.getByRole('alert').filter({ hasText: 'You can print the report instead.' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Print report card' })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
-    const pdfReadback = await request.get(toggle);
-    expect(pdfReadback.ok()).toBe(true);
-    expect(await pdfReadback.json()).toEqual(beforeRevokedClick);
-    expect(pdfRequests).toEqual([{ pathname: base + '/pdf', params: Object.fromEntries(query), method: 'GET' }]);
-    expect(revokedDownloads).toBe(0);
-  } finally {
-    await request.post(toggle, { data: { mode: 'ok' } });
-    await request.post('http://127.0.0.1:8024/health/family-reports', { data: { linked: true } });
   }
+});
+
+test('an open guardian PDF control denies the exact download after the link is revoked', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  await page.goto(report);
+  const origin = new URL(page.url()).origin;
+  const button = page.getByRole('button', { name: 'Download PDF' });
+  await expect(button).toBeEnabled();
+  const isDownload = (item: { url(): string }) => {
+    const target = new URL(item.url());
+    return target.origin === origin && target.pathname === base + '/pdf' &&
+      target.searchParams.get('report') === query.get('report') && target.searchParams.get('version') === '2';
+  };
+  // Keep the already-open control while the server revokes its exact link.
+  expect((await request.post(reportState, { data: { linked: false } })).ok()).toBeTruthy();
+  const pdfBaseline = await request.get(toggle);
+  expect(pdfBaseline.ok()).toBe(true);
+  const beforeRevokedClick = await pdfBaseline.json();
+  expect(beforeRevokedClick).toEqual({ requests: expect.any(Number) });
+  const pdfRequests: Array<{ pathname: string; params: Record<string, string>; method: string }> = [];
+  let revokedDownloads = 0;
+  page.on('download', () => { revokedDownloads++; });
+  page.on('request', item => {
+    const target = new URL(item.url());
+    if (target.origin === origin && target.pathname.endsWith('/my-report-cards/pdf')) {
+      pdfRequests.push({ pathname: target.pathname, params: Object.fromEntries(target.searchParams), method: item.method() });
+    }
+  });
+  await expect(button).toBeEnabled();
+  const removed = page.waitForResponse(isDownload);
+  await button.click();
+  const revoked = await removed;
+  expect(revoked.status()).toBe(404);
+  expect(revoked.headers()['cache-control']).toBe('private, no-store');
+  expect(revoked.headers()['content-type']).toMatch(/^application\/json(?:;|$)/);
+  expect(revoked.headers()['content-disposition']).toBeUndefined();
+  // An exact neutral body rules out private report fields or partial PDF bytes.
+  expect(await revoked.json()).toEqual({ message: 'That exact released report is no longer available.' });
+  await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
+  const pdfReadback = await request.get(toggle);
+  expect(pdfReadback.ok()).toBe(true);
+  expect(await pdfReadback.json()).toEqual(beforeRevokedClick);
+  expect(pdfRequests).toEqual([{ pathname: base + '/pdf', params: Object.fromEntries(query), method: 'GET' }]);
+  expect(revokedDownloads).toBe(0);
 });
 
 test('verified student uses the own route, without becoming a guardian or disclosing private bytes to anonymous users', async ({ page, context }) => {
@@ -106,7 +127,6 @@ test('verified student uses the own route, without becoming a guardian or disclo
 });
 
 test('an open guardian PDF control cannot follow a newer release until the guardian selects it', async ({ page, context, request }) => {
-  const reportState = 'http://127.0.0.1:8024/health/family-reports';
   const setRelease = (advanceAfterList: boolean) => request.post(reportState, { data: { advanceAfterList } });
   const pdfUses = async () => {
     const response = await request.get(toggle);
