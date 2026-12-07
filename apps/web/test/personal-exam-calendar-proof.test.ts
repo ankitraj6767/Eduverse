@@ -11,17 +11,21 @@ import ts from 'typescript';
 
 const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
 const id=(n:number)=>'334419f8-0633-487a-a464-'+String(n).padStart(12,'0');
-const school=id(1), after=id(2), child=id(3), exam=id(4);
+const school=id(1), after=id(2), child=id(3), exam=id(4), nextYearExam=id(8);
 const origin='http://127.0.0.1:8080', token='synthetic-exam-family';
 const api='/api/v1/schools/'+school, base='/workspace/'+school+'/my-exams', denied=new Error('Synthetic refusal');
 const session={id:exam,classLabel:'Synthetic Class',section:'B',subjectLabel:'Science',title:'Synthetic exam',
   examOn:'2027-02-01',startsAt:'09:00',endsAt:'09:30',room:'Synthetic room'};
+const nextYear={...session,id:nextYearExam,classLabel:'New synthetic class',title:'New academic year exam',examOn:'2028-02-04'};
+const oldResult={version:2,status:'SCORED',points:8.1,maximumPoints:10,gradeLabel:'Historic released grade'};
+const nextResult={version:1,status:'SCORED',points:9.2,maximumPoints:10,gradeLabel:'New-year released grade'};
 type Reply=number|object|Error;
 
 function fixture({ own=404, guardian=503, member=true, examStatus=200 }:{
   own?:Reply;guardian?:Reply;member?:boolean;examStatus?:number;
 }={}) {
   const calls:string[]=[], loaded=new Map<string,Record<string,unknown>>();
+  let examRead: undefined | (()=>Response);
   const http:typeof fetch=async(url, options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -39,9 +43,11 @@ function fixture({ own=404, guardian=503, member=true, examStatus=200 }:{
       assert.equal(url.search,'?limit=1');
       return repr(guardian);
     }
+    if (url.pathname === api+'/my-exams/'+exam+'/result') return Response.json(oldResult);
+    if (url.pathname === api+'/my-exams/'+nextYearExam+'/result') return Response.json(nextResult);
     assert.equal(url.pathname,api+'/my-exams');
     assert.equal(url.searchParams.get('limit'),'31');
-    return examStatus===200?Response.json([session]):repr(examStatus);
+    return examRead ? examRead() : examStatus===200?Response.json([session]):repr(examStatus);
   };
   function load(file:string):Record<string,unknown>{
     const cached=loaded.get(file);
@@ -65,7 +71,10 @@ function fixture({ own=404, guardian=503, member=true, examStatus=200 }:{
     return mod.exports;
   }
   const {default:Page}=load(resolve(web,'app/workspace/[schoolId]/my-exams/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-exams/page.tsx');
-  return {calls, setGuardian:(value:Reply)=>{guardian=value;},
+  const {default:Result}=load(resolve(web,'app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx');
+  return {calls, setGuardian:(value:Reply)=>{guardian=value;},setExam:(read:()=>Response)=>{examRead=read;},
+    result:(examId:string,query:Record<string,string|string[]>)=>Result({params:Promise.resolve({schoolId:school,examId}),
+      searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
     render:(query:Record<string,string|string[]>)=>Page({params:Promise.resolve({schoolId:school}),
       searchParams:Promise.resolve(query)}).then(renderToStaticMarkup)};
 }
@@ -115,4 +124,54 @@ test('existing verified own and guardian roles still open only their respective 
   const invalid=fixture();
   await assert.rejects(invalid.render({after:[after,after]}),denied);
   assert.deepEqual(invalid.calls,[]);
+});
+
+test('one signed learner retains the original dated result after a next-year exam appears on the same exact calendar page',async()=>{
+  const f=fixture({own:{displayName:'Synthetic same learner'},guardian:404});
+  const original=await f.result(exam,{view:'self',after});
+  assert.match(original,/2027-02-01.*Historic released grade/);
+  assert.doesNotMatch(original,/New-year released grade|2028-02-04/);
+  assert.deepEqual(f.calls.splice(0),[roleReads[0],roleReads[1],exactRead,api+'/my-exams/'+exam+'/result']);
+  f.setExam(()=>Response.json([session,nextYear]));
+  const combined=await f.render({after});
+  assert.match(combined,/2027-02-01.*2028-02-04/);
+  assert.match(combined,/Synthetic exam.*New academic year exam/);
+  for(const selected of [exam,nextYearExam])
+    assert.ok(combined.includes(base+'/'+selected+'/result?view=self&amp;after='+after));
+  assert.deepEqual(f.calls.splice(0),[...roleReads,exactRead]);
+  const historical=await f.result(exam,{view:'self',after});
+  assert.match(historical,/2027-02-01.*Historic released grade/);
+  assert.doesNotMatch(historical,/New-year released grade|2028-02-04/);
+  assert.ok(historical.includes('href="'+base+'?after='+after+'#exam-'+exam+'"'));
+  assert.deepEqual(f.calls.splice(0),[roleReads[0],roleReads[1],exactRead,api+'/my-exams/'+exam+'/result']);
+  const newer=await f.result(nextYearExam,{view:'self',after});
+  assert.match(newer,/2028-02-04.*New-year released grade/);
+  assert.doesNotMatch(newer,/Historic released grade|2027-02-01/);
+  assert.deepEqual(f.calls,[roleReads[0],roleReads[1],exactRead,api+'/my-exams/'+nextYearExam+'/result']);
+});
+
+test('an incomplete or replayed calendar cannot expose either historical or new exam metadata or authorize a result fetch',async()=>{
+  const f=fixture({own:{displayName:'Synthetic same learner'},guardian:404});
+  const oldCursorRow={...session,id:after,title:'Retained term snapshot returned on wrong page'};
+  const lookahead=Array.from({length:29},(_,i)=>({...nextYear,id:id(40+i)}));
+  for(const reply of [
+    ()=>Response.json([session,nextYear],{status:202}),
+    ()=>Response.json([session,nextYear],{status:206}),
+    ()=>Response.json([session,nextYear],{headers:{'Content-Range':'items 0-1/32'}}),
+    ()=>new Response(JSON.stringify([session,nextYear]),{headers:{'Content-Type':'text/html'}}),
+    ()=>new Response('{"truncated":[',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json([oldCursorRow,session,nextYear]),
+    ()=>Response.json([{...oldCursorRow,id:id(1)},session,nextYear]),
+    ()=>Response.json([nextYear,session]),
+    ()=>Response.json([session,...lookahead,{...session,id:exam.toUpperCase()}]),
+  ]){
+    f.setExam(reply);
+    await assert.rejects(f.render({after}),{status:502});
+    assert.deepEqual(f.calls.splice(0),[...roleReads,exactRead]);
+    await assert.rejects(f.result(exam,{view:'self',after}),{status:502});
+    assert.deepEqual(f.calls.splice(0),[roleReads[0],roleReads[1],exactRead]);
+  }
+  f.setExam(()=>Response.json([session,nextYear]));
+  assert.match(await f.result(exam,{view:'self',after}),/Historic released grade/);
+  assert.deepEqual(f.calls,[roleReads[0],roleReads[1],exactRead,api+'/my-exams/'+exam+'/result']);
 });
