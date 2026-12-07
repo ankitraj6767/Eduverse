@@ -215,3 +215,43 @@ test('disabled capability and closed-result denial stay not found',async()=>{
   await assert.rejects(denied.readResults(),/Synthetic not found/);
   assert.deepEqual(denied.calls,closedReads);
 });
+
+for(const [name,body] of [
+  ['wrong survey ID',{...closed,id:'ab62e984-fa6c-4982-b3e2-77385dae6ac7'}],
+  ['reordered questions',{...closed,questions:[...closed.questions].reverse()}],
+  ['under-threshold tally',{...closed,questions:[{...closed.questions[0],counts:[
+    {...closed.questions[0].counts![0],count:4},closed.questions[0].counts![1],
+  ]},closed.questions[1]]}],
+  ['counts on a suppressed question',{...closed,questions:[closed.questions[0],
+    {...closed.questions[1],counts:[{choiceIndex:0,label:'Private fixture',count:4}]}]}],
+] as const){
+  test('closed results offer an exact retry without presenting data for '+name,async()=>{
+    const f=fixture(200,()=>Response.json(body));
+    assertUnavailableResults(await f.readResults());
+    assert.deepEqual(f.calls,closedReads);
+  });
+}
+test('closed results offer an exact retry after truncated JSON or a failed response body',async()=>{
+  for(const response of [
+    ()=>new Response(JSON.stringify(closed).slice(0,-1),{headers:canonicalType}),
+    ()=>new Response(new ReadableStream({start(controller){controller.error(new TypeError('Synthetic interrupted body'));}}),
+      {headers:canonicalType}),
+  ]){
+    const f=fixture(200,response);
+    assertUnavailableResults(await f.readResults());
+    assert.deepEqual(f.calls,closedReads);
+  }
+});
+test('closed results project only authorized fields from an otherwise valid aggregate',async()=>{
+  const f=fixture(200,()=>Response.json({...closed,total:4555567,ballots:[{subject:'Private Fixture Subject',picks:[0,1]}],
+    questions:[closed.questions[0],{...closed.questions[1],raw:'Private fixture tally'}]}));
+  const html=await f.readResults();
+  assert.match(html,/Fixture first choice<\/dt><dd>6<\/dd>/);
+  assert.doesNotMatch(html,/Private Fixture Subject|4555567|Private fixture tally/);
+  assert.deepEqual(f.calls,closedReads);
+});
+function assertUnavailableResults(html:string){
+  assert.match(html,/Results temporarily unavailable/);
+  assert.ok(html.includes('href="/workspace/'+school+'/staff-surveys/results/'+survey+'">Check these results again</a>'));
+  assert.doesNotMatch(html,/Synthetic closed report|Confidential, not anonymous|Synthetic published prompt|Fixture first choice|Synthetic private tally|Private fixture|<dl>/);
+}

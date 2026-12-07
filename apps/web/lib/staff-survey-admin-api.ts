@@ -26,9 +26,14 @@ export async function readStaffSurveyResults(token:string,scope:SurveyScope){
     void res.body?.cancel().catch(()=>{});
     return null;
   }
-  const row=staffSurveyResults.parse(await res.json());
-  if(row.id!==scope.survey)throw Error('Unexpected exact survey results');
-  return row;
+  let body:unknown;
+  try{
+    body=await res.json();
+  }catch{
+    return null; // An unreadable exact response cannot substantiate a complete result.
+  }
+  const row=staffSurveyResults.safeParse(body);
+  return row.success&&row.data.id===scope.survey?row.data:null;
 }
 export async function createStaffSurveyDraft(token:string,school:string,draft:SurveyDraft){
   const res=await response(staffSurveyApiPath(school),token,staffSurveyDraft.parse(draft),'POST');
