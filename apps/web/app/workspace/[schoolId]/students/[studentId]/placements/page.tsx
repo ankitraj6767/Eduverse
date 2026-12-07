@@ -27,7 +27,7 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
   const view=await academicView(response(recordedPlacementHistoryApiPath(school.id,record.id),token))
     .then(readRecordedPlacementHistory).catch((error:unknown)=>{
       if(error instanceof ApiError&&(error.status===429||error.status>=500)||
-        error instanceof DOMException&&['AbortError','TimeoutError'].includes(error.name))return null;
+        error instanceof TypeError||error instanceof DOMException&&['AbortError','TimeoutError'].includes(error.name))return null;
       throw error;
     });
   const back='/workspace/'+school.id+'/students/'+record.id+(from.data?'?'+new URLSearchParams({from:from.data}):'');

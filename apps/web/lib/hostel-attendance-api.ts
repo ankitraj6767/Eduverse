@@ -27,6 +27,7 @@ export class UnverifiedRoomRollCallHistory extends Error {}
 export async function exactRoomRollCallHistory(token:string,scope:RoomRollCallScope,day:string,after?:string){
   const reply=await response(root(scope)+query(after,day),token);
   if(reply.status!==200||reply.headers.has('Content-Range')||
+    reply.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'||
     !reply.headers.get('Cache-Control')?.toLowerCase().split(',').some(value=>value.trim()==='no-store')){
     void reply.body?.cancel().catch(()=>{});
     throw new UnverifiedRoomRollCallHistory();

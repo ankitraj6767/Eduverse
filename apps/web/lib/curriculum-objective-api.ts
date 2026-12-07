@@ -48,8 +48,13 @@ export async function writeObjectiveDraft(token:string,scope:ObjectiveScope,raw:
 export async function writeObjectivePointer(token:string,scope:ObjectiveScope,action:ObjectiveAction,raw:ObjectivePointerUpdate){
   const input=objectivePointerUpdate.parse(raw);
   const res=await response(exactObjectiveApiPath(scope)+'/'+action,token,input,'POST');
+  const media=res.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(res.status!==200||res.headers.has('content-range')||media!=='application/json'){
+    void res.body?.cancel().catch(()=>{});
+    throw Error('Exact objectives change was not confirmed');
+  }
   const receipt=objectiveReceipt.parse(await res.json());
-  if(res.status!==200||receipt.revision!==input.expectedRevision+1||receipt.snapshotId!==input.snapshotId)
+  if(receipt.revision!==input.expectedRevision+1||receipt.snapshotId!==input.snapshotId)
     throw Error('Exact objectives change was not confirmed');
   return receipt;
 }

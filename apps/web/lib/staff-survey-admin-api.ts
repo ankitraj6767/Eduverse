@@ -20,7 +20,13 @@ export async function readStaffSurveyDefinition(token:string,scope:SurveyScope){
   return row;
 }
 export async function readStaffSurveyResults(token:string,scope:SurveyScope){
-  const row=staffSurveyResults.parse(await(await response(exact(scope)+'/results',token)).json());
+  const res=await response(exact(scope)+'/results',token);
+  const media=res.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(res.status!==200||res.headers.has('content-range')||media!=='application/json'){
+    void res.body?.cancel().catch(()=>{});
+    return null;
+  }
+  const row=staffSurveyResults.parse(await res.json());
   if(row.id!==scope.survey)throw Error('Unexpected exact survey results');
   return row;
 }

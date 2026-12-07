@@ -6,6 +6,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
 import * as react from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import type {SurveySave} from '../app/workspace/[schoolId]/staff-surveys/actions';
 
@@ -32,7 +33,7 @@ function form(confirmed=true){
   body.set('target','OPEN');
   return body;
 }
-function fixture(publishStatus=200){
+function fixture(publishStatus=200,results?:()=>Response,canReadResults=true){
   const calls:{method:string;path:string;body:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
   let record={...draft},active:Hooks|undefined;
   let began=()=>{},finish=()=>{};
@@ -57,9 +58,10 @@ function fixture(publishStatus=200){
     assert.equal(url.search,'');
     calls.push({method,path,body});
     if(path==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:['surveys.manage']}]);
-    if(path===api+'/capabilities')return Response.json({canManage:true,canRespond:false,canReadResults:false,
+      permissions:[results?'surveys.results.read':'surveys.manage']}]);
+    if(path===api+'/capabilities')return Response.json({canManage:!results,canRespond:false,canReadResults:!!results&&canReadResults,
       privacyNotice:'Synthetic notice',authorGuidance:'Synthetic question guidance'});
+    if(results&&method==='GET'&&path===exact+'/results')return results();
     if(method==='GET'&&path===exact)return Response.json(record);
     assert.equal(method,'PUT');
     assert.equal(body.expectedRevision,record.revision);
@@ -119,7 +121,12 @@ function fixture(publishStatus=200){
     }
     return {render,key:boundary?.key};
   }
-  return {calls,bind,started,release:()=>finish()};
+  async function readResults(){
+    const page=load(resolve(folder,'results/[surveyId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/staff-surveys/results/[surveyId]/page');
+    const element=await page.default({params:Promise.resolve({schoolId:school,surveyId:survey})});
+    return renderToStaticMarkup(react.createElement(react.Fragment,null,element.props.children));
+  }
+  return {calls,bind,readResults,started,release:()=>finish()};
 }
 
 test('one mounted survey revision blocks a sibling draft edit before repaint and after an unknown publication result',async()=>{
@@ -165,4 +172,46 @@ test('an invalid review sends nothing and leaves valid sibling work available',a
   assert.deepEqual(await controls.get('state')!.reducer(idle,form()),idle);
   assert.equal(f.calls.length,after);
   assert.equal(f.calls.filter(call=>call.method==='PUT').length,1);
+});
+
+const closed={id:survey,title:'Synthetic closed report',privacyNotice:'Confidential, not anonymous.',
+  questions:[{status:'AVAILABLE',questionIndex:0,prompt:'Synthetic published prompt',
+    counts:[{choiceIndex:0,label:'Fixture first choice',count:6},{choiceIndex:1,label:'Fixture second choice',count:5}]},
+  {status:'SUPPRESSED',questionIndex:1,prompt:'Synthetic private tally',counts:null}]};
+const closedReads=['/api/v1/me/schools',api+'/capabilities',exact+'/results']
+  .map(path=>({path,method:'GET',body:undefined}));
+const canonicalType={'Content-Type':'application/json; charset=utf-8'};
+for(const [caseName,init] of [
+  ['partial status',{status:206,headers:canonicalType}],
+  ['ranged 200',{headers:{...canonicalType,'Content-Range':'bytes 0-50/200'}}],
+  ['wrong MIME',{headers:{'Content-Type':'text/plain'}}],
+  ['queued status',{status:202,headers:canonicalType}],
+] as const){
+  test('closed results never present aggregate data for '+caseName,async()=>{
+    const f=fixture(200,()=>new Response(JSON.stringify(closed),init));
+    const html=await f.readResults();
+    assert.match(html,/Results temporarily unavailable/);
+    assert.match(html,/A complete result could not be confirmed/);
+    assert.ok(html.includes('href="/workspace/'+school+'/staff-surveys/results/'+survey+'">Check these results again</a>'));
+    assert.doesNotMatch(html,/Synthetic closed report|Confidential, not anonymous|Synthetic published prompt|Fixture first choice|Synthetic private tally|<dl>/);
+    assert.deepEqual(f.calls,closedReads);
+  });
+}
+test('canonical closed result retains both available and suppressed states under result-only authority',async()=>{
+  const f=fixture(200,()=>new Response(JSON.stringify(closed),{headers:canonicalType}));
+  const html=await f.readResults();
+  assert.match(html,/Synthetic closed report/);
+  assert.match(html,/Fixture first choice<\/dt><dd>6<\/dd>/);
+  assert.match(html,/Synthetic private tally<\/h3><p>Counts hidden under the survey privacy rules\./);
+  assert.equal((html.match(/<dl>/g)??[]).length,1);
+  assert.doesNotMatch(html,/Check these results again/);
+  assert.deepEqual(f.calls,closedReads);
+});
+test('disabled capability and closed-result denial stay not found',async()=>{
+  const disabled=fixture(200,()=>{throw Error('Unreachable aggregate');},false);
+  await assert.rejects(disabled.readResults(),/Synthetic not found/);
+  assert.deepEqual(disabled.calls,closedReads.slice(0,2));
+  const denied=fixture(200,()=>new Response(null,{status:404}));
+  await assert.rejects(denied.readResults(),/Synthetic not found/);
+  assert.deepEqual(denied.calls,closedReads);
 });

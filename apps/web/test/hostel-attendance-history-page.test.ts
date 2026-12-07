@@ -138,3 +138,31 @@ test('historical room endpoint denial is not converted to a read retry',async()=
   assert.match(html,/Choose a school-local date/);
   assert.doesNotMatch(html,/Retry this history page|No marks were recorded/);
 });
+
+for(const media of ['text/plain',null]){
+  test('history with '+(media??'missing media')+' cannot imply verified marks or zero',async()=>{
+    const after=historyRows[0].allocationId;
+    let complete=false;
+    const f=fixture([HOSTEL_ATTENDANCE_READ],rows=>{
+      if(complete)return Response.json(rows,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
+      const headers=new Headers({'Cache-Control':'no-store'});
+      if(media)headers.set('Content-Type',media);
+      return new Response(Buffer.from(JSON.stringify(rows)),{headers});
+    });
+    const partial=await f.render({mode:'history',day,after});
+    assert.match(partial,/Could not verify the recorded marks for this room and date/);
+    assert.doesNotMatch(partial,/<h3>Bed|No marks were recorded|No further recorded marks|First page|Next page/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}},{path:api,query:readQuery(day,after)}]);
+    const retry=link(partial,'Retry this history page');
+    assert.equal(retry.pathname+retry.search,roomRollCallPath(scope,{mode:'history',day,after}));
+    complete=true;
+    const verified=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(verified,/<h3>Bed BED-2<\/h3>/);
+    assert.doesNotMatch(verified,/Retry this history page/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:api+'/capabilities',query:{}},{path:api,query:readQuery(day,after)}]);
+    complete=false;
+    const unknown=await f.render({mode:'history',day:'2026-11-25'});
+    assert.match(unknown,/Could not verify the recorded marks for this room and date/);
+    assert.doesNotMatch(unknown,/No marks were recorded/);
+  });
+}
