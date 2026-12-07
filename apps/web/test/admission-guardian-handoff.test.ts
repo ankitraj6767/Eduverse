@@ -27,8 +27,8 @@ const paths:Record<string,unknown>={
   [casePath]:applicant,[enrollmentPath]:enrolled,[studentPath]:student,
   [guardianPath]:[{subject:'private-guardian-identity',verifiedAt:enrolledAt}],
 };
-function fixture({permissions=grants,payload={},session=token,headerOrigin=origin}:{
-  permissions?:string[];payload?:Record<string,unknown>;session?:string;headerOrigin?:string;
+function fixture({permissions=grants,payload={},session=token,headerOrigin=origin,unconfirmedForm=false}:{
+  permissions?:string[];payload?:Record<string,unknown>;session?:string;headerOrigin?:string;unconfirmedForm?:boolean;
 }={}){
   const trace:string[]=[], cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -42,7 +42,7 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
       assert.deepEqual(JSON.parse(String(options.body)),{email:'verified.guardian@example.test'});
       if(payload[path] instanceof Error)throw payload[path];
       if(payload[path] instanceof Response)return payload[path];
-      return Response.json({id:id(7),expiresAt:'2090-06-01T00:00:00Z',token:savedCode},{status:201});
+      return Response.json({id:id(7),expiresAt:'2090-06-01T00:00:00Z',token:savedCode},{status:201,headers:{'Cache-Control':'no-store'}});
     }
     assert.equal(options?.method,'GET');
     if(payload[path] instanceof Error)throw payload[path];
@@ -50,6 +50,7 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     assert.ok(path in payload||path in paths,'unexpected '+path);
     return Response.json(payload[path]??paths[path]);
   };
+  let actionIndex=0;
   function load(file:string):Record<string,unknown>{
     const memoized=cache.get(file);
     if(memoized)return memoized;
@@ -64,6 +65,10 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
       if(name==='next/cache')return {revalidatePath:()=>{}};
       if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
       if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(name==='react'&&unconfirmedForm)return {...external(name),useActionState:(_action:unknown,initial:unknown)=>{
+        const issue=initial&&typeof initial==='object'&&'kind' in initial&&initial.kind==='idle'&&++actionIndex===1;
+        return [issue?{kind:'unconfirmed',message:'Could not confirm invitation'}:initial,()=>{},false];
+      }};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>session,key:()=>rawJwtKey,appOrigin:()=>origin};
@@ -79,10 +84,15 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
   const {default:Case}=load(resolve(route,'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/page');
   const {changeGuardianAccess}=load(resolve(web,'app/workspace/[schoolId]/students/[studentId]/guardians/actions.ts')) as
     typeof import('../app/workspace/[schoolId]/students/[studentId]/guardians/actions');
+  const {GuardianInviteForm}=load(resolve(web,'app/workspace/[schoolId]/students/[studentId]/guardians/forms.tsx')) as
+    typeof import('../app/workspace/[schoolId]/students/[studentId]/guardians/forms');
   const seal=(owner=token,student=studentId)=>sealAdmissionGuardianHandoff(rawJwtKey,owner,{
     school,student,source:returnContext,caseRevision:2,enrolledAt,
   });
-  return {trace,seal,async render(selection?:string,requestedCase=caseId){
+  return {trace,seal,renderRecoveryForm(admission?:{selection:string;retry:string}){
+    actionIndex=0;
+    return renderToStaticMarkup(createElement(GuardianInviteForm,{schoolId:school,studentId,...(admission?{admission}:{})}));
+  },async render(selection?:string,requestedCase=caseId){
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId:requestedCase}),
       searchParams:Promise.resolve({selection:selection??await seal()})}));
   },async renderCase(){
@@ -188,4 +198,34 @@ test('revoked admission rights, unavailable evidence and an incomplete write nev
     assert.doesNotMatch(JSON.stringify(result),new RegExp(savedCode));
     assert.deepEqual(f.trace,[...reads,'POST '+invitePath]);
   }
+});
+
+test('both authorized invite entry points withhold the code from an incomplete or cacheable receipt and do not resend',async()=>{
+  for(const ordinary of [false,true]){
+    const permitted=ordinary?grants.slice(1):grants;
+    for(const headers of [
+      {'Cache-Control':'public,max-age=60'},{'Cache-Control':'no-store','Content-Range':'0-0/2'},{}
+    ]){
+      const response=Response.json({id:id(7),expiresAt:enrolledAt,token:savedCode},{status:201,headers:headers as Record<string,string>});
+      const f=fixture({permissions:permitted,payload:{[invitePath]:response}});
+      const result=await f.submit({ordinary,confirmed:!ordinary});
+      assert.equal(result.kind,'unconfirmed');
+      assert.equal(result.invite,undefined);
+      assert.doesNotMatch(JSON.stringify(result),new RegExp(savedCode));
+      assert.deepEqual(f.trace,[...(ordinary?reads.slice(0,1):reads),'POST '+invitePath]);
+    }
+  }
+});
+test('uncertain ordinary or admissions issue renders only the scoped readback action, not another create form',()=>{
+  const f=fixture({unconfirmedForm:true});
+  const ordinary=f.renderRecoveryForm();
+  assert.match(ordinary,/Check current guardian access for this student/);
+  assert.ok(ordinary.includes('/workspace/'+school+'/students/'+studentId+'/guardians'));
+  assert.doesNotMatch(ordinary,/Issue guardian invitation|Private invitation code/);
+  const followup='/workspace/'+school+'/admissions/'+caseId+'/guardian-access?selection=test';
+  const admissions=f.renderRecoveryForm({selection:'test',retry:followup});
+  assert.match(admissions,/Check this enrollment and current guardian access/);
+  assert.ok(admissions.includes(followup));
+  assert.doesNotMatch(admissions,/Issue guardian invitation|Private invitation code/);
+  assert.deepEqual(f.trace,[]);
 });

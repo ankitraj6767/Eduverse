@@ -32,7 +32,10 @@ export function GuardianInviteForm({ schoolId, studentId, admission }: { schoolI
   return <section className="panel" aria-labelledby="guardian-invite-heading">
     <h2 id="guardian-invite-heading">Create guardian invitation</h2>
     <p className="hint">Use the email for the recipient’s verified sign-in account. Eduverse does not send an email or determine custody.</p>
-    {admission&&state.kind==='unconfirmed'?<p><a className="button secondary" href={admission.retry}>Check this enrollment and current guardian access</a></p>:
+    {state.kind==='unconfirmed'?<p><a className="button secondary"
+      href={admission?.retry??'/workspace/'+schoolId+'/students/'+studentId+'/guardians'}>
+      {admission?'Check this enrollment and current guardian access':'Check current guardian access for this student'}
+    </a></p>:
     <form className="academic-fields" action={action} aria-label="Issue guardian invitation">
       <label htmlFor="guardian-email">Verified account email</label>
       <input id="guardian-email" name="email" type="email" autoComplete="off" maxLength={254} required disabled={!hydrated || pending || !!invite} />

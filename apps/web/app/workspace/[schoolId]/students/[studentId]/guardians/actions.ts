@@ -42,9 +42,9 @@ export async function changeGuardianAccess(context: Context, operation: Mutation
       }
       let invite:GuardianInvite;
       try {
-        invite=await issueGuardianInvite(token,schoolId,studentId,email.data,{requireCompleteReceipt:context.admission!==undefined});
+        invite=await issueGuardianInvite(token,schoolId,studentId,email.data);
       }catch(error){
-        if(context.admission!==undefined&&(!(error instanceof ApiError)||![400,401,403,404].includes(error.status)))
+        if(!(error instanceof ApiError)||![400,401,403,404].includes(error.status))
           return {kind:'unconfirmed',message:'Invitation creation could not be confirmed. This screen cannot recover a lost code or prove that one was issued. Check the exact student before deciding whether to try again.'};
         throw error;
       }
