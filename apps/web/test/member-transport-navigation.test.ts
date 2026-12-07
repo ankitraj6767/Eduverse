@@ -50,7 +50,7 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; assignmentFailure?: number|Error; tripStatus?: 403|404;
+  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string}; tripStatus?: 403|404;
   transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
   windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}; windowRange?:string;
   tripEnvelope?:{status:number;range?:string;empty?:boolean}};
@@ -76,7 +76,10 @@ function fixture(options: Options={}) {
         if (options.absentCurrent) throw new ApiError(404);
         if (options.assignmentFailure instanceof Error) throw options.assignmentFailure;
         if (options.assignmentFailure !== undefined) throw new ApiError(options.assignmentFailure);
-        body={routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
+        const assignment = {routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
+        const envelope = options.assignmentEnvelope;
+        return Response.json(assignment,{status:envelope?.status??200,
+          headers:envelope?.range===undefined?{}:{'Content-Range':envelope.range}});
       } else if (path.endsWith('/trip-window')) {
         if(options.windowReply && options.windowReply>=400)throw new ApiError(options.windowReply);
         return Response.json({schoolToday:schoolDate,earliestDay:'2024-01-31',...options.windowDates,timezone:'Asia/Kolkata'},
@@ -313,6 +316,30 @@ test('a temporary current-stop read failure reloads only the exact reverified gu
     const revoked=fixture({linked:false});
     await assert.rejects(revoked.page('stop',queryOf(retry)),/fixture-not-found/);
     assert.deepEqual(apiChoice(revoked,'/assignment'),[]);
+  }
+});
+
+
+test('a linked-child card cannot confirm an incomplete current assignment',async()=>{
+  const roster = fixture();
+  const target = fromHtml(await roster.childrenPage(schoolId),'View transport stop');
+  const selected = queryOf(target);
+  const assignment = '/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment';
+  for(const assignmentEnvelope of [
+    {status:202},{status:206,range:'bytes 0-8/25'},{status:200,range:'bytes 0-8/25'},{status:200,range:''},
+  ]){
+    const f=fixture({assignmentEnvelope});
+    const html=await f.page('stop',selected);
+    assert.match(html,/Current transport stop unavailable/);
+    assert.doesNotMatch(html,/Synthetic linked child|Current route|Current stop|Scheduled pickup|Scheduled drop-off|Recorded transport trips|No current transport stop/);
+    const retry=fromHtml(html,'Reload this transport stop');
+    assert.equal(retry.pathname,target.pathname);
+    assert.deepEqual(queryOf(retry),selected);
+    assert.deepEqual(f.calls,[
+      ['membership',session],['api','/api/v1/schools/'+schoolId+'/my-transport/capabilities',session],
+      ['links',session,schoolId,schoolId,CHILD_PAGE_SIZE+1],['api',assignment,session],
+    ]);
+    assert.match(await fixture().page('stop',queryOf(retry)),/Assigned stop for Synthetic linked child/);
   }
 });
 

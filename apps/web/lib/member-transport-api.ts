@@ -13,7 +13,13 @@ export async function memberTransportEnabled(token: string, school: string) {
 export async function currentMemberStop(token: string, school: string, child?: string) {
   const path = base(school) + (child ? '/children/' + z.uuid().parse(child) : '') + '/assignment';
   try {
-    return memberTransportStop.parse(await (await response(path, token)).json());
+    const assignment = await response(path, token);
+    if (assignment.status !== 200 || assignment.headers.has('content-range')) {
+      // A deferred or ranged response is not a complete current assignment, even if its JSON parses.
+      await assignment.body?.cancel().catch(() => undefined);
+      throw new ApiError(502);
+    }
+    return memberTransportStop.parse(await assignment.json());
   } catch (cause) {
     // No alternate route or student's stop is consulted when this exact assignment is absent.
     if (cause instanceof ApiError && cause.status === 404) return null;
