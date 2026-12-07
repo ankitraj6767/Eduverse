@@ -94,6 +94,30 @@ test('an open guardian PDF control denies the exact download after the link is r
     }
   });
   await expect(button).toBeEnabled();
+  // Observe the actual click response in the page without a second request.
+  // The app intentionally ignores the 404 body; Playwright's CDP body read stalled.
+  await page.evaluate((path: string) => {
+    const evidence = window as Window & { eduverseRevokedPdfBody?: unknown };
+    const original = window.fetch;
+    const normalized = (url: URL) => {
+      url.searchParams.sort();
+      return url.href;
+    };
+    const expected = normalized(new URL(path, window.location.origin));
+    window.fetch = function (input, options) {
+      const response = original.call(window, input, options);
+      const inputUrl = input instanceof Request ? input.url : input;
+      const method = options?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method === 'GET' && normalized(new URL(inputUrl, window.location.origin)) === expected) {
+        window.fetch = original;
+        void response.then(value => value.clone().json()).then(
+          body => { evidence.eduverseRevokedPdfBody = body; },
+          () => { evidence.eduverseRevokedPdfBody = { testError: 'Unreadable denial response' }; },
+        );
+      }
+      return response;
+    };
+  }, pdf);
   const removed = page.waitForResponse(isDownload);
   await button.click();
   const revoked = await removed;
@@ -101,9 +125,9 @@ test('an open guardian PDF control denies the exact download after the link is r
   expect(revoked.headers()['cache-control']).toBe('private, no-store');
   expect(revoked.headers()['content-type']).toMatch(/^application\/json(?:;|$)/);
   expect(revoked.headers()['content-disposition']).toBeUndefined();
-  // An exact neutral body rules out private report fields or partial PDF bytes.
-  expect(await revoked.json()).toEqual({ message: 'That exact released report is no longer available.' });
   await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as Window & { eduverseRevokedPdfBody?: unknown }).eduverseRevokedPdfBody),
+    { timeout: 5000 }).toEqual({ message: 'That exact released report is no longer available.' });
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
   const pdfReadback = await request.get(toggle);
   expect(pdfReadback.ok()).toBe(true);
