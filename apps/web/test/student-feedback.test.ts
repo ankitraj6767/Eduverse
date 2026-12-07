@@ -243,3 +243,30 @@ test('duplicate selected assignment in the page and lookahead does not read a su
   await assert.rejects(f.page({after, assignment: assignmentFingerprint, revision: '3'}), notFound);
   assert.deepEqual(f.reads, [member, own, listing + '?limit=31&after=' + after]);
 });
+
+test('an exact feedback read waits for a complete ordered assignment page and retries the same version', async () => {
+  const selected = { after, assignment: assignmentFingerprint, revision: '3' };
+  const listingRead = listing + '?limit=31&after=' + after;
+  for (const source of [
+    () => Response.json([assignment], { status: 202 }),
+    () => Response.json([assignment], { status: 206 }),
+    () => Response.json([assignment], { headers: { 'Content-Range': 'items 0-0/31' } }),
+    () => Response.json([{ ...assignment, id: after }, assignment]),
+    () => Response.json([{ ...assignment, id: id(90) }, assignment]),
+  ]) {
+    const f = fixture();
+    f.source(listing, source);
+    const waiting = await f.page(selected);
+    assert.match(waiting, /Could not verify the released feedback/);
+    assert.doesNotMatch(waiting, /Fictional exact assignment|Fictional saved answer|Score:/);
+    const href = waiting.match(/href="([^"]+)">Retry this exact feedback<\/a>/)?.[1]?.replaceAll('&amp;', '&');
+    assert.ok(href);
+    const retry = new URL(href, origin);
+    assert.equal(retry.pathname, page + '/' + work + '/feedback');
+    assert.deepEqual(Object.fromEntries(retry.searchParams), selected);
+    assert.deepEqual(f.reads.splice(0), [member, own, listingRead]);
+    f.source(listing);
+    assert.match(await f.page(Object.fromEntries(retry.searchParams)), /Score:/);
+    assert.deepEqual(f.reads, [member, own, listingRead, exact, feedback]);
+  }
+});

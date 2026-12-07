@@ -5,7 +5,7 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { studentAssignmentFingerprint } from '../../../../lib/student-feedback-api';
-import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
+import { isOrderedOwnHomeworkPage, ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
 import { ownHomeworkQuery } from '../../../../lib/student-homework-contracts';
 import { learnerDayPagePath } from '../../../../lib/learner-day-timetable';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
@@ -40,10 +40,11 @@ export default async function StudentWorkspace({ params, searchParams }: {
   }
   const returnUrl = after ? base + '?' + new URLSearchParams({ after }) : base;
   const open = (id: string) => base + '?' + new URLSearchParams({ ...(after ? { after } : {}), work: id }) + '#written-answer';
-  const records = await academicView(ownHomework(token, school.id, after));
-  // The native page is a strict UUID keyset. An ambiguous status must not open an answer editor or receipt.
-  if (!records.every((row, index) =>
-    row.id.toLowerCase() > (records[index - 1]?.id ?? after ?? '').toLowerCase())) {
+  const records = await academicView(ownHomework(token, school.id, after)).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 502) return null;
+    throw error;
+  });
+  if (!records || !isOrderedOwnHomeworkPage(records, after)) {
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Student workspace">
       <section className={'panel ' + styles.panel} aria-labelledby="homework-status-unavailable">
         <h2 id="homework-status-unavailable">Homework status unavailable</h2>

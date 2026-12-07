@@ -12,8 +12,18 @@ export async function ownStudent(token: string, school: string) {
 }
 export async function ownHomework(token: string, school: string, after?: string) {
   const query = new URLSearchParams({ limit: String(HOMEWORK_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  return z.array(ownHomeworkSchema).max(HOMEWORK_PAGE + 1)
-    .parse(await (await response(path(school) + '/my-student-homework?' + query, token)).json());
+  const result = await response(path(school) + '/my-student-homework?' + query, token);
+  // A partial or accepted list is not evidence for assignment status or an exact selection.
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
+    await result.body?.cancel().catch(() => {});
+    throw new ApiError(502);
+  }
+  return z.array(ownHomeworkSchema).max(HOMEWORK_PAGE + 1).parse(await result.json());
+}
+
+export function isOrderedOwnHomeworkPage(rows: readonly { id: string }[], after?: string) {
+  // Include the lookahead row in the native strictly ascending UUID keyset.
+  return rows.every((row, index) => row.id.toLowerCase() > (rows[index - 1]?.id ?? after ?? '').toLowerCase());
 }
 export async function ownHomeworkAnswer(token: string, school: string, work: string) {
   const result = await response(answerPath(school, work), token);

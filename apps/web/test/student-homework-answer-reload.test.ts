@@ -209,3 +209,15 @@ test('a conflicting or stale learner keyset cannot claim a submission status or 
   assert.match(selected, /Fictional saved answer/);
   assert.deepEqual(f.reads.splice(0), [...listReads, exact]);
 });
+
+test('an incomplete assignment response cannot imply a submitted or unsubmitted answer', async () => {
+  const f = fixture();
+  for (const init of [{ status: 202 }, { status: 206 }, { headers: { 'Content-Range': 'items 0-0/31' } }]) {
+    f.changeList(() => Response.json([{ ...assignment, submissionRevision: null }], init));
+    const markup = await f.page({ after, work });
+    assert.match(markup, /We couldn’t verify this page of assignments/);
+    assert.doesNotMatch(markup, /Fictional exact assignment|Not submitted|View submission receipt|textarea/);
+    assert.match(markup.replaceAll('&amp;', '&'), new RegExp('href="' + anchor.replace('?', '\\?') + '"'));
+    assert.deepEqual(f.reads.splice(0), [member, own, listing + '?limit=31&after=' + after]);
+  }
+});

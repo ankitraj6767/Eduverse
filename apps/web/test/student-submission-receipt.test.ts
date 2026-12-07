@@ -199,3 +199,26 @@ test('interrupted owner, assignment and saved-answer GETs offer only a same-vers
     assert.deepEqual(f.calls,[member,own,list,exact]);
   }
 });
+
+test('an exact receipt waits for a complete ordered assignment page and retries the same version', async () => {
+  for (const source of [
+    () => Response.json([assignment], { status: 202 }),
+    () => Response.json([assignment], { status: 206 }),
+    () => Response.json([assignment], { headers: { 'Content-Range': 'items 0-0/31' } }),
+    () => Response.json([{ ...assignment, id: after }, assignment]),
+    () => Response.json([{ ...assignment, id: id(90) }, assignment]),
+  ]) {
+    const f = fixture();
+    f.state.list = source;
+    const waiting = await f.render();
+    assert.match(waiting, /Could not verify this saved submission/);
+    assert.doesNotMatch(waiting, /Synthetic submitted assignment|Fictional saved response|Version 2|textarea/);
+    const retry = href(waiting, 'Retry this exact receipt');
+    assert.equal(retry.pathname, receiptPath);
+    assert.deepEqual(Object.fromEntries(retry.searchParams), f.query);
+    assert.deepEqual(f.calls, [member, own, list]);
+    f.state.list = () => Response.json([assignment]);
+    assert.match(await f.render(Object.fromEntries(retry.searchParams)), /Fictional saved response/);
+    assert.deepEqual(f.calls, [member, own, list, exact]);
+  }
+});

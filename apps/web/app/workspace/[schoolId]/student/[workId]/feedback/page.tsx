@@ -7,7 +7,7 @@ import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { HOMEWORK_PAGE } from '../../../../../../lib/homework-contracts';
 import { currentStudentFeedback, studentAssignmentFingerprint } from '../../../../../../lib/student-feedback-api';
 import { studentFeedbackQuery, studentFeedbackRoute } from '../../../../../../lib/student-feedback-contracts';
-import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../../../lib/student-homework-api';
+import { isOrderedOwnHomeworkPage, ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
 import styles from '../../../homework/homework.module.css';
@@ -41,12 +41,13 @@ export default async function StudentFeedbackPage({params, searchParams}: {
   const selected = records?.slice(0, HOMEWORK_PAGE).find((item) => item.id === id.data);
   if (records && (!selected || records.filter((item) => item.id === id.data).length !== 1)) notFound();
 
-  const unchanged = selected && studentAssignmentFingerprint(selected) === assignment && selected.submissionRevision === revision;
+  const ordered = records !== null && isOrderedOwnHomeworkPage(records, after);
+  const unchanged = ordered && selected && studentAssignmentFingerprint(selected) === assignment && selected.submissionRevision === revision;
   // Reproof of the same saved answer precedes each exact feedback read.
   const answer = unchanged ? await feedbackRead(ownHomeworkAnswer(token, school.id, id.data)) : undefined;
   const canView = unchanged && answer?.revision === revision;
   const view = canView ? await feedbackRead(currentStudentFeedback(token, school.id, id.data, revision)) : undefined;
-  const unavailable = records === null || answer === null || view === null || view?.kind === 'unverified';
+  const unavailable = !ordered || answer === null || view === null || view?.kind === 'unverified';
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Assignment feedback">
     <RevalidatePrivatePage />

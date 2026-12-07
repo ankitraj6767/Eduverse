@@ -7,7 +7,7 @@ import { schoolIdSchema } from '../../../../../../lib/contracts';
 import { HOMEWORK_PAGE } from '../../../../../../lib/homework-contracts';
 import { studentAssignmentFingerprint } from '../../../../../../lib/student-feedback-api';
 import { studentSubmissionReceiptQuery, studentSubmissionReceiptRoute } from '../../../../../../lib/student-feedback-contracts';
-import { ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../../../lib/student-homework-api';
+import { isOrderedOwnHomeworkPage, ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
 import styles from '../../../homework/homework.module.css';
@@ -46,11 +46,12 @@ export default async function HomeworkSubmissionReceipt({ params, searchParams }
   const matching = list?.filter((item) => item.id === id.data);
   const selected = list?.slice(0, HOMEWORK_PAGE).find((item) => item.id === id.data);
   if (list && (!selected || matching?.length !== 1)) notFound();
-  const expected = selected && selected.submissionRevision === revision &&
+  const ordered = list !== null && isOrderedOwnHomeworkPage(list, after);
+  const expected = ordered && selected && selected.submissionRevision === revision &&
     studentAssignmentFingerprint(selected) === assignment;
   const saved = expected ? await receiptRead(ownHomeworkAnswer(token, school.id, id.data)) : undefined;
   const verified = saved?.revision === revision ? saved : undefined;
-  const unavailable = list === null || saved === null;
+  const unavailable = !ordered || saved === null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Student portal" title="Homework submission receipt">
     <RevalidatePrivatePage />
     <p><a href={back}>Back to this assignment</a></p>
