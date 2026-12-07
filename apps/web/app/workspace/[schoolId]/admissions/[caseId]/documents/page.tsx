@@ -49,7 +49,13 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
   const result=slot ? null : await admissionDocumentRegister(token,school.id,caseId.data,after).catch(recover);
   const page=result?.slice(0,DOCUMENT_STATUS_PAGE)??[];
   const selectionKey=page.length ? key() : null;
-  const links=selectionKey ? await Promise.all(page.map(async row => ({row,
+  // Only disambiguate labels that look the same on the displayed page.
+  // This display ordinal is not part of the sealed exact-slot selection.
+  const labelKeys=page.map(({label})=>label.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase());
+  const labelCounts=new Map<string,number>();
+  for (const labelKey of labelKeys) labelCounts.set(labelKey,(labelCounts.get(labelKey)??0)+1);
+  const links=selectionKey ? await Promise.all(page.map(async (row,index) => ({row,
+    ordinal:(labelCounts.get(labelKeys[index]!)??0)>1 ? index+1 : null,
     ticket:await sealDocumentStatusSelection(selectionKey,token,school.id,caseId.data,row.id)}))) : [];
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private admissions workspace" title="Case document status">
@@ -68,10 +74,13 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
       </> : result===null ? <>
         <p role="alert">The current page could not be verified. No document status is shown.</p>
         <p><a className="button secondary" href={documentPage(query.data.after)}>Check this document page again</a></p>
-      </> : page.length ? <ul className="academic-list">{links.map(({row,ticket})=>
-        <li key={row.id}><strong>{row.label}</strong><p>{labels[row.state]}</p>
+      </> : page.length ? <ul className="academic-list">{links.map(({row,ticket,ordinal})=>
+        <li key={row.id}><strong>{row.label}</strong>
+          {ordinal!==null && <span className="hint"> · Slot {ordinal} on this page</span>}
+          <p>{labels[row.state]}</p>
           <a className="text-link" href={documentPage(after,ticket)}
-            aria-label={'Check current status for ' + row.label}>Check current status</a></li>)}</ul>
+            aria-label={'Check current status for ' + row.label + (ordinal===null ? '' : ', slot '+ordinal+' on this page')}>
+            Check current status</a></li>)}</ul>
       : <p>No document slots were returned on this page.</p>}
       {result && (query.data.after || result.length>DOCUMENT_STATUS_PAGE) &&
         <nav className="workspace-tools" aria-label="Document status pages">

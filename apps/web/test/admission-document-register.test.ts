@@ -32,13 +32,13 @@ function load<T>(path:string, dependencies:Record<string,unknown>):T {
   compileFunction(output,['require','exports'])((name:string)=>Object.hasOwn(dependencies,name)?dependencies[name]:external(name),symbols);
   return symbols as T;
 }
-function fixture(reply:()=>Response, canManage = true, admitted = true, actor = staffActor, activeSchool = school, activeCase = caseId){
+function fixture(reply:(path:string)=>Response, canManage = true, admitted = true, actor = staffActor, activeSchool = school, activeCase = caseId){
   const trace:string[]=[];
   const api={ApiError, async response(path:string,token:string, ...rest:unknown[]){
     assert.equal(token,actor);
     assert.deepEqual(rest,[]);
     trace.push(path);
-    return reply();
+    return reply(path);
   }};
   const lib=load<typeof import('../lib/admission-document-register.ts')>('../lib/admission-document-register.ts',{
     'server-only':{},'./api':api,'./contracts':common,'./admission-document-content-contracts':contracts,
@@ -204,6 +204,54 @@ test('staff can check one exact selected slot without reopening the page or fetc
   assert.deepEqual(Object.fromEntries(href(body,'Check this slot again').searchParams),{...ctx,after:cursor,slot:ticket});
   assert.deepEqual(Object.fromEntries(href(body,'Back to the document status page').searchParams),{...ctx,after:cursor});
   assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=1&after='+cursor]);
+});
+test('same-label rows have unique visible slots and accessible links that recheck only their own native rows',async()=>{
+  const cursor=id(13);
+  const listed=[
+    {...row(14,'PENDING'),label:'Café  Record'},
+    {...row(15,'CLEAN'),label:'Café  Record'},
+    {...row(16,'QUARANTINED'),label:'CAFE\u0301 Record'},
+    row(17,'SCANNING'),
+  ];
+  const listing=native+'?limit=17&after='+cursor;
+  const selectedQueries=[13,14,15].map(number=>native+'?limit=1&after='+id(number));
+  const f=fixture(path=>{
+    if(path===listing) return Response.json(listed);
+    const selected=selectedQueries.indexOf(path);
+    assert.notEqual(selected,-1,'Expected an exact native status check for the selected row');
+    return Response.json([listed[selected]]);
+  });
+  const body=await f.render({...ctx,after:cursor});
+  const listRows=[...body.matchAll(/<li>(.*?)<\/li>/gs)].map(m=>m[1]!);
+  assert.equal(listRows.length,4);
+  assert.match(listRows[0]!,/<strong>Café  Record<\/strong>.*Slot 1 on this page.*Pending upload/s);
+  assert.match(listRows[1]!,/<strong>Café  Record<\/strong>.*Slot 2 on this page.*Scan reports clean/s);
+  assert.match(listRows[2]!,/<strong>CAFE\u0301 Record<\/strong>.*Slot 3 on this page.*Quarantined/s);
+  assert.match(listRows[3]!,/aria-label="Check current status for Synthetic slot 17"/);
+  assert.doesNotMatch(listRows[3]!,/Slot [0-9]+ on this page/);
+  assert.deepEqual(f.trace,[listing]);
+  for(const listedRow of listed) assert.ok(!body.includes(listedRow.id));
+  const tickets=new Set<string>();
+  for(const [index, statusText] of ['Pending upload','Scan reports clean','Quarantined'].entries()){
+    const listRow=listRows[index]!;
+    assert.ok(listRow.includes('aria-label="Check current status for '+listed[index]!.label+
+      ', slot '+(index+1)+' on this page"'));
+    const target=href(listRow,'Check current status');
+    assert.equal(target.pathname,caseUrl+'/documents');
+    const ticket=target.searchParams.get('slot');
+    assert.ok(ticket);
+    tickets.add(ticket);
+    assert.deepEqual(Object.fromEntries(target.searchParams),{...ctx,after:cursor,slot:ticket});
+    const exact=await f.render(Object.fromEntries(target.searchParams));
+    assert.ok(exact.includes('<strong>'+listed[index]!.label+'</strong>: '+statusText));
+    assert.doesNotMatch(exact,/Slot [0-9]+ on this page|private-fixture-|<form/);
+    assert.deepEqual(Object.fromEntries(href(exact,'Back to the document status page').searchParams),{...ctx,after:cursor});
+  }
+  assert.equal(tickets.size,3);
+  assert.deepEqual(f.trace,[listing,...selectedQueries]);
+  const noCapability=fixture(()=>Response.json(listed),false);
+  await assert.rejects(noCapability.render({...ctx,after:cursor}),denial);
+  assert.deepEqual(noCapability.trace,[]);
 });
 test('selected slot drops a missing or neighboring row and all unverified exact response envelopes',async()=>{
   const replies=[

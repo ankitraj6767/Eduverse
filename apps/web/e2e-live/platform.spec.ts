@@ -57,6 +57,12 @@ test('synthetic platform operator provisions a private tenant and its verified o
       expect(created.publicEnabled).toBe(false);
       expect((await request.get(api + '/api/v1/public/schools/' + slug)).status()).toBe(404);
       expect((await operator.goto('/workspace/' + created.id))?.status()).toBe(404);
+      const hiddenAppearance = await request.get(api + '/api/v1/schools/' + created.id + '/workspace-appearance', {headers});
+      expect(hiddenAppearance.status()).toBe(404);
+      expect(hiddenAppearance.headers()['cache-control']?.split(',').map(value => value.trim())).toEqual(
+        expect.arrayContaining(['private', 'no-store']),
+      );
+      expect((await hiddenAppearance.body()).length).toBe(0);
       return created;
     });
     const replacement = await test.step('diag:rotate-owner-invitation', async () => {
@@ -89,6 +95,7 @@ test('synthetic platform operator provisions a private tenant and its verified o
     });
     await test.step('diag:owner-workspace', async () => {
       await expect(member.getByRole('link', {name: 'School roles'})).toBeVisible();
+      await expect(member.locator('main#content [data-workspace-accent] circle')).toHaveAttribute('fill', '#0A224F');
       expect((await request.post(api + '/api/v1/platform/schools/' + created.id + '/owner-invites/rotate',
         {headers, data: {email: 'school-owner@example.test'}})).status()).toBe(409);
     });
