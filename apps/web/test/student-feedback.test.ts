@@ -58,6 +58,7 @@ function fixture() {
   const reads: string[] = [];
   let readFeedback: () => Response = () => Response.json({ ...input, submissionRevision: answer.revision });
   let linked = true;
+  let readsFrom: Record<string, () => Response> = {};
   const fetchFixture: typeof fetch = async (url, init) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -65,6 +66,7 @@ function fixture() {
     assert.equal(init?.cache, 'no-store');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + token);
     reads.push(url.pathname + url.search);
+    if (readsFrom[url.pathname]) return readsFrom[url.pathname]();
     if (url.pathname === member) return Response.json([{ id: school, slug: 'fictional-school', displayName: 'Fictional school' }]);
     if (url.pathname === own) return linked ? Response.json({ displayName: 'Fictional learner' }) : new Response(null, { status: 403 });
     if (url.pathname + url.search === listing + '?limit=31&after=' + after) return Response.json([assignment]);
@@ -102,6 +104,10 @@ function fixture() {
   };
   return { reads, change: (next: () => Response) => { readFeedback = next; },
     revoke: () => { linked = false; },
+    source: (endpoint: string, next?: () => Response) => {
+      if (next) readsFrom[endpoint] = next;
+      else delete readsFrom[endpoint];
+    },
     page: (query: Query) => Page({ params: Promise.resolve({ schoolId: school, workId: work }), searchParams: Promise.resolve(query) })
       .then(renderToStaticMarkup) };
 }
@@ -170,4 +176,70 @@ test('only complete feedback can report an exact grade or a change to the select
   assert.match(verified, /Score:<[/]strong> 7 \/ 12/);
   assert.doesNotMatch(verified, /Could not verify/);
   assert.deepEqual(f.reads, expectedReads);
+});
+
+test('an unavailable student prerequisite or exact feedback can be retried without losing the selected answer or list page', async () => {
+  const selected = { after, assignment: assignmentFingerprint, revision: '3' };
+  const trace = [member, own, listing + '?limit=31&after=' + after, exact, feedback];
+  for (const [endpoint, count] of [[own, 2], [listing, 3], [exact, 4], [feedback, 5]] as const) {
+    for (const unverified of [
+      () => new Response(null, { status: 503 }),
+      () => { throw new DOMException('synthetic read deadline', 'TimeoutError'); },
+      () => new Response('malformed JSON', { headers: { 'Content-Type': 'application/json' } }),
+      () => Response.json({ privateUnexpected: 'fixture response must stay hidden' }),
+    ]) {
+      const f = fixture();
+      f.source(endpoint, unverified);
+      const unknown = await f.page(selected);
+      assert.match(unknown, /Could not verify the released feedback for this answer/);
+      assert.doesNotMatch(unknown, /Score:|No feedback has been released|Fictional exact assignment|Fictional saved answer|fixture response must stay hidden|textarea/);
+      const href = unknown.match(/href="([^"]+)">Retry this exact feedback<[\/]a>/)?.[1]?.replaceAll('&amp;', '&');
+      assert.ok(href);
+      const retry = new URL(href, origin);
+      assert.equal(retry.pathname, page + '/' + work + '/feedback');
+      assert.deepEqual(Object.fromEntries(retry.searchParams), selected);
+      assert.deepEqual(f.reads.splice(0), trace.slice(0, count));
+      f.source(endpoint);
+      assert.deepEqual(f.reads, [], 'recovery is not automatic');
+      const released = await f.page(Object.fromEntries(retry.searchParams));
+      assert.match(released, /Score:<[\/]strong> 0 \/ 12/);
+      assert.doesNotMatch(released, /Retry this exact feedback/);
+      assert.deepEqual(f.reads, trace);
+    }
+  }
+});
+
+test('exact feedback retry rechecks revoked access and an answer changed in the meantime', async () => {
+  const selected = { after, assignment: assignmentFingerprint, revision: '3' };
+  const trace = [member, own, listing + '?limit=31&after=' + after, exact, feedback];
+  for (const scenario of ['revoked', 'changed'] as const) {
+    const f = fixture();
+    f.source(feedback, () => new Response(null, { status: 502 }));
+    const unknown = await f.page(selected);
+    const href = unknown.match(/href="([^"]+)">Retry this exact feedback<[\/]a>/)?.[1]?.replaceAll('&amp;', '&');
+    assert.ok(href);
+    const retry = Object.fromEntries(new URL(href, origin).searchParams);
+    assert.deepEqual(f.reads.splice(0), trace);
+    f.source(feedback);
+    if (scenario === 'revoked') {
+      f.revoke();
+      await assert.rejects(f.page(retry), notFound);
+      assert.deepEqual(f.reads, trace.slice(0, 2));
+    } else {
+      f.source(exact, () => Response.json({ ...answer, revision: 4 }));
+      const changed = await f.page(retry);
+      assert.match(changed, /The assignment or answer changed/);
+      assert.doesNotMatch(changed, /Score:|Fictional saved answer|Retry this exact feedback/);
+      assert.deepEqual(f.reads, trace.slice(0, 4));
+    }
+  }
+});
+
+test('duplicate selected assignment in the page and lookahead does not read a submission or feedback', async () => {
+  const f = fixture();
+  f.source(listing, () => Response.json([assignment,
+    ...Array.from({length: 29}, (_, i) => ({...assignment, id: id(100+i)})),
+    {...assignment, title: 'Duplicate fixture assignment'}]));
+  await assert.rejects(f.page({after, assignment: assignmentFingerprint, revision: '3'}), notFound);
+  assert.deepEqual(f.reads, [member, own, listing + '?limit=31&after=' + after]);
 });
