@@ -27,8 +27,8 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows,
-  sessionReply,rosterReply,reprovedRows,exactPath=exact}:{
-  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];exactPath?:string;
+  sessionReply,rosterReply,reprovedRows,markReply,exactPath=exact}:{
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];markReply?:()=>Response;exactPath?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -53,6 +53,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     }
     assert.equal(path,exactPath);
     if(selectedStatus instanceof Error)throw selectedStatus;
+    if(markReply)return markReply();
     return selectedStatus===200?Response.json(selectedMark):new Response('Private synthetic mark error',{status:selectedStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -307,4 +308,42 @@ test('a reproof moving the selected student beyond the visible roster never show
   const f=fixture({markStatus:404,permissions:['exams.marks.enter'],rosterRows:[selected],reprovedRows:[...earlier,selected],exactPath:exactSelected});
   await assert.rejects(f.render({...query,student:selected.studentId}),unavailable);
   assert.deepEqual(f.paths(),[member,sessions,roster,exactSelected,roster]);
+});
+
+
+test('unverified selected mark bodies and rate limits preserve exact class, subject, learner and retry without showing marks',async()=>{
+  for(const malformed of [
+    ()=>new Response('private 429 detail',{status:429}),
+    ()=>new Response('{"private synthetically truncated bytes":',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json({...validMark,status:'private unsupported status'}),
+    ()=>Response.json(validMark,{status:206}),
+    ()=>Response.json(validMark,{headers:{'Content-Range':'items 0-0/2'}}),
+  ]){
+    let fault=true;
+    const f=fixture({permissions:['exams.marks.enter'],markReply:()=>fault?malformed():Response.json(validMark)});
+    const html=await f.render();
+    assert.match(html,/Synthetic class · Section A · Mathematics/);
+    assert.match(html,/Synthetic learner’s mark/);
+    assert.match(html,/This mark could not be checked right now/);
+    assert.doesNotMatch(html,/private 429|private synthetically|private unsupported|35\.25|Current version|remains released|No mark recorded|Existing mark editor/);
+    const href=html.match(/href="([^"]+)">Reload this exact mark<\/a>/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,app);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+    assert.deepEqual(f.calls,normalCalls);
+    fault=false;
+    const recovered=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(recovered,/Synthetic class · Section A · Mathematics/);
+    assert.match(recovered,/35\.25 \/ 40\.25 points/);
+    assert.match(recovered,/data-editor-grants="exams.marks.enter"/);
+    assert.doesNotMatch(recovered,/This mark could not be checked right now/);
+    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+  }
+});
+
+test('a bug before the exact response decode is not converted to an unavailable mark',async()=>{
+  const f=fixture({markStatus:new SyntaxError('Synthetic fetch implementation error')});
+  await assert.rejects(f.render(),/Synthetic fetch implementation error/);
+  assert.deepEqual(f.calls,normalCalls);
 });

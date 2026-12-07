@@ -29,6 +29,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
 }={}){
   const movementReads:URL[]=[];
   let customRead:Response|undefined;
+  let customItemRead:(()=>Response)|undefined;
   const calls:{method:string;path:string;body?:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
   const values:unknown[]=[],refs:{current:unknown}[]=[];
   let itemRevision=revision,readAllowed=canRead,stateIndex=0,refIndex=0,transition:Promise<void>=Promise.resolve();
@@ -63,6 +64,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
       }
       assert.equal(path,exact);
       assert.ok(readAllowed,'a manager-only actor never reads a balance');
+      if(customItemRead)return customItemRead();
       return exactStatus===200?Response.json({id:item,code:'PAPER',label:'Synthetic paper',unitLabel:'boxes',
         quantity,active:true,revision:itemRevision}):new Response(null,{status:exactStatus});
     }
@@ -122,6 +124,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
   }
   return {calls,actions,open,render,interact,receiptPage,movementReads,customMovement:(value:Response)=>{customRead=value;},posts:()=>calls.filter(({method})=>method==='POST'),
     editRevision:(value:number)=>{itemRevision=value;},
+    exactItemReply:(reply?:()=>Response)=>{customItemRead=reply;},
     revokeRead:()=>{readAllowed=false;},draft:(direction:'USED'|'RECEIPT',amount:number)=>{
       values[0]='movement';values[1]=direction;values[4]=String(amount);
     },confirm:()=>{values[10]=true;}};
@@ -365,4 +368,55 @@ test('a read-only later history row opens a fresh exact movement and returns to 
   await assert.rejects(f.receiptPage(target),denied);
   assert.equal(f.movementReads.length,count);
   assert.deepEqual(f.posts(),[]);
+});
+
+test('history waits for the same exact stock item after a preflight outage without reading a ledger or replaying a write',async()=>{
+  const f=fixture({canManage:false});
+  const chosen=await sealStockRegister(key,token,school,{kind:'ledger',item,after:5});
+  const history='/workspace/'+school+'/inventory-stock?'+new URLSearchParams({selection:chosen});
+  for(const reject of [
+    ()=>new Response(null,{status:503}),
+    ()=>new Response(null,{status:429}),
+    ()=>{throw new DOMException('Read aborted','AbortError');},
+    ()=>{throw new DOMException('Deadline','TimeoutError');},
+    ()=>{throw new TypeError('fetch failed',{cause:new Error('Synthetic connection loss')});},
+  ]){
+    f.exactItemReply(reject);
+    const before=f.calls.length,markup=await f.receiptPage(history);
+    assert.match(markup,/This movement history page could not be verified/);
+    assert.doesNotMatch(markup,/Synthetic paper|Balance:|Check recorded movement|No movements are available|Back to item details/);
+    const retry=markup.match(/href="([^"]+)">Check this history page again<[/]a>/)?.[1];
+    assert.equal(retry,history);
+    assert.deepEqual(await openStockRegister(key,new URL(retry!,origin).searchParams.get('selection')!,token,school),
+      {kind:'ledger',item,after:5});
+    assert.deepEqual(f.calls.slice(before),reads);
+  }
+  assert.equal(f.movementReads.length,0);
+  assert.equal(f.posts().length,0);
+  f.exactItemReply();
+  assert.match(await f.receiptPage(history),/Balance: 4 → 0 · Revision 7/);
+  assert.deepEqual(f.movementReads.map((read)=>Object.fromEntries(read.searchParams)),[{limit:'25',after:'5'}]);
+  assert.equal(f.posts().length,0);
+});
+
+test('history item preflight never disguises denial, wrong identity or implementation errors as an outage',async()=>{
+  const f=fixture({canManage:false});
+  const chosen=await sealStockRegister(key,token,school,{kind:'ledger',item,after:5});
+  const history='/workspace/'+school+'/inventory-stock?'+new URLSearchParams({selection:chosen});
+  for(const status of [401,403,404]){
+    f.exactItemReply(()=>new Response(null,{status}));
+    await assert.rejects(f.receiptPage(history),denied);
+  }
+  f.exactItemReply(()=>Response.json({id:id(21),code:'PAPER',label:'Wrong stock item',unitLabel:'boxes',
+    quantity:4,active:true,revision}));
+  await assert.rejects(f.receiptPage(history),/Unexpected private stock item/);
+  for(const failure of [
+    new TypeError('fetch failed'),
+    new TypeError('implementation error',{cause:new Error('fixture')}),
+  ]){
+    f.exactItemReply(()=>{throw failure;});
+    await assert.rejects(f.receiptPage(history),(actual)=>actual===failure);
+  }
+  assert.equal(f.movementReads.length,0);
+  assert.equal(f.posts().length,0);
 });

@@ -27,6 +27,13 @@ function movementReadUnavailable(error: unknown) {
   throw error;
 }
 
+function ledgerItemReadUnavailable(error: unknown) {
+  if ((error instanceof ApiError && (error.status === 429 || (error.status >= 500 && error.status <= 599))) ||
+      (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')) ||
+      (error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error)) return undefined;
+  throw error;
+}
+
 export default async function StockRegisterPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -51,7 +58,9 @@ export default async function StockRegisterPage({ params, searchParams }: {
     permissions.canManage ? link({ kind: 'write', mode: 'known' }) : null,
   ]);
   const items = view?.kind === 'list' ? await academicView(getStockItems(token, school.id, view.after)) : [];
-  const item = view?.kind === 'item' || view?.kind === 'ledger' ? await academicView(getStockItem(token, school.id, view.item)) : null;
+  const item = view?.kind === 'ledger'
+    ? await academicView(getStockItem(token, school.id, view.item).catch(ledgerItemReadUnavailable))
+    : view?.kind === 'item' ? await academicView(getStockItem(token, school.id, view.item)) : null;
   const codeItem = view?.kind === 'code-item' ? await (async () => {
     const read = () => getStockCodeLookupCapability(token, school.id).then(({ canRead }) => canRead);
     if (!await read() || await sessionToken() !== token) return null;
@@ -144,6 +153,11 @@ export default async function StockRegisterPage({ params, searchParams }: {
           : <p role="status">{movement.kind === 'movement-receipt' ? 'The confirmed movement was not found in this exact read.' : 'The selected movement was not found in this exact read.'} This does not mean it was never recorded.</p>}
         {recorded === undefined && <p><a href={stockRegisterUrl(school.id, selection)}>Recheck this exact movement</a></p>}
         {recordedBack && <p><a href={recordedBack}>{movement.kind === 'history-movement' ? 'Back to movement history' : 'Open current item'}</a></p>}
+      </section>}
+      {view?.kind === 'ledger' && item === undefined && <section className="panel" aria-labelledby="unavailable-stock-ledger">
+        <h2 id="unavailable-stock-ledger">Movement history</h2>
+        <p role="alert">This movement history page could not be verified. No movements are shown.</p>
+        <p><a href={stockRegisterUrl(school.id, selection)}>Check this history page again</a></p>
       </section>}
       {item && view?.kind === 'ledger' && <section className="panel" aria-labelledby="stock-ledger">
         <h2 id="stock-ledger">Movement history</h2>

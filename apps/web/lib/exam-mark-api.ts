@@ -47,8 +47,18 @@ export async function markRoster(token: string, schoolId: string, examId: string
   return rows;
 }
 export async function currentExamMark(token: string, schoolId: string, examId: string, studentId: string) {
-  try { return staffMarkSchema.parse(await completeMarkRead(await response(mark(schoolId, examId, studentId), token), true)); }
+  let result: Response;
+  try { result = await response(mark(schoolId, examId, studentId), token); }
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
+  let body: unknown;
+  try { body = await completeMarkRead(result, true); }
+  catch (cause) {
+    if (cause instanceof SyntaxError) throw new IncompleteExamMarkRead('Malformed examination mark response');
+    throw cause;
+  }
+  const parsed = staffMarkSchema.safeParse(body);
+  if (!parsed.success) throw new IncompleteExamMarkRead('Invalid examination mark response');
+  return parsed.data;
 }
 export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number, gradingScaleId: string | null) {
   const chosen = gradingScaleId === null ? null : z.uuid().parse(gradingScaleId);

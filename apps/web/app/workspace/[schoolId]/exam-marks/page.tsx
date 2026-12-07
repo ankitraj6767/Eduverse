@@ -61,7 +61,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
   let markUnavailable = false;
   const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)).catch((error: unknown) => {
-    if (!(error instanceof IncompleteExamMarkRead || (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+    if (!(error instanceof IncompleteExamMarkRead || (error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
         (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
     markUnavailable = true;
     return null;
