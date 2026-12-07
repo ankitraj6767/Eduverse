@@ -38,8 +38,8 @@ const target={classId:classroom,classLabel:'Grade 5',section:'A',studentName:'Sy
 const defaultCohort={cursor:cohort,yearId:year,yearLabel:'2026',termId:term,termLabel:'Term one',
   classId:classroom,classLabel:'Grade 5',section:'A'};
 
-function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,scheduleStatus=200,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
-  permissions?:string[];context?:typeof target;contextStatus?:number;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error|Response;wrongSnapshot?:boolean;
+function fixture({permissions=['reports.cards.draft'], context=target, contextStatus=200,readContext,reviewStatus=200,reviewRange=false,membership=true,released=false,sourceStatus=200,wrongSnapshot=false,scheduleContext,scheduleStatus=200,session=token,reviewOutcome,cohorts=[defaultCohort],templateChoices=templates,templateTail=[],readTemplate,templateSectionsById={},hasDraft=true}:{
+  permissions?:string[];context?:typeof target;contextStatus?:number;readContext?:()=>Response;reviewStatus?:number|Error;reviewRange?:boolean;membership?:boolean;released?:boolean;sourceStatus?:number|Error|Response;wrongSnapshot?:boolean;
   cohorts?:typeof defaultCohort[]; templateChoices?:typeof templates; templateTail?:typeof templates;
   readTemplate?:(item:(typeof templates)[number])=>Response|Error|undefined; templateSectionsById?:Record<string,typeof currentTemplate.sections>; hasDraft?:boolean; session?:string; reviewOutcome?:'conflict'|'unconfirmed'; scheduleContext?:{version:number;reviewRevision:number;releasedVersion?:number}; scheduleStatus?:number|Error;
 }={}) {
@@ -59,7 +59,7 @@ function fixture({permissions=['reports.cards.draft'], context=target, contextSt
     if(path==='/api/v1/me/schools')return Response.json(membership?[{...school,permissions}]:[]);
     if(path===cohortApi)return cohortReply?.()??Response.json(cohorts);
     if(path===rosterApi)return rosterReply?.()??Response.json([{studentId:learner,studentName:target.studentName}]);
-    if(path===draftApi+'/context')return contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus});
+    if(path===draftApi+'/context')return readContext?.()??(contextStatus===200?Response.json(context):new Response('Private error',{status:contextStatus}));
     const version=query.version&&!wrongSnapshot?Number(query.version):scheduleContext?.version??latestVersion;
     const current={id:id(58),templateId:currentTemplate.id,version,cardRevision:scheduleContext?.version??latestVersion,
       content:{...target,...(version===releasedVersion?{classLabel:historicalClass}:{}),
@@ -315,6 +315,54 @@ test('direct, tampered and stale-class drafts reject raw scoped returns; reviewe
   await assert.rejects(reviewer.compose(fromDiscovery),denied);
   assert.ok(!reviewer.paths().includes(draftApi+'/context'));
 });
+for(const status of [503,206]) test('staff '+status+' draft term-context retries only the same authorized selection',async()=>{
+  let unavailable=true;
+  const f=fixture({readContext:()=>unavailable?(status===206?Response.json(target,{status}):
+    new Response('Private synthetic upstream context failure',{status})):Response.json(target)});
+  const selected={...fromDiscovery,template:currentTemplate.id,after:id(60)};
+  const precheck=[{path:'/api/v1/me/schools',query:{}},{path:draftApi+'/context',query:{}}];
+  const waiting=await f.compose(selected);
+  assert.match(waiting,/Report draft context temporarily unavailable/);
+  assert.doesNotMatch(waiting,/Synthetic learner|Grade 5|Term one|Private synthetic upstream context failure|Choose a template|Synthetic draft form|No private draft yet|Review saved report card|Back to class report roster/);
+  const retry=link(waiting,'Retry this exact draft context');
+  assert.deepEqual(retry,{path:draft,query:selected});
+  assert.deepEqual(f.received.splice(0),precheck);
+
+  unavailable=false;
+  const fresh=await f.compose(retry.query);
+  assert.match(fresh,/Synthetic learner/);
+  assert.match(fresh,/Synthetic draft form/);
+  assert.deepEqual(link(fresh,'Back to class report roster'),{path:base,query:discovered});
+  assert.deepEqual(f.received,[...precheck,{path:draftApi,query:{}},
+    {path:templateApi,query:{limit:'25',after:selected.after}},{path:templateApi+'/'+selected.template,query:{}}]);
+});
+
+test('staff context retry keeps exact version checks and only structurally valid same-term roster hints',async()=>{
+  let unavailable=true;
+  const f=fixture({readContext:()=>unavailable
+    ? Response.json(target,{headers:{'Content-Range':'items 0-0/2'}}):Response.json(target)});
+  const precheck=[{path:'/api/v1/me/schools',query:{}},{path:draftApi+'/context',query:{}}];
+  const exact={version:'2',check:'1'};
+  for(const invalid of [
+    {...fromDiscovery,roster:id(99)+'~'+classroom},
+    {...fromDiscovery,rosterAfter:[after,after]},
+  ]){
+    const waiting=await f.compose({...exact,...invalid});
+    assert.deepEqual(link(waiting,'Retry this exact draft context'),{path:draft,query:exact});
+    assert.deepEqual(f.received.splice(0),precheck);
+  }
+  const otherClass={...fromDiscovery,roster:term+'~'+id(99)};
+  const waiting=await f.compose({...exact,...otherClass});
+  const retry=link(waiting,'Retry this exact draft context');
+  assert.deepEqual(retry,{path:draft,query:{...exact,...otherClass}});
+  assert.deepEqual(f.received.splice(0),precheck);
+  unavailable=false;
+  const confirmed=await f.compose(retry.query);
+  assert.match(confirmed,/Draft version 2/);
+  assert.deepEqual(link(confirmed,'Back to report card drafts'),{path:base,query:{}});
+  assert.deepEqual(f.received,[...precheck,{path:draftApi,query:{version:'2'}}]);
+});
+
 test('return input does not bypass school, current report context, or exact-version restrictions',async()=>{
   for(const [f,rejection] of [[fixture({membership:false}),denied],[fixture({contextStatus:403}),denied],
     [fixture({contextStatus:404}),denied],[fixture({contextStatus:401}),redirect]] as const){

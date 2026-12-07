@@ -4,9 +4,9 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { key } from '../../../../../../../lib/auth';
 import { ApiError } from '../../../../../../../lib/api';
-import { checkReportCardDraftVersion, reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
+import { checkReportCardDraftVersion, IncompleteDraftResponse, reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
-import { draftRosterSource, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
+import { draftRosterSource, draftRosterSourceForTerm, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
 import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../lib/report-card-source-review-contracts';
 import { openReportSourceReview } from '../../../../../../../lib/report-card-source-review-ticket';
@@ -38,8 +38,33 @@ export default async function ReportCardComposer({ params, searchParams }: {
   if (check && (version === undefined || raw.fromReleasedSource !== undefined)) notFound();
   const { school, token } = await signedSchool(scope.schoolId);
   if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
+  const sourceTicket = version !== undefined && typeof raw.fromReleasedSource === 'string' &&
+    canReviewReleasedReportSources(school.permissions) ? raw.fromReleasedSource : undefined;
   // A missing draft response does not prove a valid student/term; verify it separately.
-  const target = await academicView(reportCardContext(token, scope));
+  const target = await academicView(reportCardContext(token, scope)).catch((error: unknown) => {
+    if (error instanceof IncompleteDraftResponse ||
+        (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+    throw error;
+  });
+  if (!target) {
+    // A valid term-bound return hint may carry through a retry, but it does
+    // not identify the authorized classroom until a fresh context is read.
+    const origin = draftRosterSourceForTerm(raw, scope.termId);
+    let retry = withDraftRosterSource(reportCardDraftUrl(scope, { version, template, after, check: check ? true : undefined }), origin);
+    const originalRelease = sourceTicket ? await openReportSourceReview(key(), token, scope, sourceTicket) : null;
+    if (sourceTicket && originalRelease?.version === version) {
+      retry += (retry.includes('?') ? '&' : '?') + new URLSearchParams({ fromReleasedSource: sourceTicket });
+    }
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting"
+      title="Report draft context temporarily unavailable">
+      <section className={'panel ' + styles.panel} aria-labelledby="draft-context-unavailable">
+        <h2 id="draft-context-unavailable">Could not verify the exact student and term</h2>
+        <p role="status">No draft details are shown. Nothing was opened or changed.</p>
+        <a className="button secondary" href={retry}>Retry this exact draft context</a>
+      </section>
+    </HomeworkFrame>;
+  }
   const source = draftRosterSource(raw, scope.termId, target.classId);
   const back = reportCardDiscoveryUrl(school.id, source);
   const draftUrl = (query?: Parameters<typeof reportCardDraftUrl>[1]) => withDraftRosterSource(reportCardDraftUrl(scope, query), source);
@@ -62,8 +87,6 @@ export default async function ReportCardComposer({ params, searchParams }: {
   }
   const draft = await academicView(reportCardDraft(token, scope, version));
   if (version !== undefined && !draft) notFound();
-  const sourceTicket = version !== undefined && typeof raw.fromReleasedSource === 'string' &&
-    canReviewReleasedReportSources(school.permissions) ? raw.fromReleasedSource : undefined;
   const sourceSelection = sourceTicket ? await openReportSourceReview(key(), token, scope, sourceTicket) : null;
   // Navigation only; the destination independently checks its current release pointer.
   const releasedSourceBack = sourceTicket && sourceSelection && sourceSelection.version === draft?.version

@@ -19,6 +19,8 @@ export default async function FamilyInvoicePage({ params, searchParams }: {
   const query = await searchParams;
   const listCursor = schoolIdSchema.optional().safeParse(query.invoiceAfter);
   if (!id.success || !listCursor.success) notFound();
+  // Optional presentation context does not participate in the exact invoice read.
+  const receiptCursor = familyReceiptCursor.safeParse(query.receiptAfter);
   const { school, token } = await signedSchool(schoolId);
   const result = await academicView(familyInvoice(token, school.id, id.data, { requireCompleteResponse: true })).catch((error: unknown) => {
     if (error instanceof IncompleteFamilyInvoiceRead ||
@@ -29,8 +31,12 @@ export default async function FamilyInvoicePage({ params, searchParams }: {
   if (!result) {
     // School membership does not verify this invoice. Keep the recovery
     // neutral and let the next exact GET independently check current access.
+    const retryContext = new URLSearchParams({
+      ...(listCursor.data ? { invoiceAfter: listCursor.data } : {}),
+      ...(receiptCursor.success ? { receiptAfter: receiptCursor.data } : {}),
+    });
     const retry = '/workspace/' + school.id + '/my-invoices/' + id.data +
-      (listCursor.data ? '?' + new URLSearchParams({ invoiceAfter: listCursor.data }) : '');
+      (retryContext.size ? '?' + retryContext : '');
     return <FamilyInvoiceFrame schoolId={school.id} schoolName={school.displayName} title="Family invoice" detail invoiceAfter={listCursor.data}>
       <section className="panel" aria-labelledby="family-invoice-unavailable">
         <h2 id="family-invoice-unavailable">Invoice details are temporarily unavailable</h2>
@@ -41,7 +47,6 @@ export default async function FamilyInvoicePage({ params, searchParams }: {
   }
   const { invoice, lines } = result;
   // The optional return hint only controls the link to the separately authorized ledger.
-  const receiptCursor = familyReceiptCursor.safeParse(query.receiptAfter);
   const receiptContext = new URLSearchParams({
     ...(listCursor.data ? { invoiceAfter: listCursor.data } : {}),
     ...(receiptCursor.success ? { after: receiptCursor.data } : {}),

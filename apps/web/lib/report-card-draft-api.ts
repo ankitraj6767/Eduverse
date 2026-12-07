@@ -8,7 +8,7 @@ function path(scope: ReportCardScope) {
   return '/api/v1/schools/' + schoolId + '/academic-years/' + yearId + '/terms/' + termId + '/students/' + studentId + '/report-card';
 }
 
-class IncompleteDraftResponse extends Error {
+export class IncompleteDraftResponse extends Error {
   constructor() { super('Incomplete report draft response'); }
 }
 

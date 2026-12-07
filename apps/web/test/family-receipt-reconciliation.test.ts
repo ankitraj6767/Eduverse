@@ -441,14 +441,54 @@ test('a guardian comparing installments can return from the issued invoice to th
     {path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
 });
 
+for(const status of [503,206]) test('a temporary '+status+' invoice retry preserves the original later receipt page without a side read',async()=>{
+  const invoiceAfter=id(0),after=id(10),exactInvoiceReplies:Response[]=[];
+  const f=fixture({recordedMinor:25,payments:[receipt(11,25)],exactInvoiceReplies});
+  const visit=(target:URL)=>f.renderTarget(target.pathname,Object.fromEntries(target.searchParams));
+  const invoiceReads=[{path:memberApi,query:{}},{path:invoiceApi,query:{}}];
+  const receiptReads=[...invoiceReads,{path:receiptApi,query:{limit:'25',after}}];
+  const ledger=await f.renderTarget(receiptsPath,{invoiceAfter,after});
+  const back=navigation(ledger,'Back to invoice '+invoice.reference);
+  expectNavigation(back,invoicePath,{invoiceAfter,receiptAfter:after});
+  assert.deepEqual(f.calls.splice(0),receiptReads);
+
+  exactInvoiceReplies.push(status===206
+    ? Response.json({invoice,lines:[{label:'Synthetic fee',dueOn:'2026-12-01',amountMinor:1234}]},{status})
+    : new Response('Synthetic unavailable',{status}));
+  const unavailable=await visit(back);
+  assert.match(unavailable,/Invoice details are temporarily unavailable/);
+  assert.doesNotMatch(unavailable,/INV-SYNTHETIC|Synthetic student|Synthetic fee|Receipt history|Invoice balance|View recorded fee receipts/);
+  assert.deepEqual(f.calls.splice(0),invoiceReads);
+  const retry=navigation(unavailable,'Retry this invoice');
+  expectNavigation(retry,invoicePath,{invoiceAfter,receiptAfter:after});
+
+  const detail=await visit(retry);
+  assert.match(detail,/Synthetic fee/);
+  const reopen=navigation(detail,'View recorded fee receipts');
+  expectNavigation(reopen,receiptsPath,{invoiceAfter,after});
+  assert.deepEqual(f.calls.splice(0),invoiceReads);
+  assert.match(await visit(reopen),new RegExp(receipt(11,25).receiptReference));
+  assert.deepEqual(f.calls.splice(0),receiptReads);
+
+  f.unlink();
+  await assert.rejects(visit(retry),denied);
+  await assert.rejects(visit(reopen),denied);
+  assert.deepEqual(f.calls,[...invoiceReads,...invoiceReads]);
+});
+
 test('an unusable optional receipt return hint keeps the authorized invoice and first receipt page',async()=>{
   const f=fixture({recordedMinor:0,payments:[]});
   const invoiceAfter=id(0);
   for(const receiptAfter of ['//example.test','',id(10).toUpperCase(),[id(10),id(10)]]){
-    const detail=await f.renderTarget(invoicePath,{invoiceAfter,receiptAfter});
+    f.failNextInvoice(503);
+    const unavailable=await f.renderTarget(invoicePath,{invoiceAfter,receiptAfter});
+    const retry=navigation(unavailable,'Retry this invoice');
+    expectNavigation(retry,invoicePath,{invoiceAfter});
+    const detail=await f.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams));
     assert.match(detail,/Synthetic fee/);
     expectNavigation(navigation(detail,'View recorded fee receipts'),receiptsPath,{invoiceAfter});
-    assert.deepEqual(f.calls.splice(0),[{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+    assert.deepEqual(f.calls.splice(0),[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+      {path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
   }
 });
 
