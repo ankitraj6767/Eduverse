@@ -3,7 +3,9 @@ import {schoolIdSchema} from './contracts.ts';
 
 export const OPERATIONS_READ='analytics.overview.read',OPERATIONS_ATTENDANCE_DAYS_BACK=30;
 export const operationsDay=z.iso.date().refine(day=>day>='1900-01-01');
-export const operationsQuery=z.strictObject({day:operationsDay.optional()});
+export const operationsArea=z.enum(['learners','attendance','admissions','library-inventory','circulation','transport','hostel']);
+export type OperationsArea=z.output<typeof operationsArea>;
+export const operationsQuery=z.strictObject({day:operationsDay.optional(),area:operationsArea.optional()});
 const count=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const timezone=z.string().min(1).max(80).regex(/^[A-Za-z0-9_+./:-]+$/).refine(value=>{
   try{new Intl.DateTimeFormat('en',{timeZone:value});return true;}catch{return false;}
@@ -29,9 +31,9 @@ export const operationsOverview=z.strictObject({
   hostel:z.strictObject({activeBeds:count}).nullable(),
 }).refine(value=>validDateBounds(value)&&value.attendanceDay>=value.earliestAttendanceDay&&value.attendanceDay<=value.schoolToday);
 export type SchoolOperationsOverview=z.output<typeof operationsOverview>;
-export type OperationsCard={id:string;title:string;detail:string;metrics:{label:string;count:number}[]};
+export type OperationsCard={id:OperationsArea;title:string;detail:string;metrics:{label:string;count:number}[]};
 type Metric=[string,number];
-const card=(id:string,title:string,detail:string,metrics:Metric[]):OperationsCard=>
+const card=(id:OperationsArea,title:string,detail:string,metrics:Metric[]):OperationsCard=>
   ({id,title,detail,metrics:metrics.map(([label,count])=>({label,count}))});
 export function schoolOperationsCards(value:SchoolOperationsOverview):OperationsCard[]{
   const {learners,attendance,admissions,libraryInventory,circulation,transport,hostel}=value;
@@ -53,9 +55,12 @@ export function schoolOperationsCards(value:SchoolOperationsOverview):Operations
   if(hostel)cards.push(card('hostel','Hostel inventory','Active beds in active rooms and buildings. This is not an occupancy count.',[['Active beds',hostel.activeBeds]]));
   return cards;
 }
-export function operationsPath(school:string,day?:string){
+export function operationsPath(school:string,day?:string,area?:OperationsArea){
   const base='/workspace/'+schoolIdSchema.parse(school)+'/operations';
-  return day?base+'?'+new URLSearchParams({day:operationsDay.parse(day)}):base;
+  const query=new URLSearchParams();
+  if(day!==undefined)query.set('day',operationsDay.parse(day));
+  if(area!==undefined)query.set('area',operationsArea.parse(area));
+  return base+(query.size?'?'+query:'');
 }
 export function operationsDayLabel(day:string){
   return new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',year:'numeric',month:'short',day:'numeric'}).format(
