@@ -54,9 +54,13 @@ export default async function TimetablePage({ params, searchParams }: {
       (query.class && !classRecord && !assigned && !recoverClassChoice))) notFound();
   const group = year && classRecord ? { yearId: year.id, yearLabel: year.label, classId: classRecord.id, label: classRecord.label, section: classRecord.section } : assigned;
   const terms = group ? await academicView(timetableTerms(token, school.id, group.yearId, group.classId)) : [];
-  const term = terms.find(({ id }) => id === query.term);
-  if (loadedAssignments !== null && query.term && !term && !recoverClassChoice) notFound();
-  if (printing && loadedAssignments !== null) {
+  const selectedTerm = terms.find(({ id }) => id === query.term);
+  // The native term UUID is unique. Multiple representations cannot prove one
+  // date window for printed periods or staff scheduling; do not choose the first.
+  const ambiguousTerm = !!selectedTerm && terms.filter(({ id }) => id.toLowerCase() === selectedTerm.id.toLowerCase()).length > 1;
+  const term = ambiguousTerm ? undefined : selectedTerm;
+  if (loadedAssignments !== null && query.term && !selectedTerm && !recoverClassChoice) notFound();
+  if (printing && loadedAssignments !== null && !ambiguousTerm) {
     if (!group || !term || recoverClassChoice) notFound();
     const periods = await academicView(printableTimetablePeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
       if (error instanceof IncompletePrintableTimetable ||
@@ -72,7 +76,7 @@ export default async function TimetablePage({ params, searchParams }: {
   }
   // Assignment-only scope is not sufficient to open the staff class agenda.
   // Its destination rechecks the exact class and separate calendar/exam grants.
-  const classAgenda = academicRead && year && classRecord
+  const classAgenda = !ambiguousTerm && academicRead && year && classRecord
     ? classAgendaPath(school.id, await sealClassAgenda(key(), token, {
         school: school.id, year: year.id, cls: classRecord.id,
       }))
@@ -149,7 +153,13 @@ export default async function TimetablePage({ params, searchParams }: {
         </li>)}</ul> : <p className="hint">No classes are available in this academic year.</p>}
       </section>}
       {classAgenda && <p><a className="button secondary" href={classAgenda}>Check this class’s calendar and exams</a></p>}
-      {group && <section className="panel" aria-label="Academic terms"><h2>Select a term</h2>
+      {group && selectedTerm && ambiguousTerm && <section className="panel" aria-labelledby="timetable-term-unverified">
+        <h2 id="timetable-term-unverified">Selected timetable term could not be verified</h2>
+        <p role="alert">No periods are shown until the selected term can be verified.</p>
+        <a className="button secondary" href={selection(group.yearId, group.classId, selectedTerm.id) + (printing ? '&view=print' : '')}>
+          Retry this exact timetable term</a>
+      </section>}
+      {group && !ambiguousTerm && <section className="panel" aria-label="Academic terms"><h2>Select a term</h2>
         {terms.length ? <ul className="academic-list">{terms.map((item) => <li key={item.id}>
           <div><strong>{item.label}</strong><p className="hint">{item.startsOn} to {item.endsOn}</p></div>
           {term?.id === item.id ? <span>Selected term</span> : <Link className="button secondary" href={selection(group.yearId, group.classId, item.id)}

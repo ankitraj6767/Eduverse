@@ -48,6 +48,7 @@ type ReviewProps={school:string;ticket:string;statusPath:string;recordedCheckPat
 type Modes={
   actor:string|null;origin:string;grants:string[];sourceStatus:number;sourceProof:unknown;catalogue:unknown;yearStatus:number;
   targetRows:unknown;studentStatus:number;learner:unknown;placements:unknown;writeStatus:number;receipt:unknown;lost:boolean;
+  writeHeaders?:Record<string,string>;
   diagnosticBody:unknown;diagnosticStatus:number;diagnosticHeaders:Record<string,string>;
 };
 function fixture(opts:Partial<Modes>={}){
@@ -69,6 +70,9 @@ function fixture(opts:Partial<Modes>={}){
       assert.equal(init?.method,'PUT');
       assert.equal(hdrs.get('Content-Type'),'application/json');
       if(settings.lost)throw new Error('Synthetic transport interrupted');
+      if(settings.writeHeaders)return new Response(new TextEncoder().encode(JSON.stringify(settings.receipt)),{
+        status:settings.writeStatus,headers:settings.writeHeaders,
+      });
       return Response.json(settings.receipt,{status:settings.writeStatus});
     }
     assert.equal(init?.method,'GET');
@@ -240,6 +244,39 @@ test('an ambiguous write stays unconfirmed; a later read shows source evidence o
     assert.doesNotMatch(page,/Fixture Learner|Synthetic Grade 6|Record promotion/);
     assert.deepEqual(f.paths().slice(at),[membership,exact]);
     assert.equal(f.writes().length,1);
+  }
+});
+
+test('write receipt must have application/json even when other media decodes to the exact promotion IDs',async()=>{
+  const selection=await sourceTicket(), query={selection,targetYear:next.id,targetClass:destination.id};
+  const representations:ReadonlyArray<readonly [Record<string,string>,string]>=[
+    [{'Content-Type':'Application/JSON; charset=UTF-8'},'recorded'],
+    [{},'unconfirmed'],
+    [{'Content-Type':'text/html'},'unconfirmed'],
+    [{'Content-Type':'application/problem+json'},'unconfirmed'],
+    [{'Content-Type':'application/json','Content-Range':'bytes 0-24/50'},'unconfirmed'],
+  ];
+  for(const [writeHeaders,wanted] of representations){
+    const f=fixture({writeHeaders});
+    await f.render(query);
+    const at=f.calls.length;
+    const result=await f.submit(scope.school,f.getReview().ticket);
+    assert.equal(result.kind,wanted,JSON.stringify(writeHeaders));
+    assert.deepEqual(f.paths().slice(at),[membership,exact,years,sourceClasses,record,targetClasses,placements,put]);
+    assert.deepEqual(f.writes(),[{path:put,method:'PUT',body:{targetYearId:next.id,targetClassId:destination.id}}]);
+    if(wanted==='unconfirmed')assert.match(result.message,/Nothing was resent/);
+  }
+});
+
+test('a complete JSON receipt for another learner, source year, successor year or class does not confirm the write',async()=>{
+  const selection=await sourceTicket(), query={selection,targetYear:next.id,targetClass:destination.id};
+  for(const field of ['studentId','sourceYearId','targetYearId','targetClassId'] as const){
+    const f=fixture({receipt:{...receipt,[field]:id(321)}});
+    await f.render(query);
+    const result=await f.submit(scope.school,f.getReview().ticket);
+    assert.equal(result.kind,'unconfirmed',field);
+    assert.deepEqual(f.writes(),[{path:put,method:'PUT',body:{targetYearId:next.id,targetClassId:destination.id}}]);
+    assert.match(result.message,/Nothing was resent/);
   }
 });
 

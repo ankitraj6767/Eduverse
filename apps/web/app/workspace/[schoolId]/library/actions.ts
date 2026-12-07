@@ -5,7 +5,7 @@ import { headers } from 'next/headers';
 import { ApiError } from '../../../../lib/api';
 import { appOrigin } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
-import { addStaffLibraryCopy, createStaffLibraryBook, inspectStaffLibraryCopy, retireStaffLibraryCopy, staffLibraryBookById, staffLibraryCopies, updateStaffLibraryBook } from '../../../../lib/staff-library-api';
+import { addStaffLibraryCopy, createStaffLibraryBook, inspectStaffLibraryCopy, retireStaffLibraryCopy, staffLibraryBookById, staffLibraryCopyPage, updateStaffLibraryBook } from '../../../../lib/staff-library-api';
 import { LIBRARY_BATCH, changeStaffBook, newStaffBook, newStaffCopy, retireStaffCopy, staffBookTransitions, type LibraryAccessionRecord } from '../../../../lib/staff-library-contracts';
 import { libraryAccess } from './access';
 
@@ -80,8 +80,9 @@ export async function retireLibraryCopy(rawSchool: string, rawBook: string, rawC
     return {kind:'error', message:'Confirm permanent retirement of this exact copy.'};
   const access = await libraryAccess(rawSchool, true);
   try {
-    const copies = (await staffLibraryCopies(access.token, access.school.id, book.data, cursor.data)).slice(0, LIBRARY_BATCH);
-    const selected = copies.find((row) => row.id === copy.data);
+    const page = await staffLibraryCopyPage(access.token, access.school.id, book.data, cursor.data);
+    if (!page.verified) return {kind:'conflict', message:'This exact copy page could not be verified. Reload before trying again. Nothing was submitted.'};
+    const selected = page.rows.slice(0, LIBRARY_BATCH).find((row) => row.id === copy.data);
     if (!selected || selected.status !== 'ACTIVE' || selected.revision !== input.data.expectedRevision) return stale;
     await retireStaffLibraryCopy(access.token, access.school.id, book.data, copy.data, input.data.expectedRevision);
     revalidatePath(access.base);

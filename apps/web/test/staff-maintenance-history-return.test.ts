@@ -16,28 +16,37 @@ const origin='http://127.0.0.1:8080',token='synthetic-maintenance-reader',member
 const api='/api/v1/schools/'+school+'/facilities',capability=api+'/maintenance/capabilities';
 const review=api+'/categories/'+categoryId+'/items/'+facilityId+'/maintenance/requests';
 const root='/workspace/'+school+'/facility-maintenance/'+categoryId+'/'+facilityId,detail=root+'/'+request;
-const denied=new Error('Synthetic not found');
+const denied=new Error('Synthetic not found'),put=review+'/'+request+'/state';
 type Query=Record<string,string|string[]|undefined>;
 const historical={id:request,kind:'LIGHTING',summary:'Synthetic historical entry',
   reportedAt:'2026-12-04T00:00:00Z',changedAt:'2026-12-05T00:00:00Z',state:'RESOLVED',revision:3};
+const active={...historical,state:'OPEN',revision:0};
 const queue=[...Array.from({length:20},(_,i)=>({...historical,id:id(i+11),summary:'Earlier synthetic row'})),historical];
 
 function fixture(mixed=false){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
-  let canRead=true,knownOnly=false,exactStatus=200,terminal=true,listStatus=200;
+  let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200;
+  const writes:unknown[]=[],revalidations:string[]=[];
+  let writeHeaders:HeadersInit={'Cache-Control':'no-store'};
   let listHeaders:HeadersInit={'Cache-Control':'no-store'};
   let detailHeaders:HeadersInit={'Cache-Control':'no-store'};
-  const row=()=>terminal?historical:{...historical,state:'OPEN',revision:0};
+  const row=()=>terminal?historical:active;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
-    assert.equal(options?.method,'GET');
     assert.equal(options?.cache,'no-store');
-    assert.equal(options?.body,undefined);
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
-    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:[knownOnly?'facilities.maintenance.manage':'facilities.maintenance.read']}]);
-    if(url.pathname===capability)return Response.json({canReport:false,canRead,canManage:knownOnly});
+    if(url.pathname===put){
+      assert.equal(options?.method,'PUT');assert.equal(url.search,'');assert.equal(typeof options?.body,'string');
+      writes.push(JSON.parse(options!.body as string));
+      return Response.json({id:request,state:'TRIAGED',revision:1},{status:writeStatus,headers:writeHeaders});
+    }
+    assert.equal(options?.method,'GET');
+    assert.equal(options?.body,undefined);
+    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
+      permissions:[...(!knownOnly?['facilities.maintenance.read']:[]),...(manager||knownOnly?['facilities.maintenance.manage']:[])]}]);
+    if(url.pathname===capability)return Response.json({canReport:false,canRead,canManage:manager||knownOnly});
     if(url.pathname===review){
       assert.equal(url.searchParams.get('limit'),'21');
       const cursor=url.searchParams.get('after')??'';
@@ -46,7 +55,7 @@ function fixture(mixed=false){
     }
     assert.equal(url.pathname,review+'/'+request);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
-    return [200,206].includes(exactStatus)?Response.json(row(),{status:exactStatus,headers:detailHeaders}):new Response(null,{status:exactStatus});
+    return [200,202,206].includes(exactStatus)?Response.json(row(),{status:exactStatus,headers:detailHeaders}):new Response(null,{status:exactStatus});
   };
   function load(file:string):Record<string,unknown>{
     const prior=modules.get(file); if(prior)return prior;
@@ -56,6 +65,8 @@ function fixture(mixed=false){
     const mod:{exports:Record<string,unknown>}={exports:{}}; modules.set(file,mod.exports);
     compileFunction(outputText,['require','module','exports','fetch','process'])((name:string)=>{
       if(name==='server-only')return {};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
+      if(name==='next/headers')return {headers:async()=>new Headers({Origin:origin})};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
@@ -63,9 +74,9 @@ function fixture(mixed=false){
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
       if(name.endsWith('/form'))return {MaintenanceTriageForm:()=>knownOnly
         ?createElement('span',{},'Synthetic permitted known-ID triage')
-        :assert.fail('No write controls for the read-only actor')};
+        :manager?createElement('span',{},'Synthetic guided exact triage'):assert.fail('No write controls for the read-only actor')};
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return mod.exports;
@@ -74,10 +85,20 @@ function fixture(mixed=false){
   const folder=resolve(web,'app/workspace/[schoolId]/facility-maintenance/[categoryId]/[facilityId]');
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[requestId]/page.tsx')).default as Page;
-  return {calls,dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},asOpen(){terminal=false;},
+  return {calls,writes,revalidations,asGuided(){manager=true;terminal=false;},dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},asOpen(){terminal=false;},
     setListEnvelope(status:number,headers:HeadersInit){listStatus=status;listHeaders=headers;},
     setDetailHeaders(headers:HeadersInit){detailHeaders=headers;},
-    setManageOnly(){knownOnly=true;canRead=false;},
+    setManageOnly(){knownOnly=true;canRead=false;terminal=false;},
+    setWriteEnvelope(status:number,headers:HeadersInit){writeStatus=status;writeHeaders=headers;},
+    async submit(){
+      calls.length=0;
+      const action=load(resolve(web,'app/workspace/[schoolId]/facility-maintenance/actions.ts')).changeReviewedMaintenance as
+        (scope:unknown,review:unknown,form:FormData)=>Promise<{kind:string;receipt?:unknown;message:string}>;
+      const form=new FormData();
+      form.set('confirmed','yes');form.set('state','TRIAGED');
+      if(knownOnly){form.set('requestId',request);form.set('knownState','OPEN');form.set('expectedRevision','0');}
+      return action({school,category:categoryId,facility:facilityId},knownOnly?null:active,form);
+    },
     async render(mode:'list'|'detail',search:Query={}){
       calls.length=0;
       return renderToStaticMarkup(await (mode==='list'?list:record)({
@@ -214,4 +235,58 @@ test('known-ID triage manage-only does not grant the closed lane; ambiguous mode
   assert.deepEqual(f.calls,authorised);
   await assert.rejects(f.render('detail',{queueView:'closed'}),(error:unknown)=>error===denied);
   assert.deepEqual(f.calls,authorised);
+});
+
+const unverifiedExact:ReadonlyArray<readonly [number,HeadersInit]>=[
+  [206,{'Cache-Control':'no-store'}],
+  [202,{'Cache-Control':'no-store'}],
+  [200,{'Cache-Control':'no-store','Content-Range':'items 0-0/1'}],
+  [200,{'Cache-Control':'public, max-age=60'}],
+  [200,{'Cache-Control':'no-store','Content-Type':'text/plain'}],
+];
+test('active exact detail shows no report or controls for an unverified selected request',async()=>{
+  for(const [status,headers] of unverifiedExact){
+    const f=fixture();f.asGuided();f.setDetailStatus(status);f.setDetailHeaders(headers);
+    const body=await f.render('detail',{queueAfter:after});
+    assert.match(body,/The exact request could not be verified/);
+    assert.doesNotMatch(body,/Synthetic guided exact triage|Synthetic historical entry|Open · Revision/);
+    const retry=link(body,'Recheck this exact request');assert.equal(retry.pathname,detail);assert.equal(retry.search,'');
+    assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    assert.deepEqual(f.writes,[]);
+  }
+  const valid=fixture();valid.asGuided();
+  assert.match(await valid.render('detail'),/Synthetic guided exact triage/);
+});
+test('guided triage sends no write when the fresh selected request cannot be verified',async()=>{
+  for(const [status,headers] of unverifiedExact){
+    const f=fixture();f.asGuided();f.setDetailStatus(status);f.setDetailHeaders(headers);
+    const reply=await f.submit();
+    assert.equal(reply.kind,'error');
+    assert.match(reply.message,/Nothing was submitted/);
+    assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    assert.deepEqual(f.writes,[]);assert.deepEqual(f.revalidations,[]);
+  }
+  const f=fixture();f.asGuided();
+  assert.deepEqual(await f.submit(),{kind:'saved',receipt:{id:request,state:'TRIAGED',revision:1},
+    message:'Maintenance status recorded. No room or booking was changed and no notice was sent.'});
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request,put]);
+  assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);assert.deepEqual(f.revalidations,[root,detail]);
+});
+test('an unverifiable write receipt gives no status confirmation or replay in guided or known-ID triage',async()=>{
+  const valid=fixture();valid.setManageOnly();
+  assert.deepEqual((await valid.submit()).receipt,{id:request,state:'TRIAGED',revision:1});
+  assert.deepEqual(valid.calls,[...authorised,put]);
+  assert.deepEqual(valid.writes,[{state:'TRIAGED',expectedRevision:0}]);assert.deepEqual(valid.revalidations,[]);
+  for(const knownOnly of [false,true]){
+    for(const [status,headers] of unverifiedExact){
+      const f=fixture();
+      if(knownOnly)f.setManageOnly();else f.asGuided();
+      f.setWriteEnvelope(status,headers);
+      const reply=await f.submit();
+      assert.equal(reply.kind,'uncertain');
+      assert.equal(reply.receipt,undefined);assert.match(reply.message,/no automatic retry was made/);
+      assert.deepEqual(f.calls,[...authorised,...(knownOnly?[]:[review+'/'+request]),put]);
+      assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);assert.deepEqual(f.revalidations,[]);
+    }
+  }
 });

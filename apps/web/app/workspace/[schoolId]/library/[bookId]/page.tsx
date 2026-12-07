@@ -70,6 +70,10 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
       <h2 id="book-copies">Physical copies</h2>
       <p className="hint">Accession codes and retirement history are staff-only. Retiring a copy preserves its record.</p>
       <LibraryCopyLookupForm key={school.id+':'+book.id} school={school.id} book={book.id}/>
+      {canManage && records && !records.verified && <>
+        <p role="status">Permanent retirement is unavailable until this exact copy page can be verified.</p>
+        <a className="button secondary" href={url}>Recheck this copy page</a>
+      </>}
       {records === null ? <>
         <p role="status">Physical copies could not be checked. The verified book record is shown above.</p>
         <a className="button secondary" href={url}>Reload this copy page</a>
@@ -78,7 +82,7 @@ export default async function StaffLibraryBookPage({params, searchParams}: {
         <p>{copy.status === 'ACTIVE' ? 'Active' : 'Retired permanently'}</p>
         {loanLinks[index] && <p><Link href={loanLinks[index]} prefetch={false}
           aria-label={'Check recorded loan for '+copy.accessionCode}>Check recorded loan</Link></p>}
-        {canManage && copy.status === 'ACTIVE' && <RetireCopyForm school={school.id} book={book.id}
+        {canManage && records?.verified && copy.status === 'ACTIVE' && <RetireCopyForm school={school.id} book={book.id}
           copy={copy} after={view.data.after} url={url}/>}
       </li>)}</ul> : <p>No physical copies on this page.</p>}
       {records !== null && (view.data.after || hasMore) && <nav className="pagination" aria-label="Physical copy pages">

@@ -41,7 +41,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
   assignmentAvailable?: boolean,
   otherMembership?: boolean,
   assignmentResponse?: (tenant:string)=>Response,
-  termResult?: number | object[],
+  termResult?: number | object[] | (()=>object[]),
 } = {}) {
   const calls: string[] = [];
   const modules = new Map<string,Record<string,unknown>>();
@@ -71,7 +71,8 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
       ? responder(classChoices??[{id:group,yearId:year,label:'Grade 4',section:'A'}])
       : new Response(null,{status:classStatus});
     if(url===terms)return typeof termResult==='number'?new Response(null,{status:termResult}):
-      responder(termResult??[{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
+      responder(typeof termResult==='function'?termResult():
+        termResult??[{id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01',...termWindow}]);
     if(url===path+'/'+year+'/terms')return responder([]);
 
     if(url===periods)return periodResult ? periodResult() : periodStatus!==200 ? new Response(null,{status:periodStatus}) : responder([
@@ -511,4 +512,37 @@ test('assignment verification also blocks printing but maintains the exact scope
   assert.doesNotMatch(unavailable,/Print this class timetable|Mathematics|No weekly periods/);
   assert.ok(unavailable.includes('/workspace/'+school+'/timetable?year='+year+'&amp;class='+group+'&amp;term='+term+'&amp;view=print'));
   assert.deepEqual(f.calls,['/api/v1/me/schools',assignmentsPath(school)]);
+});
+
+test('the exact staff term must be unique before reading periods or offering scheduling or print',async()=>{
+  const first={id:term,label:'Autumn term',startsOn:'2025-07-01',endsOn:'2025-10-01'};
+  const duplicate={...first,label:'Conflicting shorter term',endsOn:'2025-08-01'};
+  for(const [mode,view,alternate] of [
+    ['manage',undefined,duplicate],
+    ['read','print',{...duplicate,id:term.toUpperCase()}],
+    ['assigned',undefined,{...duplicate,id:term.toUpperCase()}],
+  ] as const){
+    let verified=false;
+    const f=fixture({mode,termResult:()=>verified?[first]:[first,alternate]});
+    const query={year,class:group,term,...(view?{view}:{})};
+    const reads=['/api/v1/me/schools',...(mode==='assigned'?[assignmentsPath(school)]:[path,path+'/'+year+'/classes']),terms];
+    const html=await f.render(school,query);
+    assert.match(html,/Selected timetable term could not be verified/);
+    assert.doesNotMatch(html,/Autumn term|Conflicting shorter term|Mathematics|Room 4|<table|No weekly periods|Open print view|Print this class timetable|Schedule a period|Synthetic period editor/);
+    assert.deepEqual(f.calls,reads);
+    const retry=html.match(/href="([^"]+)">\s*Retry this exact timetable term<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+school+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),query);
+    verified=true;f.calls.length=0;
+    const complete=await f.render(school,Object.fromEntries(target.searchParams));
+    assert.match(complete,/Mathematics/);
+    assert.match(complete,/Autumn term/);
+    assert.doesNotMatch(complete,/Retry this exact timetable term|Conflicting shorter term/);
+    if(view)assert.match(complete,/Print this class timetable/);
+    else if(mode==='manage')assert.match(complete,/Synthetic period editor/);
+    else assert.doesNotMatch(complete,/Synthetic period editor/);
+    assert.deepEqual(f.calls,[...reads,periods,...(mode==='manage'?[subjects]:[])]);
+  }
 });

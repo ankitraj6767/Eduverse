@@ -16,7 +16,7 @@ export async function staffFacilityMaintenanceCapability(token:string,school:str
 export class IncompleteMaintenanceHistory extends Error {
   constructor(){super('Incomplete maintenance history');}
 }
-function requireCompleteHistory(result:Response){
+function requireCompleteMaintenance(result:Response){
   if(result.status!==200||result.headers.has('content-range')||
     result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'||
     !result.headers.get('cache-control')?.split(',').some(value=>value.trim().toLowerCase()==='no-store')){
@@ -27,7 +27,7 @@ function requireCompleteHistory(result:Response){
 export async function readStaffFacilityMaintenanceQueue(token:string,scope:StaffMaintenanceScope,after?:string,closed=false){
   const query=new URLSearchParams({limit:String(MAINTENANCE_PAGE+1),...(after?{after:maintenanceId.parse(after)}:{})});
   const result=await response(queue(scope)+'?'+query,token);
-  if(closed)requireCompleteHistory(result);
+  if(closed)requireCompleteMaintenance(result);
   const schema=z.array(staffMaintenanceRequest).max(MAINTENANCE_PAGE+1);
   const body=await result.json();
   const parsed=closed?schema.safeParse(body):undefined;
@@ -39,21 +39,21 @@ export async function readStaffFacilityMaintenanceQueue(token:string,scope:Staff
   }
   return rows;
 }
-export async function readExactStaffMaintenanceRequest(token:string,scope:StaffMaintenanceScope,id:string,closed=false){
+export async function readExactStaffMaintenanceRequest(token:string,scope:StaffMaintenanceScope,id:string){
   const result=await response(exact(scope,id),token);
-  if(closed)requireCompleteHistory(result);
-  const parsed=staffMaintenanceRequest.safeParse(await result.json());
-  if(!parsed.success||parsed.data.id!==id){
-    if(closed)throw new IncompleteMaintenanceHistory();
-    throw new Error('Unexpected exact maintenance request');
-  }
-  const row=parsed.data;
-  return row;
+  // Active triage uses the same private read as history to recheck a reviewed row.
+  requireCompleteMaintenance(result);
+  let body:unknown;
+  try{body=await result.json();}catch{throw new IncompleteMaintenanceHistory();}
+  const parsed=staffMaintenanceRequest.safeParse(body);
+  if(!parsed.success||parsed.data.id!==id)throw new IncompleteMaintenanceHistory();
+  return parsed.data;
 }
 export async function advanceExactStaffMaintenance(token:string,scope:StaffMaintenanceScope,id:string,state:MaintenanceTarget,expectedRevision:number){
   const input=staffMaintenanceInput.parse({state,expectedRevision});
   const res=await response(exact(scope,id)+'/state',token,input,'PUT');
+  requireCompleteMaintenance(res);
   const row=staffMaintenanceReceipt.parse(await res.json());
-  if(res.status!==200||row.id!==id||row.state!==state||row.revision!==expectedRevision+1)throw new Error('Exact maintenance status not confirmed');
+  if(row.id!==id||row.state!==state||row.revision!==expectedRevision+1)throw new Error('Exact maintenance status not confirmed');
   return row;
 }

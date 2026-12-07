@@ -50,7 +50,10 @@ export class IncompletePromotionBasis extends Error {}
 
 async function completeJson(path:string,token:string,body?:z.output<typeof target>){
   const reply=await response(path,token,body,body?'PUT':'GET');
-  if(reply.status!==200||reply.headers.has('Content-Range')){
+  // Only the write receipt commits the UI to a recorded outcome.
+  // A gateway or alternate representation is not that acknowledgement.
+  const invalidReceiptMedia=body&&reply.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json';
+  if(reply.status!==200||reply.headers.has('Content-Range')||invalidReceiptMedia){
     void reply.body?.cancel().catch(()=>{});
     throw new IncompletePromotionBasis('Incomplete promotion response');
   }

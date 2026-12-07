@@ -1,7 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
-import {readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
+import {IncompleteMaintenanceHistory,readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
 import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,isTerminalMaintenanceState,maintenanceId,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
   from '../../../../../../../lib/staff-maintenance-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
@@ -23,8 +23,15 @@ export default async function ExactStaffMaintenanceRequest({params,searchParams}
   if(hints.queueView!==undefined&&hints.queueView!=='closed')notFound();
   const closed=hints.queueView==='closed';
   const scope=input.data,{school,token,grants}=await staffMaintenanceAccess(scope.school,'canRead');
-  const row=await academicView(closed?readExactStaffMaintenanceRequest(token,scope,id.data,true):
-    readExactStaffMaintenanceRequest(token,scope,id.data));
+  const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data)).catch((cause:unknown)=>{
+    if(!closed&&cause instanceof IncompleteMaintenanceHistory)return null;
+    throw cause;
+  });
+  if(!row)return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue"
+    schoolId={school.id} schoolName={school.displayName}>
+    <p role="alert">The exact request could not be verified. No request details are shown.</p>
+    <a href={staffMaintenancePath(scope,id.data)}>Recheck this exact request</a>
+  </HomeworkFrame>;
   if(closed&&!isTerminalMaintenanceState(row.state))notFound();
   // A historical queue cursor is only a return hint, not an exact record input.
   const hint=maintenanceId.safeParse(hints.queueAfter);

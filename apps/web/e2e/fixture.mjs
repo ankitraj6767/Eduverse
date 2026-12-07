@@ -3141,7 +3141,10 @@ const requestHandler = async (request, response) => {
       selected.revision++;
       return json(200, publicStaff(selected));
     }
-    if (request.method === 'GET' && operation === 'copies' && !copyId) return json(200, paged(selected.copies.values()));
+    if (request.method === 'GET' && operation === 'copies' && !copyId) {
+      response.setHeader('Cache-Control','no-store');
+      return json(200, paged(selected.copies.values()));
+    }
     if (request.method === 'POST' && operation === 'copies' && !copyId) {
       const {accessionCode} = JSON.parse(await read(request));
       if (selected.state === 'ARCHIVED' || [...inventory.values()].some((entry) =>
