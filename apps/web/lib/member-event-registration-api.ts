@@ -14,17 +14,25 @@ export async function readMemberEventRegistration(token:string,school:string,eve
   if(child&&(status.canRegister||status.canCancel))throw new Error('Unexpected linked event write flags');
   return status;
 }
+async function readSeatAcknowledgement(result:Response,allowedStatuses:readonly number[]) {
+  const media=result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(!allowedStatuses.includes(result.status)||result.headers.has('Content-Range')||media!=='application/json'){
+    void result.body?.cancel().catch(()=>{});
+    throw new Error('Incomplete event seat acknowledgement');
+  }
+  return eventSeatReceipt.parse(await result.json());
+}
 export async function applyMemberEventReview(token:string,school:string,review:MemberEventReview) {
   const path=exact(school,review.event);
   if(review.kind==='submit-register'){
     const res=await response(path,token,{operationId:review.operation},'POST');
-    const receipt=eventSeatReceipt.parse(await res.json());
-    if(![200,201].includes(res.status)||receipt.state!=='REGISTERED'||receipt.revision!==0)throw new Error('Unexpected event seat receipt');
+    const receipt=await readSeatAcknowledgement(res,[200,201]);
+    if(receipt.state!=='REGISTERED'||receipt.revision!==0)throw new Error('Unexpected event seat receipt');
     return {replay:res.status===200};
   }
   const res=await response(path+'/'+review.registration+'/cancellation',token,{expectedRevision:review.revision},'PUT');
-  const receipt=eventSeatReceipt.parse(await res.json());
-  if(res.status!==200||receipt.id!==review.registration||receipt.state!=='CANCELLED'||receipt.revision!==1)
+  const receipt=await readSeatAcknowledgement(res,[200]);
+  if(receipt.id!==review.registration||receipt.state!=='CANCELLED'||receipt.revision!==1)
     throw new Error('Unexpected event cancellation receipt');
   return {replay:false};
 }

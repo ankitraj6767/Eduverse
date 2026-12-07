@@ -142,7 +142,7 @@ class WorkflowApiError extends Error {
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
   before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[]; transitionEnvelope?:Response;
-  policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
+  approvalReadEnvelope?:Response; policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
   decisionChecks?:Partial<Record<'APPROVE'|'RELEASE',string>>;
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
@@ -162,7 +162,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       if(args[0]===receiptBase&&args.length===2){
         if(mode==='approval-read-denied')throw new WorkflowApiError(404);
         if(mode==='approval-read-failed')throw new Error('Synthetic current mark unavailable');
-        return Response.json(fixture.before??workflowMark);
+        return fixture.approvalReadEnvelope??Response.json(fixture.before??workflowMark);
       }
       if(args[0]===policyPath){
         if(fixture.policyStatus)throw new WorkflowApiError(fixture.policyStatus);
@@ -391,6 +391,50 @@ test('a missing or failed approval preflight is a known unsent write, not an unc
     assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
     assert.deepEqual(f.invalidations,[]);
   }
+});
+
+function approvalMedia(snapshot: markContracts.StaffMark, contentType?: string) {
+  return new Response(new TextEncoder().encode(JSON.stringify(snapshot)), {
+    headers: contentType ? { 'Content-Type': contentType } : undefined,
+  });
+}
+
+test('a matching approval preflight with missing or wrong media never dispatches the exact PUT', async () => {
+  const before = {...workflowMark,approvedVersion:null}, after = {...workflowMark,revision:5};
+  for (const media of [undefined,'text/plain']) {
+    const f = workflow('success',{kind:'idle'},{approvalReadEnvelope:approvalMedia(before,media),after});
+    const result = await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
+    assert.equal(result.kind,'error');
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken]]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
+test('a matching approval acknowledgement with missing or wrong media stays unconfirmed', async () => {
+  const before = {...workflowMark,approvedVersion:null}, after = {...workflowMark,revision:5};
+  for (const media of [undefined,'text/plain']) {
+    const f = workflow('success',{kind:'idle'},{before,transitionEnvelope:approvalMedia(after,media)});
+    const result = await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
+    assert.equal(result.kind,'unconfirmed');
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken],
+      [receiptBase+'/state',syntheticToken,{action:'APPROVE',expectedRevision:4,version:2},'PUT']]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
+test('canonical parameterized JSON allows the same isolated approval and refresh', async () => {
+  const before = {...workflowMark,approvedVersion:null}, after = {...workflowMark,revision:5};
+  const f = workflow('success',{kind:'idle'},{
+    approvalReadEnvelope:approvalMedia(before,'Application/JSON; charset=utf-8'),
+    transitionEnvelope:approvalMedia(after,'application/json; charset=utf-8'),
+    permissions:[markContracts.MARKS_APPROVE],
+  });
+  const result = await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm('APPROVE',2));
+  assert.equal(result.kind,'success');
+  assert.match(result.message??'',/approved.*not released/i);
+  assert.deepEqual(f.requests,[[receiptBase,syntheticToken],
+    [receiptBase+'/state',syntheticToken,{action:'APPROVE',expectedRevision:4,version:2},'PUT']]);
+  assert.deepEqual(f.invalidations,['/workspace/'+receiptSchool+'/exam-marks','/workspace/'+receiptSchool+'/my-exams']);
 });
 
 type MarkInputProps = {

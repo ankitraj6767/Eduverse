@@ -13,8 +13,11 @@ const page = (after?: string) => '?' + new URLSearchParams({ limit: String(MARK_
 
 export class IncompleteExamMarkRead extends Error {}
 
-async function completeMarkRead(result: Response) {
-  if(result.status!==200||result.headers.has('Content-Range')){
+const isJsonMarkResponse = (result: Response) =>
+  result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+
+async function completeMarkRead(result: Response, requireJson = false) {
+  if(result.status!==200||result.headers.has('Content-Range')||(requireJson&&!isJsonMarkResponse(result))){
     void result.body?.cancel().catch(()=>{});
     throw new IncompleteExamMarkRead('Incomplete exact examination mark read');
   }
@@ -44,7 +47,7 @@ export async function markRoster(token: string, schoolId: string, examId: string
   return rows;
 }
 export async function currentExamMark(token: string, schoolId: string, examId: string, studentId: string) {
-  try { return staffMarkSchema.parse(await completeMarkRead(await response(mark(schoolId, examId, studentId), token))); }
+  try { return staffMarkSchema.parse(await completeMarkRead(await response(mark(schoolId, examId, studentId), token), true)); }
   catch (cause) { if (cause instanceof ApiError && cause.status === 404) return null; throw cause; }
 }
 export async function createMarkPolicy(token: string, schoolId: string, examId: string, maximumPoints: number, gradingScaleId: string | null) {
@@ -70,7 +73,8 @@ export async function transitionExamMark(token: string, schoolId: string, examId
   if (input.action === 'APPROVE' && (!previous || previous.revision !== input.expectedRevision ||
       previous.version !== input.version || previous.approvedVersion !== null)) throw new Error('Expected exact mark before approval');
   const receipt = await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT');
-  if (receipt.status !== 200 || receipt.headers.has('Content-Range')) {
+  if (receipt.status !== 200 || receipt.headers.has('Content-Range') ||
+      (input.action === 'APPROVE' && !isJsonMarkResponse(receipt))) {
     void receipt.body?.cancel().catch(() => {});
     throw new Error(input.action==='WITHDRAW'?'Incomplete examination mark withdrawal receipt':'Incomplete examination mark decision receipt');
   }

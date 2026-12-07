@@ -39,8 +39,8 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
     // A failed JSON GET cannot establish an empty page or a clean slot.
     if (error instanceof TypeError) return null;
     if (error instanceof UnverifiedAdmissionDocumentRegister || error instanceof SyntaxError ||
-        (error instanceof ApiError && [502,503,504].includes(error.status)) ||
-        (error instanceof DOMException && error.name==='TimeoutError')) return null;
+        (error instanceof ApiError && [429,502,503,504].includes(error.status)) ||
+        (error instanceof DOMException && (error.name==='TimeoutError' || error.name==='AbortError'))) return null;
     return onAdmissionError(error);
   };
   const {casePath,documentPage}=documentRegisterPaths(school.id,caseId.data,query.data);

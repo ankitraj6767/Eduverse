@@ -178,7 +178,7 @@ test('document register never calls native listings without both staff gates or 
     await assert.rejects(f.render(params),denial);
     assert.deepEqual(f.trace,[]);
   }
-  for(const status of [401,403,404,429]){
+  for(const status of [401,403,404]){
     const f=fixture(()=>{throw new ApiError(status);});
     await assert.rejects(f.render(),ApiError);
     assert.deepEqual(f.trace,[native+'?limit=17']);
@@ -287,7 +287,7 @@ test('exact slot selection retains staff and case gates and rejects mixed or inv
     await assert.rejects(f.render({slot:value}),denial);
     assert.deepEqual(f.trace,[]);
   }
-  for(const status of [401,403,404,429]){
+  for(const status of [401,403,404]){
     const f=fixture(()=>{throw new ApiError(status);});
     await assert.rejects(f.render({slot:await f.selection(id(14))}),ApiError);
     assert.deepEqual(f.trace,[native+'?limit=1&after='+id(13)]);
@@ -329,3 +329,32 @@ test('status preview never reinterprets an edited, expired, foreign-case, foreig
     assert.deepEqual(f.trace,[]);
   }
 });
+
+for(const [failure,error] of [
+  ['throttled',new ApiError(429)],
+  ['interrupted',new DOMException('Private interrupted read','AbortError')],
+] as const) for(const selected of [false,true]){
+  test(failure+' '+(selected?'exact slot':'paged register')+' GET retains exact read-only retry context',async()=>{
+      const cursor=id(13);
+      let available=false;
+      const f=fixture(()=>{
+        if(!available)throw error;
+        return Response.json([row(14,'CLEAN')]);
+      });
+      const query={...ctx,after:cursor,...(selected?{slot:await f.selection(id(14))}:{})};
+      const request=native+'?limit='+(selected?'1':'17')+'&after='+cursor;
+      const unavailable=await f.render(query);
+      assert.match(unavailable,selected?/The selected document slot could not be verified/:/The current page could not be verified/);
+      assert.doesNotMatch(unavailable,/Private interrupted read|Synthetic slot 14|Scan reports clean|No document slots|Next page|Check current status|\/content/);
+      const retry=href(unavailable,selected?'Check this slot again':'Check this document page again');
+      assert.equal(retry.pathname,caseUrl+'/documents');
+      assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+      assert.deepEqual(f.trace,[request]);
+      available=true;
+      const complete=await f.render(Object.fromEntries(retry.searchParams));
+      assert.match(complete,/Synthetic slot 14/);
+      assert.match(complete,/Scan reports clean/);
+      assert.doesNotMatch(complete,/could not be verified/);
+      assert.deepEqual(f.trace,[request,request]);
+  });
+}
