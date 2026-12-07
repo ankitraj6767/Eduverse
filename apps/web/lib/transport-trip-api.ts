@@ -58,8 +58,19 @@ export async function staffExactTrip(token:string,scope:TripScope,id:string,reco
   }
   return row;
 }
-export async function staffTripRiders(token:string,scope:TripScope,trip:string,after?:string){
-  const rows=z.array(tripRider).max(TRIP_PAGE+1).parse(await(await response(item(scope,trip)+'/riders'+page(after),token)).json());
+export class IncompleteStaffTripRoster extends Error {
+  constructor(){super('Incomplete frozen rider roster');}
+}
+export async function staffTripRiders(token:string,scope:TripScope,trip:string,after?:string,
+    {requireComplete=false}:{requireComplete?:boolean}={}){
+  const reply=await response(item(scope,trip)+'/riders'+page(after),token);
+  // The read view needs a complete native page, not an accepted, ranged or non-JSON sample.
+  if(requireComplete&&(reply.status!==200||reply.headers.has('Content-Range')||
+    reply.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json')){
+    void reply.body?.cancel().catch(()=>{});
+    throw new IncompleteStaffTripRoster();
+  }
+  const rows=z.array(tripRider).max(TRIP_PAGE+1).parse(await reply.json());
   return ordered(rows,({studentId})=>studentId,after);
 }
 export async function planStaffTrip(token:string,scope:TripScope,input:z.output<typeof planTripInput>){

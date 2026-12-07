@@ -5,7 +5,7 @@ import { academicClasses, academicYears, ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { ACADEMICS_READ, schoolIdSchema } from '../../../../lib/contracts';
-import { classHomework, homeworkOptions } from '../../../../lib/homework-api';
+import { classHomework, homeworkOptions, InvalidStaffHomeworkPage } from '../../../../lib/homework-api';
 import { HOMEWORK_MANAGE, HOMEWORK_PAGE, HOMEWORK_READ, homeworkUrl } from '../../../../lib/homework-contracts';
 import { reviewUrl, SUBMISSIONS_READ } from '../../../../lib/homework-review-contracts';
 import { HomeworkFrame, HomeworkPager } from './frame';
@@ -37,7 +37,8 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
   const [options, records] = scope ? await academicView(Promise.all([
     homeworkOptions(token, scope),
     classHomework(token, scope, query.after).catch((error: unknown) => {
-      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+      if (error instanceof InvalidStaffHomeworkPage ||
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return null;
       throw error;
     }),

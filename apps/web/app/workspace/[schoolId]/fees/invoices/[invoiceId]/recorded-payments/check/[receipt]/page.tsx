@@ -4,7 +4,7 @@ import { academicView } from '../../../../../../../../../lib/academic-view';
 import { ApiError } from '../../../../../../../../../lib/api';
 import { schoolIdSchema } from '../../../../../../../../../lib/contracts';
 import { familyReceiptPoint } from '../../../../../../../../../lib/family-receipt-point';
-import { staffInvoice } from '../../../../../../../../../lib/fee-invoices';
+import { IncompleteStaffInvoiceRead, staffInvoice } from '../../../../../../../../../lib/fee-invoices';
 import { auditTimeLabel } from '../../../../../../../../../lib/school-audit-contracts';
 import { IncompleteStaffFeeReceiptRead, staffRecordedFeeReceipt } from '../../../../../../../../../lib/recorded-fee-payments';
 import { FeeFrame } from '../../../../../frame';
@@ -14,21 +14,38 @@ import { RevalidatePrivatePage } from '../../../../../../my-report-cards/print-c
 export const metadata: Metadata = {title: 'Recorded receipt status', robots: {index: false, follow: false}, referrer: 'no-referrer'};
 export const dynamic = 'force-dynamic';
 
+function temporarilyUnavailable(failure: unknown) {
+  return (failure instanceof ApiError && (failure.status === 429 || failure.status >= 500 && failure.status < 600)) ||
+    (failure instanceof DOMException && (failure.name === 'TimeoutError' || failure.name === 'AbortError')) ||
+    (failure instanceof TypeError && failure.message === 'fetch failed' && failure.cause instanceof Error);
+}
+
 export default async function RecordedReceiptStatus({params}: {
   params: Promise<{schoolId: string; invoiceId: string; receipt: string}>;
 }) {
   const {schoolId, invoiceId, receipt: reference} = await params;
   if (!familyReceiptPoint(reference) || !schoolIdSchema.safeParse(invoiceId).success) notFound();
   const {school, token, base} = await invoiceAccess(schoolId);
-  const {invoice,totalMinor} = await academicView(staffInvoice(token,school.id,invoiceId,{requireCompleteResponse: true}));
-  if (invoice.state !== 'ISSUED') notFound();
-
-  const ledgerUrl = base + '/' + invoice.id + '/recorded-payments';
+  const ledgerUrl = base + '/' + invoiceId + '/recorded-payments';
   const here = ledgerUrl + '/check/' + reference;
+  const verified = await academicView(staffInvoice(token,school.id,invoiceId,{requireCompleteResponse: true})).catch((failure: unknown) => {
+    if (failure instanceof IncompleteStaffInvoiceRead || temporarilyUnavailable(failure)) return null;
+    throw failure;
+  });
+  if (!verified) return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded receipt status" detail>
+    <section className="panel" aria-labelledby="receipt-invoice-unverified">
+      <h2 id="receipt-invoice-unverified">The issued invoice could not be verified</h2>
+      <p role="status">No receipt details were checked. This check made no changes.</p>
+      <p><a className="button secondary" href={here}>Check this receipt again</a></p>
+      <p><a className="button secondary" href={base}>Back to school invoices</a></p>
+    </section>
+  </FeeFrame>;
+  const {invoice,totalMinor} = verified;
+  if (invoice.state !== 'ISSUED') notFound();
   const current = await academicView(staffRecordedFeeReceipt(token,school.id,invoice.id,reference)).catch((failure: unknown) => {
     if (failure instanceof IncompleteStaffFeeReceiptRead ||
-        (failure instanceof ApiError && (failure.status === 409 || failure.status === 429 || failure.status >= 500)) ||
-        failure instanceof TypeError || (failure instanceof DOMException && failure.name === 'TimeoutError')) return 'unavailable' as const;
+        (failure instanceof ApiError && failure.status === 409) ||
+        temporarilyUnavailable(failure)) return 'unavailable' as const;
     throw failure;
   });
   if (current === null) notFound();

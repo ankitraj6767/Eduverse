@@ -33,9 +33,25 @@ export async function exactSavedClassHomework(token:string,scope:HomeworkScope,i
   const rows=z.array(homeworkSchema).max(1).parse(await completeHomeworkResponse(await response(path,token),200));
   return rows[0]?.id===target?rows[0]:null;
 }
+export class InvalidStaffHomeworkPage extends Error {
+  constructor() { super('Unverified staff homework page'); }
+}
 export async function classHomework(token: string, scope: HomeworkScope, after?: string) {
-  return z.array(homeworkSchema).max(HOMEWORK_PAGE + 1)
-    .parse(await (await response(classPath(scope) + '/homework' + paging(after), token)).json());
+  const result = await response(classPath(scope) + '/homework' + paging(after), token);
+  const media = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new InvalidStaffHomeworkPage();
+  }
+  const rows = z.array(homeworkSchema).max(HOMEWORK_PAGE + 1).parse(await result.json());
+  // PostgreSQL UUID order is the order of canonical hex. Verify the lookahead as well.
+  let previous = after?.toLowerCase();
+  for (const row of rows) {
+    const key = row.id.toLowerCase();
+    if (previous !== undefined && key <= previous) throw new InvalidStaffHomeworkPage();
+    previous = key;
+  }
+  return rows;
 }
 // The canonical Java producer strips Character.isWhitespace at the edges
 // after the Web input's own trim. Compare the same normalized stored text.

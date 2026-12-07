@@ -25,7 +25,7 @@ const detailPage='app/workspace/[schoolId]/transport-trips/[routeId]/[tripId]/pa
 const listPage='app/workspace/[schoolId]/transport-trips/[routeId]/page.tsx';
 
 function fixture({missingRoute=false,canRead=true,permission='transport.trips.assigned',rosterFailures=[],membershipReads=[]}:{
-  missingRoute?:boolean;canRead?:boolean;permission?:string;rosterFailures?:Array<number|'timeout'|'invalid'>;membershipReads?:boolean[];
+  missingRoute?:boolean;canRead?:boolean;permission?:string;rosterFailures?:Array<number|'timeout'|'invalid'|Response>;membershipReads?:boolean[];
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -47,6 +47,7 @@ function fixture({missingRoute=false,canRead=true,permission='transport.trips.as
     const failure=rosterFailures.shift();
     if(failure==='timeout')throw new DOMException('Synthetic timeout','TimeoutError');
     if(failure==='invalid')return Response.json({unexpected:true});
+    if(failure instanceof Response)return failure;
     if(failure!==undefined)return new Response(null,{status:failure});
     return Response.json(Array.from({length:21},(_,index)=>({
       studentId:id(802+index),studentName:'Synthetic rider '+index,stopLabel:'Synthetic stop',mark:'UNMARKED',revision:0,
@@ -199,4 +200,34 @@ test('frozen roster hard denial and malformed data do not render a recoverable t
   const malformed=fixture({rosterFailures:['invalid']});
   await assert.rejects(malformed.detail({routeAfter,...dateWindow,tripAfter,riderAfter}),
     (failure:unknown)=>failure instanceof Error&&failure.name==='ZodError');
+});
+
+test('a provisional or ranged frozen roster never displays its rider, false emptiness or trip controls',async()=>{
+  const one={studentId:id(802),studentName:'Synthetic partial rider',stopLabel:'Synthetic partial stop',mark:'UNMARKED',revision:0};
+  const query={routeAfter,...dateWindow,tripAfter,riderAfter};
+  for(const partial of [
+    Response.json([one],{status:202}),
+    Response.json([one],{status:206}),
+    Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+    new Response(JSON.stringify([one]),{headers:{'Content-Type':'text/plain'}}),
+  ]){
+    const f=fixture({rosterFailures:[partial]});
+    const html=await f.detail(query);
+    assert.match(html,/Frozen rider roster unavailable/);
+    assert.doesNotMatch(html,/Synthetic partial|No frozen riders|Trip record|Synthetic route|data-action-return|Frozen rider pages/);
+    assert.deepEqual(extractUrl(html,backLink),{path:routeUrl,query:{routeAfter,...dateWindow,after:tripAfter}});
+    const retry=extractUrl(html,/<a [^>]*href="([^"]+)"[^>]*>Retry this frozen rider page<\/a>/);
+    assert.deepEqual(retry,{path:detailUrl,query});
+    assert.deepEqual(f.calls.slice(-2),[{path:detail,query:{}},{path:riders,query:{limit:'21',after:riderAfter}}]);
+    assert.match(await f.detail(retry.query),/Synthetic rider 0/);
+    assert.deepEqual(f.calls.slice(5),f.calls.slice(0,5));
+  }
+});
+
+test('a complete authorized empty frozen roster remains distinct from partial reads',async()=>{
+  const empty=fixture({rosterFailures:[new Response('[]',{headers:{'Content-Type':'Application/JSON; charset=UTF-8'}})]});
+  const html=await empty.detail({routeAfter,...dateWindow,tripAfter,riderAfter});
+  assert.match(html,/No frozen riders on this page/);
+  assert.doesNotMatch(html,/Frozen rider roster unavailable|Retry this frozen rider page/);
+  assert.deepEqual(empty.calls.at(-1),{path:riders,query:{limit:'21',after:riderAfter}});
 });

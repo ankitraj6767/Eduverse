@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import {ApiError} from '../../../../../lib/api';
 import {schoolLibraryLoan} from '../../../../../lib/library-circulation-api';
 import {circulationId} from '../../../../../lib/library-circulation-contracts';
 import {isLoanDeskFocus,loanDeskSearch} from '../../../../../lib/library-circulation-desk';
@@ -22,13 +23,27 @@ export default async function CirculationLoan({params,searchParams}: {
   const id = circulationId.safeParse(ids.loanId);
   if (!id.success) notFound();
   const {token,school,canIssue,base,schoolToday} = await circulationAccess(ids.schoolId);
-  const loan = await academicView(schoolLibraryLoan(token,school.id,id.data));
   const query=await searchParams;
   const after=circulationId.safeParse(query.after);
-  const canReadCatalogue = school.permissions.includes(LIBRARY_READ) || school.permissions.includes(LIBRARY_MANAGE);
   // The list is ordered by loan ID. A return hint never selects or authorizes this loan.
-  const back=base+loanDeskSearch(after.success&&after.data<loan.id?after.data:undefined,
+  const desk=loanDeskSearch(after.success&&after.data<id.data?after.data:undefined,
     isLoanDeskFocus(query.focus)?query.focus:undefined);
+  const back=base+desk;
+  const loan=await academicView(schoolLibraryLoan(token,school.id,id.data)).catch((cause:unknown)=>{
+    if((cause instanceof ApiError&&(cause.status===429||cause.status>=500&&cause.status<600))||
+      (cause instanceof DOMException&&['TimeoutError','AbortError'].includes(cause.name))||
+      (cause instanceof TypeError&&cause.message==='fetch failed'&&cause.cause instanceof Error))return null;
+    throw cause;
+  });
+  if(!loan)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Library loan detail" caption="Staff circulation">
+    <Link prefetch={false} className="text-link" href={back}>Back to circulation</Link>
+    <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-unavailable">
+      <h2 id="loan-unavailable">Loan details unavailable</h2>
+      <p role="status">The current loan status could not be checked. No loan details are shown. This check did not record a return.</p>
+      <a className="button secondary" href={base+'/'+id.data+desk}>Retry this exact loan</a>
+    </section>
+  </HomeworkFrame>;
+  const canReadCatalogue=school.permissions.includes(LIBRARY_READ)||school.permissions.includes(LIBRARY_MANAGE);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={loan.title} caption="Staff circulation">
     <Link prefetch={false} className="text-link" href={back}>Back to circulation</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="loan-record">

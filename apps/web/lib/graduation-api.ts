@@ -23,9 +23,18 @@ export async function getGraduationContext(token:string,scope:GraduationScope,so
   if(result.academicYearId!==wanted.academicYearId||result.classId!==wanted.classId)throw Error('Unexpected graduation source.');
   return result;
 }
+export class IncompleteCurrentGraduation extends Error {
+  constructor(){super('The current graduation record could not be verified');}
+}
 export async function getCurrentGraduation(token:string,scope:GraduationScope) {
   try{
-    const result=graduationRecord.parse(await(await response(graduation(scope),token)).json());
+    const reply=await response(graduation(scope),token);
+    const media=reply.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+    if(reply.status!==200||reply.headers.has('content-range')||media!=='application/json'){
+      void reply.body?.cancel().catch(()=>{});
+      throw new IncompleteCurrentGraduation();
+    }
+    const result=graduationRecord.parse(await reply.json());
     if(result.state==='CANCELLED')throw Error('Unexpected current graduation state.');
     return result;
   }catch(cause){if(cause instanceof ApiError&&cause.status===404)return null;throw cause;}

@@ -6,7 +6,7 @@ import {key} from '../../../../../../lib/auth';
 import {staffRiderObservationHref,staffRiderObservationSession} from '../../../../../../lib/transport-rider-readback';
 import {transportId} from '../../../../../../lib/transport-staff-contracts';
 import {UnverifiedServiceDay} from '../../../../../../lib/transport-service-day-policy';
-import {staffExactTrip,staffTripRiders} from '../../../../../../lib/transport-trip-api';
+import {IncompleteStaffTripRoster,staffExactTrip,staffTripRiders} from '../../../../../../lib/transport-trip-api';
 import {matchesRecordedServiceDayTrip,permittedTripActions,staffTripPath,tripDetailQuery,tripDirectionLabel,tripMarkLabel,tripStateLabel,TRIP_PAGE,
   validTripMarks,type TripScope} from '../../../../../../lib/transport-trip-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
@@ -35,8 +35,8 @@ export default async function TripDetail({params,searchParams}:{
   const detailContext={...listContext,tripAfter,recordedDirection};
   const url=staffTripPath(school.id,route.id,trip.id,{...detailContext,riderAfter});
   const backUrl=staffTripPath(school.id,route.id,undefined,{...listContext,after:tripAfter});
-  const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter)).catch((cause:unknown)=>{
-    if((cause instanceof ApiError&&cause.status>=500&&cause.status<=599)||
+  const all=trip.state==='READY'?[]:await academicView(staffTripRiders(token,scope,trip.id,riderAfter,{requireComplete:true})).catch((cause:unknown)=>{
+    if(cause instanceof IncompleteStaffTripRoster||(cause instanceof ApiError&&cause.status>=500&&cause.status<=599)||
       (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
     throw cause;
   });

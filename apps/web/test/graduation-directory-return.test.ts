@@ -28,9 +28,9 @@ const released={
 const notFound=new Error('Synthetic not found'), signIn=new Error('Synthetic sign-in');
 const registrar=['students.read','graduation.read'];
 
-function fixture({permissions=registrar, status=200, signed=true, available=true, writable=false, exactReply, receiptReply}: {
+function fixture({permissions=registrar, status=200, signed=true, available=true, writable=false, canDraft=false, currentReply, exactReply, receiptReply}: {
   permissions?:string[];status?:number;signed?:boolean;available?:boolean;writable?:boolean;
-  exactReply?:()=>Response;receiptReply?:()=>Response;
+  canDraft?:boolean;currentReply?:()=>Response;exactReply?:()=>Response;receiptReply?:()=>Response;
 }={}) {
   const calls:{path:string;query:Record<string,string>}[]=[];
   const writes:{path:string;body:unknown}[]=[];
@@ -57,11 +57,12 @@ function fixture({permissions=registrar, status=200, signed=true, available=true
       return Response.json({id:student,studentNumber:'SYNTH.025',displayName:'Synthetic current learner',revision:0});
     }
     assert.deepEqual(query,{});
-    if(path===capability)return Response.json({canRead:available,canDraft:false,canRelease:writable,schoolToday:date});
+    if(path===capability)return Response.json({canRead:available,canDraft,canRelease:writable,schoolToday:date});
     if(writable&&path===records+'/'+released.id+'/actions')
       return Response.json({canRelease:true,canCancel:false,schoolToday:date,timezone:'Asia/Kolkata'});
     assert.ok([records,records+'/'+released.id].includes(path),'no action or extra data request');
     if(path===records+'/'+released.id&&exactReply)return exactReply();
+    if(path===records&&currentReply)return currentReply();
     return status===200?Response.json(released):new Response(null,{status});
   };
   function load(file:string):Record<string,unknown>{
@@ -216,4 +217,40 @@ test('an incomplete dated exact read cannot confirm release and retains the same
     assert.deepEqual(preflight.calls.map(({path})=>path),[member,capability,exactRecord]);
     assert.equal(preflight.writes.length,0);
   }
+});
+
+test('a provisional or incomplete graduation overview cannot report a historical release or open a new draft',async()=>{
+  const options:ResponseInit[]=[
+    {status:202},{status:206},{headers:{'Content-Range':'bytes 0-63/128'}},
+    {headers:{'Content-Type':'text/plain'}},
+  ];
+  for(const init of options){
+    let complete=false;
+    const f=fixture({permissions:[...registrar,'graduation.draft'],canDraft:true,currentReply:()=>new Response(JSON.stringify(released),complete?
+      {headers:{'Content-Type':'Application/JSON; charset=UTF-8'}}:{...init,headers:{'Content-Type':'application/json',...init.headers}})});
+    const unavailable=await f.render(graduation,{from:cursor});
+    assert.match(unavailable,/Current graduation record could not be verified/);
+    assert.doesNotMatch(unavailable,/Released internally|Fictional class|2026-11-29|No current draft|Choose the exact current placement|Review exact graduation record/);
+    assert.deepEqual(click(unavailable,'Back to student record'),{path:profile,query:{from:cursor}});
+    const retry=click(unavailable,'Retry this student’s graduation overview');
+    assert.deepEqual(retry,{path:graduation,query:{from:cursor}});
+    assert.deepEqual(f.calls.map(({path})=>path),[member,capability,allocation,records]);
+    complete=true;
+    const verified=await f.render(retry.path,retry.query);
+    assert.match(verified,/Released internally/);
+    assert.match(verified,/Review exact graduation record/);
+    assert.deepEqual(f.calls.slice(4).map(({path})=>path),[member,capability,allocation,records]);
+    assert.equal(f.writes.length,0);
+  }
+});
+
+test('an authorized absent graduation record remains distinct from partial data and denied authority',async()=>{
+  const missing=fixture({status:404});
+  const html=await missing.render(graduation,{from:cursor});
+  assert.match(html,/No current draft or released record is available/);
+  assert.doesNotMatch(html,/Current graduation record could not be verified/);
+  assert.deepEqual(missing.calls.map(({path})=>path),[member,capability,allocation,records]);
+  const denied=fixture({status:403});
+  await assert.rejects(denied.render(graduation,{from:cursor}),notFound);
+  assert.deepEqual(denied.calls.map(({path})=>path),[member,capability,allocation,records]);
 });

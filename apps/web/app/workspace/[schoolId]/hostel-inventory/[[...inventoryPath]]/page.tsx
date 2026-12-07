@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {ApiError} from '../../../../../lib/api';
 import {academicView} from '../../../../../lib/academic-view';
 import {checkActiveHostelCapacity,exactHostelInventory,HostelCapacityUnavailable,listHostelInventory} from '../../../../../lib/hostel-inventory-api';
-import {HOSTEL_PAGE,hostelInventoryPath,hostelKinds,hostelPathParts,hostelView,type HostelRecord} from '../../../../../lib/hostel-inventory-contracts';
+import {HOSTEL_PAGE,hostelId,hostelInventoryPath,hostelKinds,hostelPathParts,hostelView,type HostelRecord} from '../../../../../lib/hostel-inventory-contracts';
 import {roomRollCallCapability} from '../../../../../lib/hostel-attendance-api';
 import {HOSTEL_ATTENDANCE_GRANTS,rollCallGrants,roomRollCallPath} from '../../../../../lib/hostel-attendance-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -19,8 +19,11 @@ export default async function Inventory({params,searchParams}:{
   params:Promise<{schoolId:string;inventoryPath?:string[]}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
   const {schoolId,inventoryPath}=await params;
-  const parts=hostelPathParts.safeParse(inventoryPath??[]),view=hostelView.safeParse(await searchParams);
-  if(!parts.success||!view.success)notFound();
+  const query=await searchParams;
+  const parts=hostelPathParts.safeParse(inventoryPath??[]),view=hostelView.safeParse(query);
+  const returnCursor=hostelId.optional().safeParse(query.returnAfter);
+  if(!parts.success||!view.success||!returnCursor.success||
+    (returnCursor.data&&view.data.capacity!=='check'))notFound();
   const {school,token,canRead,canManage}=await staffHostelAccess(schoolId);
   const path=parts.data,{after,includeInactive}=view.data;
   if((includeInactive&&(!canRead||!canManage))||(!canRead&&(path.length||after))||(path.length===3&&after))notFound();
@@ -31,8 +34,11 @@ export default async function Inventory({params,searchParams}:{
   for(let level=1;level<=path.length;level++)
     chain.push(await academicView(exactHostelInventory(token,school.id,path.slice(0,level),includeInactive)));
   const current=chain.at(-1);
-  const roomLink=hostelInventoryPath(school.id,path);
-  const reviewLink=roomLink+'?capacity=check';
+  // A return cursor restores only the bed register page, never the bounded count query.
+  const returnAfter=reviewing?returnCursor.data:after;
+  const reviewLink=hostelInventoryPath(school.id,path)+'?'+new URLSearchParams({
+    capacity:'check',...(returnAfter?{returnAfter}:{}),
+  });
   if(reviewing){
     if(!current||!('capacity' in current)||!chain.every(row=>row.active))notFound();
     const check=await academicView(checkActiveHostelCapacity(token,school.id,[path[0],path[1]],current).catch((error:unknown)=>{
@@ -41,6 +47,7 @@ export default async function Inventory({params,searchParams}:{
          (error instanceof DOMException&&error.name==='TimeoutError'))return null;
       throw error;
     }));
+    const roomLink=hostelInventoryPath(school.id,path,{after:returnAfter});
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Active bed capacity review" caption="Private staff inventory">
       <section className="panel" aria-labelledby="active-bed-capacity">
         <h2 id="active-bed-capacity">{current.label}</h2>
@@ -81,7 +88,7 @@ export default async function Inventory({params,searchParams}:{
         <h2>{labelOf(current)}</h2>
         <p>Code {current.code} · {current.active?'Active':'Inactive'}{!activeParents?' · Hidden by inactive parent':''}</p>
         {'floorLabel' in current&&<p>Floor: {current.floorLabel} · Bed capacity: {current.capacity}</p>}
-        {'capacity' in current&&activeChain&&!includeInactive&&!after&&<p>
+        {'capacity' in current&&activeChain&&!includeInactive&&<p>
           <a className="button secondary" href={reviewLink}>Check active bed capacity</a>
         </p>}
         {roomAttendanceLink&&<p><a className="button secondary" href={roomAttendanceLink}>Open exact room attendance</a></p>}

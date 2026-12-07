@@ -25,8 +25,8 @@ function loan(n:number,accessionCode:string,returnedOn:string|null=null){
 }
 
 type FixtureBook={id:string;title:string;author:string;isbn:string|null;state:'PUBLISHED'|'ARCHIVED';revision:number;activeCopies:number};
-function fixture({loans,permission='library.loans.read',canRead=true,exactStatus=200,catalogGrant,books=[],bookStatus=200,catalogEnabled=true,ledgerEnvelope}:{
-  loans:ReturnType<typeof loan>[];permission?:string;canRead?:boolean;exactStatus?:number;
+function fixture({loans,permission='library.loans.read',canRead=true,canIssue=false,exactStatus=200,exactReply,catalogGrant,books=[],bookStatus=200,catalogEnabled=true,ledgerEnvelope}:{
+  loans:ReturnType<typeof loan>[];permission?:string;canRead?:boolean;canIssue?:boolean;exactStatus?:number;exactReply?:(row:ReturnType<typeof loan>)=>Response;
   catalogGrant?:string;books?:FixtureBook[];bookStatus?:number;catalogEnabled?:boolean;ledgerEnvelope?:ResponseInit;
 }){
   const calls:{path:string;query:Record<string,string>}[]=[];
@@ -52,7 +52,7 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
       assert.equal(url.search,'');
       return bookStatus===200?Response.json(selected):new Response(null,{status:bookStatus});
     }
-    if(path===caps)return Response.json({canRead,canIssue:false,schoolToday:today});
+    if(path===caps)return Response.json({canRead,canIssue,schoolToday:today});
     if(path===loanApi){
       const after=url.searchParams.get('after')??'';
       return Response.json(loans.filter((row)=>row.id>after).slice(0,Number(url.searchParams.get('limit'))),ledgerEnvelope);
@@ -61,7 +61,7 @@ function fixture({loans,permission='library.loans.read',canRead=true,exactStatus
     assert.equal(url.search,'','the exact loan read must never receive a list cursor');
     const selected=loans.find((row)=>path===loanApi+'/'+row.id);
     assert.ok(selected);
-    return exactStatus===200?Response.json(selected):new Response(null,{status:exactStatus});
+    return exactReply?exactReply(selected):exactStatus===200?Response.json(selected):new Response(null,{status:exactStatus});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -282,4 +282,61 @@ test('the ledger rejects an invalid or repeated focus before any school or loan 
     await assert.rejects(f.render(undefined,focus),missing);
     assert.deepEqual(f.calls,[]);
   }
+});
+
+test('an uncertain exact loan read preserves the same loan and desk scope, then shows its current open or returned state',async()=>{
+  const active=loan(40,'EXACT-LOAN-COPY'),other=loan(41,'UNRELATED-COPY'),after=id(39);
+  for(const [initialFailure,returned] of [
+    [()=>new Response(null,{status:429}),true],
+    [()=>new Response(null,{status:503}),false],
+    [()=>{throw new DOMException('Private fixture deadline','TimeoutError');},true],
+    [()=>{throw new DOMException('Private fixture cancellation','AbortError');},false],
+    [()=>{throw new TypeError('fetch failed',{cause:new Error('Private fixture socket')});},true],
+  ] as const){
+    let noReply=true;
+    const f=fixture({loans:[active,other],permission:'library.loans.manage',canIssue:true,catalogGrant:'library.read',
+      exactReply:row=>noReply?initialFailure():Response.json({...row,returnedOn:returned?'2026-11-26':null})});
+    const paths=[member,caps,loanApi+'/'+active.id],initial=await f.detail(active.id,after,'open');
+    assert.match(initial,/Loan details unavailable/);
+    assert.match(initial,/This check did not record a return/);
+    assert.doesNotMatch(initial,/Fictional Atlas|Synthetic borrower|EXACT-LOAN-COPY|UNRELATED-COPY|past due|Review physical return|<strong>Returned|View book record|Private fixture/i);
+    const retry=exactAnchor(initial,'Retry this exact loan');
+    const back=exactAnchor(initial,'Back to circulation');
+    assert.equal(retry.pathname,route+'/'+active.id);
+    assert.equal(back.pathname,route);
+    for(const url of [retry,back])assert.deepEqual(Object.fromEntries(url.searchParams),{after,focus:'open'});
+    assert.deepEqual(f.calls.map(({path})=>path),paths);
+    noReply=false;
+    const current=await f.detail(retry.pathname.split('/').at(-1)!,retry.searchParams.get('after')!,retry.searchParams.get('focus')!);
+    assert.match(current,/Synthetic borrower 40/);
+    assert.doesNotMatch(current,/Synthetic borrower 41|Loan details unavailable/);
+    if(returned){
+      assert.match(current,/<strong>Returned:<\/strong>/);
+      assert.doesNotMatch(current,/Review physical return/);
+    }else{
+      assert.match(current,/Past due/i);
+      assert.match(current,/Review physical return/);
+    }
+    assert.deepEqual(f.calls.map(({path})=>path),[...paths,...paths]);
+    assert.ok(f.calls.every(({query})=>!Object.keys(query).length));
+  }
+});
+
+test('exact loan transport recovery retains only validated hints and never masks identity or authorization refusal',async()=>{
+  const active=loan(40,'EXACT-LOAN-COPY');
+  const f=fixture({loans:[active],exactStatus:503});
+  const unavailable=await f.detail(active.id,id(41),['open','returned']);
+  assert.equal(exactAnchor(unavailable,'Retry this exact loan').href,origin+route+'/'+active.id);
+  assert.equal(exactAnchor(unavailable,'Back to circulation').href,origin+route);
+  for(const code of [401,403,404]){
+    const failed=fixture({loans:[active],exactStatus:code});
+    await assert.rejects(failed.detail(active.id),missing);
+    assert.deepEqual(failed.calls.map(({path})=>path),[member,caps,loanApi+'/'+active.id]);
+  }
+  const wrong=fixture({loans:[active],exactReply:()=>Response.json(loan(41,'WRONG-COPY'))});
+  await assert.rejects(wrong.detail(active.id),/Unexpected circulation record/);
+  const partial=fixture({loans:[active],exactReply:()=>Response.json(active,{status:206})});
+  await assert.rejects(partial.detail(active.id),/Incomplete exact circulation response/);
+  const bug=fixture({loans:[active],exactReply:()=>{throw new TypeError('application bug');}});
+  await assert.rejects(bug.detail(active.id),/application bug/);
 });

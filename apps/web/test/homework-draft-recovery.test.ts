@@ -391,3 +391,53 @@ test('the internal lowercase UUID bound is exact across variant and high-bit bor
   for(const bad of ['00000000-0000-0000-0000-000000000000','bad','FFFFffff-ffff-ffff-ffff-ffffffffffff'])
     assert.equal(lower(bad),null);
 });
+
+test('an incomplete staff assignment history keeps the exact class and cursor without rendering records or editors',async()=>{
+  const after=id(8), query={year,class:cls,after};
+  const release={...saved,published:true,revision:1};
+  const incomplete=[
+    Response.json([release],{status:202}),Response.json([release],{status:206}),
+    Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+    new Response(JSON.stringify([release]),{headers:{'Content-Type':'text/plain'}}),
+  ];
+  for(const reply of incomplete){
+    const f=fixture({after,reviewSubmissions:true,listReplies:[reply,Response.json([release])]});
+    const html=await f.render(query);
+    assert.match(html,/Homework list unavailable/);
+    assert.doesNotMatch(html,/Synthetic reviewed assignment|Synthetic private draft text|No homework is available|Save draft|Review submissions|Next page/);
+    const href=html.match(/aria-describedby="class-homework-unavailable" href="([^"]+)"/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,route);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+    const recovered=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(recovered,/Synthetic reviewed assignment/);
+    assert.doesNotMatch(recovered,/Homework list unavailable/);
+    assert.equal(f.calls.filter(({path})=>path===homeworkApi).length,2);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+});
+
+test('staff assignment pages require strictly advancing UUIDs through the non-visible lookahead',async()=>{
+  const after=id(8), query={year,class:cls,after};
+  const ordered=Array.from({length:31},(_,i)=>({...saved,id:id(9+i),title:'Synthetic history '+String(i+1),published:true,revision:1}));
+  for(const rows of [
+    [{...ordered[0],id:after.toUpperCase()}],[{...ordered[0],id:id(7)}],
+    [ordered[1],ordered[0]],[...ordered.slice(0,30),{...ordered[29],id:ordered[29].id.toUpperCase()}],
+  ]){
+    const f=fixture({after,assignedReader:true,listReplies:[Response.json(rows)]});
+    const html=await f.render(query);
+    assert.match(html,/Homework list unavailable/);
+    assert.doesNotMatch(html,/Synthetic history|Next page|No homework is available/);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[
+      [member,'GET'],['/api/v1/schools/'+school+'/my-classes','GET'],[homeworkApi+'-options','GET'],[homeworkApi,'GET'],
+    ]);
+  }
+  const f=fixture({after,assignedReader:true,listReplies:[Response.json(ordered)]});
+  const html=await f.render(query);
+  assert.match(html,/Synthetic history 30/);
+  assert.doesNotMatch(html,/Synthetic history 31|Homework list unavailable|Save draft/);
+  const next=html.match(/href="([^"]+)"[^>]*>Next page <span/)?.[1];
+  assert.ok(next);
+  assert.deepEqual(Object.fromEntries(new URL(next.replaceAll('&amp;','&'),origin).searchParams),{year,class:cls,after:id(38)});
+});

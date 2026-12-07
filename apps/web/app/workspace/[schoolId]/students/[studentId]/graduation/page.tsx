@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {key} from '../../../../../../lib/auth';
-import {getCurrentGraduation,getExactGraduation,getGraduationActions,getGraduationCapabilities,getGraduationContext,getGraduationPlacements,IncompleteExactGraduation} from '../../../../../../lib/graduation-api';
+import {getCurrentGraduation,getExactGraduation,getGraduationActions,getGraduationCapabilities,getGraduationContext,getGraduationPlacements,IncompleteCurrentGraduation,IncompleteExactGraduation} from '../../../../../../lib/graduation-api';
 import {GRADUATION_GRANTS,graduationGrants,graduationPath,graduationQuery,graduationScope,placementIsCurrent,
   type GraduationSelection} from '../../../../../../lib/graduation-contracts';
 import {openGraduation,sealGraduation} from '../../../../../../lib/graduation-ticket';
@@ -42,12 +42,17 @@ export default async function StudentGraduationPage({params,searchParams}:{
     choice.kind==='record'?from:undefined);
 
   const exact=selection?.kind==='record';
-  const record=selection?.kind==='record'
+  const result=selection?.kind==='record'
     ? grants.canRead?await academicView(getExactGraduation(token,scope,selection.id).catch((cause:unknown)=>{
       if(cause instanceof IncompleteExactGraduation)return null;
       throw cause;
     })):notFound()
-    : !selection&&grants.canRead?await academicView(getCurrentGraduation(token,scope)):null;
+    : !selection&&grants.canRead?await academicView(getCurrentGraduation(token,scope)).catch((cause:unknown)=>{
+      if(cause instanceof IncompleteCurrentGraduation)return 'unverified' as const;
+      throw cause;
+    }):null;
+  const unverifiedOverview=result==='unverified';
+  const record=unverifiedOverview?null:result;
   const recordLink=record&&!exact?await href({kind:'record',id:record.id}):null;
   const context=selection?.kind==='placement'
     ? grants.canDraft?await academicView(getGraduationContext(token,scope,selection.source).catch((cause:unknown)=>{
@@ -69,7 +74,7 @@ export default async function StudentGraduationPage({params,searchParams}:{
       details:'Cancel this unreleased draft. This is terminal for this draft and does not affect enrollment or attendance.',
       ticket:await sealGraduation(key(),token,scope,{kind:'cancel',id:record.id,revision:1})});
   }
-  const placements=!selection&&!record&&grants.canDraft
+  const placements=!selection&&!record&&!unverifiedOverview&&grants.canDraft
     ? (await academicView(getGraduationPlacements(token,scope))).filter((placement)=>placementIsCurrent(placement,cap.schoolToday)) : [];
   const placementLinks=await Promise.all(placements.map(async({yearId,classId,yearLabel,classLabel,section})=>({
     yearLabel,classLabel,section,link:await href({kind:'placement',source:{academicYearId:yearId,classId}}),
@@ -99,7 +104,12 @@ export default async function StudentGraduationPage({params,searchParams}:{
       {exact&&record.state==='DRAFT'&&!options.length&&<p>No graduation change is available for your current grants and this exact placement.</p>}
       {exact&&record.state!=='DRAFT'&&<p>This record is terminal and read-only.</p>}
     </section>}
-    {!selection&&!record&&<section className="panel" aria-labelledby="grad-overview">
+    {unverifiedOverview&&<section className="panel" aria-labelledby="grad-overview-unverified">
+      <h2 id="grad-overview-unverified">Current graduation record could not be verified</h2>
+      <p role="status">No record dates or status are confirmed by this check.</p>
+      <a className="button secondary" href={root}>Retry this student’s graduation overview</a>
+    </section>}
+    {!selection&&!record&&!unverifiedOverview&&<section className="panel" aria-labelledby="grad-overview">
       <h2 id="grad-overview">Graduation overview</h2>
       {grants.canRead?<p>No current draft or released record is available.</p>:<p>Your account does not have permission to read graduation records.</p>}
       {grants.canDraft&&<>

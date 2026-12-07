@@ -17,8 +17,8 @@ const roomPath=buildingPath+'/rooms/'+room;
 const grants=['hostel.inventory.read','hostel.inventory.manage'];
 const bed=(n:number)=>({id:id(n),buildingId:building,roomId:room,active:true,revision:0,code:'B-'+n});
 const denied=new Error('Synthetic not found');
-function make({read=true, latest=4, payload=()=>good([bed(4),bed(5)])}:{
-  read?:boolean;latest?:number;payload?:()=>Response;
+function make({read=true, latest=4, payload=()=>good([bed(4),bed(5)]),listAfter}:{
+  read?:boolean;latest?:number;payload?:()=>Response;listAfter?:string;
 }={}){
   const calls:string[]=[], cache=new Map<string,Record<string,unknown>>();
   let revisionReads=0;
@@ -35,7 +35,8 @@ function make({read=true, latest=4, payload=()=>good([bed(4),bed(5)])}:{
       active:true,revision:revisionReads++===0?4:latest,capacity:3});
     if(url.pathname===roomPath+'/beds'){
       if(url.search==='?limit=31')return payload();
-      assert.equal(url.search,'?limit=26'); return good([bed(4),bed(5)]);
+      assert.equal(url.search,'?limit=26'+(listAfter?'&after='+listAfter:''));
+      return good([bed(4),bed(5)].filter(row=>!listAfter||row.id>listAfter));
     }
     throw new Error('Unexpected path');
   };
@@ -59,7 +60,7 @@ function make({read=true, latest=4, payload=()=>good([bed(4),bed(5)])}:{
   }
   const page=load(resolve(web,'app/workspace/[schoolId]/hostel-inventory/[[...inventoryPath]]/page.tsx')) as
     typeof import('../app/workspace/[schoolId]/hostel-inventory/[[...inventoryPath]]/page.tsx');
-  const render=async(query:Record<string,string>={capacity:'check'}, parts=[building,room])=>
+  const render=async(query:Record<string,string|string[]|undefined>={capacity:'check'}, parts=[building,room])=>
     renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school,inventoryPath:parts}),searchParams:Promise.resolve(query)}));
   return {calls,render};
 }
@@ -116,4 +117,52 @@ test('manage-only, wrong ancestry, page cursor or inactive view cannot reach the
     await assert.rejects(view.render(query,[...paths]),denied);
     assert.ok(!view.calls.some(path=>path.endsWith('limit=31')));
   }
+});
+
+function href(html:string,label:string){
+  const value=Array.from(html.matchAll(/<a ([^>]*)>([^<]*)/g)).find(([, ,text])=>text.trim()===label)?.[1]
+    .match(/href="([^"]+)"/)?.[1];
+  assert.ok(value,'Missing '+label);
+  return new URL(value.replaceAll('&amp;','&'),origin);
+}
+
+test('capacity check returns to the originating later bed page without using its cursor to count',async()=>{
+  const listAfter=id(4), f=make({listAfter});
+  const initial=await f.render({after:listAfter});
+  assert.match(initial,/B-5/);
+  assert.doesNotMatch(initial,/B-4|Active bed records at this check/);
+  const open=href(initial,'Check active bed capacity');
+  const roomRoute='/workspace/'+school+'/hostel-inventory/'+building+'/'+room;
+  assert.equal(open.pathname,roomRoute);
+  assert.deepEqual(Object.fromEntries(open.searchParams),{capacity:'check',returnAfter:listAfter});
+  const exact=await f.render(Object.fromEntries(open.searchParams));
+  assert.match(exact,/Active bed records at this check<\/dt><dd>2/);
+  assert.match(exact,/not vacancies or occupied beds/);
+  assert.doesNotMatch(exact,/B-4|B-5|Create|Edit/);
+  assert.equal(href(exact,'Recheck this room capacity').href,open.href);
+  const back=href(exact,'Back to this room');
+  assert.equal(back.pathname,roomRoute);
+  assert.deepEqual(Object.fromEntries(back.searchParams),{after:listAfter});
+  assert.match(await f.render(Object.fromEntries(back.searchParams)),/B-5/);
+  assert.deepEqual(f.calls.filter(path=>path.includes('/beds?')),[
+    roomPath+'/beds?limit=26&after='+listAfter,roomPath+'/beds?limit=31',roomPath+'/beds?limit=26&after='+listAfter,
+  ]);
+});
+
+test('unchecked return parameters cannot become capacity filters or cross inventory scopes',async()=>{
+  for(const query of [
+    {returnAfter:id(4)}, {capacity:'check',returnAfter:'not-a-uuid'},
+    {capacity:'check',returnAfter:[id(4),id(5)]},
+    {capacity:'check',after:id(4),returnAfter:id(5)},
+    {capacity:'check',includeInactive:'true',returnAfter:id(4)},
+  ]){
+    const f=make();
+    await assert.rejects(f.render(query),denied);
+    assert.ok(!f.calls.some(path=>path.includes('/beds?')));
+  }
+  const f=make({payload:()=>good([],206)});
+  const unavailable=await f.render({capacity:'check',returnAfter:id(4)});
+  assert.match(unavailable,/could not be confirmed/);
+  assert.deepEqual(Object.fromEntries(href(unavailable,'Back to this room').searchParams),{after:id(4)});
+  assert.deepEqual(f.calls.filter(path=>path.includes('/beds?')),[roomPath+'/beds?limit=31']);
 });

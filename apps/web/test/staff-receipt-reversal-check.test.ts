@@ -18,7 +18,8 @@ const successor = id(32);
 const origin = 'http://127.0.0.1:8080', token = 'synthetic-fees-reader';
 const base = '/workspace/' + schoolId + '/fees/invoices';
 const route = base + '/' + invoiceId + '/recorded-payments/check/' + reference;
-const api = '/api/v1/schools/' + schoolId + '/fee-invoices/' + invoiceId + '/recorded-payments?limit=1&after=' + after;
+const invoiceApi = '/api/v1/schools/' + schoolId + '/fee-invoices/' + invoiceId;
+const api = invoiceApi + '/recorded-payments?limit=1&after=' + after;
 const recorded = '2026-11-30T11:12:13+05:30';
 const absent = new Error('synthetic denied');
 type Params = {schoolId:string;invoiceId:string;receipt:string};
@@ -34,19 +35,28 @@ const native = (body:unknown) => Response.json(body,{headers:{'Cache-Control':'n
 
 function fixture() {
   const modules = new Map<string,Record<string,unknown>>();
-  const reads:string[] = [];
+  const reads:string[] = [], invoiceReads:string[] = [];
   let enabled = true, invoiceState = 'ISSUED';
+  const invoiceRecord=()=>({invoice:{id:invoiceId,reference:'INV-SYNTHETIC',planId:id(9),studentId:id(10),state:invoiceState,
+    currency:'INR',currencyMinorDigits:2,createdAt:recorded,revision:1,issuedAt:invoiceState==='ISSUED'?recorded:null},
+    lines:[{label:'Synthetic private line',amountMinor:5000,dueOn:'2026-12-05'}],totalMinor:5000});
+  let invoiceReply:(record:ReturnType<typeof invoiceRecord>)=>Response=native;
   const review:unknown[]=[];
   let next:()=>Response=()=>native(aggregate([receipt(true)]));
   let writeError:number|'lost'|undefined;
   const fetchMock:typeof fetch = async (url,init) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
-    assert.equal(url.pathname+url.search,api);
     assert.equal(init?.method,'GET');assert.equal(init?.cache,'no-store');
     assert.equal(init?.body,undefined);
     assert.equal(new Headers(init?.headers).get('authorization'),'Bearer '+token);
-    reads.push(url.pathname+url.search);
+    const actual=url.pathname+url.search;
+    if(actual===invoiceApi){
+      invoiceReads.push(actual);
+      return invoiceReply(invoiceRecord());
+    }
+    assert.equal(actual,api);
+    reads.push(actual);
     return next();
   };
   function load(file:string):Record<string,unknown> {
@@ -64,10 +74,6 @@ function fixture() {
       const to=resolve(dirname(file),name);
       if(to===resolve(web,'lib/academic-view'))return {academicView:async(p:Promise<unknown>)=>{
         try{return await p;}catch(cause){if([401,403,404].includes((cause as {status:number}).status))throw absent;throw cause;}
-      }};
-      if(to===resolve(web,'lib/fee-invoices'))return {staffInvoice:async(t:string,s:string,i:string,opt:unknown)=>{
-        assert.deepEqual([t,s,i,opt],[token,schoolId,invoiceId,{requireCompleteResponse:true}]);
-        return {invoice:{id:invoiceId,state:invoiceState,currency:'INR',currencyMinorDigits:2},totalMinor:5000};
       }};
       if(to===resolve(web,'app/workspace/[schoolId]/fees/invoices/access'))return {invoiceAccess:async(s:string)=>{
         if(!enabled||s!==schoolId)throw absent;
@@ -103,7 +109,8 @@ function fixture() {
   const {reverseReceivedPayment}=load(resolve(web,root+'actions.ts')) as {
     reverseReceivedPayment:(s:string,i:string,p:string,d:FormData)=>Promise<{ok:boolean;review?:true}>;
   };
-  return {reads,review,reply:(f:()=>Response)=>{next=f;},deny:()=>{enabled=false;},unissued:()=>{invoiceState='DRAFT';},
+  return {reads,invoiceReads,review,reply:(f:()=>Response)=>{next=f;},invoiceReply:(f:typeof invoiceReply)=>{invoiceReply=f;},
+    deny:()=>{enabled=false;},unissued:()=>{invoiceState='DRAFT';},
     failWrite:(status:number|'lost')=>{writeError=status;},reverse:()=>{
       const form=new FormData();form.set('reason','Synthetic duplicate');form.set('confirmed','yes');
       return reverseReceivedPayment(schoolId,invoiceId,payment,form);
@@ -167,4 +174,62 @@ test('a 409 or unknown reversal asks for review and does not revalidate or retry
     assert.deepEqual(f.review,[['write',token,schoolId,invoiceId,payment,'Synthetic duplicate']]);
     assert.deepEqual(f.reads,[]);
   }
+});
+
+test('unavailable issued-invoice proof offers exact receipt retry without fetching any receipt',async()=>{
+  for(const fault of [
+    ()=>new Response(null,{status:429}),()=>new Response(null,{status:503}),
+    ()=>{throw new DOMException('Synthetic upstream deadline','TimeoutError');},
+    ()=>{throw new DOMException('Synthetic cancellation','AbortError');},
+    ()=>{throw new TypeError('fetch failed',{cause:new Error('Synthetic upstream socket')});},
+  ]){
+    const f=fixture();
+    f.invoiceReply(fault);
+    const html=await f.render();
+    assert.match(html,/The issued invoice could not be verified/);
+    assert.match(html,/No receipt details were checked/);
+    assert.doesNotMatch(html,/INV-SYNTHETIC|Synthetic private line|<code>|Reversed in the ledger|No reversal is recorded|<form|Back to recorded payments|Synthetic upstream/i);
+    assert.ok(html.includes('href="'+route+'">Check this receipt again'));
+    assert.ok(html.includes('href="'+base+'">Back to school invoices'));
+    assert.deepEqual(f.invoiceReads,[invoiceApi]);
+    assert.deepEqual(f.reads,[]);
+    f.invoiceReply(native);
+    assert.match(await f.render(),/Reversed in the ledger/);
+    assert.deepEqual(f.invoiceReads,[invoiceApi,invoiceApi]);
+    assert.deepEqual(f.reads,[api]);
+    assert.deepEqual(f.review,[]);
+  }
+});
+
+test('partial issued-invoice envelopes never confirm a receipt or become definitive invoice denial',async()=>{
+  for(const init of [{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}}]){
+    const partial=fixture();
+    partial.invoiceReply(row=>Response.json(row,init));
+    assert.match(await partial.render(),/The issued invoice could not be verified/);
+    assert.deepEqual(partial.invoiceReads,[invoiceApi]);
+    assert.deepEqual(partial.reads,[]);
+  }
+  for(const status of [401,403,404]){
+    const denied=fixture();denied.invoiceReply(()=>new Response(null,{status}));
+    await assert.rejects(denied.render(),absent);
+    assert.deepEqual(denied.invoiceReads,[invoiceApi]);
+    assert.deepEqual(denied.reads,[]);
+  }
+  const wrong=fixture();
+  wrong.invoiceReply(row=>native({...row,invoice:{...row.invoice,id:successor}}));
+  await assert.rejects(wrong.render(),/Unexpected invoice record/);
+  assert.deepEqual(wrong.reads,[]);
+});
+
+test('an aborted receipt point can recheck, but an unrelated application TypeError must not masquerade as transport loss',async()=>{
+  const aborted=fixture();
+  aborted.reply(()=>{throw new DOMException('Synthetic abort','AbortError');});
+  assert.match(await aborted.render(),/We couldn’t verify the current reversal status/);
+  assert.deepEqual(aborted.invoiceReads,[invoiceApi]);
+  assert.deepEqual(aborted.reads,[api]);
+  const bug=fixture();
+  bug.reply(()=>{throw new TypeError('Unrelated application failure');});
+  await assert.rejects(bug.render(),/Unrelated application failure/);
+  assert.deepEqual(bug.invoiceReads,[invoiceApi]);
+  assert.deepEqual(bug.reads,[api]);
 });
