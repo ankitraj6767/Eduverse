@@ -8,10 +8,26 @@ const exact=(school:string,event:string)=>base(school)+'/my-calendar/events/'+z.
 export async function getMemberEventCaps(token:string,school:string) {
   return memberEventCaps.parse(await (await response(base(school)+'/calendar-event-registration/capabilities',token)).json());
 }
+export class IncompleteLinkedEventSeat extends Error {
+  constructor(){super('Incomplete linked event seat');}
+}
 export async function readMemberEventRegistration(token:string,school:string,event:string,child?:string) {
   const path=exact(school,event)+(child?'/children/'+z.uuid().parse(child):'');
-  const status=memberEventStatus.parse(await (await response(path,token)).json());
-  if(child&&(status.canRegister||status.canCancel))throw new Error('Unexpected linked event write flags');
+  const result=await response(path,token);
+  if(!child)return memberEventStatus.parse(await result.json());
+  const media=result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(result.status!==200||result.headers.has('Content-Range')||media!=='application/json'){
+    await result.body?.cancel().catch(()=>{});
+    throw new IncompleteLinkedEventSeat();
+  }
+  const raw:unknown=await result.json().catch((cause:unknown)=>{
+    if(cause instanceof SyntaxError)throw new IncompleteLinkedEventSeat();
+    throw cause;
+  });
+  const parsed=memberEventStatus.safeParse(raw);
+  if(!parsed.success)throw new IncompleteLinkedEventSeat();
+  const status=parsed.data;
+  if(status.canRegister||status.canCancel)throw new Error('Unexpected linked event write flags');
   return status;
 }
 async function readSeatAcknowledgement(result:Response,allowedStatuses:readonly number[]) {

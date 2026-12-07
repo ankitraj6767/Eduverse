@@ -8,7 +8,7 @@ import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { myCalendarEvents } from '../../../../../lib/my-calendar-api';
 import { MY_CALENDAR_PAGE,personalCalendarUrl } from '../../../../../lib/my-calendar-contracts';
-import { getMemberEventCaps,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
+import { getMemberEventCaps,IncompleteLinkedEventSeat,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
 import { memberEventQuery,memberEventUrl,type MemberEventChoice,type MemberEventStatus } from '../../../../../lib/member-event-registration-contracts';
 import { openMemberEvent,sealMemberEvent } from '../../../../../lib/member-event-registration-ticket';
 import { HomeworkFrame } from '../../homework/frame';
@@ -19,6 +19,16 @@ import styles from './registration.module.css';
 export const metadata:Metadata={title:'Event seat registration',robots:{index:false,follow:false},referrer:'no-referrer',
   formatDetection:{telephone:false,address:false,email:false}};
 export const dynamic='force-dynamic';
+
+function advancesPage(ids:readonly string[],after?:string) {
+  let previous=after?.toLowerCase();
+  for(const item of ids) {
+    const id=item.toLowerCase();
+    if(previous!==undefined&&id<=previous)return false;
+    previous=id;
+  }
+  return true;
+}
 
 function Status({status}:{status:MemberEventStatus}){
   const active=status.registration?.state==='REGISTERED';
@@ -43,15 +53,19 @@ export default async function MemberEventRegistration({params,searchParams}:{
   const self=choice.kind==='self'||choice.kind==='register'||choice.kind==='cancel';
   if(self&&!caps.canRegisterSelf)notFound();
   if((choice.kind==='children'||choice.kind==='child')&&!caps.canReadLinkedChildren)notFound();
-  const children=choice.kind==='children'||choice.kind==='child'
-    ?await academicView(linkedChildren(token,school.id,choice.kind==='children'?choice.after:choice.childAfter,CHILD_PAGE_SIZE+1)):[];
+  const linked=choice.kind==='children'||choice.kind==='child';
+  const childAfter=choice.kind==='children'?choice.after:choice.kind==='child'?choice.childAfter:undefined;
+  const children=linked?await academicView(linkedChildren(token,school.id,childAfter,CHILD_PAGE_SIZE+1,
+    {requireCompleteResponse:true})):[];
+  if(linked&&!advancesPage(children.map(({studentId})=>studentId),childAfter))notFound();
   const eligible=children.slice(0,CHILD_PAGE_SIZE);
   if(choice.kind==='child'&&!eligible.some(({studentId})=>studentId===choice.child))notFound();
 
   // The capability is only advisory. A native click on an encrypted event selector must still prove
   // that exact EVENT on the same page of the member's current authorized calendar.
-  const event=(await academicView(myCalendarEvents(token,school.id,choice.range))).slice(0,MY_CALENDAR_PAGE)
-    .find((row)=>row.id===choice.event&&row.kind==='EVENT');
+  const calendar=await academicView(myCalendarEvents(token,school.id,choice.range));
+  if(linked&&!advancesPage(calendar.map(({id})=>id),choice.range.after))notFound();
+  const event=calendar.slice(0,MY_CALENDAR_PAGE).find((row)=>row.id===choice.event&&row.kind==='EVENT');
   if(!event)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Event seat registration">
     <RevalidatePrivatePage/>
     <section className="panel" aria-labelledby="event-seat-unavailable">
@@ -64,8 +78,11 @@ export default async function MemberEventRegistration({params,searchParams}:{
   const link=async(view:MemberEventChoice)=>memberEventUrl(school.id,await sign(view));
   const status=self||choice.kind==='child'?await academicView(readMemberEventRegistration(token,school.id,event.id,
     choice.kind==='child'?choice.child:undefined)).catch((cause:unknown)=>{
-      if(choice.kind==='self'&&((cause instanceof ApiError&&[502,503,504].includes(cause.status))||
-          (cause instanceof DOMException&&cause.name==='TimeoutError')))return null;
+      const interrupted=(cause instanceof ApiError&&[502,503,504].includes(cause.status))||
+        (cause instanceof DOMException&&cause.name==='TimeoutError');
+      if(choice.kind==='self'&&interrupted)return null;
+      if(choice.kind==='child'&&(interrupted||cause instanceof IncompleteLinkedEventSeat||
+          (cause instanceof ApiError&&cause.status===429)))return null;
       throw cause;
     }):null;
   if(choice.kind==='self'&&!status)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
@@ -80,6 +97,22 @@ export default async function MemberEventRegistration({params,searchParams}:{
       </p>
     </section>
   </HomeworkFrame>;
+  if(choice.kind==='child'&&!status) {
+    const chooser=await link({kind:'children',...proof,after:choice.childAfter});
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+      caption="Private school portal" title="Event seat registration">
+      <RevalidatePrivatePage/>
+      <section className="panel" aria-labelledby="linked-seat-status-unavailable">
+        <h2 id="linked-seat-status-unavailable">Linked child seat status is temporarily unavailable</h2>
+        <p role="status">Try the same read again. This will not register or cancel a seat.</p>
+        <p className={styles.actions}>
+          <a className="button secondary" href={memberEventUrl(school.id,query.data.selection)}>Retry linked child seat status</a>
+          <a href={chooser}>Back to linked children</a>
+          <a href={personalCalendarUrl(school.id,choice.range)}>Back to school calendar</a>
+        </p>
+      </section>
+    </HomeworkFrame>;
+  }
   const lastChild=eligible.at(-1);
   const [options,own,childrenUrl,nextChild,register,cancel,confirm]=await Promise.all([
     link({kind:'event',...proof}),
