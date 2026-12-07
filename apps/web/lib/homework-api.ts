@@ -62,7 +62,7 @@ export class InvalidFamilyHomeworkPage extends Error {
 
 export async function familyHomework(token: string, school: string, after?: string) {
   const result = await response(schoolPath(school) + '/my-homework' + paging(after), token);
-  if (result.status !== 200) {
+  if (result.status !== 200 || result.headers.has('Content-Range')) {
     await result.body?.cancel().catch(() => {});
     throw new InvalidFamilyHomeworkPage();
   }

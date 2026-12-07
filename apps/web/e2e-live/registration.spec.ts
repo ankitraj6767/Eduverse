@@ -28,10 +28,28 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
   const password = process.env.EDUVERSE_SMOKE_PASSWORD;
   if (!password) throw new Error('Missing EDUVERSE_SMOKE_PASSWORD for the synthetic local registrar');
   await test.step('diag:public-schools', async () => {
-    await page.goto('/schools/cedar-school');
+    const cedarPage = await page.goto('/schools/cedar-school');
     await expect(page.getByRole('heading', { name: 'Cedar School' })).toBeVisible();
-    await page.goto('/schools/willow-school');
+    const withAcademicFixtures = process.env.EDUVERSE_SMOKE_ACADEMICS === '1';
+    const gradeFive = page.getByRole('link', { name: 'Grade 5 synthetic applications', exact: true });
+    const cedarFormHref = '/schools/cedar-school/apply/grade-five';
+    if (withAcademicFixtures) {
+      expect(cedarPage?.status()).toBe(200);
+      await expect(gradeFive).toBeVisible();
+      await expect(gradeFive).toHaveAttribute('href', cedarFormHref);
+    }
+
+    // Stay in the same anonymous page so Willow is checked after loading Cedar's open form.
+    const willowPage = await page.goto('/schools/willow-school');
     await expect(page.getByRole('heading', { name: 'Willow School' })).toBeVisible();
+    if (withAcademicFixtures) {
+      expect(willowPage?.status()).toBe(200);
+      await expect(gradeFive).toHaveCount(0);
+      await expect(page.locator('a[href="' + cedarFormHref + '"]')).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'View open applications', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('list', { name: 'Open applications', exact: true })).toHaveCount(0);
+      await expect(page.getByText(/^(Online applications are|School website content is) temporarily unavailable\.$/)).toHaveCount(0);
+    }
     await page.getByRole('link', { name: 'Open school workspace' }).click();
   });
   await test.step('diag:school-sign-in', async () => {

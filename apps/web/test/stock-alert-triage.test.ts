@@ -28,8 +28,9 @@ const levels = [
   {itemId:id(23), code:'ZERO-AT-CUTOFF', label:'Zero-cutoff clips', unitLabel:'packs', quantity:0, threshold:0},
 ];
 
-function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true, itemActive = false, stockCanRead = true}: {
+function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true, itemActive = false, stockCanRead = true, readQueue}: {
   permissions?:string[]; canRead?:boolean; canManage?:boolean; rows?:typeof levels; signedIn?:boolean; itemActive?:boolean; stockCanRead?:boolean;
+  readQueue?:() => Response;
 } = {}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
@@ -49,7 +50,7 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
       quantity:0,revision:1,active:itemActive},noStore);
     if(url.pathname===exactThreshold)return Response.json({itemId:cutoffItem,threshold:5,revision:2});
     assert.equal(url.pathname,stockApi);
-    return Response.json(rows);
+    return readQueue?.() ?? Response.json(rows);
   };
   function load(file:string):Record<string, unknown> {
     const cached=modules.get(file);
@@ -162,6 +163,36 @@ test('an empty continuation does not imply school-wide stock is healthy and lets
   assert.doesNotMatch(later,/No active items with a configured cutoff are at or below it/);
   assert.ok(later.includes('href="'+base+'">First page</a>'));
   assert.deepEqual(f.calls,[...callsForList(),...callsForList(after)]);
+});
+
+test('incomplete low-stock pages cannot prove absence, disclose a row or advance the selected cursor',async()=>{
+  const after=id(25);
+  const ordered=Array.from({length:21},(_,index)=>({...levels[0],itemId:id(26+index),label:'Synthetic incomplete item '+index}));
+  for(const envelope of [
+    {status:206},
+    {status:200,headers:{'Content-Range':'items 0-20/50'}},
+  ]) for(const rows of [[],ordered]){
+    let incomplete=true, discarded=0;
+    const f=fixture({permissions:[STOCK_ALERT_READ,STOCK_ALERT_MANAGE,'inventory.stock.read'],readQueue:()=>{
+      if(!incomplete)return Response.json(ordered,{headers:{'Cache-Control':'no-store'}});
+      return new Response(new ReadableStream({
+        start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify(rows)));controller.close();},
+        cancel(){discarded++;}
+      }),envelope);
+    }});
+    const html=await f.render({after});
+    assert.match(html,/role="alert">Could not verify this low-stock page/);
+    assert.ok(html.includes('href="'+base+'?after='+after+'">Check this low-stock page again</a>'));
+    assert.doesNotMatch(html,/No more low-stock alerts|No active items|Synthetic incomplete item|Next page|Review movement history|Check current stock|Configure cutoff for/);
+    assert.equal(discarded,1);
+    assert.deepEqual(f.calls,callsForList(after));
+    incomplete=false;
+    const confirmed=await f.render({after});
+    assert.match(confirmed,/<h3>Synthetic incomplete item 0<\/h3>/);
+    assert.match(confirmed,/Next page/);
+    assert.doesNotMatch(confirmed,/Could not verify this low-stock page|Synthetic incomplete item 20/);
+    assert.deepEqual(f.calls,[...callsForList(after),...callsForList(after),{path:inventory+'/capabilities',query:{}}]);
+  }
 });
 
 test('the new triage copy respects both the alert-reader grant and scoped capability',async()=>{

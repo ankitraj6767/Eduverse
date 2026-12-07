@@ -5,7 +5,7 @@ import {key,sessionToken} from '../../../../lib/auth';
 import {getStockCapability} from '../../../../lib/stock-register-api';
 import {stockRegisterUrl} from '../../../../lib/stock-register-contracts';
 import {sealStockRegister} from '../../../../lib/stock-register-ticket';
-import {listSchoolLowStock} from '../../../../lib/stock-alert-api';
+import {listSchoolLowStock,StockLowPageUnavailable} from '../../../../lib/stock-alert-api';
 import {STOCK_ALERT_PAGE,stockAlertPath,stockAlertQuery} from '../../../../lib/stock-alert-contracts';
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
@@ -26,8 +26,11 @@ export default async function SchoolLowStock({params,searchParams}:{
     redirect(stockAlertPath(school.id,item));
   }
   if(after&&!grants.canRead)notFound();
-  const all=grants.canRead?await academicView(listSchoolLowStock(token,school.id,after)):[];
-  const rows=all.slice(0,STOCK_ALERT_PAGE),next=all.length>STOCK_ALERT_PAGE&&rows.at(-1)?.itemId;
+  const all=grants.canRead?await academicView(listSchoolLowStock(token,school.id,after)).catch((error:unknown)=>{
+    if(error instanceof StockLowPageUnavailable)return null;
+    throw error;
+  }):[];
+  const rows=all?.slice(0,STOCK_ALERT_PAGE)??[],next=all!==null&&all.length>STOCK_ALERT_PAGE&&rows.at(-1)?.itemId;
   const canReadStock=grants.canRead&&rows.length>0&&school.permissions.includes('inventory.stock.read')&&
     await getStockCapability(token,school.id).then(caps=>caps.canRead).catch(()=>false)&&await sessionToken()===token;
   const stockLinks=canReadStock ? await Promise.all(rows.map(async ({itemId})=>{
@@ -43,7 +46,10 @@ export default async function SchoolLowStock({params,searchParams}:{
     {grants.canRead&&<section className={'panel '+styles.panel} aria-labelledby="low-stock-queue">
       <h2 id="low-stock-queue">Items at or below their cutoff</h2>
       <p>Only active items with a configured cutoff appear. An item still appears when its quantity equals the cutoff. Results may change between pages as stock is updated.</p>
-      {rows.length?<ul className={styles.items}>{rows.map((row,index)=><li className={styles.item} key={row.itemId}>
+      {all===null?<>
+        <p role="alert">Could not verify this low-stock page. No items were shown.</p>
+        <p><a href={stockAlertPath(school.id,undefined,after)}>Check this low-stock page again</a></p>
+      </>:rows.length?<ul className={styles.items}>{rows.map((row,index)=><li className={styles.item} key={row.itemId}>
         <h3>{row.label}</h3><p>{row.code} · {row.unitLabel}</p>
         <dl>
           <dt className="hint">On hand</dt><dd>{format.format(row.quantity)}</dd>
@@ -57,7 +63,7 @@ export default async function SchoolLowStock({params,searchParams}:{
         </>}
         {grants.canManage&&<a href={stockAlertPath(school.id,row.itemId)} aria-label={'Configure cutoff for '+row.code}>Configure cutoff</a>}
       </li>)}</ul>:<p>{after?'No more low-stock alerts on this page.':'No active items with a configured cutoff are at or below it.'}</p>}
-      {(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">
+      {all!==null&&(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">
         {after&&<a href={stockAlertPath(school.id)}>First page</a>}
         {next&&<a href={stockAlertPath(school.id,undefined,next)}>Next page</a>}
       </nav>}

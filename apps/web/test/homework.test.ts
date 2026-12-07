@@ -260,6 +260,34 @@ test('a verified empty homework page requires a current linked-child proof witho
 });
 
 
+test('a 200 homework response with Content-Range is unverified and never triggers linked-child proof',async()=>{
+  const after=assignmentId(40);
+  for(const rows of [[],[sampleRow(41)]]){
+    const f=familyPageFixture(()=>Response.json(rows,{headers:{'Content-Range':'items 0-0/2'}}),true,
+      ()=>assert.fail('unverified homework must not trigger linked-child proof'));
+    const html=await f.render(after);
+    assert.match(html,/role="alert">Could not verify this page/);
+    assert.ok(html.includes('href="'+familyRoute+'?after='+after+'">Reload this homework page</a>'));
+    assert.doesNotMatch(html,/No published homework|Synthetic assignment|Private authorized instruction|Next page|First page/);
+    assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}}]);
+  }
+});
+
+test('a partial linked-child response cannot deny access or prove an empty homework result',async()=>{
+  const after=assignmentId(40);
+  for(const response of [{status:206},{status:200,headers:{'content-range':'items 0-0/2'}}]){
+    for(const rows of [[],[{studentId:assignmentId(90),displayName:'Private incomplete proof'}]]){
+      const f=familyPageFixture(()=>Response.json([]),true,()=>Response.json(rows,response));
+      const html=await f.render(after);
+      assert.match(html,/role="alert">Could not verify this page/);
+      assert.ok(html.includes('href="'+familyRoute+'?after='+after+'">Reload this homework page</a>'));
+      assert.doesNotMatch(html,/No published homework|Private incomplete proof|Next page|First page/);
+      assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:familyApi,query:{limit:'31',after}},
+        {path:linkedApi,query:{limit:'1'}}]);
+    }
+  }
+});
+
 test('restoring the exact linked homework page requests a fresh authorized page instead of keeping the former class',async()=>{
   const after=assignmentId(40);
   let current: 'formerly-linked-class'|'remaining-linked-class'|'unlinked'='formerly-linked-class';

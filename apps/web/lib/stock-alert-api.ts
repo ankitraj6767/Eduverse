@@ -10,9 +10,16 @@ const exact=(school:string,item:string)=>root(school)+'/items/'+stockAlertId.par
 export async function schoolStockAlertCapability(token:string,school:string){
   return stockAlertCapabilitySchema.parse(await(await response(low(school)+'/capabilities',token)).json());
 }
+export class StockLowPageUnavailable extends Error {}
 export async function listSchoolLowStock(token:string,school:string,after?:string){
   const query=new URLSearchParams({limit:String(STOCK_ALERT_PAGE+1),...(after?{after:stockAlertId.parse(after)}:{})});
-  const rows=z.array(stockLowRow).max(STOCK_ALERT_PAGE+1).parse(await(await response(low(school)+'?'+query,token)).json());
+  const result=await response(low(school)+'?'+query,token);
+  // An incomplete page proves neither a shortage nor an empty queue.
+  if(result.status!==200||result.headers.has('Content-Range')){
+    await result.body?.cancel().catch(()=>{});
+    throw new StockLowPageUnavailable('Incomplete low-stock page');
+  }
+  const rows=z.array(stockLowRow).max(STOCK_ALERT_PAGE+1).parse(await result.json());
   if(rows.some((row,index)=>row.itemId<=(index?rows[index-1].itemId:after??'')))throw new Error('Unexpected low-stock page order');
   return rows;
 }

@@ -510,6 +510,30 @@ test('verified applicant submits a configured private application without school
             await expect(released.getByRole('link',{name:/Open report card/})).toHaveCount(0);
             await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
             await expect(guardian.getByRole('button',{name:/Download PDF|Print report card/})).toHaveCount(0);
+            // The ordinary workspace chooser must converge on the same case-enrolled
+            // child as the attendance shortcut, without silently opening a report.
+            await guardian.getByRole('navigation',{name:'Breadcrumb',exact:true})
+              .getByRole('link',{name:'Cedar School',exact:true}).click();
+            const portalLink=guardian.getByRole('link',{name:'My report cards',exact:true});
+            await expect(portalLink).toHaveAttribute('href',reportPath);
+            await portalLink.click();
+            await expect(guardian.getByRole('link',{name:'View my report cards',exact:true})).toHaveCount(0);
+            await guardian.getByRole('link',{name:'Choose a linked child',exact:true}).click();
+            await expect(guardian.getByRole('link',{name:/^View reports for /})).toHaveCount(1);
+            const ordinaryChild=guardian.getByRole('link',{name:'View reports for '+applicantName,exact:true});
+            await expect(ordinaryChild).toHaveAttribute('href',reportPath+selectedChild);
+            const [ordinaryResponse]=await Promise.all([
+              guardian.waitForResponse(reply=>reply.request().isNavigationRequest()&&
+                reply.request().method()==='GET'&&reply.url()===baseURL+reportPath+selectedChild),
+              ordinaryChild.click(),
+            ]);
+            expect(ordinaryResponse.status()).toBe(200);
+            expect(ordinaryResponse.headers()['cache-control']).toContain('no-store');
+            expect(guardian.url()===response.url()&&guardian.url()===baseURL+reportPath+selectedChild).toBe(true);
+            await expect(released.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
+            await expect(released.getByRole('link',{name:/Open report card/})).toHaveCount(0);
+            await expect(guardian.getByRole('article',{name:'Released report card',exact:true})).toHaveCount(0);
+            await expect(guardian.getByRole('button',{name:/Download PDF|Print report card/})).toHaveCount(0);
           });
           await test.step('diag:released-reports-deny-unlinked-child-and-cross-school',async()=>{
             // Change one boundary at a time from the successful report URL:

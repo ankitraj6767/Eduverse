@@ -29,7 +29,8 @@ export default async function FamilyHomeworkPage({ params, searchParams }: {
   // An empty response may also mean the last guardian link was revoked before this read.
   // Confirm the current link only for an otherwise valid empty page; never expose the proof row.
   if (records?.length === 0) {
-    const linked = await academicView(linkedChildren(token, school.id, undefined, 1)).catch((error: unknown) => {
+    const linked = await academicView(linkedChildren(token, school.id, undefined, 1,
+      { requireCompleteResponse: true })).catch((error: unknown) => {
       if (error instanceof ZodError || error instanceof SyntaxError ||
           (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return null;
