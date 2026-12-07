@@ -29,11 +29,11 @@ const publicationQuery={on:startsOn,revision:'2'};
 const capacityQuery={publicationOn:startsOn,publicationRevision:'2'};
 type Capability={canReadCapacity:boolean;canManageCapacity:boolean;canRegisterSelf:boolean;canReadLinkedChildren:boolean;schoolToday:string};
 
-function fixture({role='read',config=defaultConfig,context=event,configStatus=200,calendarRead=false,
+function fixture({role='read',config=defaultConfig,context=event,configStatus=200,contextStatus=200,contextError,configError,calendarRead=false,
   publicationReply=()=>Response.json([published]),calendarViewForTest=calendarView,
   listReply=()=>Response.json([{...published,revision:1}]),capabilityReply=(flags:Capability)=>Response.json(flags)}:{
   role?:'read'|'manage'|'both'|'none';config?:typeof defaultConfig|typeof noConfiguration;
-  context?:typeof event;configStatus?:number;calendarRead?:boolean;
+  context?:typeof event;configStatus?:number;contextStatus?:number;contextError?:Error;configError?:Error;calendarRead?:boolean;
   publicationReply?:()=>Response;calendarViewForTest?:typeof calendarView;listReply?:()=>Response;capabilityReply?:(flags:Capability)=>Response;
 }={}){
   const calls:string[]=[];
@@ -62,9 +62,13 @@ function fixture({role='read',config=defaultConfig,context=event,configStatus=20
     }
     if(path===caps)return capabilityReply({canReadCapacity:read,canManageCapacity:manage,canRegisterSelf:false,
       canReadLinkedChildren:false,schoolToday:today});
-    if(path===exact+'/context')return Response.json(context);
+    if(path===exact+'/context'){
+      if(contextError)throw contextError;
+      return contextStatus===200?Response.json(context):new Response(null,{status:contextStatus});
+    }
     assert.equal(path,exact);
     assert.ok(read,'Manage-only view must not fetch private configuration');
+    if(configError)throw configError;
     return configStatus!==200?new Response(null,{status:configStatus}):Response.json(config);
   };
   function load(file:string):Record<string,unknown>{
@@ -334,4 +338,72 @@ test('exact publication retry retains authorized navigation on an outage; malfor
   const noCalendar=fixture({role:'none'});
   await assert.rejects(noCalendar.renderPublication({...publicationQuery,...source}),error=>error===denied);
   assert.deepEqual(noCalendar.calls,[member]);
+});
+
+test('staff can retry the same publication-bound capacity read after settings become temporarily unavailable',async()=>{
+  for(const configFailure of [{configStatus:429},{configStatus:503},{configError:new DOMException('Synthetic timeout','TimeoutError')}]){
+    const f=fixture({role:'both',calendarRead:true,...configFailure});
+    const html=await f.render(capacityQuery);
+    assert.match(html,/Seat details could not be loaded/);
+    assert.doesNotMatch(html,/Synthetic published event|Occupied seats|Capacity revision|Existing capacity form|No seat registration settings have been created/);
+    assert.deepEqual(f.calls,[member,caps,calendar,exact+'/context',exact]);
+    const retry=hrefFor(html,'Retry this exact event');
+    assert.equal(retry.pathname,readRouteId);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),capacityQuery);
+    assert.equal(hrefFor(html,'Back to event publication check').pathname,publicationHref);
+    const recovered=fixture({role:'both',calendarRead:true});
+    assert.match(await recovered.render(Object.fromEntries(retry.searchParams)),/17 of 32/);
+    assert.deepEqual(recovered.calls,[member,caps,calendar,exact+'/context',exact]);
+  }
+});
+
+test('unavailable capacity context preserves only authorized calendar return hints and does not read settings',async()=>{
+  const hint={calendarFrom:calendarView.from,calendarTo:calendarView.to,calendarAfter:calendarView.after};
+  const f=fixture({contextStatus:503,calendarRead:true});
+  const html=await f.render({...hint,untrusted:'discard'});
+  const retry=hrefFor(html,'Retry this exact event');
+  assert.equal(retry.pathname,readRouteId);
+  assert.deepEqual(Object.fromEntries(retry.searchParams),hint);
+  assert.deepEqual(Object.fromEntries(hrefFor(html,'Back to school calendar').searchParams),calendarView);
+  assert.doesNotMatch(html,/Occupied seats|Existing capacity form/);
+  assert.deepEqual(f.calls,[member,caps,exact+'/context']);
+  const manage=fixture({contextStatus:503,role:'manage'});
+  const manageHtml=await manage.render(hint);
+  assert.equal(hrefFor(manageHtml,'Retry this exact event').href,origin+readRouteId);
+  assert.doesNotMatch(manageHtml,/Back to school calendar|Existing capacity form/);
+  assert.deepEqual(manage.calls,[member,caps,exact+'/context']);
+});
+
+
+test('only recognized transport interruption offers same-scope retry; unexpected TypeErrors propagate',async()=>{
+  const hint={calendarFrom:calendarView.from,calendarTo:calendarView.to,calendarAfter:calendarView.after};
+  const network=new TypeError('fetch failed',{cause:Object.assign(new Error('Synthetic socket detail'),{code:'UND_ERR_SOCKET'})});
+  const aborted=new DOMException('Synthetic abort detail','AbortError');
+  for(const failure of [network,aborted]){
+    const context=fixture({calendarRead:true,role:'both',contextError:failure});
+    const contextHtml=await context.render(hint);
+    assert.match(contextHtml,/Seat details could not be loaded/);
+    assert.doesNotMatch(contextHtml,/Synthetic (socket|abort) detail|Synthetic published event|Occupied seats|Existing capacity form/);
+    assert.deepEqual(Object.fromEntries(hrefFor(contextHtml,'Retry this exact event').searchParams),hint);
+    assert.deepEqual(Object.fromEntries(hrefFor(contextHtml,'Back to school calendar').searchParams),calendarView);
+    assert.deepEqual(context.calls,[member,caps,exact+'/context']);
+
+    const settings=fixture({calendarRead:true,role:'both',configError:failure});
+    const settingsHtml=await settings.render(capacityQuery);
+    const retry=hrefFor(settingsHtml,'Retry this exact event');
+    assert.equal(retry.pathname,readRouteId);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),capacityQuery);
+    assert.doesNotMatch(settingsHtml,/Synthetic published event|Occupied seats|Existing capacity form/);
+    assert.deepEqual(settings.calls,[member,caps,calendar,exact+'/context',exact]);
+    const ready=fixture({role:'both',calendarRead:true});
+    assert.match(await ready.render(Object.fromEntries(retry.searchParams)),/17 of 32/);
+    assert.deepEqual(ready.calls,settings.calls);
+  }
+  for(const error of [new TypeError('Synthetic implementation error'),new TypeError('fetch failed')]){
+    for(const where of ['contextError','configError'] as const){
+      const f=fixture({calendarRead:true,role:'both',[where]:error});
+      await assert.rejects(f.render(capacityQuery),(cause:unknown)=>cause===error);
+      assert.deepEqual(f.calls,[member,caps,calendar,exact+'/context',...(where==='configError'?[exact]:[])]);
+    }
+  }
 });

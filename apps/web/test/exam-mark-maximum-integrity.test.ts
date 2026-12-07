@@ -27,8 +27,8 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows,
-  sessionReply,rosterReply}:{
-  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;
+  sessionReply,rosterReply,reprovedRows,exactPath=exact}:{
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];exactPath?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -45,10 +45,13 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===sessions)return sessionReply?.()??Response.json([session]);
     if(path===roster){
-      if(++readRoster>1 && confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
+      if(++readRoster>1){
+        if(confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
+        if(reprovedRows)return Response.json(reprovedRows);
+      }
       return rosterReply?.()??Response.json(rosterRows??(onRoster?[learner]:[]));
     }
-    assert.equal(path,exact);
+    assert.equal(path,exactPath);
     if(selectedStatus instanceof Error)throw selectedStatus;
     return selectedStatus===200?Response.json(selectedMark):new Response('Private synthetic mark error',{status:selectedStatus});
   };
@@ -276,4 +279,32 @@ test('unverified sessions or roster preserve the exact staff retry without names
   await assert.rejects(denied.render(),unavailable);
   assert.deepEqual(denied.paths(),[member,sessions,roster]);
   assert.match(await fixture().render(),/Existing mark editor/);
+});
+
+test('the first-mark view renders only the roster that reconfirmed the selected student, including its next page',async()=>{
+  const renamed={...learner,studentName:'Synthetic current name'};
+  const earlierPeer={studentId:id(67),studentName:'Synthetic removed peer'};
+  const laterPage=Array.from({length:25},(_,i)=>({studentId:id(42+i),studentName:'Synthetic current peer '+String(i+1)}));
+  const f=fixture({markStatus:404,permissions:['exams.marks.enter'],rosterRows:[learner,earlierPeer],reprovedRows:[renamed,...laterPage]});
+  const html=await f.render();
+  assert.match(html,/Synthetic current name’s mark/);
+  assert.match(html,/Synthetic current peer 24/);
+  assert.doesNotMatch(html,/Synthetic learner|Synthetic removed peer|Synthetic current peer 25/);
+  assert.match(html,/No mark recorded for this student/);
+  assert.match(html,/data-mark-maximum="none" data-editor-grants="exams.marks.enter"/);
+  const href=html.match(/href="([^"]+)"[^>]*>Next page <span/)?.[1];
+  assert.ok(href);
+  const retry=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(retry.pathname,app);
+  assert.deepEqual(Object.fromEntries(retry.searchParams),{exam:session.id,sessionAfter:query.sessionAfter,after:id(65)});
+  assert.deepEqual(f.calls,[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}]);
+});
+
+test('a reproof moving the selected student beyond the visible roster never shows a first-mark state',async()=>{
+  const earlier=Array.from({length:25},(_,i)=>({studentId:id(41+i),studentName:'Synthetic earlier peer '+String(i+1)}));
+  const selected={studentId:id(66),studentName:'Synthetic later selection'};
+  const exactSelected=base+'/exam-sessions/'+session.id+'/students/'+selected.studentId+'/mark';
+  const f=fixture({markStatus:404,permissions:['exams.marks.enter'],rosterRows:[selected],reprovedRows:[...earlier,selected],exactPath:exactSelected});
+  await assert.rejects(f.render({...query,student:selected.studentId}),unavailable);
+  assert.deepEqual(f.paths(),[member,sessions,roster,exactSelected,roster]);
 });

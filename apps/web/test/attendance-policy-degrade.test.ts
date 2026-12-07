@@ -48,6 +48,7 @@ class ApiError extends Error {
 const year = {id: yearId, startsOn: '2026-08-01', endsOn: '2027-06-01', label: 'Academic year'};
 const group = {yearId, classId, startsOn: year.startsOn, endsOn: year.endsOn, yearLabel: year.label,
   label: 'Grade seven', section: 'A', attendanceAvailable: true, canMarkAttendance: true};
+const academicClass = {id: classId, yearId, label: group.label, section: group.section};
 const roster = [
   marks.attendanceRosterRowSchema.parse({studentId: recordedId, studentNumber: 'S-021', displayName: 'Synthetic recorded', status: 'PRESENT', revision: 4}),
   marks.attendanceRosterRowSchema.parse({studentId: newId, studentNumber: 'S-022', displayName: 'Synthetic initial', status: null, revision: null}),
@@ -58,6 +59,7 @@ const capability = (requiresApprovalForExisting: boolean) =>
 type Options = { writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
   markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown;
   editorState?: marks.AttendanceMarkState; clientTransportError?: Error;
+  academicYears?: typeof year[]; academicClasses?: typeof academicClass[];
   canonicalRoster?: typeof roster; otherAssigned?: typeof group; writePolicyForPath?: (path: string) => unknown; };
 
 function fixture(route: Route, options: Options = {}) {
@@ -78,7 +80,8 @@ function fixture(route: Route, options: Options = {}) {
       if (options.membershipError) throw options.membershipError;
       return [{id: schoolId, displayName: 'Synthetic school', permissions}];
     },
-    academicYears: async () => [year], academicClasses: async () => [{id: classId, yearId, label: group.label, section: group.section}],
+    academicYears: async () => options.academicYears??[year],
+    academicClasses: async () => options.academicClasses??[academicClass],
     attendanceRoster: async (...args: unknown[]) => {
       calls.push(['roster', ...args]);
       if (options.rosterError) throw options.rosterError;
@@ -682,4 +685,34 @@ test('a selectable existing staff mark waits for hydration before offering or di
   form.set('expectedRevision','4');
   assert.deepEqual((await ready.dispatch({kind:'idle'},form)).saved,saved);
   assert.deepEqual(ready.writes,[[token,schoolId,yearId,classId,date,recordedId,{status:'EXCUSED',expectedRevision:4}]]);
+});
+
+test('staff attendance holds an ambiguous selected year or class without reading or displaying any marks', async () => {
+  for (const options of [
+    {academicYears:[year,{...year,id:yearId.toUpperCase(),label:'Conflicting year'}]},
+    {academicClasses:[academicClass,{...academicClass,id:classId.toUpperCase(),label:'Conflicting class'}]},
+    {academicClasses:[academicClass,{...academicClass,yearId:recordedId,label:'Conflicting class'}]},
+    {academicYears:[{...year,startsOn:year.endsOn,endsOn:year.startsOn}]},
+  ]) {
+    const f = fixture('attendance', options);
+    const html = await f.page();
+    assert.match(html, /Attendance scope could not be verified/);
+    assert.ok(html.includes('href="' + retryPath('attendance') + '"'));
+    assert.doesNotMatch(html, /Grade seven|Academic year|Conflicting year|Conflicting class|Synthetic recorded|Synthetic initial|Batch attendance|Attendance corrections|No students are listed/);
+    assert.deepEqual(f.calls, [['membership', token]]);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test('staff attendance ignores unrelated metadata duplicates but still requires the selected year and class', async () => {
+  const otherYear = {...year,id:recordedId,label:'Another year'};
+  const otherClass = {...academicClass,id:recordedId,label:'Another class'};
+  const f = fixture('attendance', {
+    academicYears:[otherYear,year,otherYear], academicClasses:[otherClass,academicClass,otherClass],
+  });
+  assert.match(await f.page(), /Synthetic recorded/);
+  assert.deepEqual(f.calls.filter(([kind])=>kind==='roster'), [['roster',token,schoolId,yearId,classId,date,cursor]]);
+  const missing = fixture('attendance', {academicClasses:[otherClass]});
+  await assert.rejects(missing.page(), /fixture-not-found/);
+  assert.deepEqual(missing.calls, [['membership',token]]);
 });

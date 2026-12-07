@@ -54,10 +54,10 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const session = currentSessions.find(({ id }) => id === query.exam);
   if (query.exam && !session) notFound();
   const rosterAvailable = session && session.maximumPoints !== null && markGrants.length > 0;
-  const roster = rosterAvailable ? await markPageRead(markRoster(token, school.id, session.id, query.after)) : [];
+  let roster = rosterAvailable ? await markPageRead(markRoster(token, school.id, session.id, query.after)) : [];
   if (roster === null) return <UnverifiedMarkPage school={school} query={query} scope="roster" />;
-  const currentRoster = roster.slice(0, MARK_PAGE);
-  const student = currentRoster.find(({ studentId }) => studentId === query.student);
+  let currentRoster = roster.slice(0, MARK_PAGE);
+  let student = currentRoster.find(({ studentId }) => studentId === query.student);
   if ((query.after && !rosterAvailable) || (query.student && !student)) notFound();
   let markUnavailable = false;
   const mark = session && student ? await academicView(currentExamMark(token, school.id, session.id, student.studentId)).catch((error: unknown) => {
@@ -71,7 +71,13 @@ export default async function ExamMarksPage({ params, searchParams }: {
   if (session && student && mark === null && !markUnavailable) {
     const current = await markPageRead(markRoster(token, school.id, session.id, query.after));
     if (current === null) return <UnverifiedMarkPage school={school} query={query} scope="roster" />;
-    if (!current.slice(0, MARK_PAGE).some(({ studentId }) => studentId === student.studentId)) notFound();
+    const verifiedPage = current.slice(0, MARK_PAGE);
+    const verifiedStudent = verifiedPage.find(({ studentId }) => studentId === query.student);
+    if (!verifiedStudent) notFound();
+    // Display the same roster that confirmed current membership, including its pagination boundary.
+    roster = current;
+    currentRoster = verifiedPage;
+    student = verifiedStudent;
   }
   const lastSession = currentSessions.at(-1);
   const lastStudent = currentRoster.at(-1);

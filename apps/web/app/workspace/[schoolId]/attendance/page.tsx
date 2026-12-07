@@ -44,10 +44,26 @@ export default async function ClassAttendance({ params, searchParams }: {
   const [years, classes] = await Promise.all([
     checked(academicYears(token, school.id)), checked(academicClasses(token, school.id, yearId.data)),
   ]);
-  const year = years.find((item) => item.id === yearId.data);
-  const classRecord = classes.find((item) => item.id === classId.data && item.yearId === yearId.data);
+  const matchingYears = years.filter((item) => item.id.toLowerCase() === yearId.data.toLowerCase());
+  const matchingClasses = classes.filter((item) => item.id.toLowerCase() === classId.data.toLowerCase());
+  const year = matchingYears.find((item) => item.id === yearId.data);
+  const classRecord = matchingClasses.find((item) => item.id === classId.data && item.yearId === yearId.data);
   if (!year || !classRecord) notFound();
   const parsed = attendanceDateSchema.safeParse(query.date);
+  if (matchingYears.length !== 1 || matchingClasses.length !== 1 || year.startsOn > year.endsOn) {
+    // The caller's validated selection is navigation only until unambiguous metadata returns.
+    const retry = '/workspace/' + school.id + '/attendance?' + new URLSearchParams({
+      year: yearId.data, class: classId.data, ...(parsed.success ? { date: parsed.data } : {}),
+      ...(cursor.data ? { after: cursor.data } : {}),
+    });
+    return <div className="page-shell"><main id="content" className="workspace-main">
+      <section className="panel" aria-labelledby="unverified-attendance-scope">
+        <h1 id="unverified-attendance-scope">Attendance scope could not be verified</h1>
+        <p role="status">No marks are shown until the selected academic year and class can be verified.</p>
+        <a className="button secondary" href={retry}>Reload attendance</a>
+      </section>
+    </main></div>;
+  }
   const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
   const date = inYear ? parsed.data : null;
   const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);

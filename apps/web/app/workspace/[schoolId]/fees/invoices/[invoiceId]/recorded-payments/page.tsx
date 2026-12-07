@@ -43,7 +43,9 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
     // Recover only after exact issued-invoice access, without interpreting
     // an incomplete envelope as a valid amount, receipt or end of this page.
     if (cause instanceof IncompleteStaffFeeLedgerRead ||
-        (cause instanceof ApiError && cause.status >= 500 && cause.status < 600))
+        (cause instanceof ApiError && cause.status >= 500 && cause.status < 600) ||
+        (cause instanceof DOMException && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) ||
+        (cause instanceof TypeError && cause.message === 'fetch failed' && cause.cause instanceof Error))
       return unavailable('Recorded receipts could not be loaded right now.');
     throw cause;
   }

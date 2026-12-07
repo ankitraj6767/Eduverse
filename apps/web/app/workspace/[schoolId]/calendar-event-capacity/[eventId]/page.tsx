@@ -13,6 +13,10 @@ import {CapacityForm} from '../form';
 
 export const metadata:Metadata={title:'Exact event seat capacity',robots:{index:false,follow:false}};
 export const dynamic='force-dynamic';
+const temporarilyUnavailable=(error:unknown)=>
+  (error instanceof ApiError&&(error.status===429||(error.status>=500&&error.status<=599)))||
+  (error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))||
+  (error instanceof TypeError&&error.message==='fetch failed'&&error.cause instanceof Error);
 export default async function ExactEventCapacity({params,searchParams}:{params:Promise<{schoolId:string;eventId:string}>;
   searchParams?:Promise<Record<string,string|string[]|undefined>>}){
   const {schoolId,eventId}=await params;
@@ -41,23 +45,37 @@ export default async function ExactEventCapacity({params,searchParams}:{params:P
     });
     if(publication.on<=schoolToday)return unavailable(publicationBack);
     const verified=await academicView(exactEventPublication(token,school.id,{event:scope.event,...publication})).catch((error:unknown)=>{
-      if(error instanceof UnverifiedEventPublication||
-        (error instanceof ApiError&&(error.status===429||error.status>=500))||
-        (error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))||error instanceof TypeError)return null;
+      if(error instanceof UnverifiedEventPublication||temporarilyUnavailable(error))return null;
       throw error;
     });
     if(verified?.kind!=='published')return unavailable(publicationBack);
   }
-  const event=await academicView(getCalendarEventCapacityContext(token,scope));
-  if(publicationBack&&event.startsOn!==publication?.on)return unavailable(publicationBack);
-  const config=grants.canRead?await academicView(readCalendarEventCapacity(token,scope)):null;
-  const conflictingWindow=config?.closesOn!=null&&config.closesOn>=event.startsOn;
-  const today=(conflictingWindow?undefined:config?.schoolToday)??schoolToday;
   // Return hints only restore the calendar view; they never affect event scope.
   const window=calendarWindowSchema.safeParse({from:query?.calendarFrom,to:query?.calendarTo,after:query?.calendarAfter});
-  const calendarBack=calendarStaff&&window.success&&
-    (!window.data.after||(window.data.after===window.data.after.toLowerCase()&&window.data.after<event.eventId))
-    ? calendarEventUrl(school.id,window.data) : null;
+  const source=calendarStaff&&window.success&&
+    (!window.data.after||(window.data.after===window.data.after.toLowerCase()&&window.data.after<scope.event))?window.data:null;
+  const calendarBack=source?calendarEventUrl(school.id,source):null;
+  let event:Awaited<ReturnType<typeof getCalendarEventCapacityContext>>;
+  let config:Awaited<ReturnType<typeof readCalendarEventCapacity>>|null=null;
+  try{
+    event=await academicView(getCalendarEventCapacityContext(token,scope));
+    if(publicationBack&&event.startsOn!==publication?.on)return unavailable(publicationBack);
+    if(grants.canRead)config=await academicView(readCalendarEventCapacity(token,scope));
+  }catch(error){
+    if(!temporarilyUnavailable(error))throw error;
+    const retryQuery=publication?new URLSearchParams({publicationOn:publication.on,publicationRevision:String(publication.revision)}):
+      source?new URLSearchParams({calendarFrom:source.from,calendarTo:source.to,
+        ...(source.after?{calendarAfter:source.after}:{})}):null;
+    const retry=eventCapacityPath(school.id,scope.event)+(retryQuery?'?'+retryQuery:'');
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
+      <p role="status">Seat details could not be loaded. No registration settings are shown.</p>
+      <p><a href={retry}>Retry this exact event</a></p>
+      {publicationBack&&<p><a href={publicationBack}>Back to event publication check</a></p>}
+      {calendarBack&&<p><a href={calendarBack}>Back to school calendar</a></p>}
+    </HomeworkFrame>;
+  }
+  const conflictingWindow=config?.closesOn!=null&&config.closesOn>=event.startsOn;
+  const today=(conflictingWindow?undefined:config?.schoolToday)??schoolToday;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="Exact event seat capacity">
     {publicationBack&&<p><a href={publicationBack}>Back to event publication check</a></p>}
     {calendarBack&&<p><a href={calendarBack}>Back to school calendar</a></p>}

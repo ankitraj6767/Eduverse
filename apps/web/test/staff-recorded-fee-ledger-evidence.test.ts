@@ -37,7 +37,7 @@ const row = (n: number, amountMinor: number, reversed = false) => ({
 
 async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof row>>, after?: string, permissions=grants,
     options:{ledgerStatus?:number,invoiceStatus?:number,invoiceState?:'ISSUED'|'DRAFT',routeSchool?:string,invoiceMismatch?:boolean,
-      invalidLedger?:boolean,ledgerEnvelope?:ResponseInit}={}) {
+      invalidLedger?:boolean,ledgerEnvelope?:ResponseInit,ledgerError?:Error,invoiceError?:Error}={}) {
   const cache = new Map<string, object>(), calls: string[] = [];
   const fixtureFetch:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);
@@ -52,6 +52,7 @@ async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof 
     }
     if(input.pathname===invoiceApi){
       calls.push('invoice');
+      if(options.invoiceError)throw options.invoiceError;
       if(options.invoiceStatus)return new Response(null,{status:options.invoiceStatus});
       const state=options.invoiceState??'ISSUED';
       return Response.json({invoice:{...invoice,state,id:options.invoiceMismatch?id(109):invoice.id,
@@ -61,6 +62,7 @@ async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof 
     const suffix = after ? '&after=' + after : '';
     assert.equal(input.pathname+input.search,apiPath+suffix);
     calls.push('ledger');
+    if(options.ledgerError)throw options.ledgerError;
     if(options.ledgerStatus)return new Response(null,{status:options.ledgerStatus});
     if(options.invalidLedger)return Response.json({balance:'not a ledger'});
     return Response.json({balance:balance(recordedMinor),payments},options.ledgerEnvelope);
@@ -250,4 +252,36 @@ test('an incomplete HTTP receipt page never exposes amounts, records or actions 
   assert.match(html,/Fixture reverse/);
   assert.ok(html.includes(row(4,40).receiptReference));
   assert.deepEqual(restored.calls,['school','invoice','ledger']);
+});
+
+test('a lost staff ledger read leaves the exact issued invoice and cursor retryable without showing any receipt or action',async()=>{
+  const after=id(10),receipt=row(11,40);
+  const failures=[
+    new DOMException('Synthetic fetch deadline','TimeoutError'),
+    new DOMException('Synthetic request interrupted','AbortError'),
+    new TypeError('fetch failed',{cause:new Error('Synthetic network loss')}),
+  ];
+  for(const ledgerError of failures){
+    const f=await fixture(40,[receipt],after,grants,{ledgerError});
+    const html=await f.render();
+    assert.match(html,/Recorded receipts could not be loaded right now/);
+    assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
+    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+after+'">Refresh ledger'));
+    assert.deepEqual(f.calls,['school','invoice','ledger']);
+  }
+  const recovered=await fixture(40,[receipt],after,grants);
+  assert.ok((await recovered.render()).includes(receipt.receiptReference));
+  assert.deepEqual(recovered.calls,['school','invoice','ledger']);
+});
+
+test('only typed transport loss after verifying the issued invoice is eligible for staff ledger recovery',async()=>{
+  const invoiceError=new DOMException('Synthetic invoice timeout','TimeoutError');
+  const invoice=await fixture(0,[],undefined,readOnly,{invoiceError});
+  await assert.rejects(invoice.render(),{name:'TimeoutError',message:invoiceError.message});
+  assert.deepEqual(invoice.calls,['school','invoice']);
+  const ledgerError=new TypeError('Synthetic unexpected application type error');
+  const ledger=await fixture(0,[],undefined,readOnly,{ledgerError});
+  await assert.rejects(ledger.render(),{name:'TypeError',message:ledgerError.message});
+  assert.deepEqual(ledger.calls,['school','invoice','ledger']);
 });
