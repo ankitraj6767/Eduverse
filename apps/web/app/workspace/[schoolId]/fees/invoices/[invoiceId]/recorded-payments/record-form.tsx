@@ -12,6 +12,7 @@ export function RecordFeeForm({ school, invoice, currency, digits }: { school: s
   const [recovery, setRecovery] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const flight = useRef(false);
+  const completed = useRef(false);
 
   useEffect(() => {
     try {
@@ -24,7 +25,7 @@ export function RecordFeeForm({ school, invoice, currency, digits }: { school: s
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (flight.current || !storageReady || result?.ok) return;
+    if (flight.current || completed.current || !storageReady || result?.ok) return;
     const form = new FormData(e.currentTarget);
     const fields = recordPaymentFields.safeParse({method: form.get('method'), amount: form.get('amount'),
       receivedOn: form.get('receivedOn'), confirmed: form.get('confirmed')});
@@ -46,6 +47,8 @@ export function RecordFeeForm({ school, invoice, currency, digits }: { school: s
     try {
       const reply = await recordReceivedPayment(school, invoice, operation, form);
       if (reply.ok) {
+        // A queued handler can still see the old render after the operation key is cleared.
+        completed.current = true;
         // Do not replace it while any attempt is unconfirmed. A failed local cleanup leaves a safe replay.
         try { if (sessionStorage.getItem(key) === operation) sessionStorage.removeItem(key); } catch { }
         setRecovery(false);

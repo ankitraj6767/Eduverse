@@ -128,12 +128,16 @@ function fixture({status = 200, headers, grants = roles, body = present}: {
   }
 
 
-  const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/academics/placement-provenance/page.tsx')) as {
-    default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string>>}) => Promise<ReactNode>;
-  };
-  return { requests, render: (selection: string) => Page({
-    params: Promise.resolve({schoolId: scope.school}), searchParams: Promise.resolve({selection}),
-  }).then(renderToStaticMarkup) };
+  function render(path: 'placement-provenance'|'promotion', selection: string) {
+    const {default: Page} = load(resolve(web, 'app/workspace/[schoolId]/academics', path, 'page.tsx')) as {
+      default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<Record<string, string>>}) => Promise<ReactNode>;
+    };
+    return Page({
+      params: Promise.resolve({schoolId: scope.school}), searchParams: Promise.resolve({selection}),
+    }).then(renderToStaticMarkup);
+  }
+  return { requests, render: (selection: string) => render('placement-provenance',selection),
+    renderPromotion: (selection: string) => render('promotion',selection) };
 }
 
 test('incomplete exact placement read cannot certify no outgoing promotion and retries only the same signed selection', async () => {
@@ -170,4 +174,58 @@ test('incomplete exact placement read cannot certify no outgoing promotion and r
   const wrong=fixture();
   await assert.rejects(wrong.render(await sealPlacementProvenance(routeKey,'other session',scope)),noAccess);
   assert.deepEqual(wrong.requests,[membership]);
+});
+
+
+const originalCase={caseId:id(12),caseListAfter:id(13),revisionAfter:17};
+const linkedStaffGrants=[...roles,'academics.read','admissions.read'];
+const linkedSelection=()=>sealPlacementProvenance(routeKey,actor,scope,originalCase,rosterAfter);
+const falseAbsence={...present,outgoingPromotionRecordedAt:null};
+const wrongMedia={'Content-Type':'text/plain; charset=utf-8'};
+
+test('wrong-media provenance cannot offer promotion or hide a real outgoing record after linked staff retry', async () => {
+  const selection=await linkedSelection();
+  const f=fixture({headers:wrongMedia,body:falseAbsence,grants:linkedStaffGrants});
+  const unverified=await f.render(selection);
+  assert.match(unverified,/Placement evidence could not be verified/);
+  assert.doesNotMatch(unverified,/No outgoing promotion recorded|Recorded evidence|Review student promotion|Back to this admission case/);
+  const link=(markup:string,text:string)=>markup.match(new RegExp('href="([^"]+)"[^>]*>'+text+'<[/]a>'))?.[1].replaceAll('&amp;','&');
+  const retry=link(unverified,'Retry this placement read');
+  assert.equal(retry,placementProvenancePath(scope.school,selection));
+  assert.equal(link(unverified,'Back to selected class'),roster);
+  assert.deepEqual(f.requests,[membership,exact]);
+
+  const receipt=fixture({headers:{'Content-Type':'Application/JSON; charset=UTF-8'},grants:linkedStaffGrants});
+  const restored=await receipt.render(new URL(retry!,'https://fictional.example').searchParams.get('selection')!);
+  assert.match(restored,/2026-11-27 08:29:01\.001-03:30/);
+  assert.doesNotMatch(restored,/No outgoing promotion recorded|Review student promotion|Retry this placement read/);
+  assert.equal(link(restored,'Back to this admission case'),
+    '/workspace/'+scope.school+'/admissions/'+originalCase.caseId+'?'+new URLSearchParams({
+      caseListAfter:originalCase.caseListAfter,revisionAfter:String(originalCase.revisionAfter),
+    }));
+  assert.equal(link(restored,'Back to selected class'),roster);
+  assert.deepEqual(receipt.requests,[membership,exact]);
+
+  const genuineAbsence=fixture({body:falseAbsence,grants:linkedStaffGrants});
+  const healthy=await genuineAbsence.render(selection);
+  assert.match(healthy,/No outgoing promotion recorded for this placement/);
+  assert.equal(link(healthy,'Review student promotion'),
+    '/workspace/'+scope.school+'/academics/promotion?'+new URLSearchParams({selection}));
+  assert.deepEqual(genuineAbsence.requests,[membership,exact]);
+});
+
+test('a bookmarked promotion review stops at wrong-media source evidence without successor reads or actions', async () => {
+  const selection=await linkedSelection();
+  const f=fixture({headers:wrongMedia,body:falseAbsence,grants:linkedStaffGrants});
+  const unavailable=await f.renderPromotion(selection);
+  assert.match(unavailable,/The exact promotion review could not be verified. No promotion was sent./);
+  assert.match(unavailable,/Check this exact selection again/);
+  assert.doesNotMatch(unavailable,/Configured next academic year|Choose a class in|Review the exact destination|<form/);
+  assert.deepEqual(f.requests,[membership,exact]);
+
+  const receipt=fixture({grants:linkedStaffGrants});
+  const restored=await receipt.renderPromotion(selection);
+  assert.match(restored,/An outgoing promotion is already recorded for this source placement/);
+  assert.doesNotMatch(restored,/Configured next academic year|Choose a class in|Review the exact destination|<form/);
+  assert.deepEqual(receipt.requests,[membership,exact]);
 });

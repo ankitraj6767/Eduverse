@@ -98,6 +98,41 @@ test('synthetic platform operator provisions a private tenant and its verified o
       await expect(member.locator('main#content [data-workspace-accent] circle')).toHaveAttribute('fill', '#0A224F');
       expect((await request.post(api + '/api/v1/platform/schools/' + created.id + '/owner-invites/rotate',
         {headers, data: {email: 'school-owner@example.test'}})).status()).toBe(409);
+
+      // Claiming the school gives its owner private configuration access, not public visibility.
+      const setupPath = '/workspace/' + created.id + '/setup-review';
+      const ownerSetup = await member.goto(setupPath);
+      expect(ownerSetup?.status()).toBe(200);
+      expect(ownerSetup?.headers()['cache-control']).toContain('no-store');
+      await expect(member.getByRole('heading', {name: 'Review school setup', exact: true})).toBeVisible();
+      const ownerBrand = member.getByRole('region', {name: 'Website and branding', exact: true});
+      await expect(ownerBrand).toContainText('Public school page setting: Disabled.');
+      await expect(ownerBrand).toContainText('Saved brand colour: #0A224F.');
+
+      const portalPath = '/schools/' + slug;
+      const ownerPortal = await member.goto(portalPath);
+      expect(ownerPortal?.status()).toBe(404);
+      expect(await ownerPortal!.text()).not.toContain(name);
+
+      const anonymous = await browser.newContext({baseURL: base});
+      try {
+        const visitor = await anonymous.newPage();
+        const portal = await visitor.goto(portalPath);
+        expect(portal?.status()).toBe(404);
+        const publicBody = await portal!.text();
+        expect(publicBody).not.toContain(name);
+        expect(publicBody).not.toContain('#0A224F');
+        expect((await request.get(api + '/api/v1/public/schools/' + slug)).status()).toBe(404);
+
+        await visitor.goto(setupPath);
+        await expect(visitor).toHaveURL(base + '/workspace');
+        await expect(visitor.getByRole('heading', {name: 'Sign in to Eduverse', exact: true})).toBeVisible();
+        await expect(visitor.getByRole('heading', {name: 'Review school setup', exact: true})).toHaveCount(0);
+        await expect(visitor.getByRole('main')).not.toContainText(name);
+        await expect(visitor.getByRole('main')).not.toContainText('Saved brand colour: #0A224F.');
+      } finally {
+        await anonymous.close();
+      }
     });
   } finally {
     await owner.close();

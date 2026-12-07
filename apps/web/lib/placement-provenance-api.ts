@@ -12,7 +12,8 @@ export async function getPlacementProvenance(token:string,raw:PlacementProvenanc
   const path='/api/v1/schools/'+school+'/academic-years/'+year+'/classes/'+cls+'/students/'+student+'/placement-provenance';
   const result=await response(path,token);
   // Only a complete exact projection can establish presence or absence of a promotion.
-  if(result.status!==200||result.headers.has('Content-Range')){
+  const media=result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(result.status!==200||result.headers.has('Content-Range')||media!=='application/json'){
     await result.body?.cancel().catch(()=>{});
     throw new IncompletePlacementProvenance();
   }
