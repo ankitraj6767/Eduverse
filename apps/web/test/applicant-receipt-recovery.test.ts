@@ -411,7 +411,7 @@ test('other admissions navigation does not infer availability from missing, stal
 
 for(const [label,ownReply] of [
   ['rate limited',429],
-  ['connection failed',new TypeError('Private connection detail')],
+  ['connection failed',new TypeError('fetch failed', {cause:Object.assign(new Error('Private connection detail'), {code:'UND_ERR_SOCKET'})})],
   ['read aborted',new DOMException('Private abort detail','AbortError')],
 ] as const){
   test('owner receipt '+label+' offers only a manual same-form retry',async()=>{

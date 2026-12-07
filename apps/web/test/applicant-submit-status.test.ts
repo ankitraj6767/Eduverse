@@ -354,12 +354,38 @@ test('only an exact 200 signed receipt confirms an outcome; other successful env
   assert.deepEqual(exact.writes,[]);
 });
 
-test('receipt retry never treats refusal, throttling, malformed data or a failed public-form read as an open form',async()=>{
-  for(const readback of [403,429,{...exactReceipt,reference:'Invalid fixture reference'},new TypeError('Synthetic implementation error')]){
+test('owner refusal and malformed receipt still reject without revealing intake or acknowledging a submission',async()=>{
+  for(const [readback,expected] of [
+    [403,{status:403}],
+    [{...exactReceipt,reference:'Invalid fixture reference'},{name:'ZodError'}],
+    [new TypeError('Synthetic implementation error'),{name:'TypeError',message:'Synthetic implementation error'}],
+    [new TypeError('fetch failed'),{name:'TypeError',message:'fetch failed'}],
+  ] as const){
     const f=fixture(exactReceipt,{readback});
-    await assert.rejects(f.renderFreshStatus());
+    await assert.rejects(f.renderFreshStatus(),expected);
     assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+    assert.deepEqual(f.writes,[]);
+    assert.deepEqual(f.invalidations,[]);
   }
+});
+
+test('throttling and a failed connection give only a manual same-form receipt retry',async()=>{
+  const network=new TypeError('fetch failed', {cause:Object.assign(new Error('Private fixture network detail'), {code:'UND_ERR_SOCKET'})});
+  for(const readback of [429,network,new DOMException('Private fixture network detail','TimeoutError'),
+    new DOMException('Private fixture network detail','AbortError')]){
+    const f=fixture(exactReceipt,{readback});
+    const unavailable=await f.renderFreshStatus();
+    assert.match(unavailable,/<h2 id="receipt-unavailable">Application status temporarily unavailable<[/]h2>/);
+    assert.match(unavailable,/Check again before trying to submit an application/);
+    assert.ok(unavailable.includes('href="'+formPage+'">Try checking application status again</a>'));
+    assert.doesNotMatch(unavailable,/Application reference|APP-[A-Z0-9]+|Submitted at|>Approved<|Under review|Application details|Submit application|Review application cancellation|not currently accepting|Private fixture network detail|Synthetic private receipt response/);
+    assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+    assert.deepEqual(f.writes,[]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
+test('a failed receipt and public-form read cannot reopen intake; the same-form read can recover',async()=>{
   const failedBoth=fixture(exactReceipt,{readback:503,publicDefinition:500});
   const uncertain=await failedBoth.renderFreshStatus();
   assert.match(uncertain,/<h2 id="receipt-unavailable">Application status temporarily unavailable<[/]h2>/);
