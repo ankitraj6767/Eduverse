@@ -315,6 +315,40 @@ test('a temporary exact guardian bookmark outage retains the complete selection 
   await assert.rejects(revoked.render(childLink),denied);
   assert.deepEqual(revoked.paths(),[member,linkedApi]);
 });
+test('an exact selected-child list keeps both cursors on a manual retry without opening a report',async()=>{
+  const pending=fixture({linkedReply:503,availability:true});
+  const html=await pending.render(listQuery);
+  assert.match(html,/Could not verify linked students/);
+  assert.doesNotMatch(html,/Synthetic student|Private linked-child upstream reason|Open report card|Download PDF|Check report availability/);
+  const retry=html.match(/href="([^"]+)">Retry this selection<\/a>/)?.[1];
+  assert.ok(retry);
+  const target=new URL(retry.replaceAll('&amp;','&'),origin);
+  assert.equal(target.pathname,app);
+  assert.deepEqual(Object.fromEntries(target.searchParams),listQuery);
+  const checks=[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}}];
+  assert.deepEqual(pending.calls,checks);
+  assert.deepEqual(pending.exactSelections,[]);
+  assert.deepEqual(pending.pdfSelections,[]);
+
+  const ready=fixture();
+  const restored=await ready.render(Object.fromEntries(target.searchParams));
+  assert.match(restored,/Linked child: <strong>Synthetic student/);
+  assert.match(restored,/Open report card/);
+  assert.doesNotMatch(restored,/Could not verify linked students|Download PDF/);
+  assert.deepEqual(ready.calls,[...checks,{path:reportsApi+'/children/'+child.studentId,query:{limit:'21',after:reportCursor}}]);
+  assert.deepEqual(ready.exactSelections,[]);
+  assert.deepEqual(ready.pdfSelections,[]);
+
+  for(const linkedReply of [401,403,404]){
+    const deniedRetry=fixture({linkedReply});
+    await assert.rejects(deniedRetry.render(listQuery),denied);
+    assert.deepEqual(deniedRetry.calls,checks);
+  }
+  const sibling=fixture({linkedChildren:[{studentId:id(12),displayName:'Unrelated sibling'}]});
+  await assert.rejects(sibling.render(listQuery),denied);
+  assert.deepEqual(sibling.calls,checks);
+});
+
 test('an incomplete linked-child page cannot authorize the chooser, exact report view or PDF',async()=>{
   const expectedProof=[{path:member,query:{}},{path:linkedApi,query:{limit:'25',after:childCursor}}];
   const displayName='Incomplete upstream child canary';
@@ -330,10 +364,12 @@ test('an incomplete linked-child page cannot authorize the chooser, exact report
     assert.ok(html.includes('childAfter='+childCursor+'">Retry this linked student page</a>'));
     assert.deepEqual(chooser.calls,expectedProof);
 
-    const exact=fixture({linkedReply:reply()});
-    await assert.rejects(exact.render(childLink),{status:502});
-    assert.deepEqual(exact.calls,expectedProof);
-    assert.deepEqual(exact.exactSelections,[]);
+    for(const query of [childLink,listQuery]){
+      const exact=fixture({linkedReply:reply()});
+      await assert.rejects(exact.render(query),{status:502});
+      assert.deepEqual(exact.calls,expectedProof);
+      assert.deepEqual(exact.exactSelections,[]);
+    }
 
     const download=fixture({linkedReply:reply()});
     const result=await download.download(childLink);
@@ -881,7 +917,7 @@ test('an unavailable linked-child chooser can reopen only its same school and cu
   }
 });
 
-test('linked-child chooser recovery excludes authority failures, malformed scope and already-selected children',async()=>{
+test('linked-child chooser recovery excludes authority failures, malformed scope and unexpected failures',async()=>{
   for(const linkedReply of [401,403,404]){
     const lost=fixture({linkedReply});
     await assert.rejects(lost.render({mode:'children',childAfter:id(10)}),denied);
@@ -892,10 +928,6 @@ test('linked-child chooser recovery excludes authority failures, malformed scope
     await assert.rejects(invalid.render(query),denied);
     assert.deepEqual(invalid.paths(),[member]);
   }
-  const selected=fixture({linkedReply:503,availability:true});
-  await assert.rejects(selected.render({mode:'children',child:child.studentId,childAfter:id(10)}),
-    (error:unknown)=>typeof error==='object'&&error!==null&&'status' in error&&error.status===503);
-  assert.deepEqual(selected.paths(),[member,linkedApi]);
   const unexpected=fixture({linkedReply:500});
   await assert.rejects(unexpected.render({mode:'children'}),
     (error:unknown)=>typeof error==='object'&&error!==null&&'status' in error&&error.status===500);
@@ -1004,7 +1036,11 @@ test('default report chooser never softens stale session, malformed reads or no 
   const unknown=new TypeError('Unexpected read error');
   await assert.rejects(fixture({ownReply:unknown}).render({}),unknown);
   await assert.rejects(fixture({ownReply:503}).render({mode:'student'}),{status:503});
-  await assert.rejects(fixture({linkedReply:503}).render({mode:'children',child:child.studentId}),{status:503});
+  for(const status of [502,504]){
+    const selected=fixture({linkedReply:status});
+    await assert.rejects(selected.render({mode:'children',child:child.studentId}),{status});
+    assert.deepEqual(selected.paths(),[member,linkedApi]);
+  }
   const healthy=await fixture().render({});
   assert.match(healthy,/>Choose a linked child<\/a>/);
   assert.match(healthy,/>View my report cards<\/a>/);

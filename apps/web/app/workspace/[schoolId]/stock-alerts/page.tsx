@@ -28,10 +28,15 @@ export default async function SchoolLowStock({params,searchParams}:{
   if(after&&!grants.canRead)notFound();
   const all=grants.canRead?await academicView(listSchoolLowStock(token,school.id,after)):[];
   const rows=all.slice(0,STOCK_ALERT_PAGE),next=all.length>STOCK_ALERT_PAGE&&rows.at(-1)?.itemId;
-  const canReviewMoves=grants.canRead&&rows.length>0&&school.permissions.includes('inventory.stock.read')&&
+  const canReadStock=grants.canRead&&rows.length>0&&school.permissions.includes('inventory.stock.read')&&
     await getStockCapability(token,school.id).then(caps=>caps.canRead).catch(()=>false)&&await sessionToken()===token;
-  const history=canReviewMoves ? await Promise.all(rows.map(async row=>stockRegisterUrl(school.id,
-    await sealStockRegister(key(),token,school.id,{kind:'ledger',item:row.itemId})))) : [];
+  const stockLinks=canReadStock ? await Promise.all(rows.map(async ({itemId})=>{
+    const [history,current]=await Promise.all([
+      sealStockRegister(key(),token,school.id,{kind:'ledger',item:itemId}),
+      sealStockRegister(key(),token,school.id,{kind:'code-item',item:itemId}),
+    ]);
+    return {history:stockRegisterUrl(school.id,history),current:stockRegisterUrl(school.id,current)};
+  })) : [];
   const format=new Intl.NumberFormat('en');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Internal low-stock alerts" caption="Private inventory cutoffs">
     <p className="lead">These alerts are visible only in Eduverse. They do not send notifications, place orders or change stock quantities.</p>
@@ -46,7 +51,10 @@ export default async function SchoolLowStock({params,searchParams}:{
         </dl>
         <p>{row.quantity===0&&<><strong>Out of stock</strong><span aria-hidden="true"> · </span>{' '}</>}
           {row.quantity===row.threshold ? 'At cutoff' : format.format(row.threshold-row.quantity)+' below cutoff'}</p>
-        {history[index]&&<p><a href={history[index]} aria-label={'Review movement history for '+row.code}>Review movement history</a></p>}
+        {stockLinks[index]&&<>
+          <p><a href={stockLinks[index].history} aria-label={'Review movement history for '+row.code}>Review movement history</a></p>
+          <p><a href={stockLinks[index].current} aria-label={'Check current stock (read only) for '+row.code}>Check current stock (read only)</a></p>
+        </>}
         {grants.canManage&&<a href={stockAlertPath(school.id,row.itemId)} aria-label={'Configure cutoff for '+row.code}>Configure cutoff</a>}
       </li>)}</ul>:<p>{after?'No more low-stock alerts on this page.':'No active items with a configured cutoff are at or below it.'}</p>}
       {(after||next)&&<nav className="pagination" aria-label="Low-stock alert pages">

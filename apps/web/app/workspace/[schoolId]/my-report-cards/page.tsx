@@ -54,14 +54,14 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const decoded = familyReportQuery.safeParse(await searchParams);
   if (!decoded.success) notFound();
   const { mode, child, childAfter, report, version, after } = decoded.data;
-  const exactChildBookmark = mode === 'children' && !!child && !!report && version !== undefined;
+  const exactChildSelection = mode === 'children' && child !== undefined;
   // Verify the exact link before requesting any report metadata or content.
   // With no selection, a temporary failure to confirm one role must not block a confirmed other role.
   const [own, childPage] = await academicView(Promise.all([
     mode !== 'children' ? optionalChoice(ownStudent(token, school.id), !mode) : null,
     mode !== 'student' ? optionalChoice(
       reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !child).catch((error: unknown) => {
-      if (exactChildBookmark && error instanceof ApiError && error.status === 503) return undefined;
+      if (exactChildSelection && error instanceof ApiError && error.status === 503) return undefined;
       throw error;
     }) : null,
   ]));
@@ -176,10 +176,10 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       </section>}
       {mode === 'children' && childPage === undefined && <section className={'panel ' + styles.panel} aria-labelledby="linked-students-unverified">
         <h2 id="linked-students-unverified">Could not verify linked students</h2>
-        <p role="alert">{exactChildBookmark ? 'No linked student or report was opened. Retry the same selection.'
+        <p role="alert">{exactChildSelection ? 'No linked student or report was opened. Retry the same selection.'
           : 'No linked student or report was opened. Retry the same linked student page.'}</p>
-        <a className="button secondary" href={exactChildBookmark ? route({ ...reportPage, report, version }) : route({ mode: 'children', childAfter })}>
-          {exactChildBookmark ? 'Retry this selection' : 'Retry this linked student page'}
+        <a className="button secondary" href={exactChildSelection ? route({ ...reportPage, report, version }) : route({ mode: 'children', childAfter })}>
+          {exactChildSelection ? 'Retry this selection' : 'Retry this linked student page'}
         </a>
       </section>}
       {mode === 'children' && !selectedChild && childPage !== undefined && <section className={'panel ' + styles.panel}>

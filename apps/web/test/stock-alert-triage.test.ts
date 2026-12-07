@@ -9,7 +9,7 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { STOCK_ALERT_MANAGE, STOCK_ALERT_READ } from '../lib/stock-alert-contracts.ts';
-import { sealStockRegister } from '../lib/stock-register-ticket.ts';
+import { openStockRegister, sealStockRegister } from '../lib/stock-register-ticket.ts';
 
 type Query = Record<string, string | string[] | undefined>;
 const web = fileURLToPath(new URL('../', import.meta.url)), requireExternal = createRequire(import.meta.url);
@@ -28,8 +28,8 @@ const levels = [
   {itemId:id(23), code:'ZERO-AT-CUTOFF', label:'Zero-cutoff clips', unitLabel:'packs', quantity:0, threshold:0},
 ];
 
-function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true, itemActive = false}: {
-  permissions?:string[]; canRead?:boolean; canManage?:boolean; rows?:typeof levels; signedIn?:boolean; itemActive?:boolean;
+function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = true, rows = levels, signedIn = true, itemActive = false, stockCanRead = true}: {
+  permissions?:string[]; canRead?:boolean; canManage?:boolean; rows?:typeof levels; signedIn?:boolean; itemActive?:boolean; stockCanRead?:boolean;
 } = {}) {
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
@@ -43,9 +43,10 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
     calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
     if(url.pathname===membershipsApi) return Response.json([{...school,permissions}]);
     if(url.pathname===stockApi+'/capabilities') return Response.json({canRead,canManage});
-    if(url.pathname===inventory+'/capabilities')return Response.json({canRead:true,canManage:false});
+    const noStore={headers:{'Cache-Control':'no-store'}};
+    if(url.pathname===inventory+'/capabilities')return Response.json({canRead:stockCanRead,canManage:false},noStore);
     if(url.pathname===exactItem)return Response.json({id:cutoffItem,code:'CARTONS',label:'Synthetic cartons',unitLabel:'cartons',
-      quantity:0,revision:1,active:itemActive});
+      quantity:0,revision:1,active:itemActive},noStore);
     if(url.pathname===exactThreshold)return Response.json({itemId:cutoffItem,threshold:5,revision:2});
     assert.equal(url.pathname,stockApi);
     return Response.json(rows);
@@ -77,9 +78,9 @@ function fixture({permissions = [STOCK_ALERT_READ], canRead = true, canManage = 
   const route=load(resolve(web,'app/workspace/[schoolId]/stock-alerts/page.tsx')) as {
     default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,async renderRegister(){
+  return {calls,async renderRegister(target?:string){
     const entry=load(resolve(web,'app/workspace/[schoolId]/inventory-stock/page.tsx')) as typeof import('../app/workspace/[schoolId]/inventory-stock/page.tsx');
-    const selection=await sealStockRegister(registerKey,'synthetic-only',school.id,{kind:'item',item:cutoffItem});
+    const selection=target??await sealStockRegister(registerKey,'synthetic-only',school.id,{kind:'item',item:cutoffItem});
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve({selection})}));
   },async renderThreshold(query:Query={},schoolId=school.id){
     // The stock baseline did not declare searchParams on this entry point.
@@ -108,8 +109,47 @@ test('authorized queue clearly distinguishes empty stock, the exact gap, and inc
   assert.doesNotMatch(rows['At-cutoff books'], /below cutoff|Out of stock/);
   assert.match(rows['Zero-cutoff clips'], /Out of stock.*At cutoff/);
   assert.match(html,/still appears when its quantity equals the cutoff/);
-  assert.doesNotMatch(html,/Configure cutoff for|Known stock item ID|Bearer synthetic/);
+  assert.doesNotMatch(html,/Configure cutoff for|Known stock item ID|Bearer synthetic|Check current stock|Review movement history/);
   assert.deepEqual(f.calls,callsForList());
+});
+
+test('dual readers can deliberately check the exact current item without changing history or stock',async()=>{
+  const f=fixture({permissions:[STOCK_ALERT_READ,'inventory.stock.read']});
+  const html=await f.render();
+  const select=(row:string,kind:'current'|'history')=>{
+    const label=kind==='current'?'Check current stock (read only)':'Review movement history';
+    const link=new RegExp('<a href="([^"]+)" aria-label="'+label.replace(/[()]/g,'\\$&')+' for '+row+'">').exec(html)?.[1];
+    assert.ok(link);
+    const url=new URL(link,'http://127.0.0.1:8080');
+    assert.equal(url.pathname,'/workspace/'+school.id+'/inventory-stock');
+    const selection=url.searchParams.get('selection');
+    assert.ok(selection);
+    return selection;
+  };
+  for(const row of levels){
+    assert.deepEqual(await openStockRegister(registerKey,select(row.code,'history'),'synthetic-only',school.id),
+      {kind:'ledger',item:row.itemId});
+    const selection=select(row.code,'current');
+    assert.deepEqual(await openStockRegister(registerKey,selection,'synthetic-only',school.id),
+      {kind:'code-item',item:row.itemId});
+    assert.equal(await openStockRegister(registerKey,selection,'different-session',school.id),null);
+    assert.equal(await openStockRegister(registerKey,selection,'synthetic-only',id(101)),null);
+  }
+  const capabilities=inventory+'/capabilities';
+  assert.deepEqual(f.calls,[...callsForList(),{path:capabilities,query:{}}]);
+  const selection=select('EMPTY','current');
+  const current=await f.renderRegister(selection);
+  assert.match(current,/>Synthetic cartons<\/dd>/);
+  assert.match(current,/<dt>Balance<\/dt><dd>0 cartons<\/dd><dt>Status<\/dt><dd>Retired<\/dd>/);
+  assert.doesNotMatch(current,/Review movement history|View movement history|retired item cutoff|Configure low-stock cutoff|Synthetic cutoff editor/);
+  assert.deepEqual(f.calls.slice(4).map(c=>c.path),
+    [membershipsApi,capabilities,capabilities,exactItem,capabilities]);
+  assert.ok(f.calls.slice(4).every(c=>Object.keys(c.query).length===0));
+
+  const revoked=fixture({permissions:[STOCK_ALERT_READ,'inventory.stock.read'],stockCanRead:false});
+  await assert.rejects(revoked.renderRegister(selection),denied);
+  assert.deepEqual(revoked.calls.map(c=>c.path),[membershipsApi,capabilities]);
+  assert.doesNotMatch(await revoked.render(),/Check current stock|Review movement history/);
 });
 
 test('an empty continuation does not imply school-wide stock is healthy and lets staff return to the first page',async()=>{

@@ -5,7 +5,7 @@ import { ApiError } from '../../../../../lib/api';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { memberLibraryAvailable } from '../../../../../lib/member-library-api';
-import { memberLibraryLoans } from '../../../../../lib/member-library-loan-api';
+import { memberLibraryLoans, UnverifiedLibraryLoanHistory } from '../../../../../lib/member-library-loan-api';
 import {
   MEMBER_LIBRARY_LOAN_PAGE, memberLibraryLoanPointUrl, memberLibraryLoanQuery, memberLibraryLoanUrl, type MemberLibraryLoanQuery,
 } from '../../../../../lib/member-library-loan-contracts';
@@ -50,8 +50,12 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
   if (child && !selected) notFound();
   const canRead = view === 'self' || Boolean(selected);
   // Do not query history on the landing or linked-child picker. The API independently verifies the exact relationship.
-  const results = canRead ? await academicView(memberLibraryLoans(token, school.id, { child, after })) : [];
-  const page = results.slice(0, MEMBER_LIBRARY_LOAN_PAGE);
+  const results = canRead ? await academicView(memberLibraryLoans(token, school.id, { child, after })).catch((cause: unknown) => {
+    if (cause instanceof UnverifiedLibraryLoanHistory || (cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+    throw cause;
+  }) : [];
+  const page = results?.slice(0, MEMBER_LIBRARY_LOAN_PAGE) ?? [];
   const last = page.at(-1);
   const route = (query: MemberLibraryLoanQuery = {}) => memberLibraryLoanUrl(school.id, query);
 
@@ -82,7 +86,10 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
       <p><a href={view === 'children' ? route({ view, childAfter }) : route()}>
         {view === 'children' ? 'Choose another linked child' : 'Back to loan choices'}
       </a></p>
-      {page.length ? <ul className={styles.loans} role="list">{page.map((loan) => <li className={styles.loan} key={loan.cursor}>
+      {results === null ? <>
+        <p role="status">This loan history page could not be verified. No loan records are shown.</p>
+        <a className="button secondary" referrerPolicy="no-referrer" href={route({ view, child, childAfter, after })}>Retry this loan history page</a>
+      </> : page.length ? <ul className={styles.loans} role="list">{page.map((loan) => <li className={styles.loan} key={loan.cursor}>
         <h3>{loan.title}</h3>{loan.author && <p>{loan.author}</p>}
         <dl>
           <div><dt>Checked out</dt><dd><time dateTime={loan.issuedOn}>{loan.issuedOn}</time></dd></div>
@@ -93,8 +100,8 @@ export default async function LibraryLoanHistory({ params, searchParams }: {
           href={memberLibraryLoanPointUrl(school.id, loan.cursor, { child: selected?.studentId, childAfter, after })}
           aria-label={'Check due and return status for ' + loan.title}>Check due and return status</a></p>
       </li>)}</ul> : <p>{after ? 'No additional loans are recorded on this page.' : 'No library loans have been recorded.'}</p>}
-      <Pages label="Library loan pages" first={after && route({ view, child, childAfter })}
-        next={results.length > MEMBER_LIBRARY_LOAN_PAGE && last ? route({ view, child, childAfter, after: last.cursor }) : undefined} />
+      {results !== null && <Pages label="Library loan pages" first={after && route({ view, child, childAfter })}
+        next={results.length > MEMBER_LIBRARY_LOAN_PAGE && last ? route({ view, child, childAfter, after: last.cursor }) : undefined} />}
     </section>}
   </HomeworkFrame>;
 }

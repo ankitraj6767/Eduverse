@@ -59,9 +59,14 @@ function setup({learner=false}:{learner?:boolean}={}) {
         [{studentId:id(71),displayName:'Other child'}] : [{studentId:child,displayName:'Selected child'}],
         mode==='partial-link' ? {status:206} : {});
     }
-    if(path===childList+'?limit=25&after='+before){
-      assert.ok(!learner);
-      return json([{...recorded,returnedOn:null}]);
+    if(path===(learner?list:childList)+'?limit=25&after='+before){
+      if(mode==='history-denied')return new Response(null,{status:403});
+      if(mode==='history-busy')return new Response(null,{status:503});
+      if(mode==='history-timeout')throw new DOMException('Synthetic read timeout','TimeoutError');
+      if(mode==='history-fragment-empty')return json([],{status:206});
+      if(mode==='history-fragment-rows')return json([recorded],{status:206});
+      if(mode==='history-range')return json([recorded],{headers:{'Content-Range':'items 0-0/4'}});
+      return json(mode==='history-empty'?[]:[{...recorded,returnedOn:null}]);
     }
     if(path===list+'/'+loan){
       assert.ok(learner);
@@ -104,7 +109,8 @@ function setup({learner=false}:{learner?:boolean}={}) {
     calls,set,
     point:(query:Record<string,string|string[]|undefined>=selection) =>
       Point({params:Promise.resolve({schoolId:school,loanCursor:loan}),searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
-    history:()=> History({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({view:'children',...selection})}).then(renderToStaticMarkup),
+    history:(query:Record<string,string|string[]|undefined>=learner?{view:'self',after:before}:{view:'children',...selection}) =>
+      History({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}).then(renderToStaticMarkup),
   };
 }
 
@@ -162,4 +168,49 @@ test('own learner still uses the exact native point and can return to their orig
   assert.ok(html.includes('href="'+escaped(app+'?view=self&after='+before)+'"'));
   assert.ok(html.includes('href="'+app+'/'+loan+'?after='+before+'"'));
   assert.deepEqual(web.calls,[auth,caps,api+'/my-student',list+'/'+loan]);
+});
+
+test('a partial or interrupted linked-child loan page offers only a deliberate exact-page retry',async()=>{
+  const web=setup();
+  const exactPage=childList+'?limit=25&after='+before;
+  for(const mode of ['history-fragment-empty','history-fragment-rows','history-range','history-busy','history-timeout']){
+    web.set(mode);
+    const failed=await web.history();
+    assert.match(failed,/This loan history page could not be verified/);
+    assert.doesNotMatch(failed,/Selected synthetic loan|No additional loans|No library loans|No return recorded|Check due and return status|Library loan pages/);
+    assert.deepEqual(web.calls,[auth,caps,links,exactPage]);
+    const retry=failed.match(/href="([^"]+)"[^>]*>Retry this loan history page<\/a>/)?.[1]?.replaceAll('&amp;','&');
+    assert.equal(retry,history);
+    assert.ok(retry);
+    const retryQuery=Object.fromEntries(new URL(retry,'https://fixture.example.test').searchParams);
+    web.set('whole');
+    const recovered=await web.history(retryQuery);
+    assert.match(recovered,/Selected synthetic loan/);
+    assert.ok(recovered.includes('href="'+escaped(selectedUrl)+'"'));
+    assert.doesNotMatch(recovered,/Retry this loan history page/);
+    assert.deepEqual(web.calls,[auth,caps,links,exactPage]);
+  }
+  web.set('history-empty');
+  assert.match(await web.history(),/No additional loans are recorded on this page/);
+  assert.deepEqual(web.calls,[auth,caps,links,exactPage]);
+});
+
+test('unlinked children and denied native history stay denied; own history keeps its scope',async()=>{
+  const guardian=setup();
+  guardian.set('revoked');
+  await assert.rejects(guardian.history(),denial);
+  assert.deepEqual(guardian.calls,[auth,caps,links]);
+  guardian.set('history-denied');
+  await assert.rejects(guardian.history(),denial);
+  assert.deepEqual(guardian.calls,[auth,caps,links,childList+'?limit=25&after='+before]);
+
+  const learner=setup({learner:true});
+  assert.match(await learner.history(),/Selected synthetic loan/);
+  assert.deepEqual(learner.calls,[auth,caps,api+'/my-student',list+'?limit=25&after='+before]);
+  learner.set('history-fragment-empty');
+  const unavailable=await learner.history();
+  assert.match(unavailable,/This loan history page could not be verified/);
+  assert.ok(unavailable.includes('href="'+escaped(app+'?view=self&after='+before)+'"'));
+  assert.doesNotMatch(unavailable,/No additional loans|Selected synthetic loan/);
+  assert.deepEqual(learner.calls,[auth,caps,api+'/my-student',list+'?limit=25&after='+before]);
 });
