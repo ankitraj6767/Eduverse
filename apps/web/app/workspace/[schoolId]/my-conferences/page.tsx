@@ -78,9 +78,18 @@ export default async function MemberConferences({ params, searchParams }: {
     const roster = enabled === true ? await activeReservationProof(memberConferenceChildren(token, school.id, opened.childAfter, true)) : undefined;
     const child = roster?.slice(0, CHILD_PAGE_SIZE).find(({ studentId }) => studentId === opened.child);
     if (roster && !child) notFound();
-    const ownStatus = child
+    let ownStatus = child
       ? await activeReservationProof(exactActiveMemberConferenceReservation(token, school.id, child.studentId, opened.booking))
       : undefined;
+    let currentChild = child;
+    if (ownStatus !== undefined) {
+      // The reservation read can complete after the chooser changes. Reprove
+      // the same bounded chooser before showing dates or claiming absence.
+      const latest = await activeReservationProof(memberConferenceChildren(token, school.id, opened.childAfter, true));
+      currentChild = latest?.slice(0, CHILD_PAGE_SIZE).find(({ studentId }) => studentId === opened.child);
+      if (latest && !currentChild) notFound();
+      if (!currentChild) ownStatus = undefined;
+    }
     const childHome = memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id, {
       kind: 'child', child: opened.child, childAfter: opened.childAfter, slotsAfter: opened.slotsAfter, ownAfter: opened.ownAfter,
     }));
@@ -89,7 +98,7 @@ export default async function MemberConferences({ params, searchParams }: {
     <section className="panel" aria-labelledby="selected-reservation-status">
       <h2 id="selected-reservation-status">Check active conference reservation</h2>
       {ownStatus ? <>
-        <p role="status">This reservation is in your current active list for {child?.displayName}.</p>
+        <p role="status">This reservation is in your current active list for {currentChild?.displayName}.</p>
         <h3>{ownStatus.label}</h3><Details item={ownStatus} />
         <p>{ownStatus.canCancel?'Cancellation can be reviewed separately from your reservations.':'This reservation cannot currently be cancelled here.'}</p>
       </> : <p role="status">{ownStatus===null?

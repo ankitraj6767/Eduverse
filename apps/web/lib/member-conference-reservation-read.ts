@@ -15,7 +15,7 @@ export function ownConferenceReservationQuery(booking:string) {
 export function ownActiveConferenceReservation<T extends OwnBooking>(booking:string,rows:T[]) {
   return rows.length===1&&rows[0].id===booking&&rows[0].active?rows[0]:null;
 }
-export async function readConferenceReservationBody<T>(res:Response,decode:(raw:unknown)=>T):Promise<T>{
+export async function readConferenceReservationBody<T>(res:Response,decode:(raw:unknown)=>T,maxBytes=8192):Promise<T>{
   const reader=res.body?.getReader();
   if(!reader)throw new UnverifiedConferenceReservation();
   try{
@@ -27,7 +27,7 @@ export async function readConferenceReservationBody<T>(res:Response,decode:(raw:
       const {done,value}=await reader.read();
       if(done)break;
       size+=value.byteLength;
-      if(size>8192)throw new UnverifiedConferenceReservation();
+      if(size>maxBytes)throw new UnverifiedConferenceReservation();
       body+=utf8.decode(value,{stream:true});
     }
     return decode(JSON.parse(body+utf8.decode()) as unknown);

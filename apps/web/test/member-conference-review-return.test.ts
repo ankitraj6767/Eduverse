@@ -29,7 +29,7 @@ const denied = new Error('Synthetic private refusal');
 function fixture() {
   const calls: string[] = [], modules = new Map<string, Record<string, unknown>>();
   let linked = true;
-  type List = 'slots' | 'reservations';
+  type List = 'slots' | 'reservations' | 'children';
   const override: Partial<Record<List, () => Response>> = {};
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
@@ -42,7 +42,7 @@ function fixture() {
     if (url.pathname === member) return Response.json([{ id: school, slug: 'fictional', displayName: 'Fictional school' }]);
     if (url.pathname === caps) return Response.json({ enabled: true });
     if (url.pathname === roster)
-      return Response.json(children.filter(row => row.studentId > (url.searchParams.get('after') ?? '') && (linked || row.studentId !== child)));
+      return override.children?.() ?? Response.json(children.filter(row => row.studentId > (url.searchParams.get('after') ?? '') && (linked || row.studentId !== child)));
     const after = url.searchParams.get('after') ?? '';
     if (url.pathname === path + '/slots') return override.slots?.() ?? Response.json(slots.filter(row => row.id > after));
     assert.equal(url.pathname, path + '/reservations');
@@ -174,5 +174,83 @@ test('both conference pages must be complete before showing availability, reserv
       assert.deepEqual(f.calls, expected);
       f.reply(first); f.reply(second);
     }
+  }
+});
+
+test('an exact active reservation requires the same complete child page after the native booking read',async()=>{
+  const f=fixture();
+  const nextChild=links(await f.render(),'Next page')[0];
+  const selected=links(await f.render(nextChild),'View conferences')[0];
+  const nextSlot=links(await f.render(selected),'Next page')[0];
+  const nextBooking=links(await f.render(nextSlot),'Next page')[0];
+  const status=links(await f.render(nextBooking),'Check active reservation')[0];
+  const booking={...bookings[24]!,active:true,canCancel:true};
+  assert.deepEqual(await openMemberConference(key,status,session,school),
+    {kind:'reservation-status',child,childAfter,slotsAfter,ownAfter,booking:booking.id});
+  const chooser=roster+'?limit=25&after='+childAfter;
+  const exact=path+'/reservations?limit=1&after='+ownAfter;
+  const pre=[member,caps,chooser], proved=[...pre,exact,chooser];
+
+  f.reply('reservations',()=>{f.revoke();return Response.json([booking]);});
+  f.calls.length=0;
+  await assert.rejects(f.render(status),denied);
+  assert.deepEqual(f.calls,proved);
+
+  const current=fixture();
+  let read=0;
+  current.reply('children',()=>Response.json([{studentId:child,displayName:++read===1?'Earlier label':'Verified current label'}],
+      {headers:{'Content-Type':'Application/JSON; Charset=UTF-8'}}));
+  const active=await current.render(status);
+  assert.match(active,/current active list for Verified current label/);
+  assert.match(active,/Synthetic booking 25|Fictional teacher/);
+  assert.doesNotMatch(active,/Earlier label|<form|Review cancellation|Confirm/);
+  assert.deepEqual(current.calls.splice(0),proved);
+  assert.deepEqual(links(active,'Check this reservation again'),[status]);
+  assert.deepEqual(await openMemberConference(key,links(active,'Back to this child’s conferences')[0]!,session,school),
+    {kind:'child',child,childAfter,slotsAfter,ownAfter});
+
+  const noBooking=fixture();
+  noBooking.reply('reservations',()=>Response.json([]));
+  const absent=await noBooking.render(status);
+  assert.match(absent,/is not in your current active list/);
+  assert.doesNotMatch(absent,/Synthetic booking|Fictional teacher|<form/);
+  assert.deepEqual(noBooking.calls.splice(0),proved);
+  noBooking.reply('reservations',()=>{noBooking.reply('children',()=>new Response(null,{status:503}));return Response.json([]);});
+  const uncertain=await noBooking.render(status);
+  assert.match(uncertain,/reservation could not be verified/);
+  assert.doesNotMatch(uncertain,/not in your current active list|Synthetic booking|Fictional teacher/);
+  assert.deepEqual(links(uncertain,'Check this reservation again'),[status]);
+  assert.deepEqual(noBooking.calls.splice(0),proved);
+});
+
+test('partial, wrong-media or non-advancing current child pages cannot furnish conference status',async()=>{
+  const f=fixture();
+  const booking={...bookings[24]!,active:true,canCancel:true};
+  const status=await sealMemberConference(key,session,school,{kind:'reservation-status',child,childAfter,slotsAfter,ownAfter,booking:booking.id});
+  const one=children[24]!;
+  const bad=[
+    ()=>Response.json([one],{status:206}),
+    ()=>Response.json([one],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json([one],{headers:{'Content-Type':'text/plain'}}),
+    ()=>Response.json([one,{...one,studentId:one.studentId.toUpperCase()}]),
+    ()=>Response.json([one,children[23]!]),
+    ()=>new Response('['+' '.repeat(32768)+']',{headers:{'Content-Type':'application/json'}}),
+  ];
+  const chooser=roster+'?limit=25&after='+childAfter;
+  for(const reply of bad){
+    f.reply('children',reply);
+    const hidden=await f.render(status);
+    assert.match(hidden,/reservation could not be verified/);
+    assert.doesNotMatch(hidden,/Fictional learner|Synthetic booking|Fictional teacher|not in your current active list|<form/);
+    assert.deepEqual(f.calls.splice(0),[member,caps,chooser]);
+  }
+  for(const reply of bad){
+    f.reply('children',()=>Response.json([one]));
+    f.reply('reservations',()=>{f.reply('children',reply);return Response.json([booking]);});
+    const hidden=await f.render(status);
+    assert.match(hidden,/reservation could not be verified/);
+    assert.doesNotMatch(hidden,/Fictional learner|Synthetic booking|Fictional teacher|<form/);
+    assert.deepEqual(f.calls.splice(0),[member,caps,chooser,path+'/reservations?limit=1&after='+ownAfter,chooser]);
+    assert.deepEqual(links(hidden,'Check this reservation again'),[status]);
   }
 });

@@ -3,8 +3,8 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import { linkedChildren } from './guardian-api';
-import { CHILD_PAGE_SIZE } from './guardian-contracts';
-import { ownActiveConferenceReservation, ownConferenceReservationQuery, readConferenceReservationBody } from './member-conference-reservation-read';
+import { CHILD_PAGE_SIZE,childSchema } from './guardian-contracts';
+import { ownActiveConferenceReservation, ownConferenceReservationQuery, readConferenceReservationBody, UnverifiedConferenceReservation } from './member-conference-reservation-read';
 import {
   MEMBER_CONFERENCE_PAGE, memberConferenceBooking, memberConferenceBookingPage, memberConferenceCapability, memberConferenceSlotPage,
   matchesConferenceOutcome, orderedConferencePage, type MemberConferenceReview,
@@ -18,7 +18,21 @@ export async function memberConferencesEnabled(token: string, school: string, re
   return memberConferenceCapability.parse(await result.json()).enabled;
 }
 export async function memberConferenceChildren(token: string, school: string, after?: string, requireComplete = false) {
-  return linkedChildren(token, school, after, CHILD_PAGE_SIZE + 1, requireComplete ? { requireCompleteResponse: true } : undefined);
+  if (!requireComplete) return linkedChildren(token, school, after, CHILD_PAGE_SIZE + 1);
+  const size = CHILD_PAGE_SIZE + 1;
+  const query = new URLSearchParams({ limit: String(size), ...(after ? { after: z.uuid().parse(after) } : {}) });
+  const result = await response('/api/v1/schools/' + z.uuid().parse(school) + '/my-children?' + query, token);
+  // A complete page can contain 25 Unicode names, unlike the one-record receipt.
+  return readConferenceReservationBody(result, (raw) => {
+    const rows = z.array(childSchema).max(size).parse(raw);
+    let previous = after?.toLowerCase();
+    for (const row of rows) {
+      const id = row.studentId.toLowerCase();
+      if (previous !== undefined && id <= previous) throw new UnverifiedConferenceReservation();
+      previous = id;
+    }
+    return rows;
+  }, 32_768);
 }
 export class IncompleteMemberConferencePage extends Error {
   constructor() { super('Incomplete member conference page'); }
