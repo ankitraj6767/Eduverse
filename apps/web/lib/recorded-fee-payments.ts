@@ -23,18 +23,30 @@ export async function staffRecordedFeeLedger(token: string, school: string, invo
   }
   return recordedFeeLedgerSchema.parse(await result.json());
 }
+async function readRecordedFeeMutation(result: Response, acceptedStatuses: readonly number[]) {
+  // Be conservative about confirmation, without retrying a write that may have committed.
+  if (!acceptedStatuses.includes(result.status) || result.headers.has('Content-Range') ||
+      !/^application\/json(?:\s*;|$)/iu.test(result.headers.get('content-type') ?? '')) {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete recorded fee mutation receipt');
+  }
+  const receipt = recordedFeeReceiptSchema.parse(await result.json());
+  if (receipt.receiptReference !== 'RCPT-' + receipt.id.replaceAll('-', '').toUpperCase())
+    throw new Error('Recorded fee receipt reference does not match its payment');
+  return receipt;
+}
+
 export async function recordOfflineFee(token: string, school: string, invoice: string, payment: NewRecordedFeePayment) {
   const result = await response(staffPath(school, invoice), token, payment, 'POST');
-  if (result.status !== 200 && result.status !== 201) throw new Error('Unexpected payment response');
-  const receipt = recordedFeeReceiptSchema.parse(await result.json());
+  const receipt = await readRecordedFeeMutation(result, [200, 201]);
   if (receipt.method !== payment.method || receipt.amountMinor !== payment.amountMinor || receipt.receivedOn !== payment.receivedOn)
     throw new Error('Receipt does not match the exact submission');
   return { receipt, fresh: result.status === 201 };
 }
 export async function reverseRecordedFee(token: string, school: string, invoice: string, payment: string, reason: string) {
   const result = await response(staffPath(school, invoice) + '/' + z.uuid().parse(payment) + '/reverse', token, {reason}, 'PUT');
-  const receipt = recordedFeeReceiptSchema.parse(await result.json());
-  if (result.status !== 200 || receipt.id !== payment || !receipt.reversed) throw new Error('Exact reversal not confirmed');
+  const receipt = await readRecordedFeeMutation(result, [200]);
+  if (receipt.id !== payment || !receipt.reversed) throw new Error('Exact reversal not confirmed');
   return receipt;
 }
 

@@ -62,10 +62,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
   reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
@@ -95,6 +95,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       caseId:receiptCase,studentId:enrolledStudentId,studentNumber:student.studentNumber,enrolledAt:admissionTime,
     }):new Response(null,{status:enrollmentStatus});
     if(path===caseApi+'/history'){
+      if(historyReply)return historyReply();
       const after=Number(url.searchParams.get('after')),limit=Number(url.searchParams.get('limit'));
       const key=(revision:number)=>revision%2===0?'intake':'review';
       const events=Array.from({length:stageEventCount},(_,revision)=>({
@@ -1026,6 +1027,45 @@ test('short or out-of-range history and a race never offer a premature recent sh
   assert.doesNotMatch(racedTail,/Jump to recent stage changes|Stage history|Continue to class placement/);
   assert.deepEqual(extract(racedTail,'Reload this case').query,{caseListAfter,revisionAfter:'36'});
 });
+
+const malformedHistoryPages=[
+  ['inclusive cursor', [5,6,7]],
+  ['duplicate lookahead', [...Array.from({length:24},(_,index)=>6+index),29]],
+  ['descending revisions', [6,8,7]],
+] as const;
+
+for(const [description,revisions] of malformedHistoryPages){
+  test('case history rejects '+description+' and retries the exact page without any write',async()=>{
+    const context={caseListAfter:id(97),revisionAfter:'5'};
+    let malformed=true;
+    const f=fixture({permissions:admissionGrants,stageEventCount:50,caseRevision:49,historyReply:()=>Response.json(
+      (malformed?revisions:[6,9,12]).map(revision=>({
+        revision,occurredAt:stageTime(revision),previousStage:'intake',nextStage:'review',
+      })),
+    )});
+    const unavailable=await f.admission(context);
+    assert.match(unavailable,/History page temporarily unavailable/);
+    assert.match(unavailable,/role="alert"[^>]*>The selected page of stage history could not be checked. No changes were made./);
+    assert.doesNotMatch(unavailable,/Synthetic admitted applicant|CASE-PLACEMENT|Current stage|Enrolled as|Continue to class placement|Stage history|Next history page|Jump to recent stage changes/);
+    assert.ok(!unavailable.includes(stageTime(6)));
+    const retry=extract(unavailable,'Retry this history page');
+    assert.deepEqual(retry,{path:directory+'/admissions/'+admission.id,query:context});
+    assert.deepEqual(extract(unavailable,'Admissions'),{path:directory+'/admissions',query:{after:context.caseListAfter}});
+
+    malformed=false;
+    const restored=await f.admission(retry.query);
+    assert.match(restored,/Synthetic admitted applicant/);
+    assert.match(restored,/Stage history/);
+    assert.match(restored,/Continue to class placement/);
+    const chronology=[6,9,12].map(revision=>restored.indexOf(stageTime(revision)));
+    assert.ok(chronology[0]>=0&&chronology[0]<chronology[1]&&chronology[1]<chronology[2]);
+    assert.deepEqual(f.calls.filter(({path})=>path===caseApi+'/history').map(({method,query})=>({method,query})),[
+      {method:'GET',query:{limit:'25',after:'5'}}, {method:'GET',query:{limit:'25',after:'5'}},
+    ]);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+    assert.deepEqual(f.revalidated,[]);
+  });
+}
 
 test('exact placement evidence returns to the same year, class and roster page without candidate or decision state',async()=>{
   const f=fixture({permissions:provenanceGrants,academicPaging:true,provenanceRoster:true});

@@ -52,11 +52,39 @@ test('explicit authorized PDF download returns only a complete bounded private a
       await expect(page.getByRole('button', { name: 'Print report card' })).toBeVisible();
       await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
     }
+    // Leave the original control open, but restore the working generator before revoking the link.
+    expect((await request.post(toggle, { data: { mode: 'ok' } })).ok()).toBeTruthy();
     expect((await request.post('http://127.0.0.1:8024/health/family-reports', { data: { linked: false } })).ok()).toBeTruthy();
+    const pdfBaseline = await request.get(toggle);
+    expect(pdfBaseline.ok()).toBe(true);
+    const beforeRevokedClick = await pdfBaseline.json();
+    expect(beforeRevokedClick).toEqual({ requests: expect.any(Number) });
+    const pdfRequests: Array<{ pathname: string; params: Record<string, string>; method: string }> = [];
+    let revokedDownloads = 0;
+    page.on('download', () => { revokedDownloads++; });
+    page.on('request', item => {
+      const target = new URL(item.url());
+      if (target.origin === origin && target.pathname.endsWith('/my-report-cards/pdf')) {
+        pdfRequests.push({ pathname: target.pathname, params: Object.fromEntries(target.searchParams), method: item.method() });
+      }
+    });
+    await expect(button).toBeEnabled();
     const removed = page.waitForResponse(isDownload);
     await button.click();
-    expect((await removed).status()).toBe(404);
+    const revoked = await removed;
+    expect(revoked.status()).toBe(404);
+    expect(revoked.headers()['cache-control']).toBe('private, no-store');
+    expect(revoked.headers()['content-type']).toMatch(/^application\/json(?:;|$)/);
+    expect(revoked.headers()['content-disposition']).toBeUndefined();
+    // An exact neutral body rules out private report fields or partial PDF bytes.
+    expect(await revoked.json()).toEqual({ message: 'That exact released report is no longer available.' });
     await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
+    const pdfReadback = await request.get(toggle);
+    expect(pdfReadback.ok()).toBe(true);
+    expect(await pdfReadback.json()).toEqual(beforeRevokedClick);
+    expect(pdfRequests).toEqual([{ pathname: base + '/pdf', params: Object.fromEntries(query), method: 'GET' }]);
+    expect(revokedDownloads).toBe(0);
   } finally {
     await request.post(toggle, { data: { mode: 'ok' } });
     await request.post('http://127.0.0.1:8024/health/family-reports', { data: { linked: true } });

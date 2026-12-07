@@ -59,7 +59,14 @@ export async function history(token: string, school: string, id: string, after: 
     void result.body?.cancel().catch(() => {});
     throw new IncompleteAdmissionHistoryReceipt();
   }
-  return z.array(caseHistory).max(CASE_PAGE + 1).parse(await result.json());
+  const rows = z.array(caseHistory).max(CASE_PAGE + 1).parse(await result.json());
+  // Validate the exclusive cursor and strict revision order, including lookahead.
+  let previous = after;
+  for (const row of rows) {
+    if (row.revision <= previous) throw new IncompleteAdmissionHistoryReceipt();
+    previous = row.revision;
+  }
+  return rows;
 }
 export class IncompleteEnrollmentReceipt extends Error {
   constructor() { super('Incomplete enrollment receipt'); }
