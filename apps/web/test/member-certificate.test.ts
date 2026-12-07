@@ -63,6 +63,19 @@ test('a linked guardian can choose the correct released school-year certificate 
   let currentLink=true, pdfAvailable=false,revokeAfterList=false, linkedEnvelope:ResponseInit|undefined;
   let listResponse=()=>Response.json([older,recent]);
   let exactResponse=()=>Response.json(older);
+  let renderArtifact=()=>Response.json(null,{status:404});
+  const onePage=()=>{
+    const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 160] >>'];
+    let body='%PDF-1.4\n';
+    const offsets=objects.map((item,i)=>{const at=body.length;body+=(i+1)+' 0 obj\n'+item+'\nendobj\n';return at;});
+    const start=body.length;
+    body+='xref\n0 4\n0000000000 65535 f \n'+offsets.map(i=>String(i).padStart(10,'0')+' 00000 n \n').join('')+
+      'trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n';
+    return body;
+  };
+  const artifact=onePage(), artifactPath=list+'/'+older.id+'/pdf';
+  const privateOrigin='https://fixture.example';
   const denied=new Error('synthetic not found');
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -85,6 +98,10 @@ test('a linked guardian can choose the correct released school-year certificate 
       if(revokeAfterList)currentLink=false;
       return listResponse();
     }
+    if(url.pathname===artifactPath){
+      assert.equal(new Headers(options?.headers).get('Accept'),'application/pdf');
+      return renderArtifact();
+    }
     assert.equal(url.pathname,list+'/'+older.id);
     return exactResponse();
   };
@@ -103,8 +120,9 @@ test('a linked guardian can choose the correct released school-year certificate 
       if(name==='next/link')return ({href,children}:{href:string;children:ReactNode})=>createElement('a',{href},children);
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>key};
-      if(path.endsWith('/my-certificates/download'))return {CertificateDownload:()=>assert.fail('PDF is disabled')};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>key,appOrigin:()=>privateOrigin};
+      if(path.endsWith('/my-certificates/download'))return {CertificateDownload:({url}:{url:string})=>
+        createElement('button',{'data-attachment':url},'Download PDF')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -140,13 +158,27 @@ test('a linked guardian can choose the correct released school-year certificate 
   const listReads=[...parents,list+'?limit=25',parents[2]];
   assert.deepEqual(calls.splice(0),listReads);
   assert.doesNotMatch(html,/Current learner label not shown|Fixture learner|Download PDF/);
-  assert.match(await render(openOlder),/<dt>Academic year<[/]dt><dd>2025–26<[/]dd>.*<dt>Class and section<[/]dt><dd>Grade 5 · B<[/]dd>/);
+  exactResponse=()=>Response.json(older,{status:206});
+  const partialDetail=await render(openOlder);
+  assert.match(partialDetail,/Certificate details are temporarily unavailable/);
+  assert.doesNotMatch(partialDetail,/FIX-OLD|Fixture learner|Download PDF/);
   assert.deepEqual(calls.splice(0),[...parents,list+'/'+older.id]);
+  exactResponse=()=>Response.json(older);
+  assert.match(await render(openOlder),/<dt>Academic year<[/]dt><dd>2025–26<[/]dd>.*<dt>Class and section<[/]dt><dd>Grade 5 · B<[/]dd>/);
+  assert.deepEqual(calls.splice(0),[...parents,list+'/'+older.id,parents[2]]);
   currentLink=false;
   await assert.rejects(render(entry),denied);
   assert.deepEqual(calls.splice(0),parents);
 
-  const exactReads=[...parents,list+'/'+older.id];
+  const exactReads=[...parents,list+'/'+older.id], provedDetailReads=[...exactReads,parents[2]];
+  const {GET:pdfRoute}=load(resolve(web,'app/workspace/[schoolId]/my-certificates/pdf/route.ts')) as
+    typeof import('../app/workspace/[schoolId]/my-certificates/pdf/route.ts');
+  const download=(selected:string)=>{
+    const url=new URL(app+'/pdf?'+new URLSearchParams({selection:selected}),privateOrigin);
+    const req=Object.assign(new Request(url,{headers:{'Sec-Fetch-Site':'same-origin',Accept:'application/pdf',
+      'X-Eduverse-Certificate-Download':'1'}}),{nextUrl:url}) as Parameters<typeof pdfRoute>[0];
+    return pdfRoute(req,{params:Promise.resolve({schoolId:school})});
+  };
   const target=(markup:string,label:string)=>{
     const href=markup.match(new RegExp('href="([^"]+)">'+label+'<[/]a>'))?.[1];
     assert.ok(href);
@@ -178,7 +210,7 @@ test('a linked guardian can choose the correct released school-year certificate 
   pdfAvailable=false;
   exactResponse=()=>Response.json(older);
   assert.match(await render(openOlder),/FIX-OLD/);
-  assert.deepEqual(calls.splice(0),exactReads);
+  assert.deepEqual(calls.splice(0),provedDetailReads);
   for(const status of [401,403,404]){
     exactResponse=()=>new Response(null,{status});
     await assert.rejects(render(openOlder),denied);
@@ -193,6 +225,59 @@ test('a linked guardian can choose the correct released school-year certificate 
   assert.deepEqual(calls.splice(0),parents);
 
   currentLink=true;
+  pdfAvailable=true;
+  const disputed=[
+    ()=>Response.json(older,{status:202}),
+    ()=>Response.json(older,{status:206}),
+    ()=>Response.json(older,{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>new Response(JSON.stringify(older),{headers:{'Content-Type':'text/plain'}}),
+    ()=>new Response('{',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json({...older,issuedOn:null}),
+  ];
+  for(const reply of disputed){
+    exactResponse=reply;
+    const unavailable=await render(openOlder);
+    assert.match(unavailable,/Certificate details are temporarily unavailable/);
+    assert.doesNotMatch(unavailable,/FIX-OLD|Fixture learner|Grade 5|Download PDF/);
+    assert.equal(target(unavailable,'Retry this certificate'),openOlder);
+    assert.deepEqual(calls.splice(0),exactReads);
+    const pdfFailure=await download(openOlder);
+    assert.equal(pdfFailure.status,503);
+    assert.equal(pdfFailure.headers.get('Content-Disposition'),null);
+    assert.deepEqual(calls.splice(0),exactReads);
+  }
+  exactResponse=()=>{currentLink=false;return Response.json(older);};
+  await assert.rejects(render(openOlder),denied);
+  assert.deepEqual(calls.splice(0),provedDetailReads);
+  currentLink=true;
+  exactResponse=()=>Response.json(older,{headers:{'Content-Type':'Application/JSON; Charset=UTF-8'}});
+  const stillAuthorized=await render(openOlder);
+  assert.match(stillAuthorized,/FIX-OLD/);
+  assert.match(stillAuthorized,/Download PDF/);
+  assert.deepEqual(calls.splice(0),provedDetailReads);
+  const bytes=()=>new Response(artifact,{headers:{'Content-Type':'application/pdf','Content-Length':String(artifact.length)}});
+  renderArtifact=bytes;
+  const downloaded=await download(openOlder);
+  assert.equal(downloaded.status,200);
+  assert.equal(downloaded.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(downloaded.headers.get('Content-Disposition'),'attachment; filename="Eduverse-Bonafide-Certificate.pdf"');
+  assert.equal(await downloaded.text(),artifact);
+  const fullPdfReads=[...exactReads,artifactPath,parents[2],exactReads[3]];
+  assert.deepEqual(calls.splice(0),fullPdfReads);
+  renderArtifact=()=>{exactResponse=disputed[0]!;return bytes();};
+  const failedReadback=await download(openOlder);
+  assert.equal(failedReadback.status,503);
+  assert.equal(failedReadback.headers.get('Content-Disposition'),null);
+  assert.doesNotMatch(await failedReadback.text(),/%PDF-/);
+  assert.deepEqual(calls.splice(0),fullPdfReads);
+  exactResponse=()=>Response.json(older);
+  renderArtifact=()=>{currentLink=false;return bytes();};
+  const lostLink=await download(openOlder);
+  assert.equal(lostLink.status,404);
+  assert.equal(lostLink.headers.get('Content-Disposition'),null);
+  assert.deepEqual(calls.splice(0),fullPdfReads.slice(0,-1));
+  currentLink=true;
+  pdfAvailable=false;
   const later=await sealCertificateSelection(key,token,school,{kind:'list',owner,after:id(98)});
   const laterPath=list+'?limit=25&after='+id(98);
   const envelopes:ResponseInit[]=[{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}},
@@ -240,7 +325,7 @@ test('a linked guardian can choose the correct released school-year certificate 
   for(const available of [true,false]){
     exactResponse=()=>available?Response.json(older):new Response(null,{status:503});
     const detail=await render(laterDetail);
-    assert.deepEqual(calls.splice(0),exactReads);
+    assert.deepEqual(calls.splice(0),available?provedDetailReads:exactReads);
     if(available)assert.match(detail,/FIX-OLD/);
     else {
       assert.match(detail,/Certificate details are temporarily unavailable/);

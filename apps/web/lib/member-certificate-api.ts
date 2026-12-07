@@ -26,12 +26,17 @@ export async function proveCertificateOwner(token: string, school: string, owner
   if (!rows.some(({ studentId }) => studentId === owner.child)) throw new ApiError(404);
 }
 export class IncompleteMemberCertificatePage extends Error {}
+export class IncompleteMemberCertificateDetail extends Error {}
+
+function isCompleteCertificateJson(result: Response) {
+  return result.status === 200 && !result.headers.has('Content-Range') &&
+    result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+}
 
 export async function readMemberCertificates(token: string, school: string, owner: CertificateIdentity, after?: string) {
   const query = new URLSearchParams({ limit: String(MEMBER_CERTIFICATE_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   const result = await response(scope(school, owner) + '?' + query, token);
-  if (result.status !== 200 || result.headers.has('Content-Range') ||
-      result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+  if (!isCompleteCertificateJson(result)) {
     void result.body?.cancel().catch(() => {});
     throw new IncompleteMemberCertificatePage();
   }
@@ -40,7 +45,17 @@ export async function readMemberCertificates(token: string, school: string, owne
   return rows;
 }
 export async function readMemberCertificate(token: string, school: string, owner: CertificateIdentity, certificate: string) {
-  const row = privateCertificate.parse(await (await response(exactMemberCertificatePath(school, owner, certificate), token)).json());
-  if (row.id !== certificate) throw new Error('Unexpected private certificate');
-  return row;
+  const result = await response(exactMemberCertificatePath(school, owner, certificate), token);
+  if (!isCompleteCertificateJson(result)) {
+    await result.body?.cancel().catch(() => {});
+    throw new IncompleteMemberCertificateDetail();
+  }
+  const raw: unknown = await result.json().catch((cause: unknown) => {
+    if (cause instanceof SyntaxError) throw new IncompleteMemberCertificateDetail();
+    throw cause;
+  });
+  const parsed = privateCertificate.safeParse(raw);
+  if (!parsed.success) throw new IncompleteMemberCertificateDetail();
+  if (parsed.data.id !== certificate) throw new Error('Unexpected private certificate');
+  return parsed.data;
 }

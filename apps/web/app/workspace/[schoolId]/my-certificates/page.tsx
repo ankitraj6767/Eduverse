@@ -6,7 +6,7 @@ import { key } from '../../../../lib/auth';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import {
-  IncompleteMemberCertificatePage, memberCertificateCapability, proveCertificateOwner, readMemberCertificate, readMemberCertificates,
+  IncompleteMemberCertificateDetail, IncompleteMemberCertificatePage, memberCertificateCapability, proveCertificateOwner, readMemberCertificate, readMemberCertificates,
 } from '../../../../lib/member-certificate-api';
 import { MEMBER_CERTIFICATE_PAGE, certificateQuery, memberCertificateUrl, type CertificateSelection } from '../../../../lib/member-certificate-contracts';
 import { openCertificateSelection, sealCertificateSelection } from '../../../../lib/member-certificate-ticket';
@@ -61,7 +61,6 @@ export default async function MyCertificates({ params, searchParams }: {
   const nextChild = childLast && children.length > childRecords.length
     ? await link({ kind: 'choose-child', after: childLast.studentId }) : null;
 
-  if (view?.kind === 'detail') await academicView(proveCertificateOwner(token, school.id, view.owner));
   const loaded = view?.kind === 'list' ? await academicView((async () => {
     await proveCertificateOwner(token, school.id, view.owner, true);
     const rows = await readMemberCertificates(token, school.id, view.owner, view.after);
@@ -86,12 +85,17 @@ export default async function MyCertificates({ params, searchParams }: {
   const first = view?.kind === 'list' && loaded && view.after ? await link({ kind: 'list', owner: view.owner }) : null;
   const next = view?.kind === 'list' && loaded && last && loaded.length > visible.length ? await link({ ...view, after: last.id }) : null;
   // Exact detail uses its independent existing recovery, separate from the list.
-  const detail = view?.kind === 'detail' ? await academicView(readMemberCertificate(token, school.id, view.owner, view.certificate))
-    .catch((cause: unknown) => {
-      if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
-          (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
-      throw cause;
-    }) : null;
+  const detail = view?.kind === 'detail' ? await academicView((async () => {
+    await proveCertificateOwner(token, school.id, view.owner, true);
+    const record = await readMemberCertificate(token, school.id, view.owner, view.certificate);
+    if (view.owner.mode === 'child') await proveCertificateOwner(token, school.id, view.owner, true);
+    return record;
+  })()).catch((cause: unknown) => {
+    if (cause instanceof IncompleteMemberCertificateDetail ||
+        (cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+        (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+    throw cause;
+  }) : null;
   // The same sealed detail selection carries this navigation hint only; exact reads and PDF still use owner + certificate.
   const list = view?.kind === 'detail' ? await link({ kind: 'list', owner: view.owner,
     ...(view.returnAfter ? { after: view.returnAfter } : {}) }) : null;

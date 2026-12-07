@@ -35,11 +35,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const capability = await memberCertificateCapability(token, school.data);
     if (!capability.enabled) return missing();
     if (!capability.pdfAvailable) return unavailable();
-    await proveCertificateOwner(token, school.data, selected.owner);
+    await proveCertificateOwner(token, school.data, selected.owner, true);
     const before = await readMemberCertificate(token, school.data, selected.owner, selected.certificate);
     const bytes = await memberCertificatePdf(token, school.data, selected.owner, selected.certificate, request.signal);
     // Do not send bytes if access or the released exact snapshot changed during the upstream render/stream.
-    await proveCertificateOwner(token, school.data, selected.owner);
+    await proveCertificateOwner(token, school.data, selected.owner, true);
     const after = await readMemberCertificate(token, school.data, selected.owner, selected.certificate);
     if (JSON.stringify(before) !== JSON.stringify(after)) return missing();
     return new Response(bytes, { headers: { ...protection, 'Content-Type': 'application/pdf', 'Content-Length': String(bytes.byteLength),
