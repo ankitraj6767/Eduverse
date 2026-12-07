@@ -44,7 +44,7 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   const invalidDate=!!date&&!eligible;
   const scope=eligible&&date?{school:school.id,year,cls,term,period:period.period,lessonOn:date}:null;
   let contextUnverified=false;
-  const context=scope?await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
+  let context=scope?await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
     if(!(error instanceof UnverifiedDatedLessonRead))throw error;
     contextUnverified=true;
     return null;
@@ -56,6 +56,17 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
         (error instanceof DOMException&&error.name==='TimeoutError'))return {kind:'unavailable' as const};
       throw error;
     }):null;
+  // A missing draft and lost exact assignment both use 404. Recheck the
+  // same native context before showing a first draft or using edit authority.
+  if(scope&&context&&savedRead?.kind==='loaded'&&savedRead.saved===null){
+    context=await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
+      if(!(error instanceof UnverifiedDatedLessonRead||
+        (error instanceof ApiError&&[429,502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError')))throw error;
+      contextUnverified=true;
+      return null;
+    });
+  }
   const saved=savedRead?.kind==='loaded'?savedRead.saved:null;
   const revision=saved?.revision??0;
   const reviewed=scope&&savedRead?.kind==='loaded'&&context?.canDraft&&!context.closed&&revision<Number.MAX_SAFE_INTEGER

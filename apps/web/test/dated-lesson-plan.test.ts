@@ -71,9 +71,9 @@ class FixtureApiError extends Error {
 }
 
 async function pickerFixture(period:LessonPeriodChoice,{
-  permitted=true,wrongActor=false,editable=false,planResult,contextFailure,contextResult,
+  permitted=true,wrongActor=false,editable=false,editorProbe=false,planResult,contextFailure,contextResult,
 }:{
-  permitted?:boolean;wrongActor?:boolean;editable?:boolean;planResult?:(day:string)=>Response|Error;contextFailure?:()=>Error|undefined;
+  permitted?:boolean;wrongActor?:boolean;editable?:boolean;editorProbe?:boolean;planResult?:(day:string)=>Response|Error;contextFailure?:()=>Error|undefined;
   contextResult?:(row:typeof context)=>Response;
 }={}){
   const entry=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx',import.meta.url);
@@ -141,7 +141,9 @@ async function pickerFixture(period:LessonPeriodChoice,{
     [lib+'api']:{ApiError:FixtureApiError},
     '../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)},
     '../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
-    './editor':{DatedLessonEditor:()=>assert.fail('A date chooser does not create or open an unverified draft editor')},
+    './editor':{DatedLessonEditor:({revision}:{revision:number})=>editorProbe
+      ? createElement('p',{'data-draft-revision':revision},'Synthetic draft editor')
+      : assert.fail('A date chooser does not create or open an unverified draft editor')},
     './text':{LessonPlanText:({text}:{text:{objective:string}})=>createElement('p',null,text.objective)},
     './lesson.module.css':{},
   };
@@ -196,9 +198,9 @@ test('the exact signed lesson picker constrains native selection to recurring ci
     const state=await f.render(lessonOn);
     assert.match(dateControl(state),new RegExp('value="'+lessonOn+'"'));
     const scope={school,year:period.year,cls:period.cls,term:period.term,period:period.period,lessonOn};
-    assert.deepEqual(f.exact.slice(-2),[['context',scope],['plan',scope]]);
+    assert.deepEqual(f.exact.slice(-3),[['context',scope],['plan',scope],['context',scope]]);
   }
-  assert.equal(f.exact.length,4);
+  assert.equal(f.exact.length,6);
 });
 
 test('one matching Sunday, no occurrence in a short term and existing denials stay distinct',async()=>{
@@ -312,7 +314,7 @@ test('complete dated JSON preserves known absence and accepts normal case-insens
   const noDraft=await f.render(date);
   assert.match(noDraft,/No saved draft is available for this exact dated period/);
   assert.doesNotMatch(noDraft,/Could not verify|Retry this dated plan/);
-  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope]]);
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
 });
 
 test('a still-held review ticket does not dispatch an existing plan save if either fresh exact read is incomplete',async()=>{
@@ -336,4 +338,46 @@ test('a still-held review ticket does not dispatch an existing plan save if eith
   const good=await pickerFixture(period,{editable:true});
   assert.equal((await good.reviewedSave()).kind,'saved');
   assert.deepEqual(good.exact,[['context',exactScope],['plan',exactScope],['PUT',exactScope]]);
+});
+
+test('an ambiguous exact draft 404 cannot mint an editor from an assignment that disappeared after the initial context',async()=>{
+  for(const status of [401,403,404]){
+    const failure=new FixtureApiError(status);
+    let contextReads=0;
+    const f=await pickerFixture(period,{editable:true,editorProbe:true,contextFailure:()=>++contextReads===2?failure:undefined});
+    await assert.rejects(f.render(date),failure);
+    assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
+  }
+});
+
+test('if the exact dated context cannot be reconfirmed after a draft 404, only the same neutral retry can recover a saved draft',async()=>{
+  let transient=true,contexts=0;
+  const f=await pickerFixture(period,{editable:true,editorProbe:true,
+    contextFailure:()=>++contexts===2&&transient?new FixtureApiError(503):undefined,
+    planResult:()=>transient?new FixtureApiError(404):Response.json(storedPlan)});
+  const html=await f.render(date);
+  assert.match(html,/Could not verify the selected dated period/);
+  assert.ok(html.includes('href="'+lessonPlanPath(school,f.selection,date).replaceAll('&','&amp;')+'">Retry this dated plan</a>'));
+  assert.doesNotMatch(html,/No saved draft|Latest saved draft|Geometry|Compare sets|Synthetic draft editor/);
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
+  transient=false;
+  const ready=await f.render(date);
+  assert.match(ready,/Class · Geometry/);
+  assert.match(ready,/Latest saved draft · Revision 1/);
+  assert.match(ready,/Compare sets/);
+  assert.match(ready,/data-draft-revision="1"/);
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope],['context',exactScope],['context',exactScope],['plan',exactScope]]);
+});
+
+test('a confirmed no-draft state uses only the reproved ability, not the initial draft permission',async()=>{
+  let count=0;
+  const f=await pickerFixture(period,{editable:true,editorProbe:true,contextResult:row=>Response.json({...row,canDraft:++count===1})});
+  const html=await f.render(date);
+  assert.match(html,/No saved draft is available/);
+  assert.match(html,/current authorization does not allow drafting/);
+  assert.doesNotMatch(html,/Synthetic draft editor/);
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
+  const authorized=await pickerFixture(period,{editable:true,editorProbe:true});
+  assert.match(await authorized.render(date),/data-draft-revision="0"/);
+  assert.deepEqual(authorized.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
 });
