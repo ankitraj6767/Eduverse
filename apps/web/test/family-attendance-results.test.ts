@@ -66,7 +66,11 @@ function fixture({status=200,rows=[historic] as unknown[],linked=true,own=false,
     assert.ok([scope,scope.replace(child,other),'/api/v1/schools/'+school+'/my-attendance'].includes(input.pathname));
     if(resultStatus instanceof Error)throw resultStatus;
     if(resultStatus instanceof Response)return resultStatus;
-    return resultStatus===200?Response.json(rows):new Response(null,{status:resultStatus});
+    const exactOwn = input.pathname === '/api/v1/schools/' + school + '/my-attendance' &&
+      input.searchParams.get('limit') === '1';
+    return resultStatus === 200
+      ? Response.json(rows, exactOwn ? {headers:{'Cache-Control':'no-store'}} : undefined)
+      : new Response(null,{status:resultStatus});
   };
   function load(file:string):Record<string,unknown>{
     const prior=g.get(file);if(prior)return prior;
@@ -151,6 +155,32 @@ test('exact own attendance suppresses a retained page even when its save event w
   const deniedHistory=attendanceHistory(), denied=fixture({status:404,own:true,history:deniedHistory});
   await assert.rejects(denied.renderOwnPoint(),noAccess);
   assert.equal(deniedHistory.effects.length,0);
+});
+
+test('a cached exact own attendance envelope never renders a matching prior mark; the same exact retry displays fresh data',async()=>{
+  const path='/api/v1/schools/'+school+'/my-attendance';
+  const exact=path+'?'+new URLSearchParams({from:historic.date,to:historic.date,limit:'1',after:historic.date+'~'+id(5)});
+  const retry=pagePath+'/'+historic.date+'/'+id(4);
+  const reads=['/api/v1/me/schools',exact];
+  for (const cache of [undefined, 'private, max-age=120', 'no-store="stale"', 'extension="one, no-store, two"']) {
+    const stale=Response.json([{...historic,status:'ABSENT',classLabel:'Synthetic stale class'}],
+      cache===undefined ? undefined : {headers:{'Cache-Control':cache}});
+    const f=fixture({own:true,status:stale});
+    const html=await f.renderOwnPoint();
+    assert.match(html,/Attendance mark unavailable/);
+    assert.doesNotMatch(html,/Your current recorded mark|<dd>Absent<\/dd>|Synthetic stale class/);
+    assert.ok(html.includes('href="'+retry+'">Check again</a>'));
+    assert.deepEqual(f.calls,reads);
+    assert.equal(stale.bodyUsed,true,'the unverified body is discarded');
+    f.restore();
+    const fresh=await f.renderOwnPoint();
+    assert.match(fresh,/<dd>Present<\/dd>/);
+    assert.doesNotMatch(fresh,/Attendance mark unavailable|Synthetic stale class/);
+    assert.deepEqual(f.calls,[...reads,...reads]);
+  }
+  const range=fixture({own:true,status:Response.json([historic],{headers:{'Cache-Control':'private, max-age=120'}})});
+  assert.match(await range.render({mode:'student',from:historic.date,to:historic.date}),/<td>Present<\/td>/);
+  assert.deepEqual(range.calls,['/api/v1/me/schools',path+'?'+new URLSearchParams({from:historic.date,to:historic.date,limit:'25'})]);
 });
 
 test('typed attendance service 5xx preserves the exact linked-child date selection, without false empty history or automatic retries',async()=>{

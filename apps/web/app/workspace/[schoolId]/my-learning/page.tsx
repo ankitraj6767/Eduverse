@@ -39,7 +39,9 @@ export default async function MemberLearning({ params, searchParams }: {
   const { view, child, childAfter, after, course } = input.data;
   const [own, links] = await academicView(Promise.all([
     view !== 'children' ? optionalLearningRelation(ownStudent(token, school.id)) : null,
-    view !== 'self' ? optionalLearningRelation(linkedChildren(token, school.id, childAfter, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+    view !== 'self' ? optionalLearningRelation(linkedChildren(token, school.id, childAfter,
+      view === 'children' ? CHILD_PAGE_SIZE + 1 : 1,
+      child && course ? { requireCompleteResponse: true } : undefined)) : null,
   ]));
   if ((!view && !own && !links?.length) || (view === 'self' && !own) || (view === 'children' && links === null)) notFound();
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];

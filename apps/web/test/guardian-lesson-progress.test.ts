@@ -25,8 +25,8 @@ const unavailable=/Lesson completion is unavailable right now/;
 const absent='Not marked complete.';
 
 function fixture({mode='children',progress=verifiedProgress,progressStatus=200,linked=true,content=course,
-  providedLessons=lessons,progressReply,detailReply}:{
-  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;progressReply?:Response;detailReply?:Response|Error;
+  providedLessons=lessons,progressReply,detailReply,ownerReply}:{
+  mode?:'children'|'self';progress?:unknown;progressStatus?:number;linked?:boolean;content?:typeof course;providedLessons?:typeof lessons;progressReply?:Response;detailReply?:Response|Error;ownerReply?:Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -43,7 +43,7 @@ function fixture({mode='children',progress=verifiedProgress,progressStatus=200,l
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions:[]}]);
     if(path===learning+'/capabilities')return Response.json({enabled:true});
-    if(path===ownerPath)return mode==='children'?Response.json(linked?[child]:[]):Response.json({displayName:'Synthetic learner'});
+    if(path===ownerPath)return ownerReply??(mode==='children'?Response.json(linked?[child]:[]):Response.json({displayName:'Synthetic learner'}));
     if(path===coursePath){
       if(detailReply instanceof Error)throw detailReply;
       return detailReply??Response.json({course:content,lessons:providedLessons});
@@ -151,6 +151,26 @@ test('partial and pending successful progress replies cannot imply incomplete le
   }
 });
 
+
+test('partial linked-child proof cannot open the exact course or completion ledger',async()=>{
+  const choice={view:'children',child:child.studentId,childAfter:id(10),after:id(20),course:course.id};
+  for(const init of [{status:202},{status:206},{headers:{'Content-Range':'items 0-0/2'}}]){
+    const ownerReply=Response.json([child],init);
+    const f=fixture({ownerReply});
+    await assert.rejects(f.render(choice),(cause:unknown)=>{
+      assert.equal((cause as {status?:number}).status,502);
+      return true;
+    });
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:learning+'/capabilities',query:{}},
+      {path:f.ownerPath,query:{limit:'25',after:choice.childAfter}}]);
+    assert.equal(ownerReply.bodyUsed,true);
+  }
+  const exact=fixture(),html=await exact.render(choice);
+  assert.match(html,/First lesson/);
+  assert.match(html,/1 of 2 lessons completed/);
+  assert.doesNotMatch(html,/Mark .* complete/);
+  assert.deepEqual(exact.paths(),[member,learning+'/capabilities',exact.ownerPath,exact.coursePath,exact.coursePath+'/progress']);
+});
 
 test('a temporary linked-course failure keeps exact course retry and origin pages without requesting progress',async()=>{
   const choice={view:'children',child:child.studentId,childAfter:id(10),after:id(20),course:course.id};

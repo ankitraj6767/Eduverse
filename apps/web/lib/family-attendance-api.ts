@@ -32,7 +32,11 @@ async function exactAttendancePoint(token: string, schoolId: string, date: strin
   const scope = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-attendance' +
     (child === undefined ? '' : '/children/' + z.uuid().parse(child));
   const result = await response(scope + '?' + point.query, token);
-  if (!isCompleteAttendancePoint(result.status, result.headers)) {
+  // The native own-attendance endpoint returns a bare no-store policy. Do not
+  // present a cached exact mark as current even when its date and year match.
+  const missingOwnPrivacy = child === undefined &&
+    result.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store';
+  if (!isCompleteAttendancePoint(result.status, result.headers) || missingOwnPrivacy) {
     void result.body?.cancel().catch(() => {});
     throw new Error('Incomplete recorded attendance response');
   }
