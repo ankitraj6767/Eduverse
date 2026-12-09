@@ -6,6 +6,7 @@ import { calendarWindowSchema, type CalendarWindow } from './calendar-event-cont
 import { inCalendarRange, MY_CALENDAR_PAGE, publishedCalendarEvent } from './my-calendar-contracts';
 
 export class IncompleteMyCalendarPage extends Error {}
+export class NonAdvancingMyCalendarPage extends IncompleteMyCalendarPage {}
 
 export async function readPersonalCalendarPage(token: string, schoolId: string, window: CalendarWindow) {
   const { from, to, after } = calendarWindowSchema.parse(window);
@@ -21,10 +22,13 @@ export async function readPersonalCalendarPage(token: string, schoolId: string, 
   const page = z.array(publishedCalendarEvent).max(MY_CALENDAR_PAGE + 1).safeParse(wire);
   // The list and signed continuation both rely on the same complete date window and UUID page,
   // including the lookahead that controls whether the next cursor is offered.
-  if (!page.success || !page.data.every((row, index, all) => {
+  if (!page.success || page.data.some((row) => !inCalendarRange(row, { from, to }))) {
+    throw new IncompleteMyCalendarPage();
+  }
+  if (!page.data.every((row, index, all) => {
     const previous = all[index - 1]?.id ?? after;
-    return inCalendarRange(row, { from, to }) && (!previous || row.id.toLowerCase() > previous.toLowerCase());
-  })) throw new IncompleteMyCalendarPage();
+    return !previous || row.id.toLowerCase() > previous.toLowerCase();
+  })) throw new NonAdvancingMyCalendarPage();
   const rows = page.data;
   const explicitSchoolWideClosures = new Set<string>();
   if (Array.isArray(wire)) rows.forEach((row, index) => {

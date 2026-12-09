@@ -6,7 +6,7 @@ import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
-import { IncompleteMyCalendarPage,myCalendarEvents } from '../../../../../lib/my-calendar-api';
+import { IncompleteMyCalendarPage,NonAdvancingMyCalendarPage,myCalendarEvents } from '../../../../../lib/my-calendar-api';
 import { MY_CALENDAR_PAGE,personalCalendarUrl } from '../../../../../lib/my-calendar-contracts';
 import { getMemberEventCaps,IncompleteLinkedEventSeat,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
 import { memberEventQuery,memberEventUrl,type MemberEventChoice,type MemberEventStatus } from '../../../../../lib/member-event-registration-contracts';
@@ -64,6 +64,8 @@ export default async function MemberEventRegistration({params,searchParams}:{
   // The capability is only advisory. A native click on an encrypted event selector must still prove
   // that exact EVENT on the same page of the member's current authorized calendar.
   const calendar=await academicView(myCalendarEvents(token,school.id,choice.range)).catch((cause:unknown)=>{
+    // A linked-child continuation requires proof of the exact advancing page.
+    if(linked&&cause instanceof NonAdvancingMyCalendarPage)notFound();
     if(cause instanceof IncompleteMyCalendarPage)return null;
     throw cause;
   });
