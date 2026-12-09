@@ -104,7 +104,7 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       assert.equal(method,'PUT');
       if(opts.writeEnvelope)return opts.writeEnvelope;
       if(output instanceof Error) throw output;
-      return Response.json(++writes>1&&opts.nextOutput?opts.nextOutput:output);
+      return Response.json(++writes>1&&opts.nextOutput?opts.nextOutput:output,{headers:{'Cache-Control':'no-store'}});
     },
   };
   const shared = (name:string):unknown => {
@@ -411,7 +411,7 @@ test('a well-shaped but incomplete PUT receipt cannot confirm approval, release 
     ['WITHDRAW',1,approved,afterWithdrawal],
   ] as const){
     for(const init of [{status:202},{status:206},{status:200,headers:{'Content-Range':'bytes 0-99/1024'}}]){
-      const envelope=Response.json(successful,init);
+      const envelope=Response.json(successful,{...init,headers:{...init.headers,'Cache-Control':'no-store'}});
       let bodyReads=0;
       const json=envelope.json.bind(envelope);
       envelope.json=()=>{bodyReads++;return json();};
@@ -533,7 +533,7 @@ test('unchanged immutable snapshot is independent of JSON property order',async(
   };
   const body=JSON.stringify(afterRelease,reorder);
   assert.notEqual(body,JSON.stringify(afterRelease));
-  const f=wire(approved,afterRelease,{writeEnvelope:new Response(body,{status:200,headers:{'Content-Type':'application/json'}})});
+  const f=wire(approved,afterRelease,{writeEnvelope:new Response(body,{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}})});
   assert.equal((await f.actions.saveReportReview(reportScope,confirm('RELEASE',2))).kind,'success');
   assert.deepEqual(f.revalidations,[webPath]);
 });

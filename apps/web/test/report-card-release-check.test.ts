@@ -44,7 +44,7 @@ function fixture({grants=[review.REPORT_CARD_PUBLISH],current=actor,activeSchool
 }={}){
   let fresh=()=>Response.json(recorded,{headers:noStore});
   let performing=false;
-  const calls:string[]=[];
+  const calls:string[]=[],revalidated:string[]=[];
   const api={ApiError,memberships:async(token:string)=>{
     assert.equal(token,current);return [{id:activeSchool,permissions:grants}];
   },async response(path:string,token:string,input?:unknown,method?:string){
@@ -62,7 +62,7 @@ function fixture({grants=[review.REPORT_CARD_PUBLISH],current=actor,activeSchool
     if(name.endsWith('/report-card-review-contracts')||name==='./report-card-review-contracts')return review;
     if(name.endsWith('/auth'))return {key:()=>key,appOrigin:()=>origin,sessionToken:async()=>current};
     if(name==='next/navigation')return {notFound:()=>{throw deny;}};
-    if(name==='next/cache')return {revalidatePath:()=>{}};
+    if(name==='next/cache')return {revalidatePath:(path:string)=>{revalidated.push(path);}};
     if(name==='next/headers')return {headers:async()=>new Headers({origin})};
     if(name.endsWith('/academic-view'))return {signedSchool:async()=>({school:{id:activeSchool,displayName:'Synthetic school',permissions:grants},token:current}),
       academicView:(reply:Promise<unknown>)=>reply};
@@ -76,9 +76,9 @@ function fixture({grants=[review.REPORT_CARD_PUBLISH],current=actor,activeSchool
     route+'actions.ts',name=>name.endsWith('/report-card-release-check')?helper:name.endsWith('/report-card-review-api')?reviewApi:shared(name));
   const page=load<typeof import('../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/release-check/page')>(
     route+'release-check/page.tsx',name=>name.endsWith('/report-card-release-check')?helper:shared(name));
-  return {calls,helper,setRead:(reply:()=>Response)=>{fresh=reply;},
-    async change(operation:review.ReportReviewAction='RELEASE',revision=4){
-      const form=new FormData();form.set('reviewAction',operation);form.set('version',operation==='WITHDRAW'?'1':'2');
+  return {calls,revalidated,helper,setRead:(reply:()=>Response)=>{fresh=reply;},
+    async change(operation:review.ReportReviewAction='RELEASE',revision=4,version=operation==='WITHDRAW'?1:2){
+      const form=new FormData();form.set('reviewAction',operation);form.set('version',String(version));
       form.set('expectedReviewRevision',String(revision));form.set('confirm','on');
       performing=true;
       try{return await action.saveReportReview(scope,form);}
@@ -106,6 +106,53 @@ test('attempted uncertain RELEASE can be checked with one exact GET without rese
   assert.match(body,/did not resend the change, identify who released/);
   assert.doesNotMatch(body,/Synthetic hidden learner|Synthetic private remark|<form|Check this exact release again/);
   assert.deepEqual(f.calls,['GET','PUT','GET']);
+});
+
+const firstApproved:review.ReviewedReport={
+  ...snapshot,current:{...snapshot.current,version:1,cardRevision:1},
+  review:{reviewRevision:1,approvedVersion:1,releasedVersion:null},
+};
+const firstReleased:review.ReviewedReport={
+  ...firstApproved,review:{reviewRevision:2,approvedVersion:1,releasedVersion:1},
+};
+for(const [name,cacheControl] of [
+  ['absent',undefined],['cacheable','private, max-age=30'],['quoted','private="example, no-store, other", max-age=30'],
+] as const){
+  test('first manual release with '+name+' receipt cache control is unconfirmed until an exact read',async()=>{
+    const f=fixture({prior:firstApproved,put:()=>Response.json(firstReleased,{
+      headers:cacheControl===undefined?undefined:{'Cache-Control':cacheControl},
+    })});
+    const result=await f.change('RELEASE',1,1);
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(result.message??'',/released for verified/);
+    assert.ok(result.releaseCheck);
+    const selection=new URL(result.releaseCheck,origin).searchParams.get('selection');
+    assert.ok(selection);
+    assert.deepEqual(f.calls,['GET','PUT']);
+    assert.deepEqual(f.revalidated,[]);
+
+    f.setRead(()=>Response.json(firstApproved,{headers:noStore}));
+    const stillApproved=await f.show(selection);
+    assert.match(stillApproved,/current review does not confirm this exact release/);
+    assert.doesNotMatch(stillApproved,/currently recorded as released|<form/);
+
+    f.setRead(()=>Response.json(firstReleased,{headers:noStore}));
+    const released=await f.show(selection);
+    assert.match(released,/Reviewed report version 1 is currently recorded as released/);
+    assert.match(released,/did not resend the change, identify who released/);
+    assert.doesNotMatch(released,/Synthetic hidden learner|Synthetic private remark|<form/);
+    assert.deepEqual(f.calls,['GET','PUT','GET','GET']);
+    assert.deepEqual(f.revalidated,[]);
+  });
+}
+test('first manual release confirms one complete native no-store receipt without another write or check',async()=>{
+  const f=fixture({prior:firstApproved,put:()=>Response.json(firstReleased,{headers:noStore})});
+  const result=await f.change('RELEASE',1,1);
+  assert.equal(result.kind,'success');
+  assert.match(result.message??'',/Version 1 released for verified students and linked guardians/);
+  assert.equal(result.releaseCheck,undefined);
+  assert.deepEqual(f.calls,['GET','PUT']);
+  assert.deepEqual(f.revalidated,[reviewPath]);
 });
 
 test('later revisions, approved-only reports and incomplete or cached replies do not verify this release',async()=>{

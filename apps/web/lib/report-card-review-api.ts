@@ -49,7 +49,18 @@ export async function reviewedReport(token: string, scope: ReportCardScope) {
 }
 
 export async function changeReportReview(token: string, scope: ReportCardScope, input: ReportReviewInput, previous: ReviewedReport) {
-  const result = await completeReview(await response(path(scope), token, input, 'PUT'));
+  const wire = await response(path(scope), token, input, 'PUT');
+  // The native manual release response is uncached, like its exact readback.
+  // A no-store token inside a quoted value is not that directive.
+  if (input.action === 'RELEASE') {
+    const cacheControl = wire.headers.get('Cache-Control');
+    if (cacheControl === null || cacheControl.includes('"') ||
+        !cacheControl.split(',').some(value => value.trim().toLowerCase() === 'no-store')) {
+      await wire.body?.cancel().catch(() => {});
+      throw new IncompleteReviewResponse();
+    }
+  }
+  const result = await completeReview(wire);
   // Both endpoints read the same immutable stored snapshot for the same
   // version. Only withdrawal may legitimately return a newer private draft.
   const sameVersion = result.current.version === previous.current.version;
