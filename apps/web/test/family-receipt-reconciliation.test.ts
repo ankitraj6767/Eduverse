@@ -592,3 +592,28 @@ test('receipt history keeps hard ledger denials in the normal denial path, not r
     assert.deepEqual(f.calls,[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25'}}]);
   }
 });
+
+test('mixed successful response media cannot confirm a guardian receipt history is empty',async()=>{
+  const query={invoiceAfter:id(6),after:id(10)};
+  const calls=[{path:memberApi,query:{}},{path:invoiceApi,query:{}},{path:receiptApi,query:{limit:'25',after:id(10)}}];
+  const data={balance:{currency:'KWD',currencyMinorDigits:3,invoiceMinor:1234,recordedMinor:0,remainingMinor:1234},payments:[]};
+  let cancelled=false;
+  const response=new Response(new ReadableStream({
+    start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify(data)));},
+    pull(controller){controller.close();},
+    cancel(){cancelled=true;},
+  }),{headers:{'Content-Type':'application/json; charset=utf-8, text/plain','Cache-Control':'no-store'}});
+  const f=fixture({recordedMinor:0,payments:[],receiptReplies:[response,
+    Response.json(data,{headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}})]});
+  const unavailable=await f.renderTarget(receiptsPath,query);
+  assert.match(unavailable,/Receipts are temporarily unavailable/);
+  assert.doesNotMatch(unavailable,/Invoice balance|Receipt history|No more receipts|KWD|Next receipt page/);
+  assert.equal(cancelled,true);
+  assert.deepEqual(f.calls,calls);
+  const retry=navigation(unavailable,'Retry receipt page');
+  expectNavigation(retry,receiptsPath,query);
+  const recovered=await f.renderTarget(receiptsPath,query);
+  assert.match(recovered,/No more receipts on this page/);
+  assert.doesNotMatch(recovered,/temporarily unavailable|Retry receipt page|Next receipt page/);
+  assert.deepEqual(f.calls,[...calls,...calls]);
+});

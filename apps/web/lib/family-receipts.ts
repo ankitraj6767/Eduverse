@@ -16,7 +16,9 @@ export async function familyReceipts(
   const query = new URLSearchParams({ limit: String(FAMILY_RECEIPT_PAGE + 1),
     ...(after ? { after: familyReceiptCursor.parse(after) } : {}) });
   const result = await response(scope + '?' + query, token);
-  if (!completeFamilyReceiptPoint(result)) {
+  // This history endpoint returns one JSON representation. A merged media
+  // header cannot certify an empty ledger, even when the body is parseable.
+  if (!completeFamilyReceiptPoint(result) || result.headers.get('content-type')?.includes(',')) {
     void result.body?.cancel().catch(() => {});
     throw new IncompleteFamilyReceiptHistoryRead();
   }
