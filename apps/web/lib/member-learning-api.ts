@@ -20,11 +20,22 @@ export function optionalLearningRelation<T>(promise: Promise<T>) {
     throw cause;
   });
 }
+export class IncompleteMemberCourseListRead extends Error {
+  constructor() { super('Incomplete published course list response'); }
+}
+
 export async function readMemberLearningCourses(token: string, school: string, scope: { child?: string; after?: string }) {
   const query = new URLSearchParams({
     limit: String(MEMBER_LEARNING_PAGE + 1), ...(scope.after ? { after: z.uuid().parse(scope.after) } : {}),
   });
-  const rows = memberLearningCoursePage.parse(await (await response(coursePath(school, scope.child) + '?' + query, token)).json());
+  const result = await response(coursePath(school, scope.child) + '?' + query, token);
+  const media = result.headers.get('content-type');
+  if (result.status !== 200 || result.headers.has('content-range') || media?.includes(',') ||
+      media?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteMemberCourseListRead();
+  }
+  const rows = memberLearningCoursePage.parse(await result.json());
   if (!orderedMemberCourses(rows, scope.after)) throw new Error('Unexpected learning course page');
   return rows;
 }

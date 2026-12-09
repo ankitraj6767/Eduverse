@@ -56,8 +56,8 @@ const own=root+'/my-student', ownExact=root+'/my-learning/courses/'+exactId;
 const ownReads=[membership,capability,own,ownExact,ownExact+'/progress'];
 const positions=[1,2,4];
 
-function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200,courseResponse}:
-  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number;courseResponse?:()=>Response}={}) {
+function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200,courseResponse,listingResponse}:
+  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number;courseResponse?:()=>Response;listingResponse?:()=>Response}={}) {
   const reads:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,opts)=>{
@@ -80,7 +80,7 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
     assert.equal(url.pathname,listing);
     assert.equal(url.searchParams.get('limit'),'25');
     const after=url.searchParams.get('after');
-    return Response.json(!after||exactId>after?[course(25)]:[]);
+    return listingResponse?.() ?? Response.json(!after||exactId>after?[course(25)]:[]);
   };
   function load(file: string): Record<string, unknown> {
     const prior = cache.get(file);
@@ -122,6 +122,42 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
     params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query),
   }).then(renderToStaticMarkup)};
 }
+
+for(const [label,reply] of [
+  ['deferred empty',()=>Response.json([],{status:202})],
+  ['partial empty',()=>Response.json([],{status:206})],
+  ['ranged course',()=>Response.json([course(25)],{headers:{'Content-Range':'items 0-0/24'}})],
+  ['mixed-media course',()=>Response.json([course(25)],{headers:{'Content-Type':'application/json; charset=utf-8, text/plain'}})],
+] as const){
+  test('linked current-class list never confirms an incomplete page: '+label,async()=>{
+    const selection={...owner,after:previous};
+    const f=fixture({listingResponse:reply});
+    const body=await f.render(selection);
+    assert.match(body,/Published courses unavailable/);
+    assert.doesNotMatch(body,/Synthetic Course|No published courses|No more courses|First page|Next page|Read course/);
+    const retry=body.match(/href="([^"]+)"[^>]*>Retry this course list<[/]a>/)?.[1]?.replaceAll('&amp;','&');
+    assert.ok(retry);
+    const url=new URL(retry,'https://fixture.example');
+    assert.equal(url.pathname,'/workspace/'+school+'/my-learning');
+    assert.deepEqual(Object.fromEntries(url.searchParams),selection);
+    const expected=[membership,capability,linked,listing+'?limit=25&after='+previous];
+    assert.deepEqual(f.reads,expected);
+    const ready=fixture({listingResponse:()=>Response.json([course(25)],{headers:{'Content-Type':'Application/JSON; charset=UTF-8'}})});
+    assert.match(await ready.render(Object.fromEntries(url.searchParams)),/Read course Synthetic Course/);
+    assert.deepEqual(ready.reads,expected);
+  });
+}
+
+test('a genuine unplaced learner is confirmed empty, while a revoked family link never reads courses',async()=>{
+  const unplaced=fixture({listingResponse:()=>Response.json([])});
+  const body=await unplaced.render(owner);
+  assert.match(body,/No published courses are available for the current class placement/);
+  assert.doesNotMatch(body,/Published courses unavailable|Retry this course list/);
+  assert.deepEqual(unplaced.reads,[membership,capability,linked,listing+'?limit=25']);
+  const revoked=fixture({allowed:false,listingResponse:()=>assert.fail('Revoked child course query')});
+  await assert.rejects(revoked.render(owner),selectorDenied);
+  assert.deepEqual(revoked.reads,[membership,capability,linked]);
+});
 
 test('an impossible course-list return cursor does not strand an otherwise verified guardian lesson detail',async()=>{
   for(const after of [exactId,id(26),previous,undefined]){

@@ -5,7 +5,7 @@ import { ApiError } from '../../../../lib/api';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import {
-  IncompleteMemberCourseRead, memberLearningEnabled, optionalLearningRelation, readMemberLearningCourse, readMemberLearningCourses,
+  IncompleteMemberCourseListRead, IncompleteMemberCourseRead, memberLearningEnabled, optionalLearningRelation, readMemberLearningCourse, readMemberLearningCourses,
 } from '../../../../lib/member-learning-api';
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
@@ -49,7 +49,10 @@ export default async function MemberLearning({ params, searchParams }: {
   const selected = child ? children.find((row) => row.studentId === child) : undefined;
   if (child && !selected) notFound();
   const canRead = view === 'self' || Boolean(selected);
-  const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after })) : [];
+  const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after }).catch((cause: unknown) => {
+    if (cause instanceof IncompleteMemberCourseListRead) return null;
+    throw cause;
+  })) : [];
   const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child).catch((cause: unknown) => {
     if (cause instanceof IncompleteMemberCourseRead) return null;
     if (selected && ((cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
@@ -63,7 +66,7 @@ export default async function MemberLearning({ params, searchParams }: {
   })) : null;
   const verifiedProgress = detail && progress && matchesLearningProgress(progress, detail.lessons) ? progress : null;
   const lessons = detail?.lessons.map((item) => ({ ...item, anchor: 'course-lesson-' + item.position })) ?? [];
-  const visible = rows.slice(0, MEMBER_LEARNING_PAGE);
+  const visible = rows?.slice(0, MEMBER_LEARNING_PAGE) ?? [];
   const last = visible.at(-1);
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);
   // Guardian courses are listed after an exclusive ID cursor. An equal or
@@ -96,13 +99,19 @@ export default async function MemberLearning({ params, searchParams }: {
       <p><a href={view === 'children' ? route({ view, childAfter }) : route()}>
         {view === 'children' ? 'Choose another linked child' : 'Back to learning choices'}
       </a></p>
-      {visible.length ? <ul className={styles.courses} role="list">{visible.map((row) => <li className={styles.course} key={row.id}>
-        <p className="eyebrow">{row.subjectLabel}</p><h3>{row.title}</h3><p className={styles.plain}>{row.summary}</p>
-        <a className="button secondary" href={route({ view, child, childAfter, after, course: row.id })}
-          aria-label={'Read course ' + row.title}>Read course</a>
-      </li>)}</ul> : <p>{after ? 'No more courses are available on this page.' : 'No published courses are available for the current class placement.'}</p>}
-      <Pages label="Course pages" first={after && route({ view, child, childAfter })}
-        next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
+      {rows === null ? <>
+        <h3>Published courses unavailable</h3>
+        <p role="status">We couldn’t check this course list. No course availability is shown.</p>
+        <p><a className="button secondary" href={route({ view, child, childAfter, after })}>Retry this course list</a></p>
+      </> : <>
+        {visible.length ? <ul className={styles.courses} role="list">{visible.map((row) => <li className={styles.course} key={row.id}>
+          <p className="eyebrow">{row.subjectLabel}</p><h3>{row.title}</h3><p className={styles.plain}>{row.summary}</p>
+          <a className="button secondary" href={route({ view, child, childAfter, after, course: row.id })}
+            aria-label={'Read course ' + row.title}>Read course</a>
+        </li>)}</ul> : <p>{after ? 'No more courses are available on this page.' : 'No published courses are available for the current class placement.'}</p>}
+        <Pages label="Course pages" first={after && route({ view, child, childAfter })}
+          next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
+      </>}
     </section>}
     {canRead && course && !detail && <section className="panel" aria-labelledby="linked-course-unavailable">
       <h2 id="linked-course-unavailable">Published course unavailable</h2>
