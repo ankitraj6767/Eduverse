@@ -37,7 +37,7 @@ const row = (n: number, amountMinor: number, reversed = false) => ({
 
 async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof row>>, after?: string, permissions=grants,
     options:{ledgerStatus?:number,invoiceStatus?:number,invoiceState?:'ISSUED'|'DRAFT',routeSchool?:string,invoiceMismatch?:boolean,
-      invalidLedger?:boolean,ledgerEnvelope?:ResponseInit,ledgerError?:Error,invoiceError?:Error}={}) {
+      invalidLedger?:boolean,omitLedgerNoStore?:boolean,omitLedgerMedia?:boolean,ledgerEnvelope?:ResponseInit,ledgerError?:Error,invoiceError?:Error}={}) {
   const cache = new Map<string, object>(), calls: string[] = [];
   const fixtureFetch:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);
@@ -64,8 +64,12 @@ async function fixture(recordedMinor: number, payments: Array<ReturnType<typeof 
     calls.push('ledger');
     if(options.ledgerError)throw options.ledgerError;
     if(options.ledgerStatus)return new Response(null,{status:options.ledgerStatus});
-    if(options.invalidLedger)return Response.json({balance:'not a ledger'});
-    return Response.json({balance:balance(recordedMinor),payments},options.ledgerEnvelope);
+    const headers=new Headers(options.ledgerEnvelope?.headers);
+    if (!options.omitLedgerNoStore && !headers.has('Cache-Control')) headers.set('Cache-Control','no-store');
+    const body=options.invalidLedger ? {balance:'not a ledger'} : {balance:balance(recordedMinor),payments};
+    const envelope={...options.ledgerEnvelope,headers};
+    return options.omitLedgerMedia ? new Response(new TextEncoder().encode(JSON.stringify(body)),envelope) :
+      Response.json(body,envelope);
   };
   function load(file: string) {
     const cached = cache.get(file);
@@ -284,4 +288,52 @@ test('only typed transport loss after verifying the issued invoice is eligible f
   const ledger=await fixture(0,[],undefined,readOnly,{ledgerError});
   await assert.rejects(ledger.render(),{name:'TypeError',message:ledgerError.message});
   assert.deepEqual(ledger.calls,['school','invoice','ledger']);
+});
+
+
+test('a shape-valid non-JSON ledger response cannot confirm amounts, reversals or actions',async()=>{
+  const cursor=id(10),receipt=row(11,40,true);
+  for(const options of [
+    {omitLedgerMedia:true},
+    {ledgerEnvelope:{headers:{'Content-Type':'text/plain'}}},
+    {ledgerEnvelope:{headers:{'Content-Type':'application/problem+json'}}},
+    {ledgerEnvelope:{headers:{'Content-Type':'application/json; charset=utf-8, text/plain'}}},
+  ]){
+    const f=await fixture(0,[receipt],cursor,grants,options);
+    const html=await f.render();
+    assert.match(html,/Recorded receipts could not be loaded right now/);
+    assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Reversal recorded|No refund sent|Fixture record|Fixture reverse|No recorded receipts/);
+    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+cursor+'">Refresh ledger'));
+    assert.deepEqual(f.calls,['school','invoice','ledger']);
+  }
+});
+
+test('a cacheable or missing-no-store ledger response cannot confirm either presence or absence',async()=>{
+  const cursor=id(10),receipt=row(11,40);
+  for(const options of [
+    {omitLedgerNoStore:true},
+    {ledgerEnvelope:{headers:{'Cache-Control':'public, max-age=60'}}},
+    {ledgerEnvelope:{headers:{'Cache-Control':'private, no-cache, max-age=0'}}},
+    {ledgerEnvelope:{headers:{'Cache-Control':'x-no-store'}}},
+    {ledgerEnvelope:{headers:{'Cache-Control':'test-extension="a, no-store, b", max-age=60'}}},
+    {ledgerEnvelope:{headers:{'Cache-Control':'private, no-store="yes"'}}},
+  ]){
+    for(const [amount,payments] of [[0,[]],[40,[receipt]]] as const){
+      const f=await fixture(amount,[...payments],cursor,grants,options);
+      const html=await f.render();
+      assert.match(html,/Recorded receipts could not be loaded right now/);
+      assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
+      assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+      assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+cursor+'">Refresh ledger'));
+      assert.deepEqual(f.calls,['school','invoice','ledger']);
+    }
+  }
+  const recovered=await fixture(40,[receipt],cursor,grants,{ledgerEnvelope:{headers:{
+    'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, test-extension="a, b", NO-STORE',
+  }}});
+  const html=await recovered.render();
+  assert.ok(html.includes(receipt.receiptReference));
+  assert.match(html,/Fixture reverse/);
+  assert.deepEqual(recovered.calls,['school','invoice','ledger']);
 });

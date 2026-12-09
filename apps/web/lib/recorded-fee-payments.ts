@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import { completeFamilyReceiptPoint, familyReceiptPoint, selectFamilyReceiptPoint } from './family-receipt-point';
+import { hasBareNoStore } from './private-response-cache';
 import {
   RECORDED_PAYMENT_PAGE, type NewRecordedFeePayment, recordedFeeLedgerSchema, recordedFeeReceiptSchema, staffReceiptRowsReconcile,
 } from './recorded-fee-payment-contracts';
@@ -17,7 +18,9 @@ export async function staffRecordedFeeLedger(token: string, school: string, invo
   const query = new URLSearchParams({limit: String(RECORDED_PAYMENT_PAGE + 1)});
   if (after) query.set('after', z.uuid().parse(after));
   const result = await response(staffPath(school, invoice) + '?' + query, token);
-  if (result.status !== 200 || result.headers.has('Content-Range')) {
+  // A shape-valid body can still be an intermediary error or an old private snapshot.
+  if (!completeFamilyReceiptPoint(result) || result.headers.get('Content-Type')?.includes(',') ||
+      !hasBareNoStore(result.headers.get('Cache-Control'))) {
     void result.body?.cancel().catch(() => {});
     throw new IncompleteStaffFeeLedgerRead();
   }
