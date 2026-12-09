@@ -4,7 +4,7 @@ import { response } from './api';
 import { readWholeLoanLedger, UnverifiedLoanLedger } from './library-circulation-desk';
 import {
   accessionLookupInput, borrowerSchema, CIRCULATION_PAGE, lendableCopySchema, loanCapabilitySchema, staffLoanSchema,
-  strictCirculationPage, type AccessionLookup, type AccessionLookupOutcome, type CirculationSearch, type ReviewTicketPayload,
+  strictCirculationPage, type AccessionLookup, type AccessionLookupOutcome, type CirculationSearch, type ReviewTicketPayload, type StaffLoan,
 } from './library-circulation-contracts';
 
 const library = (school:string) => '/api/v1/schools/' + z.uuid().parse(school) + '/library';
@@ -73,8 +73,12 @@ export async function issueReviewedLoan(token:string, payload:ReviewTicketPayloa
       result.copyId !== copyId || result.studentId !== studentId || result.dueOn !== dueOn) throw new Error('Loan issue not confirmed');
   return {loan:result, fresh:res.status === 201};
 }
-export async function markLibraryReturn(token:string, school:string, loan:string) {
-  const result = await readExactLoanRecord(await response(exactLoan(school, loan) + '/return', token, undefined, 'PUT'));
-  if (result.id !== loan || !result.returnedOn) throw new Error('Return not confirmed');
+export async function markLibraryReturn(token:string, school:string, prior:StaffLoan) {
+  const result = await readExactLoanRecord(await response(exactLoan(school, prior.id) + '/return', token, undefined, 'PUT'));
+  // Returning a loan changes its return date, not which copy, borrower or
+  // school-local loan dates were recorded. The borrower display name can change.
+  if (!result.returnedOn || result.id !== prior.id || result.bookId !== prior.bookId || result.copyId !== prior.copyId ||
+      result.accessionCode !== prior.accessionCode || result.studentId !== prior.studentId ||
+      result.issuedOn !== prior.issuedOn || result.dueOn !== prior.dueOn) throw new Error('Return not confirmed');
   return result;
 }

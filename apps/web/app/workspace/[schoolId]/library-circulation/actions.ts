@@ -109,7 +109,7 @@ export async function returnLibraryLoan(rawSchool:string, rawLoan:string, form:F
   try {
     const access = await circulationAccess(rawSchool, true);
     const loan = await schoolLibraryLoan(access.token, access.school.id, id.data);
-    const verified = loan.returnedOn ? loan : await markLibraryReturn(access.token, access.school.id, id.data);
+    const verified = loan.returnedOn ? loan : await markLibraryReturn(access.token, access.school.id, loan);
     revalidatePath(access.base);
     revalidatePath(access.base + '/' + id.data);
     return {kind:'success', message:'Return recorded for ' + verified.accessionCode + ' on ' + verified.returnedOn + ' (school local).'};

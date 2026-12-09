@@ -153,3 +153,22 @@ test('a mismatched loan or revoked capability stays unconfirmed without revalida
   assert.deepEqual(refused.calls, reads.slice(0, 2));
   assert.deepEqual(refused.invalidated, []);
 });
+
+for (const changes of [
+  { bookId: id(11) }, { copyId: id(12) }, { accessionCode: 'SYNTHETIC-OTHER-COPY' },
+  { studentId: id(13) }, { issuedOn: '2026-12-05' }, { dueOn: '2026-12-12' },
+]) {
+  test('a return receipt with the same UUID cannot change ' + Object.keys(changes)[0], async () => {
+    const f = fixture({ write: () => native({ ...returned, ...changes }) });
+    assert.deepEqual(await f.run(), unconfirmed);
+    assert.deepEqual(f.calls, [...reads, put]);
+    assert.deepEqual(f.invalidated, []);
+  });
+}
+
+test('a borrower display-name correction does not invalidate the return of the exact same loan', async () => {
+  const f = fixture({ write: () => native({ ...returned, studentName: 'Synthetic corrected display name' }) });
+  assert.deepEqual(await f.run(), confirmed);
+  assert.deepEqual(f.calls, [...reads, put]);
+  assert.deepEqual(f.invalidated, [base, base + '/' + loan]);
+});
