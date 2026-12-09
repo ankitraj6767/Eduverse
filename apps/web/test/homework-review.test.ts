@@ -38,7 +38,8 @@ const modulePath='./../app/workspace/[schoolId]/homework/[homeworkId]/submission
 const libPath='../../../../../../lib/';
 const uid=(n:number)=>'266ec2d9-d684-49d8-8c9b-'+String(n).padStart(12,'0');
 const scope={schoolId:uid(1),yearId:uid(2),classId:uid(3),homeworkId:uid(4)};
-const student=uid(5),after=uid(10),token='synthetic-review-teacher';
+// The native roster returns only students strictly above this starting cursor.
+const student=uid(5),after=uid(0),token='synthetic-review-teacher';
 const answer='Synthetic selected answer content',comment='Synthetic feedback comment';
 const time='2026-11-27T13:15:00Z';
 function load<T>(loc:string,imports:(name:string)=>unknown):T{

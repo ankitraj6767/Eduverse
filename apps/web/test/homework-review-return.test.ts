@@ -26,7 +26,7 @@ const selectedRead=submits+'/'+selected.studentId+'/feedback';
 const denied=new Error('Synthetic not found');
 type Query=Record<string,string|string[]>;
 
-function fixture(canReview=true, published?: { advanceOnFeedback: boolean }){
+function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, rosterReply?: (rows: typeof students) => typeof students){
   let assigned=true, submissionAdvanced=false;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -51,8 +51,9 @@ function fixture(canReview=true, published?: { advanceOnFeedback: boolean }){
     if(path===submits){
       assert.equal(query.limit,'21');
       if(!assigned)return new Response(null,{status:403});
-      return Response.json(students.filter(row=>row.studentId>(query.after??'')).map(row=>
-        submissionAdvanced&&row.studentId===selected.studentId?{...row,revision:3,answer:'Fictional updated answer'}:row));
+      const rows=students.filter(row=>row.studentId>(query.after??'')).map(row=>
+        submissionAdvanced&&row.studentId===selected.studentId?{...row,revision:3,answer:'Fictional updated answer'}:row);
+      return Response.json(rosterReply?.(rows) ?? rows);
     }
     assert.equal(path,selectedRead);
     if(published){
@@ -188,4 +189,34 @@ test('staff release text names the observed answer version without promising cur
       assert.deepEqual(f.calls,[...expected,...expected]);
     }
   }
+});
+
+test('a non-advancing teacher submission page cannot open an answer or fetch feedback before an exact reload',async context=>{
+  const query={year,class:cls,after,student:selected.studentId,homeworkAfter};
+  const filled=Array.from({length:20},(_,i)=>({...selected,studentId:id(i+220)}));
+  for(const [label,badRows] of [
+    ['exclusive cursor repeated',[students[19]!,selected]],
+    ['duplicate learner with another revision',[selected,{...selected,studentId:selected.studentId.toUpperCase(),revision:3}]],
+    ['descending page',[{...selected,studentId:id(221)},selected]],
+    ['duplicate lookahead',[...filled,filled[19]!]],
+  ] as const) await context.test(label,async()=>{
+    let first=true;
+    const f=fixture(true,{advanceOnFeedback:false},(normal)=>{
+      if(!first)return normal;
+      first=false;
+      return [...badRows];
+    });
+    const initialCalls=[{path:member,query:{}},{path:submits,query:{limit:'21',after}}];
+    const incomplete=await f.forPath(reviewPath,query);
+    assert.match(incomplete,/Submissions could not be verified/);
+    assert.doesNotMatch(incomplete,/Synthetic learner|Synthetic answer|Fictional released comment|Saved feedback|Next page|No answers are available/);
+    assert.deepEqual(f.calls.splice(0),initialCalls);
+    const retry=link(incomplete,'Reload this review');
+    assert.deepEqual(retry,{path:reviewPath,query});
+    assert.deepEqual(link(incomplete,'Back to class homework'),{path:listing,query:{year,class:cls,after:homeworkAfter}});
+    const current=await f.forPath(retry.path,retry.query);
+    assert.match(current,/Synthetic answer 21/);
+    assert.match(current,/Fictional released comment/);
+    assert.deepEqual(f.calls,[...initialCalls,{path:selectedRead,query:{}}]);
+  });
 });

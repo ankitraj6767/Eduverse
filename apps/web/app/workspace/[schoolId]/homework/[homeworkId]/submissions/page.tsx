@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
 import { homeworkUrl } from '../../../../../../lib/homework-contracts';
-import { reviewFeedback, reviewSubmissions } from '../../../../../../lib/homework-review-api';
+import { NonAdvancingSubmissionPage, reviewFeedback, reviewSubmissions } from '../../../../../../lib/homework-review-api';
 import {
   homeworkReviewScope, REVIEW_PAGE, reviewQuerySchema, reviewUrl, SUBMISSIONS_GRADE, SUBMISSIONS_READ,
 } from '../../../../../../lib/homework-review-contracts';
@@ -25,7 +25,21 @@ export default async function ReviewPage({ params, searchParams }: {
   const { year, class: classId, after, student, homeworkAfter } = query.data;
   const scope = homeworkReviewScope.safeParse({ schoolId: school.id, homeworkId, yearId: year, classId });
   if (!scope.success) notFound();
-  const rows = await academicView(reviewSubmissions(token, scope.data, after));
+  // The assignment catalogue and the submission roster advance independently.
+  const currentReview = (cursor?: string, learner?: string) => reviewUrl(scope.data, cursor, learner, homeworkAfter);
+  const rows = await academicView(reviewSubmissions(token, scope.data, after)).catch((cause: unknown) => {
+    if (cause instanceof NonAdvancingSubmissionPage) return null;
+    throw cause;
+  });
+  if (rows === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Review homework submissions" caption={school.displayName}>
+    <p><Link className="button secondary" href={homeworkUrl(scope.data, homeworkAfter)}>Back to class homework</Link></p>
+    <section className={'panel ' + styles.panel} aria-labelledby="submission-page-unavailable">
+      <h2 id="submission-page-unavailable">Submissions could not be verified</h2>
+      <p role="alert">No answers or feedback are shown. Reload this review to check the same page again.</p>
+      <a className="button secondary" href={currentReview(after, student)}>Reload this review</a>
+    </section>
+  </HomeworkFrame>;
   const pageRows = rows.slice(0, REVIEW_PAGE);
   const picked = pageRows.find(({ studentId }) => studentId === student);
   if (student && !picked) notFound();
@@ -34,8 +48,6 @@ export default async function ReviewPage({ params, searchParams }: {
   const isCurrent = picked?.revision === feedback?.submissionRevision;
   const feedbackAhead = picked && feedback && feedback.submissionRevision > picked.revision;
   const mayGrade = school.permissions.includes(SUBMISSIONS_GRADE);
-  // The assignment catalogue and the submission roster advance independently.
-  const currentReview = (cursor?: string, learner?: string) => reviewUrl(scope.data, cursor, learner, homeworkAfter);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Review homework submissions" caption={school.displayName}>
     <p className="lead">Private staff review. Select a student’s submission to view their answer and feedback.</p>
     <p><Link className="button secondary" href={homeworkUrl(scope.data, homeworkAfter)}>Back to class homework</Link></p>

@@ -14,11 +14,23 @@ function submissionsPath(scope: ReviewScope) {
 }
 const feedbackPath = (scope: ReviewScope, student: string) => submissionsPath(scope) + '/' + z.uuid().parse(student) + '/feedback';
 
+export class NonAdvancingSubmissionPage extends Error {
+  constructor() { super('Homework submission page is not strictly advancing'); }
+}
+
 export async function reviewSubmissions(token: string, scope: ReviewScope, after?: string) {
   const query = new URLSearchParams({ limit: String(REVIEW_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  return z.array(reviewedSubmissionSchema).max(REVIEW_PAGE + 1).parse(
+  const rows = z.array(reviewedSubmissionSchema).max(REVIEW_PAGE + 1).parse(
     await (await response(submissionsPath(scope) + '?' + query, token)).json(),
   );
+  // Native pagination orders unique UUIDs by bytes; include the lookahead.
+  let previous = after?.toLowerCase() ?? '';
+  for (const { studentId } of rows) {
+    const current = studentId.toLowerCase();
+    if (current <= previous) throw new NonAdvancingSubmissionPage();
+    previous = current;
+  }
+  return rows;
 }
 export async function reviewFeedback(token: string, scope: ReviewScope, student: string) {
   try { return homeworkFeedbackSchema.parse(await (await response(feedbackPath(scope, student), token)).json()); }
