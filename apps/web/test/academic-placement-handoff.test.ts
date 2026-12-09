@@ -65,7 +65,7 @@ const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom
 function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
   reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
@@ -139,6 +139,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
       const failure=attendanceRosterFailures[nextRosterRead++];
       if(failure instanceof Error)throw failure;
+      if(failure instanceof Response)return failure;
       if(failure!==undefined)return new Response('Synthetic private response',{status:failure});
       if(attendancePagingTarget){
         const placedLearner={studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,status:'PRESENT',revision:1};
@@ -809,8 +810,21 @@ test('dated attendance jumps only to the exact newly placed student once their v
 });
 
 
-for(const [reason,failure] of [['503',503],['timeout',new DOMException('Synthetic private timeout','TimeoutError')]] as const){
-  test('a temporary roster outage ('+reason+') keeps the admitted learner’s selected date, roster page and verified class return',async()=>{
+const placedAttendanceRow={studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,
+  status:'PRESENT',revision:1};
+for(const [reason,failure] of [
+  ['503',503],['timeout',new DOMException('Synthetic private timeout','TimeoutError')],
+  ['queued empty roster',Response.json([],{status:202})],
+  ['partial exact learner',Response.json([placedAttendanceRow],{status:206})],
+  ['range-marked exact learner',Response.json([placedAttendanceRow],{headers:{'Content-Range':'items 0-0/2'}})],
+  ['wrong-media exact learner',Response.json([placedAttendanceRow],{headers:{'Content-Type':'text/plain'}})],
+] as const){
+  test('an unverified roster read ('+reason+') keeps the admitted learner’s selected date, roster page and verified class return',async()=>{
+    let decoded=false;
+    if(failure instanceof Response){
+      const parse=failure.json.bind(failure);
+      failure.json=async()=>{decoded=true;return parse();};
+    }
     const after=attendanceRows[23].studentNumber;
     const rosterApi=classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/roster';
     const expectedReads=[member,years,classes,rosterApi];
@@ -822,7 +836,8 @@ for(const [reason,failure] of [['503',503],['timeout',new DOMException('Syntheti
     const before=f.calls.length;
     const unavailable=await f.attendance(query);
     assert.match(unavailable,/Attendance roster could not be verified/);
-    assert.doesNotMatch(unavailable,/Synthetic private|Synthetic enrolled learner|S-ENROLLED|Jump to student from placement|Batch attendance|Attendance corrections/);
+    assert.equal(decoded,false);
+    assert.doesNotMatch(unavailable,/Synthetic private|Synthetic enrolled learner|S-ENROLLED|Jump to student from placement|Batch attendance|Attendance corrections|No students are listed|Mark attendance for/);
     assert.deepEqual(extract(unavailable,'Reload attendance'),{path:attendance,query});
     assert.deepEqual(backToClass(unavailable),{path:academics,query:{...attendanceScope,placement:placement.query.placement}});
     assert.deepEqual(f.paths().slice(before),expectedReads);

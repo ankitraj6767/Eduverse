@@ -491,3 +491,41 @@ test('partial exact-day attendance never discloses rows or claims an empty day a
     }
   }
 });
+
+test('learner first attendance range with an interrupted successful response retries only the same dates',async()=>{
+  const learnerRange={mode:'student',from:historic.date,to:historic.date};
+  const requested='/api/v1/schools/'+school+'/my-attendance?'+new URLSearchParams({
+    from:historic.date,to:historic.date,limit:'25',
+  });
+  const exactReads=['/api/v1/me/schools',requested];
+  const expectedUrl=pagePath+'?'+new URLSearchParams(learnerRange);
+  const body=(error:Error)=>new ReadableStream<Uint8Array>({
+    start(controller){
+      controller.enqueue(new TextEncoder().encode('[{"date":'));
+      controller.error(error);
+    },
+  });
+  const interrupted=new TypeError('terminated',{cause:{code:'UND_ERR_SOCKET',message:'Private attendance transport data'}});
+  const f=fixture({own:true,status:new Response(body(interrupted),{
+    headers:{'Content-Type':'application/json','Cache-Control':'no-store'},
+  })});
+  const html=await f.render(learnerRange);
+  assert.match(html,/Recorded attendance for these dates could not be loaded right now/);
+  assert.doesNotMatch(html,/Private attendance transport data|No attendance marks|Recorded attendance table|recorded-attendance-summary|Check this mark/);
+  const href=html.match(/href="([^"]+)"[^>]*>Retry this attendance page<[/]a>/)?.[1]?.replaceAll('&amp;','&');
+  assert.ok(href);
+  assert.equal(href,expectedUrl);
+  assert.deepEqual(f.calls,exactReads,'one membership and one date-range read; no hidden retry');
+  assert.deepEqual(f.linkedReads,[],'the learner path never reads linked children');
+  f.restore();
+  const fresh=await f.render(Object.fromEntries(new URL(href,'https://fixture.example.test').searchParams));
+  assert.match(fresh,/<td>Present<[/]td>/);
+  assert.match(fresh,/Check this mark/);
+  assert.doesNotMatch(fresh,/Retry this attendance page/);
+  assert.deepEqual(f.calls,[...exactReads,...exactReads]);
+  for(const other of [new TypeError('terminated',{cause:{code:'UND_ERR_OTHER'}}),new DOMException('Synthetic voluntary interruption','AbortError')]){
+    const controlled=fixture({own:true,status:new Response(body(other))});
+    await assert.rejects(controlled.render(learnerRange),e=>e===other);
+    assert.deepEqual(controlled.calls,exactReads);
+  }
+});

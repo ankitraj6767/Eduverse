@@ -117,6 +117,11 @@ const attendancePath = (schoolId: string, yearId: string, classId: string, date:
 export async function attendanceRoster(token: string, schoolId: string, yearId: string, classId: string, date: string, cursor: string) {
   const result = await response(attendancePath(schoolId, yearId, classId, date) + '/roster?' +
     new URLSearchParams({ after: cursor, limit: String(DIRECTORY_LIMIT + 1) }), token);
+  const media = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (result.status !== 200 || result.headers.has('content-range') || media !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new AttendanceRosterResponseError();
+  }
   let body: unknown;
   try { body = await result.json(); }
   catch { throw new AttendanceRosterResponseError(); }
@@ -125,7 +130,13 @@ export async function attendanceRoster(token: string, schoolId: string, yearId: 
 
 export async function markAttendance(token: string, schoolId: string, yearId: string, classId: string, date: string, studentId: string,
   input: z.output<typeof attendanceInputSchema>) {
-  return attendanceMarkSchema.parse(await request(attendancePath(schoolId, yearId, classId, date) + '/' + studentId, token, input, 'PUT'));
+  const result = await response(attendancePath(schoolId, yearId, classId, date) + '/' + studentId, token, input, 'PUT');
+  const media = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (result.status !== 200 || result.headers.has('content-range') || media !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Incomplete attendance mark confirmation');
+  }
+  return attendanceMarkSchema.parse(await result.json());
 }
 
 export async function activeSchoolMembers(token: string, schoolId: string, after?: string) {

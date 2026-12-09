@@ -26,6 +26,11 @@ function optionalLink<T>(result: Promise<T>) {
     throw error;
   });
 }
+function isInterruptedOwnAttendancePageRead(error: unknown) {
+  if (!(error instanceof TypeError) || error.message !== 'terminated') return false;
+  const cause: unknown = error.cause;
+  return typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'UND_ERR_SOCKET';
+}
 function Pages({ first, next, label }: { first?: string; next?: string; label: string }) {
   return first || next ? <nav className="pagination" aria-label={label}>
     {first && <a className="button secondary" href={first}>First page</a>}
@@ -64,6 +69,7 @@ export default async function MyAttendancePage({ params, searchParams }: {
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 403) return { kind: 'unavailable' } as const;
       if (error instanceof IncompleteFamilyAttendancePageError ||
+          (mode === 'student' && isInterruptedOwnAttendancePageRead(error)) ||
           (error instanceof ApiError && error.status >= 500 && error.status < 600) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'temporary' } as const;
       throw error;

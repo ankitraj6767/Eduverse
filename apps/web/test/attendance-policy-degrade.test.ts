@@ -12,9 +12,11 @@ import * as batch from '../lib/attendance-batch-contracts.ts';
 import * as homework from '../lib/homework-contracts.ts';
 import { ownRegularTimetablePath } from '../lib/own-regular-timetable.ts';
 import { cursorSchema, schoolIdSchema } from '../lib/contracts.ts';
+import * as contracts from '../lib/contracts.ts';
+import * as members from '../lib/member-contracts.ts';
 
 const external = createRequire(import.meta.url);
-function load<T>(path: string, dependencies: Record<string, unknown>) {
+function load<T>(path: string, dependencies: Record<string, unknown>, fetchResponse?: typeof fetch) {
   const source = new URL(path, import.meta.url);
   const {outputText, diagnostics} = ts.transpileModule(readFileSync(source, 'utf8'), {
     fileName: source.pathname, reportDiagnostics: true,
@@ -22,10 +24,10 @@ function load<T>(path: string, dependencies: Record<string, unknown>) {
   });
   assert.deepEqual(diagnostics, []);
   const exports = {} as T;
-  compileFunction(outputText, ['require', 'exports'])((id: string) => {
+  compileFunction(outputText, ['require', 'exports', 'fetch', 'process'])((id: string) => {
     assert.ok(Object.hasOwn(dependencies, id), 'Unexpected dependency: ' + id);
     return dependencies[id];
-  }, exports);
+  }, exports, fetchResponse, {env:{EDUVERSE_API_ORIGIN:origin}});
   return exports;
 }
 
@@ -57,7 +59,7 @@ const capability = (requiresApprovalForExisting: boolean) =>
   ({canRequest: true, canDecide: false, requiresApprovalForExisting, classLabel: group.label, section: group.section, yearLabel: year.label});
 
 type Options = { writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
-  markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown;
+  markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown; markResponse?: () => Response;
   editorState?: marks.AttendanceMarkState; clientTransportError?: Error;
   academicYears?: typeof year[]; academicClasses?: typeof academicClass[];
   canonicalRoster?: typeof roster; otherAssigned?: typeof group; writePolicyForPath?: (path: string) => unknown; };
@@ -73,6 +75,20 @@ function fixture(route: Route, options: Options = {}) {
   const assignedApi = {assignedClasses: async () => options.assigned === false ? [] : [assigned, ...(options.otherAssigned ? [options.otherAssigned] : [])]};
   const canonical = (after:string,limit:number) =>
     (options.canonicalRoster??roster).filter((item)=>item.studentNumber>after).slice(0,limit);
+  const nativeMark = options.markResponse ? load<typeof import('../lib/api.ts')>('../lib/api.ts',{
+    'server-only': {}, zod: external('zod'), './contracts': contracts,
+    './member-contracts': members, './attendance-contracts': marks,
+  }, async (url,init) => {
+    assert.ok(url instanceof URL);
+    assert.equal(url.href, origin+'/api/v1/schools/'+schoolId+'/academic-years/'+yearId+
+      '/classes/'+classId+'/attendance/'+date+'/'+newId);
+    assert.equal(init?.method,'PUT');
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.redirect,'error');
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer '+token);
+    assert.deepEqual(JSON.parse(String(init?.body)),{status:'PRESENT',expectedRevision:0});
+    return options.markResponse!();
+  }).markAttendance : undefined;
   const api = {
     ApiError, DIRECTORY_LIMIT: 24,
     memberships: async (key: string) => {
@@ -88,8 +104,9 @@ function fixture(route: Route, options: Options = {}) {
       if(options.canonicalRoster)return canonical(String(args[5]),25);
       return options.rosterResponse !== undefined ? marks.verifiedAttendanceRoster(options.rosterResponse, String(args[5]), 25) : roster;
     },
-    markAttendance: async (...args: unknown[]) => {
+    markAttendance: async (...args: Parameters<typeof import('../lib/api.ts').markAttendance>) => {
       writes.push(args);
+      if (nativeMark) return nativeMark(...args);
       if (options.markError) throw options.markError;
       if (options.markBody) return options.markBody;
       throw new ApiError(409); // Simulates a different operator inserting the mark after the roster read.
@@ -335,6 +352,47 @@ test('both individual attendance actions distinguish unconfirmed writes from kno
     assert.equal(result.kind, 'success');
     assert.deepEqual(result.saved, exactReceipt);
     assert.deepEqual(f.revalidations, ['/workspace/' + schoolId + '/' + route]);
+  }
+});
+
+test('exact-looking but incomplete individual mark receipts require an explicit roster recheck, never a resend',async context=>{
+  for(const [label,make] of [
+    ['queued',()=>Response.json(exactReceipt,{status:202})],
+    ['partial',()=>Response.json(exactReceipt,{status:206})],
+    ['ranged success',()=>Response.json(exactReceipt,{headers:{'Content-Range':'items 0-0/2'}})],
+    ['wrong media',()=>Response.json(exactReceipt,{headers:{'Content-Type':'text/plain'}})],
+  ] as const){
+    await context.test(label,async()=>{
+      const attempts=await Promise.all(routes.map(async route=>{
+        let decoded=false;
+        const f=fixture(route,{editorState:{kind:'idle'},markResponse:()=>{
+          const reply=make(), parse=reply.json.bind(reply);
+          reply.json=async()=>{decoded=true;return parse();};
+          return reply;
+        }});
+        f.editorMarkup();
+        const state=await f.dispatch({kind:'idle'},firstMark());
+        return {route,f,state,decoded};
+      }));
+      assert.deepEqual(attempts.map(({state})=>state),routes.map(()=>marks.attendanceMarkUnconfirmed()));
+      for(const {route,f,state,decoded} of attempts){
+        assert.equal(decoded,false);
+        assert.deepEqual(f.updates,[]);
+        assert.deepEqual(f.revalidations,[]);
+        assert.match(fixture(route,{editorState:state}).editorMarkup(),/>Reload marks<\/button>/);
+        assert.equal(await f.dispatch(state,firstMark()),state);
+        assert.deepEqual(f.writes,[[token,schoolId,yearId,classId,date,newId,{status:'PRESENT',expectedRevision:0}]]);
+      }
+    });
+  }
+  for(const route of routes){
+    const confirmed=fixture(route,{editorState:{kind:'idle'},markResponse:()=>Response.json(exactReceipt,
+      {headers:{'Content-Type':'application/json; charset=utf-8'}})});
+    confirmed.editorMarkup();
+    const saved=await confirmed.dispatch({kind:'idle'},firstMark());
+    assert.equal(saved.kind,'success');
+    assert.deepEqual(saved.saved,exactReceipt);
+    assert.deepEqual(confirmed.revalidations,['/workspace/'+schoolId+'/'+route]);
   }
 });
 
