@@ -50,7 +50,7 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string}; tripStatus?: 403|404;
+  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string;media?:string;raw?:string}; tripStatus?: 403|404;
   transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
   windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}; windowRange?:string;
   tripEnvelope?:{status:number;range?:string;empty?:boolean}};
@@ -78,8 +78,12 @@ function fixture(options: Options={}) {
         if (options.assignmentFailure !== undefined) throw new ApiError(options.assignmentFailure);
         const assignment = {routeLabel:'Current route',stopLabel:'Current stop',pickup:'08:00',dropOff:null,timezone:'Asia/Kolkata'};
         const envelope = options.assignmentEnvelope;
-        return Response.json(assignment,{status:envelope?.status??200,
-          headers:envelope?.range===undefined?{}:{'Content-Range':envelope.range}});
+        const assignmentHeaders=new Headers();
+        if(envelope?.range!==undefined)assignmentHeaders.set('Content-Range',envelope.range);
+        if(envelope?.media!==undefined)assignmentHeaders.set('Content-Type',envelope.media);
+        return envelope?.raw===undefined
+          ? Response.json(assignment,{status:envelope?.status??200,headers:assignmentHeaders})
+          : new Response(envelope.raw,{status:envelope.status,headers:assignmentHeaders});
       } else if (path.endsWith('/trip-window')) {
         if(options.windowReply && options.windowReply>=400)throw new ApiError(options.windowReply);
         return Response.json({schoolToday:schoolDate,earliestDay:'2024-01-31',...options.windowDates,timezone:'Asia/Kolkata'},
@@ -343,6 +347,30 @@ test('a linked-child card cannot confirm an incomplete current assignment',async
   }
 });
 
+
+for(const [label,assignmentEnvelope] of [
+  ['non-JSON media', {status:200,media:'text/plain'}],
+  ['multiple media types', {status:200,media:'application/json; charset=utf-8, text/plain'}],
+  ['malformed JSON', {status:200,media:'application/json',raw:'{"routeLabel":'}],
+  ['invalid shape', {status:200,media:'application/json',raw:'{"routeLabel":"Wrong incomplete stop"}'}],
+] as const) {
+  test('linked-child stop keeps an unverified read unavailable: '+label,async()=>{
+    const selection=await stopTicket.sealTransportSelection(key,session,schoolId,exact);
+    const requested={view:'children',selection};
+    const f=fixture({assignmentEnvelope});
+    const html=await f.page('stop',requested);
+    assert.match(html,/Current transport stop unavailable/);
+    assert.doesNotMatch(html,/Current route|Current stop|Wrong incomplete stop|Scheduled pickup|Recorded transport trips|No current transport stop/);
+    const retry=fromHtml(html,'Reload this transport stop');
+    assert.equal(retry.pathname,'/workspace/'+schoolId+'/my-transport');
+    assert.deepEqual(queryOf(retry),requested);
+    const assignment='/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment';
+    assert.deepEqual(apiChoice(f,'/assignment'),[['api',assignment,session]]);
+    const restored=fixture({assignmentEnvelope:{status:200,media:'Application/JSON; charset=UTF-8'}});
+    assert.match(await restored.page('stop',queryOf(retry)),/Assigned stop for Synthetic linked child/);
+    assert.deepEqual(apiChoice(restored,'/assignment'),[['api',assignment,session]]);
+  });
+}
 
 test('only the transport stop transient response uses recovery; ordinary absence and denial stay distinct',async()=>{
   const self=fixture({self:true,assignmentFailure:503});

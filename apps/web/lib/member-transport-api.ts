@@ -14,12 +14,24 @@ export async function currentMemberStop(token: string, school: string, child?: s
   const path = base(school) + (child ? '/children/' + z.uuid().parse(child) : '') + '/assignment';
   try {
     const assignment = await response(path, token);
-    if (assignment.status !== 200 || assignment.headers.has('content-range')) {
-      // A deferred or ranged response is not a complete current assignment, even if its JSON parses.
+    const media=assignment.headers.get('content-type')??'';
+    if (assignment.status !== 200 || assignment.headers.has('content-range') || media.includes(',') ||
+        !/^application\/json(?:\s*;|$)/iu.test(media)) {
+      // A complete private assignment is one JSON document, not a ranged,
+      // deferred, or ambiguously typed response from an intermediary.
       await assignment.body?.cancel().catch(() => undefined);
       throw new ApiError(502);
     }
-    return memberTransportStop.parse(await assignment.json());
+    let payload:unknown;
+    try {
+      payload=await assignment.json();
+    } catch(cause) {
+      if(cause instanceof SyntaxError)throw new ApiError(502);
+      throw cause;
+    }
+    const exact=memberTransportStop.safeParse(payload);
+    if(!exact.success)throw new ApiError(502);
+    return exact.data;
   } catch (cause) {
     // No alternate route or student's stop is consulted when this exact assignment is absent.
     if (cause instanceof ApiError && cause.status === 404) return null;
