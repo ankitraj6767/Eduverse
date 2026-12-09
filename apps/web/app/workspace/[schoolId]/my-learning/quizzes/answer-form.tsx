@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore, useTransition } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, useTransition } from 'react';
 import { prepareQuizReview, confirmQuizAttempt, type ConfirmedQuiz } from './actions';
 import styles from './quizzes.module.css';
 
@@ -47,7 +47,21 @@ export function ConfirmQuiz({ school, selection, paperHref }: { school: string; 
   const [confirmed, setConfirmed] = useState(false);
   const [outcome, setOutcome] = useState<ConfirmedQuiz>();
   const [pending, start] = useTransition();
-  return <form aria-label="Confirm exact quiz submission" onSubmit={(event) => {
+  const form = useRef<HTMLFormElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const notice = useRef<HTMLParagraphElement>(null);
+  const noticeId = useId();
+  useEffect(() => {
+    const formNode = form.current;
+    if (!outcome || pending || !formNode) return;
+    const document = formNode.ownerDocument;
+    const active = document.activeElement;
+    // A completed attempt removes its submit button. Don’t strand keyboard focus, but
+    // don’t move it back here if the learner navigated to another control while waiting.
+    if (active && active !== document.body && !formNode.contains(active)) return;
+    (outcome.kind === 'unknown' ? retry.current : notice.current)?.focus();
+  }, [outcome, pending]);
+  return <form ref={form} aria-label="Confirm exact quiz submission" onSubmit={(event) => {
     event.preventDefault();
     if (!ready || !confirmed || pending || outcome?.kind === 'saved' || outcome?.kind === 'denied') return;
     start(async () => {
@@ -59,11 +73,13 @@ export function ConfirmQuiz({ school, selection, paperHref }: { school: string; 
       <legend>Confirm one scored attempt</legend>
       <label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
         {' '}I confirm these exact answers and understand they cannot be changed after submission.</label>
-      <p><button className="button" type="submit" disabled={!confirmed}>{pending ? 'Submitting…' :
+      <p><button ref={retry} className="button" type="submit" disabled={!confirmed}
+        aria-describedby={outcome?.kind === 'unknown' ? noticeId : undefined}>{pending ? 'Submitting…' :
         outcome?.kind === 'unknown' ? 'Retry same submission' : 'Submit quiz'}</button></p>
     </fieldset>}
     {!pending && !outcome && <p><a href={paperHref}>Return to the paper before submitting</a></p>}
-    {outcome?.kind === 'saved' ? <p className="success" role="status">Quiz submitted. Score: {outcome.score.score} out of {outcome.score.total}.</p> :
-      outcome && <p className="alert" role="alert">{outcome.message}</p>}
+    {outcome?.kind === 'saved' ? <p ref={notice} tabIndex={-1} className="success" role="status">Quiz submitted. Score: {outcome.score.score} out of {outcome.score.total}.</p> :
+      outcome && <p ref={notice} id={noticeId} tabIndex={outcome.kind === 'denied' ? -1 : undefined}
+        className="alert" role="alert">{outcome.message}</p>}
   </form>;
 }
