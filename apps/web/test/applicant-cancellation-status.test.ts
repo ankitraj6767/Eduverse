@@ -378,6 +378,42 @@ test('definitive denial at the fresh cancellation recheck is reported as not sen
   }
 });
 
+for(const status of [429,502,503,504]){
+  test('a pre-write status '+status+' reports cancellation was not sent',async()=>{
+    const f=fixture({mode:'acknowledged',client:true,lateReadStatus:status});
+    const render=await f.mount(), reviewed=render();
+    const fields=new FormData();fields.set('reviewed','yes');
+    const result=await reviewed.action({kind:'idle'},fields);
+    const terminal=render(result);
+    assert.equal(result.kind,'error');
+    assert.match(terminal.html,/role="alert"[^>]*>This attempt did not send a cancellation request/);
+    assert.doesNotMatch(terminal.html,/Could not confirm cancellation|Application cancelled|Confirm application cancellation|Private upstream denial/);
+    assert.ok(terminal.html.includes('aria-describedby="application-cancellation-result" '+returnLink));
+    assert.ok(terminal.submit('inside'));
+    assert.equal(await terminal.action(result,fields),result);
+    assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
+    assert.match(await f.status(),/>Under review</);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  });
+}
+
+test('a timed-out cancellation recheck did not send a request and preserves exact status recovery',async()=>{
+  const f=fixture({mode:'acknowledged',contextEnvelope:(value,read)=>{
+    if(read===2)throw new DOMException('Private recheck timeout','TimeoutError');
+    return Response.json(value);
+  }});
+  assert.match(await f.review(),/Confirm application cancellation/);
+  const result=await f.submit(f.issued[0]!);
+  assert.equal(result.kind,'error');
+  assert.match(result.message??'',/This attempt did not send a cancellation request/);
+  assert.doesNotMatch(result.message??'',/Could not confirm|Private recheck timeout|Application cancelled/);
+  assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
+  const exact=await f.status();
+  assert.match(exact,/>Under review</);
+  assert.ok(exact.includes(reference));
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+});
+
 test('a comparable failure after attempting cancellation is not reported as unsent',async()=>{
   for(const writeStatus of [401,403,404,503]){
     const f=fixture({client:true,writeStatus});
@@ -419,7 +455,8 @@ test('a previously verified review cannot lead to an outbound cancellation when 
   assert.equal(f.issued.length,1);
   const confirmation=await f.submit(f.issued[0]!);
   assert.equal(confirmation.kind,'error');
-  assert.doesNotMatch(confirmation.message??'',/Application cancelled/);
+  assert.match(confirmation.message??'',/This attempt did not send a cancellation request/);
+  assert.doesNotMatch(confirmation.message??'',/Application cancelled|Could not confirm/);
   assert.deepEqual(f.calls.map(({path,method})=>[path,method]),[[cancellation,'GET'],[cancellation,'GET']]);
 });
 

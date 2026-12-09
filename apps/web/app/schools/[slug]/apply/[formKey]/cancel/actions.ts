@@ -16,19 +16,16 @@ export async function cancelApplication(review:string,_previous:CancellationStat
   if(!token)return changed;
   const selected=await openApplicantCancellation(key(),token,review);
   if(!selected)return changed;
-  let attemptedWrite=false;
+  // A failed exact recheck never reaches the mutation, even when no HTTP
+  // status is available. Distinguish that from an ambiguous mutation reply.
+  const current=await getApplicantCancellation(token,{slug:selected.slug,formKey:selected.formKey}).catch(()=>null);
+  if(!current)return notSent;
+  if(!current.canCancel||current.revision!==selected.expectedRevision)return changed;
   try{
-    const current=await getApplicantCancellation(token,{slug:selected.slug,formKey:selected.formKey});
-    if(!current.canCancel||current.revision!==selected.expectedRevision)return changed;
-    attemptedWrite=true;
     await cancelApplicantApplication(token,selected);
     return {kind:'success',message:'Application cancelled. The retained receipt is available from application status.'};
   }catch(error){
-    if(error instanceof ApiError){
-      // An exact context denial happened before the write was attempted.
-      if(!attemptedWrite&&[401,403,404].includes(error.status))return notSent;
-      if(error.status===409)return changed;
-    }
+    if(error instanceof ApiError&&error.status===409)return changed;
     return {kind:'error',message:'Could not confirm cancellation. Return to application status before taking any further action.'};
   }
 }
