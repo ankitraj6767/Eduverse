@@ -82,9 +82,12 @@ export async function transitionExamMark(token: string, schoolId: string, examId
   previous?: StaffMark) {
   if (input.action === 'APPROVE' && (!previous || previous.revision !== input.expectedRevision ||
       previous.version !== input.version || previous.approvedVersion !== null)) throw new Error('Expected exact mark before approval');
+  if (input.action === 'RELEASE' && (!previous || previous.revision !== input.expectedRevision ||
+      previous.version !== input.version || previous.approvedVersion !== input.version || previous.releasedVersion === input.version))
+    throw new Error('Expected exact approved mark before release');
   const receipt = await response(mark(schoolId, examId, studentId) + '/state', token, input, 'PUT');
   if (receipt.status !== 200 || receipt.headers.has('Content-Range') ||
-      (input.action === 'APPROVE' && !isJsonMarkResponse(receipt))) {
+      ((input.action === 'APPROVE' || input.action === 'RELEASE') && !isJsonMarkResponse(receipt))) {
     void receipt.body?.cancel().catch(() => {});
     throw new Error(input.action==='WITHDRAW'?'Incomplete examination mark withdrawal receipt':'Incomplete examination mark decision receipt');
   }
@@ -93,8 +96,9 @@ export async function transitionExamMark(token: string, schoolId: string, examId
       (input.action === 'APPROVE' && (!previous || result.approvedVersion !== input.version ||
         result.releasedVersion !== previous.releasedVersion || result.status !== previous.status ||
         result.points !== previous.points || result.maximumPoints !== previous.maximumPoints)) ||
-      (input.action === 'RELEASE' && (result.version !== input.version || result.approvedVersion !== input.version ||
-        result.releasedVersion !== input.version)) ||
+      (input.action === 'RELEASE' && (!previous || result.version !== input.version || result.approvedVersion !== input.version ||
+        result.releasedVersion !== input.version || result.status !== previous.status || result.points !== previous.points ||
+        result.maximumPoints !== previous.maximumPoints)) ||
       (input.action === 'WITHDRAW' && result.releasedVersion !== null)) throw new Error('Unexpected examination mark transition');
   return result;
 }

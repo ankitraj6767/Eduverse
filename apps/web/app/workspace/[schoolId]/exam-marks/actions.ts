@@ -88,10 +88,12 @@ export async function changeMark(schoolId: string, examId: string, rawStudent: s
     if (!student.success || !body.success || form.get('confirm') !== 'on') return fail('Review and confirm the exact mark version before changing it.');
     const auth = await access(schoolId, examId, body.data.action === 'APPROVE' ? MARKS_APPROVE : MARKS_PUBLISH);
     if (auth.error) return auth.error;
-    const previous = body.data.action === 'APPROVE' ? await currentExamMark(auth.token, auth.school, auth.exam, student.data) : undefined;
+    const previous = body.data.action !== 'WITHDRAW'
+      ? await currentExamMark(auth.token, auth.school, auth.exam, student.data) : undefined;
     if (previous === null) return accessUnavailable('This exam, policy or student is not available in your assigned scope.');
     if (previous && (previous.revision !== body.data.expectedRevision || previous.version !== body.data.version ||
-        previous.approvedVersion !== null)) return markConflict();
+        (body.data.action === 'APPROVE' ? previous.approvedVersion !== null :
+          previous.approvedVersion !== body.data.version || previous.releasedVersion === body.data.version))) return markConflict();
     attempted = true;
     await transitionExamMark(auth.token, auth.school, auth.exam, student.data, body.data, previous);
     refresh(auth.school);

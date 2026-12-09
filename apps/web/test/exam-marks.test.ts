@@ -100,16 +100,17 @@ test('first mark receipt cannot claim a released version, and a correction can p
 test('mark release confirms only the exact current approved and released version', async () => {
   const release: markContracts.MarkTransition = {action: 'RELEASE', expectedRevision: 4, version: 2};
   const exact: markContracts.StaffMark = {status:'SCORED',points:8.25,maximumPoints:10,revision:5,version:2,approvedVersion:2,releasedVersion:2};
+  const before = {...exact,revision:4,releasedVersion:1};
   for (const payload of [{...exact, version:3, approvedVersion:3}, {...exact, approvedVersion:null},
     {...exact, releasedVersion:1}, {...exact, revision:6}]) {
     assert.equal(staffMarkSchema.safeParse(payload).success, true, 'Test real schema-valid inconsistent receipt');
     const f = receiptFixture(payload);
-    await assert.rejects(f.implementation.transitionExamMark(syntheticToken, receiptSchool, receiptExam, receiptLearner, release),
+    await assert.rejects(f.implementation.transitionExamMark(syntheticToken, receiptSchool, receiptExam, receiptLearner, release, before),
       /Unexpected examination mark transition/);
     assert.deepEqual(f.calls, [[receiptBase + '/state', syntheticToken, release, 'PUT']]);
   }
   const f = receiptFixture(exact);
-  assert.deepEqual(await f.implementation.transitionExamMark(syntheticToken, receiptSchool, receiptExam, receiptLearner, release), exact);
+  assert.deepEqual(await f.implementation.transitionExamMark(syntheticToken, receiptSchool, receiptExam, receiptLearner, release, before), exact);
   assert.deepEqual(f.calls, [[receiptBase + '/state', syntheticToken, release, 'PUT']]);
 });
 
@@ -315,7 +316,7 @@ function releaseForm(){
 test('an inconsistent but schema-valid transition receipt requires reloading the exact mark before another action', async()=>{
   const f=workflow('receipt-mismatch');
   const reply=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
-  assert.deepEqual(f.requests,[[receiptBase+'/state',syntheticToken,{action:'RELEASE',expectedRevision:4,version:2},'PUT']]);
+  assert.deepEqual(f.requests,[[receiptBase,syntheticToken],[receiptBase+'/state',syntheticToken,{action:'RELEASE',expectedRevision:4,version:2},'PUT']]);
   assert.deepEqual(f.invalidations,[]);
   assert.equal(reply.kind,'unconfirmed');
   const ui=workflow('receipt-mismatch',reply);
@@ -340,7 +341,7 @@ test('losing the transition action response locks queued duplicates in the actua
 
 test('exact transition success, definite API denial/conflict and pre-write read failure remain distinct',async()=>{
   for(const [mode,kind,writes] of [
-    ['success','success',1],['conflict','conflict',1],['denial','access-unavailable',1],['read-failure','error',0],
+    ['success','success',2],['conflict','conflict',2],['denial','access-unavailable',2],['read-failure','error',0],
   ] as const){
     const f=workflow(mode);
     const reply=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
@@ -615,7 +616,7 @@ test('a definitive access refusal hides stale mark editors and allows only a fre
   for(const [mode,detail,data,requestCount] of [
     ['success',{recordStatus:401},enter,1],['success',{recordStatus:403},enter,1],['success',{recordStatus:404},enter,1],
     ['success',{permissions:[markContracts.MARKS_PUBLISH]},enter,0],
-    ['denial',{},releaseForm(),1],
+    ['denial',{},releaseForm(),2],
     ['approval-read-denied',{},transitionForm('APPROVE',2),1],
   ] as const){
     const f=workflow(mode,{kind:'idle'},detail);
@@ -638,6 +639,85 @@ test('a definitive access refusal hides stale mark editors and allows only a fre
   }
 });
 
+
+for(const [name,changed] of [
+  ['score',{points:8.5}],['maximum',{maximumPoints:11}],['status',{status:'ABSENT',points:null}],
+] as const){
+  test('manual mark release cannot confirm an exact version receipt with a changed '+name,async()=>{
+    const receipt={...workflowMark,revision:5,releasedVersion:2,...changed};
+    assert.equal(staffMarkSchema.safeParse(receipt).success,true);
+    const f=workflow('success',{kind:'idle'},{permissions:[markContracts.MARKS_PUBLISH],after:receipt});
+    const form=releaseForm();
+    const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,form);
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(result.message??'',/released to authorized/);
+    assert.deepEqual(f.invalidations,[]);
+    assert.deepEqual(f.requests,[
+      [receiptBase,syntheticToken],
+      [receiptBase+'/state',syntheticToken,{action:'RELEASE',version:2,expectedRevision:4},'PUT'],
+    ]);
+    const ui=workflow('success',result);
+    ui.html(workflowMark,result,[markContracts.MARKS_PUBLISH]);
+    assert.deepEqual(await ui.dispatch(result,form),result);
+    assert.deepEqual(ui.requests,[]);
+  });
+}
+
+for(const media of ['text/plain',null] as const){
+  test('manual mark release cannot confirm an otherwise exact receipt with '+(media??'no Content-Type'),async()=>{
+    const payload={...workflowMark,revision:5,releasedVersion:2};
+    assert.equal(staffMarkSchema.safeParse(payload).success,true);
+    const bytes=new TextEncoder().encode(JSON.stringify(payload));
+    const transitionEnvelope=new Response(bytes,{headers:media===null?undefined:{'Content-Type':media}});
+    assert.equal(transitionEnvelope.headers.get('Content-Type'),media);
+    let bodyReads=0;
+    const json=transitionEnvelope.json.bind(transitionEnvelope);
+    transitionEnvelope.json=()=>{bodyReads++;return json();};
+    const permissions=[markContracts.MARKS_PUBLISH];
+    const f=workflow('success',{kind:'idle'},{permissions,transitionEnvelope});
+    const form=releaseForm();
+    const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,form);
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(result.message??'',/released to authorized/);
+    assert.equal(bodyReads,0);
+    assert.deepEqual(f.invalidations,[]);
+    assert.deepEqual(f.requests,[
+      [receiptBase,syntheticToken],
+      [receiptBase+'/state',syntheticToken,{action:'RELEASE',version:2,expectedRevision:4},'PUT'],
+    ]);
+    const ui=workflow('success',result);
+    assert.match(ui.html(workflowMark,result,permissions),/Reload current marks/);
+    assert.deepEqual(await ui.dispatch(result,form),result);
+    assert.equal(ui.clientCalls(),0);
+    assert.deepEqual(ui.requests,[]);
+  });
+}
+
+test('manual release rechecks only the exact still-approved mark and writes once only when it matches',async()=>{
+  const permissions=[markContracts.MARKS_PUBLISH];
+  const read=[receiptBase,syntheticToken];
+  const write=[receiptBase+'/state',syntheticToken,{action:'RELEASE',version:2,expectedRevision:4},'PUT'];
+  for(const before of [{...workflowMark,revision:5},{...workflowMark,approvedVersion:null},{...workflowMark,releasedVersion:2}]){
+    const f=workflow('success',{kind:'idle'},{permissions,before});
+    assert.equal((await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm())).kind,'conflict');
+    assert.deepEqual(f.requests,[read]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+  for(const [mode,expected] of [['approval-read-denied','access-unavailable'],['approval-read-failed','error']] as const){
+    const f=workflow(mode,{kind:'idle'},{permissions});
+    assert.equal((await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm())).kind,expected);
+    assert.deepEqual(f.requests,[read]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+  const transitionEnvelope=Response.json({...workflowMark,revision:5,releasedVersion:2},
+    {headers:{'Content-Type':'application/json; charset=UTF-8'}});
+  const f=workflow('success',{kind:'idle'},{permissions,transitionEnvelope});
+  const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm());
+  assert.equal(result.kind,'success');
+  assert.match(result.message??'',/released to authorized linked viewers/);
+  assert.deepEqual(f.requests,[read,write]);
+  assert.deepEqual(f.invalidations,[markContracts.examMarksUrl(receiptSchool),'/workspace/'+receiptSchool+'/my-exams']);
+});
 
 test('a confirmed current-version withdrawal cannot lead the same editor back into an impossible release',async()=>{
   const before={...workflowMark,releasedVersion:2},after={...before,revision:5,releasedVersion:null};
@@ -695,7 +775,7 @@ test('an accepted or partial approval/release body is not a successful decision 
   for(const [action,snapshot] of [['APPROVE',approved],['RELEASE',released]] as const){
     for(const envelope of [Response.json(snapshot,{status:202}),Response.json(snapshot,{status:206}),
       Response.json(snapshot,{headers:{'Content-Range':'bytes 0-100/140'}})]){
-      const f=workflow('success',{kind:'idle'},{before,transitionEnvelope:envelope});
+      const f=workflow('success',{kind:'idle'},{before:action==='APPROVE'?before:workflowMark,transitionEnvelope:envelope});
       const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,transitionForm(action,2));
       assert.equal(result.kind,'unconfirmed');
       assert.equal(f.requests.filter(row=>row[3]==='PUT').length,1);
