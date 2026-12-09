@@ -1760,6 +1760,10 @@ const requestHandler = async (request, response) => {
   const ownStaffLeaveRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/(?:staff-leave\/(capabilities)|my-staff-leave\/(categories|requests)(?:\/([0-9a-f-]+)(?:\/(withdrawal))?)?)$/);
   if (ownStaffLeaveRoute && ownStaffLeaveMode !== null && ownStaffLeaveRoute[1] === school) {
     const [, , cap, part, leave, withdrawal] = ownStaffLeaveRoute;
+    const receipt = (status, item) => {
+      response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(item));
+    };
     const requester = request.headers.authorization === 'Bearer ' + accessToken;
     const granted = requester && ownStaffLeaveMode !== 'off';
     if (cap && request.method === 'GET') {
@@ -1782,7 +1786,7 @@ const requestHandler = async (request, response) => {
       ownStaffLeaveCalls.push({ action: 'request', input });
       if (!/^[0-9a-f-]{36}$/.test(input.operationId || '')) return json(400, {});
       const prior = ownStaffLeaveOperations.get(input.operationId);
-      if (prior) return JSON.stringify(prior.input) === JSON.stringify(input) ? json(200, prior.item) : json(409, {});
+      if (prior) return JSON.stringify(prior.input) === JSON.stringify(input) ? receipt(200, prior.item) : json(409, {});
       const category = ownStaffLeaveCategoryFixture.find(({ id }) => id === input.categoryId);
       if (!category) return json(404, {});
       if (!/^\d{4}-\d{2}-\d{2}$/.test(input.startsOn) || !/^\d{4}-\d{2}-\d{2}$/.test(input.endsOn) ||
@@ -1796,13 +1800,13 @@ const requestHandler = async (request, response) => {
         ownStaffLeaveToday = '2027-01-31';
         return json(503, {});
       }
-      return json(201, item);
+      return receipt(201, item);
     }
     const item = ownStaffLeaveRows.find(({ id }) => id === leave);
     if (!item) return json(404, {});
     if (!withdrawal && request.method === 'GET') {
       ownStaffLeaveCalls.push({ action: 'detail' });
-      return json(200, item);
+      return receipt(200, item);
     }
     if (withdrawal && request.method === 'PUT') {
       const input = JSON.parse(await read(request));
@@ -1813,7 +1817,7 @@ const requestHandler = async (request, response) => {
       }
       if (item.state !== 'PENDING' || item.revision !== input.expectedRevision) return json(409, {});
       Object.assign(item, { state: 'WITHDRAWN', revision: item.revision + 1 });
-      return json(200, item);
+      return receipt(200, item);
     }
     return json(405, {});
   }

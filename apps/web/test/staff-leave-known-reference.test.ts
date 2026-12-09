@@ -35,7 +35,7 @@ class Navigation extends Error {
   constructor(destination:string){super('Synthetic route navigation');this.destination=destination;}
 }
 function fixture({permissions=['leave.review'],canReview=true,canRequest=false,review=()=>Response.json(item),
-  ownRead=()=>Response.json(own),active=true}:{
+  ownRead=()=>Response.json(own,{headers:{'Cache-Control':'no-store'}}),active=true}:{
   permissions?:string[]; canReview?:boolean; canRequest?:boolean; review?:()=>Response; ownRead?:()=>Response; active?:boolean;
 }={}){
   const files=new Map<string,Record<string,unknown>>();

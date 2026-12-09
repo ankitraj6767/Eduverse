@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { ApiError, response } from './api';
+import { hasBareNoStore } from './private-response-cache';
 import {
   MY_STAFF_LEAVE_PAGE, matchesMyStaffLeaveReview, myStaffLeaveCapability, myStaffLeaveCategory,
   myStaffLeaveRecord, orderedStaffLeavePage, type MyStaffLeaveReview,
@@ -30,13 +31,19 @@ export async function listMyStaffLeave(token: string, school: string, after?: st
   if (!orderedStaffLeavePage(rows, after)) throw new Error('Unexpected private leave page');
   return rows;
 }
-export async function readMyStaffLeave(token: string, school: string, leave: string) {
-  const result = await response(exact(school, leave), token);
-  if (result.status !== 200 || result.headers.has('Content-Range')) {
+async function completePrivateLeave(result: Response, statuses: readonly number[]) {
+  const media = result.headers.get('content-type');
+  if (!statuses.includes(result.status) || result.headers.has('content-range') || !media || media.includes(',') ||
+      media.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
+      !hasBareNoStore(result.headers.get('cache-control'))) {
     void result.body?.cancel().catch(() => {});
     throw new Error('Incomplete private leave request');
   }
-  const item = myStaffLeaveRecord.parse(await result.json());
+  return myStaffLeaveRecord.parse(await result.json());
+}
+export async function readMyStaffLeave(token: string, school: string, leave: string) {
+  const result = await response(exact(school, leave), token);
+  const item = await completePrivateLeave(result, [200]);
   if (item.id !== leave) throw new Error('Unexpected private leave request');
   return item;
 }
@@ -62,14 +69,15 @@ export async function submitMyStaffLeaveReview(token: string, school: string, re
   if (review.kind === 'submit-review') {
     const receipt = await response(root(school) + '/requests', token,
       { startsOn: review.startsOn, endsOn: review.endsOn, categoryId: review.category, operationId: review.operation }, 'POST');
-    const item = myStaffLeaveRecord.parse(await receipt.json());
-    if (![200, 201].includes(receipt.status) || !matchesMyStaffLeaveReview(item, review)) throw new Error('Unexpected private leave acknowledgment');
+    const item = await completePrivateLeave(receipt, [200, 201]);
+    if (!matchesMyStaffLeaveReview(item, review) || (receipt.status === 201 && (item.state !== 'PENDING' || item.revision !== 0)))
+      throw new Error('Unexpected private leave acknowledgment');
     return item;
   }
   try {
     const receipt = await response(exact(school, review.leave) + '/withdrawal', token, { expectedRevision: review.revision }, 'PUT');
-    const item = myStaffLeaveRecord.parse(await receipt.json());
-    if (receipt.status !== 200 || !matchesMyStaffLeaveReview(item, review)) throw new Error('Unexpected withdrawal acknowledgment');
+    const item = await completePrivateLeave(receipt, [200]);
+    if (!matchesMyStaffLeaveReview(item, review)) throw new Error('Unexpected withdrawal acknowledgment');
     return item;
   } catch (cause) {
     if (cause instanceof ApiError && [400, 401, 403, 404].includes(cause.status)) throw cause;

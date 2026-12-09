@@ -23,14 +23,24 @@ class Navigation extends Error{
   constructor(target:string){super('Synthetic redirect');this.target=target;}
 }
 
-function fixture(options:{byReference?:(value:string)=>Response}={}){
-  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
+function fixture(options:{
+  byReference?:(value:string)=>Response;
+  mutation?:(method:string,path:string,body:unknown)=>Response;
+}={}){
+  const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[],writes:unknown[]=[];
   const secret=new Uint8Array(32).fill(8);
   let canRequest=true,token='synthetic-own-leave',requestOrigin=app;
   const fetchFixture:typeof fetch=async(url,opt)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);
-    assert.equal(opt?.method,'GET');assert.equal(opt?.cache,'no-store');assert.equal(opt?.body,undefined);
+    assert.equal(opt?.cache,'no-store');
     assert.equal(new Headers(opt?.headers).get('Authorization'),'Bearer '+token);
+    if(opt?.method==='POST'||opt?.method==='PUT'){
+      assert.ok(options.mutation&&typeof opt.body==='string');
+      const input:unknown=JSON.parse(opt.body);writes.push(input);
+      calls.push(opt.method+' '+url.pathname);
+      return options.mutation(opt.method,url.pathname,input);
+    }
+    assert.equal(opt?.method,'GET');assert.equal(opt?.body,undefined);
     calls.push(url.pathname+url.search);
     if(url.pathname===member)return Response.json([{...school,permissions:canRequest?['leave.request']:[]}]);
     if(url.pathname===caps)return Response.json({canRequest,canReview:false,canConfigure:false,schoolToday:'2026-12-02'});
@@ -65,7 +75,12 @@ function fixture(options:{byReference?:(value:string)=>Response}={}){
   const dir=resolve(web,'app/workspace/[schoolId]/my-staff-leave');
   const action=load(resolve(dir,'reference-action.ts')) as typeof import('../app/workspace/[schoolId]/my-staff-leave/reference-action.ts');
   const page=load(resolve(dir,'page.tsx')) as typeof import('../app/workspace/[schoolId]/my-staff-leave/page.tsx');
-  return {calls,origin:(v:string)=>{requestOrigin=v;},deny:()=>{canRequest=false;},rotate:()=>{token='different token';},
+  const selection=load(resolve(web,'lib/my-staff-leave-ticket.ts')) as typeof import('../lib/my-staff-leave-ticket.ts');
+  const confirm=load(resolve(dir,'actions.ts')) as typeof import('../app/workspace/[schoolId]/my-staff-leave/actions.ts');
+  return {calls,writes,
+    async seal(review:Parameters<typeof selection.sealMyStaffLeave>[3]){return selection.sealMyStaffLeave(secret,token,school.id,review);},
+    async confirm(selection:string){return confirm.confirmMyStaffLeave({school:school.id,selection,confirmed:true});},
+    origin:(v:string)=>{requestOrigin=v;},deny:()=>{canRequest=false;},rotate:()=>{token='different token';},
     async open(values:string[],schoolId=school.id){
       const data=new FormData();
       for(const v of values)data.append('reference',v);
@@ -149,4 +164,87 @@ test('mismatched, partial, ranged or nonprivate own decision responses never ren
   const output=await pending.render(await pending.open([ref]));
   assert.match(output,/Pending review/);
   assert.doesNotMatch(output,/Review withdrawal|Confirm withdrawal/);
+});
+
+const createReview={kind:'submit-review',category:item.categoryId,operation:id(21),startsOn:item.startsOn,endsOn:item.endsOn} as const;
+const pending={...item,state:'PENDING',revision:0};
+const withdrawReview={kind:'withdraw-review',leave:ref,revision:1} as const;
+const withdrawn={...item,state:'WITHDRAWN',revision:2};
+const jsonHeader={'Content-Type':'application/json; charset=utf-8',...header};
+const confirmUncertain={kind:'error',message:'We could not verify the result. Retry this same review or check your leave requests. Do not submit a duplicate.'};
+const malformedHeaders: Record<string, string>[]=[
+  {'Cache-Control':'no-store','Content-Type':'text/html'},
+  {'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8, text/html'},
+  {'Cache-Control':'no-store','Content-Range':'items 0-0/2'},
+  {'Cache-Control':'private'},
+  {'Cache-Control':'private="x,no-store,y"'},
+  {'Cache-Control':'no-store="field"'},
+];
+
+test('leave submission refuses misleading successful responses, without a fallback write or success link',async()=>{
+  const rejected=[
+    ...malformedHeaders.map(headers=>()=>Response.json(pending,{status:201,headers})),
+    ()=>Response.json(pending,{status:202,headers:jsonHeader}),
+    ()=>Response.json(pending,{status:206,headers:jsonHeader}),
+    ()=>Response.json(item,{status:201,headers:jsonHeader}),
+    ()=>Response.json({...pending,categoryId:id(91)},{status:201,headers:jsonHeader}),
+    ()=>new Response('not JSON',{status:201,headers:jsonHeader}),
+  ];
+  for(const bad of rejected){
+    const f=fixture({mutation:bad});
+    assert.deepEqual(await f.confirm(await f.seal(createReview)),confirmUncertain);
+    assert.deepEqual(f.calls,[member,caps,'POST '+exact.slice(0,-1)]);
+    assert.deepEqual(f.writes,[{categoryId:item.categoryId,operationId:createReview.operation,startsOn:item.startsOn,endsOn:item.endsOn}]);
+  }
+});
+
+test('manual retry of an unverified leave submission retains the prior sealed operation and can confirm a 200 replay',async()=>{
+  let count=0;
+  const f=fixture({mutation:()=>++count===1
+    ?Response.json(pending,{status:201,headers:{...jsonHeader,'Content-Range':'items 0-0/2'}})
+    :Response.json(item,{headers:jsonHeader})});
+  const ticket=await f.seal(createReview);
+  assert.deepEqual(await f.confirm(ticket),confirmUncertain);
+  assert.equal(count,1);
+  assert.equal((await f.confirm(ticket)).kind,'success');
+  assert.equal(count,2);
+  assert.deepEqual(f.writes[0],f.writes[1]);
+  assert.equal(f.calls.filter(call=>call.startsWith('POST ')).length,2);
+});
+
+test('a complete canonical newly created leave stays confirmed',async()=>{
+  const f=fixture({mutation:()=>Response.json(pending,{status:201,headers:jsonHeader})});
+  const result=await f.confirm(await f.seal(createReview));
+  assert.equal(result.kind,'success');
+  if(result.kind==='success'){
+    assert.equal(new URL(result.url,app).pathname,base);
+    assert.equal(result.message,'Leave request recorded. Check its current status.');
+  }
+  assert.deepEqual(f.calls,[member,caps,'POST '+exact.slice(0,-1)]);
+});
+
+test('ambiguous withdrawal reads at most the exact request once and never claims success from an incomplete read',async()=>{
+  for(const byReference of [
+    ...malformedHeaders.map(headers=>()=>Response.json(withdrawn,{headers})),
+    ()=>Response.json(withdrawn,{status:206,headers:jsonHeader}),
+    ()=>Response.json({...withdrawn,id:id(99)},{headers:jsonHeader}),
+    ()=>Response.json({...withdrawn,revision:3},{headers:jsonHeader}),
+  ]){
+    const f=fixture({mutation:()=>Response.json(withdrawn,{headers:{...jsonHeader,'Content-Type':'text/plain'}}),byReference});
+    assert.deepEqual(await f.confirm(await f.seal(withdrawReview)),confirmUncertain);
+    assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',exact+ref]);
+    assert.deepEqual(f.writes,[{expectedRevision:1}]);
+  }
+});
+
+test('withdrawal retains canonical direct success and distinguishes exact readback from definitive denial',async()=>{
+  for(const viaReadback of [false,true]){
+    const f=fixture({mutation:()=>Response.json(withdrawn,{status:viaReadback?202:200,headers:jsonHeader}),
+      byReference:()=>Response.json(withdrawn,{headers:jsonHeader})});
+    assert.equal((await f.confirm(await f.seal(withdrawReview))).kind,'success');
+    assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',...(viaReadback?[exact+ref]:[])]);
+  }
+  const f=fixture({mutation:()=>new Response(null,{status:403})});
+  assert.equal((await f.confirm(await f.seal(withdrawReview))).kind,'denied');
+  assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal']);
 });
