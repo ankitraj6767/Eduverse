@@ -2004,6 +2004,30 @@ class SchoolDirectoryTest {
                     assertThat(counts.getLong(2)).isEqualTo(1); // replay and resubmission did not publish again
                 }
             }
+            mvc.perform(get(family).with(parent)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(id));
+            mvc.perform(get(family).param("after",id).with(parent)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var membership=c.prepareStatement("update school_membership set active=? where school_id=? and subject=?")) {
+                membership.setObject(2,B);
+                membership.setString(3,"homework-family");
+                membership.setBoolean(1,false);
+                assertThat(membership.executeUpdate()).isEqualTo(1);
+                try {
+                    mvc.perform(get(family).with(parent)).andExpect(status().isForbidden());
+                    mvc.perform(get(family).param("after",id).with(parent)).andExpect(status().isForbidden());
+                } finally {
+                    membership.setBoolean(1,true);
+                    assertThat(membership.executeUpdate()).isEqualTo(1);
+                }
+            }
+            mvc.perform(put(publish).with(tutor).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"published\":false,\"expectedRevision\":1}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.revision").value(2));
+            mvc.perform(get(family).with(parent)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
             assertThat(app.queryForObject("select count(*) from homework_feedback",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from homework_submission",Long.class)).isZero();
             assertThat(app.queryForObject("select count(*) from class_homework",Long.class)).isZero();

@@ -141,26 +141,34 @@ class HomeworkService {
 
     @Transactional
     List<FamilyHomework> family(String actor,UUID school,int limit,UUID after) {
-        boolean member=db.sql("""
-            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
-                where m.school_id=:school and m.subject=:actor and m.active)
-            """).param("school",school).param("actor",actor).query(Boolean.class).single();
-        if(!member) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         schools.scope(school);
+        // Keep membership, publication and placement in the same read snapshot.
+        // A left-join sentinel distinguishes an eligible empty page from denial.
         String query="""
-            select h.id,c.label as class_label,c.section,s.label as subject_label,h.title,h.instructions,h.due_on
-            from class_homework h join academic_subject s on s.school_id=h.school_id and s.year_id=h.year_id and s.id=h.subject_id
-            join academic_class c on c.school_id=h.school_id and c.year_id=h.year_id and c.id=h.class_id
-            where h.school_id=:school and h.published and exists (
-                select 1 from guardian_relationship g join student_placement p
-                  on p.school_id=g.school_id and p.student_id=g.student_id
-                where g.school_id=:school and g.subject=:actor and g.revoked_at is null
-                  and p.year_id=h.year_id and p.class_id=h.class_id)
+            with active_member as (
+                select m.school_id,m.subject from school_membership m
+                join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active
+            )
+            select item.id,item.class_label,item.section,item.subject_label,item.title,item.instructions,item.due_on
+            from active_member
+            left join lateral (
+                select h.id,c.label as class_label,c.section,s.label as subject_label,h.title,h.instructions,h.due_on
+                from class_homework h join academic_subject s on s.school_id=h.school_id and s.year_id=h.year_id and s.id=h.subject_id
+                join academic_class c on c.school_id=h.school_id and c.year_id=h.year_id and c.id=h.class_id
+                where h.school_id=active_member.school_id and h.published and exists (
+                    select 1 from guardian_relationship g join student_placement p
+                      on p.school_id=g.school_id and p.student_id=g.student_id
+                    where g.school_id=active_member.school_id and g.subject=active_member.subject and g.revoked_at is null
+                      and p.year_id=h.year_id and p.class_id=h.class_id)
             """;
-        var list=db.sql(query+(after==null?"":" and h.id>:after")+" order by h.id limit :limit")
+        var list=db.sql(query+(after==null?"":" and h.id>:after")
+                +" order by h.id limit :limit) item on true order by item.id")
             .param("school",school).param("actor",actor).param("limit",limit);
         if(after!=null) list.param("after",after);
-        return list.query(FamilyHomework.class).list();
+        var rows=list.query(FamilyHomework.class).list();
+        if(rows.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return rows.getFirst().id()==null?List.of():rows;
     }
 
     boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
