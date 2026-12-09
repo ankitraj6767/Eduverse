@@ -18,8 +18,14 @@ export async function readPersonalCalendarPage(token: string, schoolId: string, 
     throw new IncompleteMyCalendarPage();
   }
   const wire: unknown = await reply.json();
-  const rows = z.array(publishedCalendarEvent).max(MY_CALENDAR_PAGE + 1).parse(wire);
-  if (rows.some((row) => !inCalendarRange(row, { from, to }))) throw new Error('Unexpected calendar range');
+  const page = z.array(publishedCalendarEvent).max(MY_CALENDAR_PAGE + 1).safeParse(wire);
+  // The list and signed continuation both rely on the same complete date window and UUID page,
+  // including the lookahead that controls whether the next cursor is offered.
+  if (!page.success || !page.data.every((row, index, all) => {
+    const previous = all[index - 1]?.id ?? after;
+    return inCalendarRange(row, { from, to }) && (!previous || row.id.toLowerCase() > previous.toLowerCase());
+  })) throw new IncompleteMyCalendarPage();
+  const rows = page.data;
   const explicitSchoolWideClosures = new Set<string>();
   if (Array.isArray(wire)) rows.forEach((row, index) => {
     const raw: unknown = wire[index];

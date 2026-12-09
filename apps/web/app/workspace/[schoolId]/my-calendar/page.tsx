@@ -12,16 +12,6 @@ import { sealMemberEvent } from '../../../../lib/member-event-registration-ticke
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
 
-function advancesCalendarPage(rows: readonly { id: string }[], after?: string) {
-  let previous = after?.toLowerCase();
-  for (const row of rows) {
-    const id = row.id.toLowerCase();
-    if (previous && id <= previous) return false;
-    previous = id;
-  }
-  return true;
-}
-
 export const metadata: Metadata = { title: 'My school calendar', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
 export default async function MyCalendarPage({ params, searchParams }: {
@@ -43,11 +33,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
           (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'unverified' as const };
       throw error;
     })) : { kind: 'received' as const, rows: [], explicitSchoolWideClosures: new Set<string>() };
-  // The API pages by ID. Verify the full bounded page, including lookahead,
-  // before presenting dates or links. Display sorting below is independent.
-  const incomplete = received.kind === 'unverified' ||
-    (received.kind === 'received' && !advancesCalendarPage(received.rows, range?.after));
-  const result = received.kind === 'received' && !incomplete ? received.rows : null;
+  const incomplete = received.kind === 'unverified';
+  const result = received.kind === 'received' ? received.rows : null;
   const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
   const registrationCaps = range && rows.some(({kind}) => kind === 'EVENT')
     ? await getMemberEventCaps(token, school.id).catch(() => null) : null;
@@ -55,7 +42,7 @@ export default async function MyCalendarPage({ params, searchParams }: {
     .filter((row) => mayOfferEventRegistration(row, registrationCaps))
     .map(async(row) => [row.id, memberEventUrl(school.id, await sealMemberEvent(key(), token, school.id,
       {kind:'event',event:row.id,range}))] as const)) : []);
-  const closureRows = received.kind === 'received' && !incomplete
+  const closureRows = received.kind === 'received'
     ? rows.filter((row) => received.explicitSchoolWideClosures.has(row.id)) : [];
   const ownClosureLinks = new Map(range && closureRows.length && await canCheckOwnSchoolClosure(token, school.id)
     ? await Promise.all(closureRows.map(async (row) => [row.id, schoolClosureUrl(school.id,

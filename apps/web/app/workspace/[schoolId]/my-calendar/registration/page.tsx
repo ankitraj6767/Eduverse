@@ -6,7 +6,7 @@ import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
-import { myCalendarEvents } from '../../../../../lib/my-calendar-api';
+import { IncompleteMyCalendarPage,myCalendarEvents } from '../../../../../lib/my-calendar-api';
 import { MY_CALENDAR_PAGE,personalCalendarUrl } from '../../../../../lib/my-calendar-contracts';
 import { getMemberEventCaps,IncompleteLinkedEventSeat,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
 import { memberEventQuery,memberEventUrl,type MemberEventChoice,type MemberEventStatus } from '../../../../../lib/member-event-registration-contracts';
@@ -63,8 +63,21 @@ export default async function MemberEventRegistration({params,searchParams}:{
 
   // The capability is only advisory. A native click on an encrypted event selector must still prove
   // that exact EVENT on the same page of the member's current authorized calendar.
-  const calendar=await academicView(myCalendarEvents(token,school.id,choice.range));
-  if(linked&&!advancesPage(calendar.map(({id})=>id),choice.range.after))notFound();
+  const calendar=await academicView(myCalendarEvents(token,school.id,choice.range)).catch((cause:unknown)=>{
+    if(cause instanceof IncompleteMyCalendarPage)return null;
+    throw cause;
+  });
+  if(!calendar)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Event seat registration">
+    <RevalidatePrivatePage/>
+    <section className="panel" aria-labelledby="event-calendar-unverified">
+      <h2 id="event-calendar-unverified">Published calendar dates could not be verified</h2>
+      <p role="status">No current event or seat status is shown. This check did not change a seat.</p>
+      <p className={styles.actions}>
+        <a className="button secondary" href={memberEventUrl(school.id,query.data.selection)}>Retry this event check</a>
+        <a href={personalCalendarUrl(school.id,choice.range)}>Back to school calendar</a>
+      </p>
+    </section>
+  </HomeworkFrame>;
   const event=calendar.slice(0,MY_CALENDAR_PAGE).find((row)=>row.id===choice.event&&row.kind==='EVENT');
   if(!event)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Event seat registration">
     <RevalidatePrivatePage/>

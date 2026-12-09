@@ -25,11 +25,15 @@ const ownPath='/api/v1/schools/'+school+'/my-student';
 const closurePath=calendarPath+'/closures/'+closure.id;
 const verifiedClosure={id:closure.id,scope:'SCHOOL_WIDE',startsOn:closure.startsOn,endsOn:closure.endsOn};
 const ownerProof=()=>Response.json({displayName:'Synthetic private learner label'});
+const calendarEvent={...closure,id:'b88ac8bf-6223-4fcf-87ce-000000000020',kind:'EVENT',title:'Synthetic calendar meeting'};
+const calendarCaps='/api/v1/schools/'+school+'/calendar-event-registration/capabilities';
+const ownSeatPath=calendarPath+'/events/'+calendarEvent.id+'/registration';
 function fixture({
   signedIn = true, session = token, status = 200, calendar, own = () => new Response(null,{status:404}),
-  exact = () => new Response(null,{status:404}),
+  exact = () => new Response(null,{status:404}), registrationRole,
 }: {
   signedIn?:boolean; session?:string; status?:number; calendar?:()=>Response; own?:()=>Response; exact?:()=>Response;
+  registrationRole?:'self'|'guardian';
 } = {}) {
   const requests: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
@@ -49,6 +53,14 @@ function fixture({
     if (input.pathname === closurePath) {
       assert.equal(input.search,'');
       return exact();
+    }
+    if (input.pathname === calendarCaps && registrationRole) {
+      return Response.json({canReadCapacity:false,canManageCapacity:false,canRegisterSelf:registrationRole==='self',
+        canReadLinkedChildren:registrationRole==='guardian',schoolToday:'2025-09-04'});
+    }
+    if (input.pathname === ownSeatPath && registrationRole==='self') {
+      return Response.json({enabled:true,accepting:true,seatAvailable:true,canRegister:true,canCancel:false,
+        opensOn:'2025-09-01',closesOn:'2025-09-04',schoolToday:'2025-09-04',registration:null});
     }
     assert.equal(input.pathname, calendarPath);
     if (status !== 200) return new Response(null,{status});
@@ -75,6 +87,7 @@ function fixture({
       };
       if (path === 'next/link') return ({children, href, className}: {children?:ReactNode;href:string;className?:string}) =>
         createElement('a',{href,className},children);
+      if (path === './confirmation') return {EventSeatConfirmation:()=>null};
       if (path.endsWith('.module.css')) return { panel:'panel',form:'form',results:'results',eventList:'event-list',event:'event',closure:'closure' };
       if (!path.startsWith('.')) return requireExternal(path);
       const resolved = resolve(dirname(file),path);
@@ -97,6 +110,10 @@ function fixture({
     requests,
     async render(query:Query, schoolId = school) {
       return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+    },
+    async renderRegistration(query:Query) {
+      const registration = load(resolve(web,'app/workspace/[schoolId]/my-calendar/registration/page.tsx')) as typeof route;
+      return renderToStaticMarkup(await registration.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
     },
     async renderClosure(query:Query, schoolId = school) {
       const point = load(resolve(web,'app/workspace/[schoolId]/my-calendar/closure/page.tsx')) as typeof route;
@@ -271,4 +288,57 @@ test('exact self closure click retains scope, rejects mismatched or partial evid
   const other=fixture({session:'synthetic-other-learner-session',own:ownerProof});
   await assert.rejects(other.renderClosure(query),noSchool);
   assert.deepEqual(other.requests,[parent]);
+});
+
+const datedWindow={from:'2025-09-04',to:'2025-09-06',after:'b88ac8bf-6223-4fcf-87ce-000000000019'};
+const scopedCalendar=calendarPath+'?from='+datedWindow.from+'&to='+datedWindow.to+'&limit=25&after='+datedWindow.after;
+
+test('a valid published day cannot hide a row outside the inclusive school-local window',async()=>{
+  const afterWindow={...calendarEvent,id:'b88ac8bf-6223-4fcf-87ce-000000000021',startsOn:'2025-09-07',endsOn:'2025-09-08'};
+  const reversed={...afterWindow,startsOn:'2025-09-05',endsOn:'2025-09-04'};
+  for(const invalid of [afterWindow,reversed]){
+    const f=fixture({registrationRole:'self',calendar:()=>Response.json([calendarEvent,invalid])});
+    const html=await f.render(datedWindow);
+    assert.match(html,/Published calendar dates could not be verified/);
+    assert.doesNotMatch(html,/Synthetic calendar meeting|View registration|No published calendar dates/);
+    const retry=html.match(/href="([^"]+)"[^>]*>Retry this calendar page/)?.[1];assert.ok(retry);
+    assert.deepEqual(Object.fromEntries(new URL(retry.replaceAll('&amp;','&'),'https://fixture.test').searchParams),datedWindow);
+    assert.deepEqual(f.requests,['/api/v1/me/schools',scopedCalendar]);
+  }
+  const crossing={...calendarEvent,startsOn:'2025-09-02'};
+  const good=fixture({registrationRole:'self',calendar:()=>Response.json([crossing])});
+  assert.match(await good.render(datedWindow),/Synthetic calendar meeting/);
+});
+
+test('signed calendar continuation does not show event or seats from a nonadvancing or reordered calendar response',async()=>{
+  const stale={...calendarEvent,id:datedWindow.after,title:'Synthetic stale event'};
+  const later={...calendarEvent,id:'b88ac8bf-6223-4fcf-87ce-000000000021'};
+  for (const registrationRole of ['self','guardian'] as const) {
+    let wire:unknown[]=[calendarEvent];
+    const f=fixture({registrationRole,calendar:()=>Response.json(wire)});
+    const listing=await f.render(datedWindow);
+    const href=listing.match(/href="([^"]+)"\s+aria-label="View registration for Synthetic calendar meeting"/)?.[1];
+    assert.ok(href);
+    const selection=new URL(href,'https://fixture.test').searchParams.get('selection');assert.ok(selection);
+    // Reuse the stock list's sealed selection; self must use the sealed exact seat-view link.
+    const options=await f.renderRegistration({selection});
+    assert.match(options,/Synthetic calendar meeting/);
+    const own=options.match(/href="([^"]+)"[^>]*>View my seat/)?.[1];
+    const continued=registrationRole==='self'&&own?new URL(own,'https://fixture.test').searchParams.get('selection'):selection;
+    assert.ok(continued);
+    if(registrationRole==='self')assert.ok(own);
+    for(const contaminated of [[stale,calendarEvent],[later,calendarEvent]]){
+      wire=contaminated;f.requests.length=0;
+      const blocked=await f.renderRegistration({selection:continued});
+      assert.match(blocked,/Published calendar dates could not be verified/);
+      assert.doesNotMatch(blocked,/Synthetic calendar meeting|Synthetic stale event|Choose a linked child|My seat|Review registration/);
+      const retry=blocked.match(/href="([^"]+)"[^>]*>Retry this event check/)?.[1];assert.ok(retry);
+      assert.equal(new URL(retry,'https://fixture.test').searchParams.get('selection'),continued);
+      assert.deepEqual(f.requests,['/api/v1/me/schools',calendarCaps,scopedCalendar]);
+    }
+    wire=[calendarEvent];f.requests.length=0;
+    const resumed=await f.renderRegistration({selection:continued});
+    assert.match(resumed,/Synthetic calendar meeting/);
+    assert.deepEqual(f.requests,['/api/v1/me/schools',calendarCaps,scopedCalendar,...(own?[ownSeatPath]:[])]);
+  }
 });
