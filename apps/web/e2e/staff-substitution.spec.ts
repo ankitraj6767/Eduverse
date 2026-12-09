@@ -54,7 +54,7 @@ test('independent reviewer sees exact wall time, stale or conflicted changes sto
   await expect(page.getByRole('form',{name:'Assign reviewed teacher cover',exact:true})).toHaveCount(0);
   await page.goto(dated(publisher));
   await page.getByRole('link',{name:candidate+' · Draft',exact:true}).click();
-  await expect(page.getByText(date+' · 12:00 to 13:00 (Asia/Kolkata)',{exact:true})).toBeVisible();
+  await expect(page.getByText('Current timetable: '+date+' · 12:00 to 13:00 (Asia/Kolkata)',{exact:true})).toBeVisible();
   const stale=await context.newPage();
   await stale.goto(dated(publisher,true));
   const assign=(tab:Page)=>tab.getByRole('form',{name:'Assign reviewed teacher cover',exact:true});
