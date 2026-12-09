@@ -58,7 +58,9 @@ export function ChangeTeacherCover({scope,context,record,target}:{scope:Substitu
       <legend>{label}</legend>
       <input type="hidden" name="target" value={target}/>
       <p className={styles.instructions}><strong>Review:</strong> {record.candidateLabel} · {context.subjectLabel} · {context.classLabel} · {record.coverOn}
-        {' '}· {context.startsAt} to {context.endsAt} ({record.timezone}) · Revision {record.revision}.</p>
+        {' '}· Revision {record.revision}.</p>
+      <p>Current timetable: {context.startsAt} to {context.endsAt} ({context.timezone}).</p>
+      {record.timezone!==context.timezone&&<p>Recorded proposal timezone: {record.timezone}.</p>}
       <p>{assign?'A different staff member from the drafter must confirm this teacher. The server checks availability again when you save.':
         'Cancelling is permanent. It leaves the original manual period unchanged.'} No notice is sent.</p>
       <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" checked={checked} required

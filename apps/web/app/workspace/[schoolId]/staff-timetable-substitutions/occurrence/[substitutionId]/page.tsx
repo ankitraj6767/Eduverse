@@ -34,9 +34,9 @@ export default async function ExactTeacherSubstitution({params,searchParams}:{
     <section className="panel" aria-labelledby="exact-cover-heading">
       <h2 id="exact-cover-heading">{record.candidateLabel}</h2>
       <p>{context.classLabel} · {context.subjectLabel}</p>
-      <p>{record.coverOn} · {context.startsAt} to {context.endsAt} ({record.timezone})</p>
+      <p>Current timetable: {context.coverOn} · {context.startsAt} to {context.endsAt} ({context.timezone})</p>
       <p>{substitutionLabel[record.state]} · Revision {record.revision} · Substitution {record.id}</p>
-      {record.timezone!==context.timezone&&<p>The original proposal saved the timezone shown above. Current school timezone: {context.timezone}.</p>}
+      {record.timezone!==context.timezone&&<p>Recorded proposal timezone: {record.timezone}. The hours above show the current timetable, not the original proposal.</p>}
       {!assign&&!cancel&&<p>No change is available for this exact record. Its status, separate reviewer requirement, teacher availability or school schedule may prevent action.</p>}
       {assign&&<ChangeTeacherCover scope={scope} context={context} record={record} target="ASSIGNED"/>}
       {cancel&&<ChangeTeacherCover scope={scope} context={context} record={record} target="CANCELLED"/>}

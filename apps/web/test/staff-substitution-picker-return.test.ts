@@ -24,9 +24,10 @@ const pickPath='/workspace/'+school.id+'/staff-timetable-substitutions',exactPat
 const directory='app/workspace/[schoolId]/staff-timetable-substitutions';
 const origin='http://127.0.0.1:8080',token='synthetic-scheduling-session';
 const denied=new Error('Synthetic not found');
+const recordId=id(66);
 
-function fixture({role='read',date=selection.date,replyDate=date}:{
-  role?:'read'|'draft'|'publish'|'none';date?:string;replyDate?:string;
+function fixture({role='read',date=selection.date,replyDate=date,savedTimezone}:{
+  role?:'read'|'draft'|'publish'|'none'|'cancel';date?:string;replyDate?:string;savedTimezone?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -40,11 +41,15 @@ function fixture({role='read',date=selection.date,replyDate=date}:{
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     const path=url.pathname;
     calls.push({path,query:Object.fromEntries(url.searchParams)});
-    if(path===member)return Response.json([{...school,permissions:role==='none'?[]:['timetable_substitutions.'+role]}]);
-    if(path===caps)return Response.json({canRead:role==='read',canDraft:role==='draft',canPublish:role==='publish',canCover:false,
+    if(path===member)return Response.json([{...school,permissions:role==='none'?[]:role==='cancel'?
+      ['timetable_substitutions.read','timetable_substitutions.draft']:['timetable_substitutions.'+role]}]);
+    if(path===caps)return Response.json({canRead:role==='read'||role==='cancel',canDraft:role==='draft'||role==='cancel',canPublish:role==='publish',canCover:false,
       schoolToday:today,timezone:'Asia/Kolkata'});
     if(path===day+'/context')return Response.json({coverOn:replyDate,startsAt:'10:00',endsAt:'11:00',timezone:'Asia/Kolkata',
       classLabel:'Synthetic class',subjectLabel:'Synthetic subject',canDraftHere:role==='draft'});
+    if(savedTimezone&&path===day+'/'+recordId)return Response.json({id:recordId,candidateId:id(67),candidateLabel:'Synthetic teacher',
+      coverOn:replyDate,timezone:savedTimezone,state:'DRAFT',revision:0});
+    if(savedTimezone&&path===day+'/'+recordId+'/actions')return Response.json({canAssign:false,canCancel:true});
     if(role==='draft')assert.equal(path,day+'/candidates','Draft-only view cannot read records');
     else assert.equal(path,day,'Read-only view cannot request candidates');
     return Response.json([]);
@@ -60,6 +65,7 @@ function fixture({role='read',date=selection.date,replyDate=date}:{
     cache.set(file,module.exports);
     const from=(name:string):unknown=>{
       if(name==='server-only')return {};
+      if(name==='next/headers')return {headers:()=>assert.fail('Rendering must never run a server action')};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
       if(name==='next/link')return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>
         createElement('a',{href,className},children);
@@ -67,7 +73,7 @@ function fixture({role='read',date=selection.date,replyDate=date}:{
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
-      if(path===resolve(web,directory,'forms'))return {ProposeTeacherCover:()=>assert.fail('No candidate records returned')};
+      if(!savedTimezone&&path===resolve(web,directory,'forms'))return {ProposeTeacherCover:()=>assert.fail('No candidate records returned')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -76,11 +82,11 @@ function fixture({role='read',date=selection.date,replyDate=date}:{
   }
   async function render(segment:string,query:Query){
     const page=load(resolve(web,directory,segment,'page.tsx')) as {
-      default:(args:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+      default:(args:{params:Promise<{schoolId:string;substitutionId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
     };
-    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query)}));
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,substitutionId:recordId}),searchParams:Promise.resolve(query)}));
   }
-  return {calls,exact:(query:Query=selection)=>render('occurrence',query),picker:(query:Query={})=>render('.',query)};
+  return {calls,detail:(query:Query=selection)=>render('occurrence/[substitutionId]',query),exact:(query:Query=selection)=>render('occurrence',query),picker:(query:Query={})=>render('.',query)};
 }
 
 function link(html:string,label:string){
@@ -140,4 +146,26 @@ test('malformed date, response-date mismatch or publish-only access cannot produ
   await assert.rejects(publish.exact(),denied);
   assert.doesNotMatch(await publish.picker(selection),/Check known period and date|Open this dated manual period/);
   assert.deepEqual(publish.calls.map(({path})=>path),[member,caps,member,caps]);
+});
+
+test('current timetable hours never borrow the historical substitution timezone on details or cancellation review',async()=>{
+  const f=fixture({role:'cancel',savedTimezone:'America/Los_Angeles'});
+  const html=await f.detail();
+  assert.doesNotMatch(html,/10:00 to 11:00 \(America\/Los_Angeles\)/);
+  assert.equal(html.match(/10:00 to 11:00 \(Asia\/Kolkata\)/g)?.length,2);
+  assert.match(html,/Recorded proposal timezone: America\/Los_Angeles/);
+  assert.match(html,/aria-label="Cancel reviewed teacher cover"/);
+  assert.doesNotMatch(html,/aria-label="Assign reviewed teacher cover"/);
+  assert.match(html,/Draft · Revision 0/);
+  const day=datedApi(selection.date);
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,day+'/context',day+'/'+recordId,day+'/'+recordId+'/actions']);
+  assert.deepEqual(Object.fromEntries(link(html,'Back to this dated occurrence').searchParams),selection);
+});
+
+test('unchanged timezone keeps current hours and exact cancellation without an unnecessary zone warning',async()=>{
+  const f=fixture({role:'cancel',savedTimezone:'Asia/Kolkata'});
+  const html=await f.detail();
+  assert.equal(html.match(/10:00 to 11:00 \(Asia\/Kolkata\)/g)?.length,2);
+  assert.doesNotMatch(html,/Recorded proposal timezone/);
+  assert.match(html,/aria-label="Cancel reviewed teacher cover"/);
 });
