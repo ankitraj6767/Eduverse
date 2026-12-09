@@ -39,17 +39,27 @@ export async function exactStaffAnnouncement(token:string,scope:AnnouncementScop
   if(row.id!==id||!matchesAnnouncementScope(scope,row))throw new Error('Unexpected announcement');
   return row;
 }
+async function draftReceipt(result:Response,status:200|201){
+  const media=result.headers.get('Content-Type');
+  // Do not present a partial, pending, or ambiguous receipt as a saved draft.
+  if(result.status!==status||result.headers.has('Content-Range')||!media||media.includes(',')||
+    media.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
+    await result.body?.cancel().catch(()=>{});
+    throw new Error('Announcement draft not confirmed');
+  }
+  return staffAnnouncementSchema.parse(await result.json());
+}
 export async function createStaffAnnouncement(token:string,scope:AnnouncementScope,input:z.output<typeof announcementDraftInput>){
   const result=await response(base(scope.school),token,{...input,yearId:scope.year,classId:scope.schoolClass},'POST');
-  const row=staffAnnouncementSchema.parse(await result.json());
-  if(result.status!==201||row.state!=='DRAFT'||row.revision!==0||!matchesAnnouncementScope(scope,row)||row.title!==input.title||row.body!==input.body)
+  const row=await draftReceipt(result,201);
+  if(row.state!=='DRAFT'||row.revision!==0||!matchesAnnouncementScope(scope,row)||row.title!==input.title||row.body!==input.body)
     throw new Error('Announcement creation not confirmed');
   return row;
 }
 export async function editStaffAnnouncement(token:string,scope:AnnouncementScope,id:string,input:z.output<typeof announcementEditInput>){
   const result=await response(item(scope,id)+'/draft'+exactParams(scope),token,input,'PUT');
-  const row=staffAnnouncementSchema.parse(await result.json());
-  if(result.status!==200||row.state!=='DRAFT'||row.id!==id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
+  const row=await draftReceipt(result,200);
+  if(row.state!=='DRAFT'||row.id!==id||row.revision!==input.expectedRevision+1||!matchesAnnouncementScope(scope,row)||
     row.title!==input.title||row.body!==input.body)throw new Error('Announcement edit not confirmed');
   return row;
 }

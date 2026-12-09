@@ -71,7 +71,7 @@ const query={year,schoolClass};
 const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
-function announcementFixture(options:{reply?:Response;publicationReply?:Response;current?:typeof item|typeof published;
+function announcementFixture(options:{reply?:Response;publicationReply?:Response;createReply?:Response;draftReply?:Response;current?:typeof item|typeof published;
     manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   const loaded=new Map<string,Record<string,unknown>>();
@@ -90,6 +90,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       label:'Synthetic class',section:'A',yearLabel:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31',
       attendanceAvailable:false,canMarkAttendance:false}]);
     if(path===listApi){
+      if(method==='POST')return options.createReply??Response.json({...item,revision:0,title:'New draft',body:'New exact text'},{status:201});
       assert.equal(method,'GET');
       const cursor=url.searchParams.get('after');
       assert.deepEqual(Object.fromEntries(url.searchParams),{...query,limit:'25',...(cursor?{after:cursor}:{})});
@@ -102,7 +103,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
     if(path===itemApi){assert.equal(method,'GET');return options.reply??Response.json(
       options.current??(options.assignedOnly?published:options.changed?{...item,revision:4}:item));}
     assert.equal(method,'PUT');
-    if(path===itemApi+'/draft')return Response.json({...item,revision:4,title:'Edited draft',body:'Edited exact text'});
+    if(path===itemApi+'/draft')return options.draftReply??Response.json({...item,revision:4,title:'Edited draft',body:'Edited exact text'});
     assert.equal(path,itemApi+'/publication');
     return options.publicationReply??Response.json({...item,revision:4,state:'PUBLISHED',publishedAt:'2026-11-26T09:00:00Z'});
   };
@@ -146,7 +147,12 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
     form.set('confirm','yes');form.set('state',state);
     return actions.reviewAnnouncementPublication(classScope,id,form);
   };
-  return {calls,revalidations,submit,async renderList(search:Query=query){
+  const create=()=>{
+    const form=new FormData();
+    form.set('title','New draft');form.set('body','New exact text');
+    return actions.makeAnnouncementDraft(classScope,form);
+  };
+  return {calls,revalidations,submit,create,async renderList(search:Query=query){
     const list=load(resolve(web,where,'page.tsx')) as typeof import('../app/workspace/[schoolId]/announcements/page.tsx');
     return renderToStaticMarkup(await list.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(search)}));
   },async render(selected:{id:string;query:Query}={id,query}){
@@ -362,3 +368,43 @@ test('the exact draft awaits hydration before its controlled server-rendered tex
   assert.deepEqual(f.paths(),reads);
   assert.ok(f.calls.every(({method})=>method==='GET'));
 });
+
+for(const operation of ['create','edit'] as const){
+  test('the staff draft '+operation+' requires the complete native receipt and does not repeat an unconfirmed write',async()=>{
+    const created=operation==='create';
+    const expectedStatus=created?201:200;
+    const expectedDraft={...item,revision:created?0:4,title:created?'New draft':'Edited draft',
+      body:created?'New exact text':'Edited exact text'};
+    const expectedPath=created?listApi:itemApi+'/draft';
+    const explore=(reply:Response)=>announcementFixture(created?{createReply:reply}:{draftReply:reply});
+    const unconfirmed:ResponseInit[]=[
+      {status:expectedStatus,headers:{'Content-Range':'bytes 0-10/512'}},
+      {status:expectedStatus,headers:{'Content-Type':'text/plain'}},
+      {status:expectedStatus,headers:{'Content-Type':'application/json; charset=utf-8, text/plain'}},
+      {status:202},
+      {status:206},
+    ];
+    for(const init of unconfirmed){
+      const reply=Response.json(expectedDraft,init);
+      const parse=reply.json.bind(reply);
+      let readsOfBody=0;
+      reply.json=async()=>{readsOfBody++;return parse();};
+      const f=explore(reply);
+      assert.deepEqual(await (created?f.create():f.submit('draft')),{kind:'stale',
+        message:'The change could not be confirmed. Reload the exact announcement before trying again.'},JSON.stringify(init));
+      assert.deepEqual(f.paths(),[...(created?reads.slice(0,-1):reads),expectedPath]);
+      assert.deepEqual(f.calls.at(-1),{path:expectedPath,method:created?'POST':'PUT',query:created?{}:query,
+        body:JSON.stringify({title:expectedDraft.title,body:expectedDraft.body,
+          ...(created?{yearId:year,classId:schoolClass}:{expectedRevision:3})})});
+      assert.deepEqual(f.revalidations,[]);
+      assert.equal(readsOfBody,0);
+      assert.equal(reply.bodyUsed,true);
+    }
+    const good=explore(Response.json(expectedDraft,{status:expectedStatus,headers:{'Content-Type':'Application/JSON; charset=utf-8'}}));
+    const result=await (created?good.create():good.submit('draft'));
+    assert.equal(result.kind,'success');
+    assert.equal(result.id,created?id:undefined);
+    assert.equal(good.calls.filter(({method})=>method!=='GET').length,1);
+    assert.equal(good.revalidations.length,created?1:2);
+  });
+}
