@@ -253,6 +253,40 @@ test('same-label rows have unique visible slots and accessible links that rechec
   await assert.rejects(noCapability.render({...ctx,after:cursor}),denial);
   assert.deepEqual(noCapability.trace,[]);
 });
+test('authored text cannot duplicate a numbered document link’s accessible name',async()=>{
+  const cursor=id(13);
+  const existing='Medical record';
+  const listed=[
+    {...row(14,'PENDING'),label:existing},
+    {...row(15,'CLEAN'),label:existing},
+    {...row(16,'QUARANTINED'),label:existing+', slot 1 on this page'},
+  ];
+  const listing=native+'?limit=17&after='+cursor;
+  const selectedQueries=[13,14,15].map(number=>native+'?limit=1&after='+id(number));
+  const f=fixture(path=>{
+    if(path===listing)return Response.json(listed);
+    const selected=selectedQueries.indexOf(path);
+    assert.notEqual(selected,-1);
+    return Response.json([listed[selected]]);
+  });
+  const body=await f.render({...ctx,after:cursor});
+  const listRows=[...body.matchAll(/<li>(.*?)<\/li>/gs)].map(match=>match[1]!);
+  assert.equal(listRows.length,3);
+  const names=listRows.map(li=>li.match(/aria-label="([^"]+)"/)?.[1]);
+  assert.equal(new Set(names).size,listed.length,'Every document action must have a distinct accessible name.');
+  for(const [index,display] of ['Pending upload','Scan reports clean','Quarantined'].entries()){
+    const listRow=listRows[index]!;
+    assert.ok(listRow.includes('Slot '+(index+1)+' on this page'), 'Disambiguation is also visible.');
+    const target=href(listRow,'Check current status');
+    const ticket=target.searchParams.get('slot');
+    assert.ok(ticket&&!ticket.includes(listed[index]!.id));
+    assert.deepEqual(Object.fromEntries(target.searchParams),{...ctx,after:cursor,slot:ticket});
+    const exact=await f.render(Object.fromEntries(target.searchParams));
+    assert.ok(exact.includes('<strong>'+listed[index]!.label+'</strong>: '+display));
+  }
+  assert.deepEqual(f.trace,[listing,...selectedQueries]);
+});
+
 test('selected slot drops a missing or neighboring row and all unverified exact response envelopes',async()=>{
   const replies=[
     ()=>Response.json([]),

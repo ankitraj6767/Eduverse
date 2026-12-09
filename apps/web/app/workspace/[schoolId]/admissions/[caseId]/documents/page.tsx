@@ -14,6 +14,7 @@ import { onAdmissionError, schoolForAdmissions } from '../../access';
 
 export const metadata: Metadata = {title:'Case document status',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic = 'force-dynamic';
+const slotNameSuffix = (ordinal:number) => ', slot '+ordinal+' on this page';
 
 const labels = {
   PENDING:'Pending upload',
@@ -49,13 +50,17 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
   const result=slot ? null : await admissionDocumentRegister(token,school.id,caseId.data,after).catch(recover);
   const page=result?.slice(0,DOCUMENT_STATUS_PAGE)??[];
   const selectionKey=page.length ? key() : null;
-  // Only disambiguate labels that look the same on the displayed page.
-  // This display ordinal is not part of the sealed exact-slot selection.
+  // These display ordinals do not affect the sealed exact-slot selection.
   const labelKeys=page.map(({label})=>label.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase());
   const labelCounts=new Map<string,number>();
   for (const labelKey of labelKeys) labelCounts.set(labelKey,(labelCounts.get(labelKey)??0)+1);
+  const repeated=labelKeys.map(labelKey=>(labelCounts.get(labelKey)??0)>1);
+  const proposedNames=labelKeys.map((labelKey,index)=>labelKey+(repeated[index]?slotNameSuffix(index+1):''));
+  // An authored label may already end with a generated suffix. If so, end
+  // every action name with its unique page ordinal so the names cannot collide.
+  const numberWholePage=new Set(proposedNames).size<proposedNames.length;
   const links=selectionKey ? await Promise.all(page.map(async (row,index) => ({row,
-    ordinal:(labelCounts.get(labelKeys[index]!)??0)>1 ? index+1 : null,
+    ordinal:numberWholePage||repeated[index] ? index+1 : null,
     ticket:await sealDocumentStatusSelection(selectionKey,token,school.id,caseId.data,row.id)}))) : [];
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private admissions workspace" title="Case document status">
@@ -79,7 +84,7 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
           {ordinal!==null && <span className="hint"> · Slot {ordinal} on this page</span>}
           <p>{labels[row.state]}</p>
           <a className="text-link" href={documentPage(after,ticket)}
-            aria-label={'Check current status for ' + row.label + (ordinal===null ? '' : ', slot '+ordinal+' on this page')}>
+            aria-label={'Check current status for ' + row.label + (ordinal===null ? '' : slotNameSuffix(ordinal))}>
             Check current status</a></li>)}</ul>
       : <p>No document slots were returned on this page.</p>}
       {result && (query.data.after || result.length>DOCUMENT_STATUS_PAGE) &&
