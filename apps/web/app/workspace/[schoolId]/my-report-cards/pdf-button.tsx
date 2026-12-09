@@ -23,11 +23,18 @@ export function ReportPdfButton({ url, listUrl }: { url: string; listUrl: string
   useLayoutEffect(() => {
     visibleUrl.current = url;
     blockedUrl.current = null;
-    return () => {
+    const invalidate = () => {
       visibleUrl.current = null;
       const controller = active.current;
       active.current = null;
       controller?.abort();
+    };
+    // A retained private document can receive late bytes without unmounting.
+    // Only a fresh authorized document may start another download after pagehide.
+    window.addEventListener('pagehide', invalidate);
+    return () => {
+      window.removeEventListener('pagehide', invalidate);
+      invalidate();
     };
   }, [url]);
 

@@ -72,6 +72,7 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   const fired:string[][]=[],opened:Blob[]=[],revoked:string[]=[],removed:string[]=[],timers:Array<()=>void>=[];
   const deadlines=new Map<number,()=>void>();
   let nextTimer=0;
+  const history=new Map<string,()=>void>();
   const refs:Array<{current:unknown}>=[];
   let nextRef=0;
   let cleanup:(()=>void)|undefined;
@@ -104,6 +105,8 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
     requests.push({path:target.pathname+target.search,signal:options?.signal,options});return reply();
   },{
     location:{origin},
+    addEventListener:(name:string,listener:()=>void)=>{assert.equal(history.has(name),false);history.set(name,listener);},
+    removeEventListener:(name:string,listener:()=>void)=>{assert.equal(history.get(name),listener);history.delete(name);},
     URL:{createObjectURL:(blob:Blob)=>{opened.push(blob);return 'blob:fixture-'+opened.length;},
       revokeObjectURL:(url:string)=>revoked.push(url)},
     setTimeout:(run:()=>void,delay:number)=>{
@@ -126,6 +129,7 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
     render(url:string,listUrl='/workspace/'+id+'/my-report-cards?mode=student'){
       nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url,listUrl}));},
     currentHandler(){assert.ok(handler);return handler;},
+    pagehide(){history.get('pagehide')?.();},
     unmount(){cleanup?.();cleanup=undefined;},
   };
 }
@@ -159,6 +163,44 @@ test('a late header or body from a detached report cannot start a download',asyn
   assert.deepEqual(bodyBrowser.fired,[]);
   assert.deepEqual(bodyBrowser.opened,[]);
   assert.deepEqual(bodyBrowser.changes.map(x=>x.state),['pending']);
+});
+
+test('leaving a retained guardian report discards a pending PDF without opening or retrying it',async()=>{
+  const child='c15c8e47-6c85-497e-ae3e-709117030a71';
+  const selected='/workspace/'+id+'/my-report-cards/pdf?'+new URLSearchParams({mode:'children',child,report:id,version:'1'});
+  const list='/workspace/'+id+'/my-report-cards?'+new URLSearchParams({mode:'children',child});
+  const header=delayed<ReturnType<typeof pdfReply>>(), body=delayed<Blob>(), reading=delayed<true>();
+  let hiddenHeaderBodyReads=0;
+  const pendingHeader=browser(()=>header.result);
+  const pendingBody=browser(async()=>pdfReply(()=>{reading.finish(true);return body.result;}));
+  pendingHeader.render(selected,list);
+  pendingBody.render(selected,list);
+  const startHeader=pendingHeader.currentHandler(),startBody=pendingBody.currentHandler();
+  const headerRead=startHeader(),bodyRead=startBody();
+  await reading.result;
+  pendingHeader.pagehide();
+  pendingBody.pagehide();
+  // Retain the same mounted component and URL. A transport may resolve even after abort.
+  header.finish(pdfReply(async()=>{hiddenHeaderBodyReads++;return pdfBlob();}));
+  body.finish(pdfBlob());
+  await Promise.all([headerRead,bodyRead]);
+  for(const held of [pendingHeader,pendingBody]){
+    assert.deepEqual(held.fired,[],'retained document must not start a download');
+    assert.deepEqual(held.opened,[]);
+    assert.equal(held.requests[0].signal?.aborted,true);
+    assert.equal(held.deadlines.size,0);
+    assert.deepEqual(held.changes.map(({state})=>state),['pending']);
+  }
+  assert.equal(hiddenHeaderBodyReads,0);
+  await Promise.all([startHeader(),startBody()]);
+  assert.equal(pendingHeader.requests.length,1);
+  assert.equal(pendingBody.requests.length,1);
+
+  const fresh=browser(async()=>pdfReply(async()=>pdfBlob()));
+  fresh.render(selected,list);
+  await fresh.currentHandler()();
+  assert.deepEqual(fresh.requests.map(({path})=>path),[selected]);
+  assert.deepEqual(fresh.fired,[['blob:fixture-1',pdfContract.REPORT_PDF_NAME]]);
 });
 
 test('a different released version does not inherit a stale download or block its own action',async()=>{
