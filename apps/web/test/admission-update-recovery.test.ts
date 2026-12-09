@@ -51,10 +51,16 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic API error'); this.status = status;}
 }
 
-function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string; enrollmentMedia?: string|null} = {}) {
-  const writes: unknown[][] = [];
+function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string; enrollmentMedia?: string|null; moveBasis?:()=>Response} = {}) {
+  const writes: unknown[][] = [], reads: unknown[][] = [];
   const revalidations: string[] = [], redirects: string[] = [];
-  const api = {ApiError, async response(path: string, token: string, input: unknown, method: string) {
+  const api = {ApiError, async response(path: string, token: string, input?: unknown, method?: string) {
+    if (method === undefined) {
+      assert.equal(path,apiUrl);
+      assert.equal(input,undefined);
+      reads.push([path,token]);
+      return options.moveBasis?.()??Response.json(reviewedCandidate);
+    }
     writes.push([path, token, input, method]);
     const lane = path === intakeUrl ? 'intake' : path.endsWith('/moves') ? 'move' : 'enroll';
     const headers = new Headers();
@@ -89,7 +95,7 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
     form.set(lane === 'move' ? 'targetStage' : 'studentNumber', lane === 'move' ? 'review' : 'QA.123');
     return actions.changeAdmissionCase(school, caseId, lane, {kind: 'idle'}, form);
   };
-  return {writes, revalidations, redirects, actions, update};
+  return {reads, writes, revalidations, redirects, actions, update};
 }
 
 type ChangeTransition = (state: AdmissionState, fields: FormData) => Promise<AdmissionState>;
@@ -520,6 +526,55 @@ function decisionFields(targetStage = 'accept') {
   return fields;
 }
 
+const approvedMove = {...success('move'),stageKey:'accept',stageLabel:'Approve',outcome:'ADMITTED'};
+const reviewedCandidate = {...success('move'),stageKey:'intake',stageLabel:'Intake',revision:7};
+const approvalStages = [{key:'accept',label:'Approve',outcome:'ADMITTED'}] as const;
+for(const [field,change] of [
+  ['pipeline',{pipelineId:'8e8c5c27-577d-4bad-a47f-d7be1a109f2f'}],
+  ['reference',{reference:'FIXTURE-FOREIGN'}],
+  ['candidate',{applicantName:'Different synthetic applicant'}],
+] as const){
+  test('an accepted approval receipt cannot replace the prior case '+field,async()=>{
+    const receipt={...approvedMove,...change};
+    assert.equal(contracts.admissionCaseSchema.safeParse(receipt).success,true);
+    const f=fixture(()=>receipt);
+    const first=renderedForm('move',{kind:'idle'},{change:f.actions.changeAdmissionCase,stages:approvalStages});
+    const result=await first.submit({kind:'idle'},decisionFields());
+    assert.equal(result.kind,'unconfirmed');
+    assert.doesNotMatch(result.message??'',/Admission case updated|Different synthetic|FIXTURE-FOREIGN/);
+    const locked=renderedForm('move',result,{change:f.actions.changeAdmissionCase,stages:approvalStages});
+    assert.equal(locked.button?.props.children,'Reload case');
+    assert.match(locked.html,disabledWrite);
+    assert.equal(await first.submit(result,decisionFields()),result);
+    assert.deepEqual(f.reads,[[apiUrl,'fixture-token']]);
+    assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:7},'POST']]);
+    assert.deepEqual(f.revalidations,[]);
+  });
+}
+
+test('approval can confirm the same candidate only after a complete matching pre-move case read',async()=>{
+  for(const [moveBasis,kind] of [
+    [()=>Response.json({...reviewedCandidate,revision:8}),'conflict'],
+    [()=>Response.json({...reviewedCandidate,id:studentId}),'unconfirmed'],
+    [()=>Response.json(reviewedCandidate,{status:206}),'unconfirmed'],
+    [()=>new Response(JSON.stringify(reviewedCandidate),{headers:{'Content-Type':'text/plain'}}),'unconfirmed'],
+    [()=>{throw new ApiError(403);},'error'],
+  ] as const){
+    const f=fixture(()=>approvedMove,{moveBasis});
+    const first=renderedForm('move',{kind:'idle'},{change:f.actions.changeAdmissionCase,stages:approvalStages});
+    assert.equal((await first.submit({kind:'idle'},decisionFields())).kind,kind);
+    assert.deepEqual(f.reads,[[apiUrl,'fixture-token']]);
+    assert.deepEqual(f.writes,[]);
+    assert.deepEqual(f.revalidations,[]);
+  }
+  const f=fixture(()=>approvedMove);
+  const first=renderedForm('move',{kind:'idle'},{change:f.actions.changeAdmissionCase,stages:approvalStages});
+  assert.deepEqual(await first.submit({kind:'idle'},decisionFields()),{kind:'success',message:'Admission case updated.'});
+  assert.deepEqual(f.reads,[[apiUrl,'fixture-token']]);
+  assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:7},'POST']]);
+  assert.deepEqual(f.revalidations,[queueUrl,caseUrl]);
+});
+
 test('queued admission decisions do not send another exact stage move after uncertain or conflicting result', async () => {
   const stages = [{key:'accept',label:'Approve',outcome:'ADMITTED'},{key:'decline',label:'Reject',outcome:'REJECTED'}] as const;
   for (const [status, kind] of [[503,'unconfirmed'],[409,'conflict']] as const) {
@@ -568,7 +623,7 @@ test('a confirmed move consumes only its old rendered revision and preserves suc
     const input=f.writes.at(-1)?.[2] as {targetStage:string;expectedRevision:number};
     if(input.expectedRevision!==current)throw new ApiError(409);
     return {...success(lane),stageKey:input.targetStage,revision:++current};
-  });
+  },{moveBasis:()=>Response.json({...reviewedCandidate,revision:current})});
   const original=renderedForm('move',{kind:'idle'},{change:f.actions.changeAdmissionCase});
   const first=await original.submit({kind:'idle'},decisionFields('review'));
   assert.deepEqual(first,{kind:'success',message:'Admission case updated.'});

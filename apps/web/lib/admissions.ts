@@ -39,9 +39,10 @@ export class IncompleteAdmissionCaseReceipt extends Error {
   constructor() { super('Incomplete admission case receipt'); }
 }
 
-export async function loadCase(token: string, school: string, id: string) {
+export async function loadCase(token: string, school: string, id: string, requireJson = false) {
   const result = await response(item(school, id), token);
-  if (result.status !== 200 || result.headers.has('content-range')) {
+  const media = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (result.status !== 200 || result.headers.has('content-range') || (requireJson && media !== 'application/json')) {
     void result.body?.cancel().catch(() => {});
     throw new IncompleteAdmissionCaseReceipt();
   }
@@ -115,11 +116,17 @@ export async function createCase(token: string, school: string, input: z.output<
   return admissionCaseSchema.parse(await (await response(base(school) + '/admission-cases', token, input, 'POST')).json());
 }
 export async function moveCase(token: string, school: string, id: string, input: z.output<typeof moveInput>) {
+  // Read the same case and reviewer scope the native move requires. The write
+  // still owns the revision and transition checks; this read anchors its receipt.
+  const previous = await loadCase(token, school, id, true);
+  if (previous.revision !== input.expectedRevision) throw new ApiError(409);
   const receipt = await response(item(school, id) + '/moves', token, input, 'POST');
   if (receipt.status !== 200) throw new ApiError(receipt.status);
   const result = admissionCaseSchema.parse(await receipt.json());
-  // The transaction acknowledges exactly this stage and one revision increment, not a generic case snapshot.
-  if (result.id !== id || result.stageKey !== input.targetStage || result.revision !== input.expectedRevision + 1)
+  // Only stage and revision can change. Do not confirm a substituted candidate.
+  if (result.id !== id || result.stageKey !== input.targetStage || result.revision !== input.expectedRevision + 1 ||
+      result.pipelineId !== previous.pipelineId || result.reference !== previous.reference ||
+      result.applicantName !== previous.applicantName)
     throw new Error('Unexpected admission move receipt');
   return result;
 }
