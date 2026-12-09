@@ -89,6 +89,11 @@ export async function editCanteenMenu(token:string,scope:CanteenScope,id:string,
 export async function moveCanteenMenu(token:string,scope:CanteenScope,id:string,raw:CanteenTransition){
   const input=canteenMenuTransition.parse(raw);
   const res=await response(menu(scope,id)+'/state',token,input,'PUT');
+  const media=res.headers.get('content-type');
+  if(!media||media.includes(',')||media.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
+    void res.body?.cancel().catch(()=>{});
+    throw Error('Incomplete canteen transition response');
+  }
   const receipt=canteenMenuReceipt.parse(await completeCanteenJson(res,200));
   if(receipt.id!==id||receipt.state!==input.state||receipt.revision!==input.expectedRevision+1)
     throw Error('Exact canteen menu transition was not confirmed');

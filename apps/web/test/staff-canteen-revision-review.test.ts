@@ -30,8 +30,8 @@ function childElements(node:unknown):Element[]{
   return [node,...childElements(node.props.children)];
 }
 
-function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false,writeRange=false,actionsResponse}:{
-  writeStatus?:number;wrongReceipt?:boolean;noWriteGrant?:boolean;writeRange?:boolean;
+function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false,writeRange=false,writeMedia,actionsResponse}:{
+  writeStatus?:number;wrongReceipt?:boolean;noWriteGrant?:boolean;writeRange?:boolean;writeMedia?:string|null;
   actionsResponse?:{status:200|206;range:boolean;afterWhole?:boolean};
 }={}){
   let actionReads=0;
@@ -97,8 +97,12 @@ function fixture({writeStatus=200,wrongReceipt=false,noWriteGrant=false,writeRan
       await held;
     }
     if(writeStatus!==200)return new Response(null,{status:writeStatus});
-    return Response.json({id:wrongReceipt?foreignMenu:menuId,state:record.state,revision:record.revision},
-      writeRange?{headers:{'content-range':'bytes 0-72/90'}}:{});
+    const receipt={id:wrongReceipt?foreignMenu:menuId,state:record.state,revision:record.revision};
+    if(writeMedia!==undefined){
+      const headers=new Headers(writeMedia===null?{}:{'content-type':writeMedia});
+      return new Response(new TextEncoder().encode(JSON.stringify(receipt)),{headers});
+    }
+    return Response.json(receipt,writeRange?{headers:{'content-range':'bytes 0-72/90'}}:{});
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -264,4 +268,40 @@ test('a schema-valid ranged edit or state response is uncertain, not a receipt o
     assert.equal(writes.length,1);
     assert.equal(writes[0]?.path,target==='EDIT'?exact:exact+'/state');
   }
+});
+
+test('a committed transition without one exact JSON media type is unconfirmed and the old review cannot repeat it',async()=>{
+  for(const target of ['PUBLISHED','WITHDRAWN']){
+    for(const writeMedia of ['text/html',null,'application/problem+json','application/json; charset=utf-8, text/html']){
+      const f=fixture({writeMedia}),review=await f.bind(),initial:CanteenSave={kind:'idle'};
+      const action=review.reducers.get(target)!;
+      const pending=action(initial,form(target));
+      if(target==='PUBLISHED'){
+        await f.started;
+        f.release();
+      }
+      const result=await pending;
+      assert.equal(result.kind,'uncertain',String(writeMedia));
+      assert.equal(result.receipt,undefined);
+      const count=f.calls.length;
+      assert.ok(review.renderControls().rendered.every(control=>control.disabled));
+      assert.equal(await action(result,form(target)),result);
+      assert.equal(f.calls.length,count);
+      assert.deepEqual(f.calls.filter(({method})=>method==='PUT'),[{method:'PUT',path:exact+'/state',
+        body:{state:target,expectedRevision:1}}]);
+
+      const refreshed=await f.bind();
+      assert.deepEqual([...refreshed.reducers.keys()],target==='PUBLISHED'?['WITHDRAWN']:[]);
+      assert.equal(f.calls.filter(({method})=>method==='PUT').length,1,'fresh read observes committed state without replay');
+    }
+  }
+});
+
+test('a complete parameterized application/json transition confirms the exact receipt',async()=>{
+  const f=fixture({writeMedia:'Application/JSON; charset=UTF-8'}),review=await f.bind();
+  const result=await review.reducers.get('WITHDRAWN')!({kind:'idle'},form('WITHDRAWN'));
+  assert.equal(result.kind,'saved');
+  assert.deepEqual(result.receipt,{id:menuId,state:'WITHDRAWN',revision:2});
+  assert.deepEqual(f.calls.filter(({method})=>method==='PUT'),[{method:'PUT',path:exact+'/state',
+    body:{state:'WITHDRAWN',expectedRevision:1}}]);
 });
