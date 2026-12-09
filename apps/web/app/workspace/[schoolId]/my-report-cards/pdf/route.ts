@@ -20,6 +20,19 @@ const privateHeaders = {
 const problem = (status: number, message: string) => Response.json({ message }, { status, headers: privateHeaders });
 const unavailable = () => problem(404, 'That exact released report is no longer available.');
 
+const reportDownloadMethodHeaders = { ...privateHeaders, Allow: 'GET, OPTIONS' };
+
+// Next otherwise aliases HEAD to GET, which can render a private PDF even
+// though the resulting HTTP response has no body.
+export function HEAD() {
+  return new Response(null, { status: 405, headers: reportDownloadMethodHeaders });
+}
+
+// Do not allow automatic OPTIONS to advertise the rejected HEAD method.
+export function OPTIONS() {
+  return new Response(null, { status: 204, headers: reportDownloadMethodHeaders });
+}
+
 export async function GET(request: NextRequest, { params }: { params: Promise<{ schoolId: string }> }) {
   try {
     if (!isPrivatePdfNavigation(request.headers, appOrigin())) return problem(403, 'Open the report in Eduverse to download it.');

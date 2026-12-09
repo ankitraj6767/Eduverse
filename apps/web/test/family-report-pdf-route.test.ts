@@ -160,3 +160,57 @@ test('request cancellation propagates to the exact fetch without a repeat', { ti
   assert.equal(reads.length, 1);
   assert.equal(reads[0][1].signal?.aborted, true);
 });
+
+
+type ReportMethod = (request: Request & { nextUrl: URL }, context: { params: Promise<{ schoolId: string }> }) => Response;
+function methodOnlyFixture() {
+  const methods = {} as { HEAD: ReportMethod; OPTIONS: ReportMethod };
+  // Transfer requires no request fields, permissions, settings or upstream
+  // operations. A touched dependency fails even if the status looks correct.
+  runBridge((name: string) => new Proxy({}, {
+    get() { return assert.fail('Unexpected report dependency for unsupported method: ' + name); },
+  }), methods, () => assert.fail('Unsupported method attempted a PDF request'), {});
+  return methods;
+}
+
+async function assertMethodEnvelope(res: Response, status: number) {
+  assert.equal(res.status, status);
+  assert.equal(res.body, null);
+  assert.equal((await res.arrayBuffer()).byteLength, 0);
+  assert.deepEqual(res.headers.get('Allow')?.split(',').map((v) => v.trim()).sort(), ['GET', 'OPTIONS']);
+  assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(res.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  assert.equal(res.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  for (const header of ['Content-Type', 'Content-Length', 'Content-Disposition', 'Content-Range',
+    'Location', 'X-Eduverse-Report-Selection', 'Set-Cookie', 'Access-Control-Allow-Origin']) {
+    assert.equal(res.headers.has(header), false);
+  }
+}
+
+test('report PDF HEAD rejects without consuming request data or initializing any report/auth dependency', async () => {
+  const { HEAD } = methodOnlyFixture();
+  const poison = new Proxy({}, { get() { return assert.fail('Unsupported method inspected input'); } });
+  await assertMethodEnvelope(HEAD(poison as Parameters<ReportMethod>[0], poison as Parameters<ReportMethod>[1]), 405);
+});
+
+test('report PDF HEAD is uniformly private for exact, absent and mismatched query contexts', async () => {
+  const { HEAD } = methodOnlyFixture();
+  const base = '/workspace/' + school + '/my-report-cards/pdf';
+  const exact = '?' + new URLSearchParams({ mode: 'children', child, report: cursor, version: '2' });
+  for (const [query, scope, headers] of [
+    [exact, school, { 'Sec-Fetch-Site': 'same-origin' }],
+    ['', school, {}],
+    ['?mode=children&version=invalid', id(999), { Origin: 'https://unrelated.example.test' }],
+  ] as const) {
+    const nextUrl = new URL(base + query, origin);
+    const req = Object.assign(new Request(nextUrl, { method: 'HEAD', headers }), { nextUrl });
+    await assertMethodEnvelope(HEAD(req, { params: Promise.resolve({ schoolId: scope }) }), 405);
+  }
+});
+
+test('report PDF OPTIONS stays bodyless and advertises only methods actually supported', async () => {
+  const { OPTIONS } = methodOnlyFixture();
+  const poison = new Proxy({}, { get() { return assert.fail('OPTIONS inspected input'); } });
+  await assertMethodEnvelope(OPTIONS(poison as Parameters<ReportMethod>[0], poison as Parameters<ReportMethod>[1]), 204);
+});
