@@ -56,8 +56,8 @@ const own=root+'/my-student', ownExact=root+'/my-learning/courses/'+exactId;
 const ownReads=[membership,capability,own,ownExact,ownExact+'/progress'];
 const positions=[1,2,4];
 
-function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200}:
-  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number}={}) {
+function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200,courseResponse}:
+  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number;courseResponse?:()=>Response}={}) {
   const reads:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,opts)=>{
@@ -72,7 +72,8 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
     if(request===linked)return Response.json(allowed?[{studentId:child,displayName:'Fictional linked learner'}]:[]);
     if(request===own)return Response.json({displayName:'Fictional verified learner'});
     const lessons=realCompletion?positions.map(lesson):[lesson(1)];
-    if(request===exact||request===ownExact)return status===200?Response.json({course:course(25),lessons}):new Response(null,{status});
+    if(request===exact||request===ownExact)return courseResponse?.() ??
+      (status===200?Response.json({course:course(25),lessons}):new Response(null,{status}));
     if(request===exact+'/progress'||request===ownExact+'/progress')return progressStatus===200?Response.json({
       lessonCount:lessons.length,completed:completed.map((position)=>({lessonId:lesson(position).id,completedOn:'2026-11-28'})),
     }):new Response(null,{status:progressStatus});
@@ -181,4 +182,44 @@ test('no learner jump is suggested for completed, unverified, unavailable, guard
   const denied=fixture({realCompletion:true,progressStatus:403});
   await assert.rejects(denied.render({view:'self',course:exactId}),selectorDenied);
   assert.deepEqual(denied.reads,ownReads);
+});
+
+test('incomplete exact course replies cannot confirm no lessons or trigger progress before explicit retry',async context=>{
+  const bad: Record<string,ResponseInit>={
+    'queued':{status:202},
+    'partial':{status:206},
+    'ranged':{headers:{'Content-Range':'items 0-0/2'}},
+    'mixed media':{headers:{'Content-Type':'application/json; charset=utf-8, text/plain'}},
+  };
+  const projection={course:course(25),lessons:[]};
+  for(const [mode,input,paths] of [
+    ['self',{view:'self',course:exactId,after:previous},ownReads],
+    ['guardian',{...owner,course:exactId,after:previous},requestsForDetail],
+  ] as const) {
+    for(const [name,init] of Object.entries(bad))await context.test(mode+' '+name,async()=>{
+      let cancelled=false, count=0;
+      const f=fixture({realCompletion:true,courseResponse:()=>++count>1?
+        Response.json(projection,{headers:{'Content-Type':'application/json; charset=utf-8'}}):
+        new Response(new ReadableStream({
+          start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify(projection)));},
+          pull(controller){controller.close();},
+          cancel(){cancelled=true;},
+        }),{...init,headers:{'Content-Type':'application/json',...init.headers}})});
+      const unavailable=await f.render(input);
+      assert.match(unavailable,/Published course unavailable/);
+      assert.doesNotMatch(unavailable,/Synthetic Course|Synthetic lesson|No lessons are available|Jump to first incomplete lesson/);
+      assert.equal(cancelled,true);
+      assert.deepEqual(f.reads.splice(0),paths.slice(0,4));
+      const href=unavailable.match(/href="([^"]+)">Retry this course<[/]a>/)?.[1];
+      assert.ok(href);
+      const retry=new URL(href.replaceAll('&amp;','&'),'https://fixture.example');
+      assert.equal(retry.pathname,'/workspace/'+school+'/my-learning');
+      assert.deepEqual(Object.fromEntries(retry.searchParams),input);
+      const recovered=await f.render(Object.fromEntries(retry.searchParams));
+      assert.match(recovered,/Synthetic Course/);
+      assert.match(recovered,/No lessons are available for this course/);
+      assert.doesNotMatch(recovered,/Published course unavailable/);
+      assert.deepEqual(f.reads,paths);
+    });
+  }
 });

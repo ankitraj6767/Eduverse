@@ -5,7 +5,7 @@ import { ApiError } from '../../../../lib/api';
 import { linkedChildren } from '../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import {
-  memberLearningEnabled, optionalLearningRelation, readMemberLearningCourse, readMemberLearningCourses,
+  IncompleteMemberCourseRead, memberLearningEnabled, optionalLearningRelation, readMemberLearningCourse, readMemberLearningCourses,
 } from '../../../../lib/member-learning-api';
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
@@ -51,6 +51,7 @@ export default async function MemberLearning({ params, searchParams }: {
   const canRead = view === 'self' || Boolean(selected);
   const rows = canRead && !course ? await academicView(readMemberLearningCourses(token, school.id, { child, after })) : [];
   const detail = canRead && course ? await academicView(readMemberLearningCourse(token, school.id, course, child).catch((cause: unknown) => {
+    if (cause instanceof IncompleteMemberCourseRead) return null;
     if (selected && ((cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
         (cause instanceof DOMException && ['TimeoutError', 'AbortError'].includes(cause.name)) ||
         (cause instanceof TypeError && cause.message === 'fetch failed' && cause.cause instanceof Error))) return null;
@@ -103,7 +104,7 @@ export default async function MemberLearning({ params, searchParams }: {
       <Pages label="Course pages" first={after && route({ view, child, childAfter })}
         next={rows.length > MEMBER_LEARNING_PAGE && last ? route({ view, child, childAfter, after: last.id }) : undefined} />
     </section>}
-    {selected && course && !detail && <section className="panel" aria-labelledby="linked-course-unavailable">
+    {canRead && course && !detail && <section className="panel" aria-labelledby="linked-course-unavailable">
       <h2 id="linked-course-unavailable">Published course unavailable</h2>
       <p role="status">We couldn’t check this course. No course material or completion is shown.</p>
       <p><a className="button secondary" href={route(input.data)}>Retry this course</a></p>

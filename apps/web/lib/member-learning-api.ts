@@ -28,10 +28,19 @@ export async function readMemberLearningCourses(token: string, school: string, s
   if (!orderedMemberCourses(rows, scope.after)) throw new Error('Unexpected learning course page');
   return rows;
 }
+export class IncompleteMemberCourseRead extends Error {
+  constructor() { super('Incomplete published course response'); }
+}
+
 export async function readMemberLearningCourse(token: string, school: string, course: string, child?: string) {
-  const projection = memberLearningDetail.parse(await (await response(
-    coursePath(school, child) + '/' + z.uuid().parse(course), token,
-  )).json());
+  const result = await response(coursePath(school, child) + '/' + z.uuid().parse(course), token);
+  const media = result.headers.get('content-type');
+  if (result.status !== 200 || result.headers.has('content-range') || media?.includes(',') ||
+      media?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteMemberCourseRead();
+  }
+  const projection = memberLearningDetail.parse(await result.json());
   if (projection.course.id !== course) throw new Error('Unexpected learning course');
   return projection;
 }
