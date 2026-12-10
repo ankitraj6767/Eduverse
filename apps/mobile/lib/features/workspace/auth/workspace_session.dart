@@ -262,14 +262,20 @@ class WorkspaceSession extends ChangeNotifier {
     }
     if (!_active(generation)) return;
     _idToken = null;
+    // A restored session can have no ID token hint. That does not confirm
+    // browser logout; the shared-device warning must still be available.
+    var browserUnconfirmed = id == null;
     if (id != null) {
       try {
         await _gateway.endSession(id);
       } catch (_) {
-        _browserLogoutUnconfirmed = true;
+        browserUnconfirmed = true;
       }
     }
-    if (_active(generation)) _setPhase(SessionPhase.signedOut);
+    if (_active(generation)) {
+      _browserLogoutUnconfirmed = browserUnconfirmed;
+      _setPhase(SessionPhase.signedOut);
+    }
   }
 
   void _clearAccess() {

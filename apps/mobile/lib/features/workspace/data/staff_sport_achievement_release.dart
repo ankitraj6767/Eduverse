@@ -189,7 +189,10 @@ extension StaffSportReleaseDirectory on SchoolDirectory {
         },
       );
       ensureCurrent();
-      return jsonDecode(raw);
+      // Preserve raw field identity for the bounded flat write receipt only.
+      return release == null
+          ? jsonDecode(raw)
+          : _FlatAssignedTripJson.object(raw);
     } on DioException catch (error) {
       ensureCurrent();
       final status = error.response?.statusCode;

@@ -160,6 +160,42 @@ void main() {
       expect(vault.token, isNull);
       expect(auth.endSessions, ['logout-id']);
       expect(session.phase, SessionPhase.signedOut);
+      expect(session.browserLogoutUnconfirmed, isFalse);
+    },
+  );
+
+  test(
+    'a valid restored session without an ID token warns browser logout was unconfirmed',
+    () async {
+      vault.token = 'synthetic-saved-refresh';
+      auth.onRefresh = (_) => TokenSet(
+        'synthetic-restored-access',
+        now.add(const Duration(minutes: 5)),
+      );
+      await session.restore();
+      expect(session.phase, SessionPhase.signedIn);
+      expect(auth.refreshes, ['synthetic-saved-refresh']);
+      expect(session.browserLogoutUnconfirmed, isFalse);
+
+      vault.failErase = true;
+      await session.signOut();
+      expect(session.phase, SessionPhase.eraseFailed);
+      expect(session.browserLogoutUnconfirmed, isFalse);
+      expect(vault.token, 'synthetic-saved-refresh');
+      expect(auth.endSessions, isEmpty);
+      await expectLater(session.access(), throwsA(isA<NoWorkspaceSession>()));
+
+      vault.failErase = false;
+      await session.signOut();
+      expect(session.phase, SessionPhase.signedOut);
+      expect(session.browserLogoutUnconfirmed, isTrue);
+      expect(vault.token, isNull);
+      expect(auth.endSessions, isEmpty);
+      expect(auth.refreshes, ['synthetic-saved-refresh']);
+
+      await session.signIn();
+      expect(session.phase, SessionPhase.signedIn);
+      expect(session.browserLogoutUnconfirmed, isFalse);
     },
   );
 

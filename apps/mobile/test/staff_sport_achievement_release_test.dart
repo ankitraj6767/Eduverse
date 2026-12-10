@@ -34,6 +34,7 @@ class _RecognitionAdapter implements HttpClientAdapter {
   bool partial = false;
   bool unconfirmed = false;
   bool detailForeign = false;
+  bool duplicateReceiptField = false;
   Completer<void>? writeEntered;
   Completer<void>? finishWrite;
 
@@ -100,6 +101,16 @@ class _RecognitionAdapter implements HttpClientAdapter {
       if (unconfirmed) {
         throw DioException.connectionError(
           requestOptions: request, reason: 'Synthetic interrupted response',
+        );
+      }
+      if (duplicateReceiptField) {
+        return ResponseBody.fromString(
+          '{"id":"$_award","state":"RELEASED","revision":2,"revision":2}',
+          200,
+          headers: {
+            'content-type': ['application/json'],
+            'cache-control': ['no-store'],
+          },
         );
       }
       released = true;
@@ -230,6 +241,33 @@ void main() {
       school, reopened, checked, cancel: CancelToken(),
     ), _issue(SportReleaseIssue.alreadyAttempted));
     expect(adapter.requests.skip(beforeChecks).every((request) => request.method == 'GET'), isTrue);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('ambiguous 200 release acknowledgement is unconfirmed without retry', () async {
+    final (person, choice) = await choose();
+    final reviewed = await directory.checkStaffSportAward(
+      school, person, choice, cancel: CancelToken(),
+    );
+    adapter.duplicateReceiptField = true;
+    await expectLater(
+      directory.releaseReviewedSportAward(
+        school, person, reviewed, cancel: CancelToken(),
+      ),
+      _issue(SportReleaseIssue.unconfirmed),
+    );
+    expect(directory.canConfirmSportRelease(school, reviewed), isFalse);
+
+    final current = await directory.checkStaffSportAward(
+      school, person, choice, cancel: CancelToken(),
+    );
+    expect(current.state, ReviewedSportState.approved);
+    await expectLater(
+      directory.releaseReviewedSportAward(
+        school, person, current, cancel: CancelToken(),
+      ),
+      _issue(SportReleaseIssue.alreadyAttempted),
+    );
     expect(adapter.writes, hasLength(1));
   });
 
