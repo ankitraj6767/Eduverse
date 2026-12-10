@@ -5,7 +5,7 @@ export LC_ALL=C
 umask 077
 
 die() { printf 'Native V106 fixture: %s\n' "$1" >&2; exit 1; }
-api=62f478d311bc1c74e2583199dd002db07129f92c
+api=a0cb11b744129e2f7ea037bfc26ab6be863f56f7
 pre=92e75ada839a16056e4dc7818eeb18c427eea225
 post=a14b699de3b4171bd4feddf78ef13260b2a8df7a
 patch_sha=09e0d7bc20a8718eb95a1e33ac59d2e639d9683d42ffed2919c4841c413e5dde
