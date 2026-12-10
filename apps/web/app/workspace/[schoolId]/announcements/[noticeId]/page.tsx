@@ -55,7 +55,7 @@ export default async function StaffAnnouncementDetail({params,searchParams}:{
     </section>
     {canManage&&target&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="review-publication">
       <h2 id="review-publication">{target==='PUBLISHED'?'Review in-app publication':'Review permanent withdrawal'}</h2>
-      <AnnouncePublication key={target+':'+item.revision} scope={scope} item={item} audience={audience} target={target}/>
+      <AnnouncePublication key={target+':'+item.revision} scope={scope} item={item} audience={audience} target={target} reloadUrl={saved}/>
     </section>}
   </HomeworkFrame>;
 }

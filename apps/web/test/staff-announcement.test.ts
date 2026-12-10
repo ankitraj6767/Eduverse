@@ -72,8 +72,9 @@ const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
 function announcementFixture(options:{reply?:Response;publicationReply?:Response;createReply?:Response;draftReply?:Response;current?:typeof item|typeof published;
-    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean}={}){
+    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean;realPublication?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
+  let publicationState:Awaited<ReturnType<typeof import('../app/workspace/[schoolId]/announcements/actions.ts').reviewAnnouncementPublication>>|undefined;
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -122,10 +123,12 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
+      if(name==='react'&&options.realPublication)return {...external(name),
+        useActionState:(_action:unknown,initial:unknown)=>[publicationState??initial,()=>{},false]};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff-announcement',appOrigin:()=>origin};
-      if(path===resolve(web,where,'forms')&&!options.realEditor)return {
+      if(path===resolve(web,where,'forms')&&!options.realEditor&&!options.realPublication)return {
         EditAnnouncementDraft:()=>createElement('p',null,'Synthetic editor marker'),
         AnnouncePublication:()=>createElement('p',null,'Synthetic publication review marker'),
       };
@@ -145,7 +148,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       return actions.reviseAnnouncementDraft(classScope,id,form);
     }
     form.set('confirm','yes');form.set('state',state);
-    return actions.reviewAnnouncementPublication(classScope,id,form);
+    return actions.reviewAnnouncementPublication(classScope,id,form).then((result)=>{publicationState=result;return result;});
   };
   const create=()=>{
     const form=new FormData();
@@ -408,3 +411,22 @@ for(const operation of ['create','edit'] as const){
     assert.equal(good.revalidations.length,created?1:2);
   });
 }
+
+test('a conflicted publication or withdrawal readback keeps the exact notice and original class list page',async()=>{
+  for(const [target,current] of [['PUBLISHED',item],['WITHDRAWN',published]] as const){
+    const f=announcementFixture({realPublication:true,current,publicationReply:new Response(null,{status:409})});
+    const original={...query,listAfter:anchor};
+    assert.equal((await f.submit('publication',target)).kind,'stale');
+    const html=await f.render({id,query:original});
+    const recovery=announcementHref(html,'Check this announcement again');
+    assert.deepEqual(recovery,{path:'/workspace/'+school+'/announcements/'+id,query:original});
+    assert.doesNotMatch(html,/discards unsaved text/);
+    const reopened=await f.render({id,query:recovery.query});
+    assert.deepEqual(announcementHref(reopened,'Back to announcements for this audience').query,{...query,after:anchor});
+    assert.deepEqual(f.calls.filter(({method})=>method==='PUT').map(({path})=>path),[itemApi+'/publication']);
+    assert.equal(f.calls.filter(({path,method})=>path===itemApi&&method==='GET').length,3);
+    for(const call of f.calls.filter(({path})=>path===itemApi||path===itemApi+'/publication'))
+      assert.deepEqual(call.query,query,'The list cursor is navigation only.');
+    assert.deepEqual(f.revalidations,[]);
+  }
+});

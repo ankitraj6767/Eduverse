@@ -9,10 +9,12 @@ const idle:AnnouncementSave={kind:'idle'};
 const subscribe=()=>()=>{};
 const hydrated=()=>true;
 const server=()=>false;
-function Result({state,url}:{state:AnnouncementSave;url:string}){
+function Result({state,url,reloadLabel='Reload current announcement (discards unsaved text)'}:{
+  state:AnnouncementSave;url:string;reloadLabel?:string;
+}){
   return <>
     {state.message&&<p role={state.kind==='success'?'status':'alert'}>{state.message}</p>}
-    {state.kind==='stale'&&<p><a href={url}>Reload current announcement (discards unsaved text)</a></p>}
+    {state.kind==='stale'&&<p><a href={url}>{reloadLabel}</a></p>}
   </>;
 }
 export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audience:string}){
@@ -61,7 +63,9 @@ export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{
         <p><a className="text-link" href={savedUrl}>{changed?'Review saved draft (discards unsaved text)':'Review saved draft'}</a></p>}
     </form>;
 }
-export function AnnouncePublication({scope,item,audience,target}:{scope:AnnouncementScope;item:StaffAnnouncement;audience:string;target:'PUBLISHED'|'WITHDRAWN'}){
+export function AnnouncePublication({scope,item,audience,target,reloadUrl}:{
+  scope:AnnouncementScope;item:StaffAnnouncement;audience:string;target:'PUBLISHED'|'WITHDRAWN';reloadUrl:string;
+}){
   const [confirmed,setConfirmed]=useState(false);
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>((_prior,form)=>reviewAnnouncementPublication(scope,item.id,form),idle);
   const publish=target==='PUBLISHED';
@@ -76,6 +80,6 @@ export function AnnouncePublication({scope,item,audience,target}:{scope:Announce
         'I reviewed this exact announcement and audience. Withdraw it permanently.'}</label>
       <div><button className="button secondary" type="submit" disabled={!confirmed}>{busy?'Applying…':publish?'Publish in Eduverse':'Withdraw announcement'}</button></div>
     </fieldset>
-    <Result state={state} url={scopedAnnouncementPath(scope,item.id)}/>
+    <Result state={state} url={reloadUrl} reloadLabel="Check this announcement again"/>
   </form>;
 }
