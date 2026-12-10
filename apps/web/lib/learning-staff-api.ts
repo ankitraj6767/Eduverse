@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {response} from './api';
 import {
   LEARNING_PAGE, learningCapabilitySchema, learningCourseSchema, learningDetailSchema, learningLessonSchema, learningOptionsSchema, learningScope,
-  type LearningScope,type appendLearningInput,type createLearningInput,type editLearningDraftInput,type publishLearningInput,
+  type LearningCourse,type LearningScope,type appendLearningInput,type createLearningInput,type editLearningDraftInput,type publishLearningInput,
 } from './learning-staff-contracts';
 
 function root(raw:LearningScope) {
@@ -43,9 +43,19 @@ export async function appendStaffLesson(token:string,scope:LearningScope,course:
     throw new Error('Lesson append not confirmed');
   return value;
 }
-export async function transitionStaffCourse(token:string,scope:LearningScope,course:string,input:z.output<typeof publishLearningInput>) {
-  const value=learningCourseSchema.parse(await (await response(item(scope,course)+'/publication',token,input,'PUT')).json());
-  if(value.id!==course||value.state!==input.state||value.revision!==input.expectedRevision+1) throw new Error('Publication not confirmed');
+export async function transitionStaffCourse(token:string,scope:LearningScope,before:LearningCourse,input:z.output<typeof publishLearningInput>) {
+  const result=await response(item(scope,before.id)+'/publication',token,input,'PUT');
+  const media=result.headers.get('Content-Type');
+  if(result.status!==200||result.headers.has('Content-Range')||!media||media.includes(',')||
+    media.split(';',1)[0].trim().toLowerCase()!=='application/json') {
+    void result.body?.cancel().catch(()=>{});
+    throw new Error('Publication not confirmed');
+  }
+  const value=learningCourseSchema.parse(await result.json());
+  // Native publication changes state/revision only; the subject label is a live joined display field.
+  if(value.id!==before.id||value.state!==input.state||value.revision!==input.expectedRevision+1||
+    value.subjectId!==before.subjectId||value.title!==before.title||value.summary!==before.summary)
+    throw new Error('Publication not confirmed');
   return value;
 }
 

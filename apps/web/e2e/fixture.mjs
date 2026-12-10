@@ -308,6 +308,7 @@ const fixtureReadCourse = '72b8b149-3073-454b-8a17-5de23691e56d';
 const fixtureLearningMutations = [];
 const fixtureLearningEdits = [];
 const fixtureLearningRecords = new Map();
+const fixtureLearningIncompletePublications = new Map();
 const announcementWideSchool='e223dc50-d3c7-4e8c-bce4-845b8fe85922';
 const announcementDisabledSchool='32daab0b-bc91-43d7-8f86-a34a64de5db3';
 const seededStaffAnnouncement='c7621b86-5bbb-4cdd-b479-7b15b85937be';
@@ -1156,6 +1157,21 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/transport-staff') {
     if (request.method==='POST') {syntheticTransportArchiveBlocked=!!JSON.parse(await read(request)).blocked;return json(200,{});}
     return json(200,transportStates);
+  }
+  const learningPublicationReply=path.pathname.match(/^\/health\/staff-learning\/([0-9a-f-]{36})\/incomplete-publication$/);
+  if(learningPublicationReply){
+    const [,id]=learningPublicationReply;
+    const observed=fixtureLearningIncompletePublications.get(id);
+    if(request.method==='GET')return observed?json(200,observed):json(404,{});
+    if(request.method!=='POST')return json(405,{});
+    if(observed)return json(409,{});
+    // This opt-in is confined to a new instructor-owned draft made in the loopback fixture.
+    const course=[...fixtureLearningRecords].filter(([key])=>key.startsWith(instructorSchool+':'))
+      .map(([,courses])=>courses.get(id)).find(Boolean);
+    if(!course||course.course.state!=='DRAFT'||course.lessons.length===0)return json(404,{});
+    const fault={attempts:0,emitted:false};
+    fixtureLearningIncompletePublications.set(id,fault);
+    return json(200,fault);
   }
   if (path.pathname === '/health/staff-learning') return json(200, {
     mutations:fixtureLearningMutations, edits:fixtureLearningEdits,
@@ -3293,11 +3309,19 @@ const requestHandler = async (request, response) => {
     }
     if (request.method==='PUT'&&op==='publication') {
       const {state,expectedRevision}=JSON.parse(await read(request));
+      const incomplete=fixtureLearningIncompletePublications.get(courseId);
+      if(incomplete)incomplete.attempts++;
       if (expectedRevision!==found.course.revision) return json(409,{});
       if (state==='PUBLISHED'?(found.course.state!=='DRAFT'||!found.lessons.length):(state!=='ARCHIVED'||found.course.state!=='PUBLISHED'))
         return json(409,{});
       fixtureLearningMutations.push({courseId,state,expectedRevision});
       found.course.state=state;found.course.revision++;
+      if(incomplete&&!incomplete.emitted&&state==='PUBLISHED'){
+        incomplete.emitted=true;
+        response.writeHead(200,{'Content-Type':'application/json','Content-Range':'bytes 0-10/512'});
+        response.end(JSON.stringify(safeCourse(found)));
+        return;
+      }
       return json(200,safeCourse(found));
     }
     return json(405,{});

@@ -61,7 +61,7 @@ export async function changeCoursePublication(rawScope:unknown,rawId:string,form
   try {
     const detail=await staffLearningDetail(access.token,scope.data,id.data);
     if(detail.course.revision!==input.data.expectedRevision||allowedLearningTransition(detail)!==input.data.state)return stale;
-    await transitionStaffCourse(access.token,scope.data,id.data,input.data);
+    await transitionStaffCourse(access.token,scope.data,detail.course,input.data);
     revalidatePath(classLearningBase(scope.data.schoolId));
     revalidatePath(classLearningBase(scope.data.schoolId)+'/'+id.data);
     return {kind:'success',message:input.data.state==='PUBLISHED'?'Course published and lessons frozen.':'Course archived and removed from the linked learner and family view.'};

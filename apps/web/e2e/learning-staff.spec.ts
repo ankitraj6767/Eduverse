@@ -89,3 +89,54 @@ test('assigned teacher adds plain-text lessons, must reconfirm changed revision,
   expect(result.mutations.filter(({courseId}:{courseId:string})=>courseId===id).map(({state,expectedRevision}:{state:string;expectedRevision:number})=>[state,expectedRevision]))
     .toEqual([['PUBLISHED',2],['ARCHIVED',3]]);
 });
+
+test('an incomplete acknowledgement of a saved course publication requires an exact read, never another publish',async({page,request})=>{
+  await login(page);
+  await page.goto(scope(teacher));
+  const draft=page.getByRole('form',{name:'Create course draft'});
+  const title='Synthetic publication acknowledgement';
+  await draft.getByLabel('Course subject').selectOption({label:'Fixture Science (SCI)'});
+  await draft.getByLabel('Course title').fill(title);
+  await draft.getByLabel('Plain-text summary').fill('Reviewed synthetic summary.');
+  await draft.getByRole('button',{name:'Save private course draft'}).click();
+  await page.getByRole('link',{name:'Open created course draft'}).click();
+  await expect(page.getByRole('heading',{name:title,level:1,exact:true})).toBeVisible();
+  const exact=new URL(page.url());
+  const id=exact.pathname.split('/').at(-1);
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(Object.fromEntries(exact.searchParams)).toEqual({year,class:cls});
+  const add=page.getByRole('form',{name:'Add a plain-text lesson'});
+  await add.getByLabel('Lesson title').fill('Synthetic exact lesson');
+  await add.getByLabel('Lesson text').fill('Original synthetic lesson text.');
+  await add.getByRole('button',{name:'Append lesson'}).click();
+  await expect(page.getByRole('heading',{name:'1. Synthetic exact lesson',exact:true})).toBeVisible();
+  const hook=stats+'/'+id+'/incomplete-publication';
+  const armed=await request.post(hook);
+  expect(armed.status()).toBe(200);
+  expect(await armed.json()).toEqual({attempts:0,emitted:false});
+
+  const publish=page.getByRole('form',{name:'Review course publication'});
+  await publish.getByLabel('I reviewed this exact course, lesson order, and class.').check();
+  await publish.getByRole('button',{name:'Publish course',exact:true}).click();
+  await expect(publish.getByRole('alert')).toContainText('The save could not be confirmed.');
+  await expect(publish.getByRole('button',{name:'Publish course',exact:true})).toBeDisabled();
+  await expect(page.getByText('Course published and lessons frozen.',{exact:true})).toHaveCount(0);
+  expect(await(await request.get(hook)).json()).toEqual({attempts:1,emitted:true});
+  const reload=publish.getByRole('link',{name:'Reload current course',exact:true});
+  await expect(reload).toHaveAttribute('href',exact.pathname+exact.search);
+  const [response]=await Promise.all([
+    page.waitForResponse(reply=>reply.url()===exact.href&&reply.request().method()==='GET'&&reply.request().isNavigationRequest()),
+    reload.click(),
+  ]);
+  expect(response.status()).toBe(200);
+  expect(response.headers()['cache-control']).toContain('no-store');
+  await expect(page.getByRole('heading',{name:title,level:1,exact:true})).toBeVisible();
+  await expect(page.getByText('Published · lessons frozen')).toBeVisible();
+  await expect(page.getByText('Original synthetic lesson text.',{exact:true})).toBeVisible();
+  await expect(publish).toHaveCount(0);
+  await expect(page.getByRole('form',{name:'Review course archival'}).getByRole('button',{name:'Archive course permanently'})).toBeDisabled();
+  expect(await(await request.get(hook)).json()).toEqual({attempts:1,emitted:true});
+  const trace=await(await request.get(stats)).json();
+  expect(trace.mutations.filter(({courseId}:{courseId:string})=>courseId===id))
+    .toEqual([{courseId:id,state:'PUBLISHED',expectedRevision:1}]);
+});
