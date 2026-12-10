@@ -302,73 +302,76 @@ void main() {
     'resume after failed erase reveals only accessible local removal recovery',
     (tester) async {
       final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
-      final resumedFrame = Completer<void>();
-      addTearDown(() {
-        if (!resumedFrame.isCompleted) resumedFrame.complete();
-      });
-      var holdFrame = false;
-      final commands = <WorkspaceCaptureCommand>[];
-      final guard = WorkspaceCaptureCoordinator(
-        send: (command) async => commands.add(command),
-        safeFrame: () => holdFrame ? resumedFrame.future : Future<void>.value(),
-      );
-      final auth = FakeAuth();
-      final vault = MemoryVault()..failErase = true;
-      final session = WorkspaceSession(auth, vault, now: () => now);
-      final adapter = DirectoryAdapter((_) => (200, [allowedSchool]));
-      final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-        ..httpClientAdapter = adapter;
-      addTearDown(guard.dispose);
-      addTearDown(session.dispose);
-      addTearDown(() => dio.close(force: true));
-      await session.restore();
-      await session.signIn();
-      await mount(tester, guard, session, SchoolDirectory(dio, session));
-      await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsWidgets);
-      expect(adapter.requests, hasLength(1));
+      try {
+        final resumedFrame = Completer<void>();
+        addTearDown(() {
+          if (!resumedFrame.isCompleted) resumedFrame.complete();
+        });
+        var holdFrame = false;
+        final commands = <WorkspaceCaptureCommand>[];
+        final guard = WorkspaceCaptureCoordinator(
+          send: (command) async => commands.add(command),
+          safeFrame: () => holdFrame ? resumedFrame.future : Future<void>.value(),
+        );
+        final auth = FakeAuth();
+        final vault = MemoryVault()..failErase = true;
+        final session = WorkspaceSession(auth, vault, now: () => now);
+        final adapter = DirectoryAdapter((_) => (200, [allowedSchool]));
+        final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
+          ..httpClientAdapter = adapter;
+        addTearDown(guard.dispose);
+        addTearDown(session.dispose);
+        addTearDown(() => dio.close(force: true));
+        await session.restore();
+        await session.signIn();
+        await mount(tester, guard, session, SchoolDirectory(dio, session));
+        await tester.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsWidgets);
+        expect(adapter.requests, hasLength(1));
 
-      final retry = find.bySemanticsLabel(RegExp(r'^Retry removal$'));
-      await tester.tap(find.byTooltip('Sign out'));
-      await tester.pumpAndSettle();
-      expect(session.phase, SessionPhase.eraseFailed);
-      expect(retry, findsOneWidget);
+        final retry = find.bySemanticsLabel(RegExp(r'^Retry removal$'));
+        await tester.tap(find.byTooltip('Sign out'));
+        await tester.pumpAndSettle();
+        expect(session.phase, SessionPhase.eraseFailed);
+        expect(retry, findsOneWidget);
 
-      holdFrame = true;
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pumpAndSettle();
-      expect(find.bySemanticsLabel(RegExp('Workspace hidden')), findsWidgets);
-      expect(retry, findsNothing);
-      expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
+        holdFrame = true;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp('Workspace hidden')), findsWidgets);
+        expect(retry, findsNothing);
+        expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
 
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(find.text('Preparing workspace protection'), findsOneWidget);
-      expect(retry, findsNothing);
-      expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
-      expect(commands, [
-        WorkspaceCaptureCommand.arm,
-        WorkspaceCaptureCommand.foregroundReady,
-        WorkspaceCaptureCommand.arm,
-      ]);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+        expect(find.text('Preparing workspace protection'), findsOneWidget);
+        expect(retry, findsNothing);
+        expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
+        expect(commands, [
+          WorkspaceCaptureCommand.arm,
+          WorkspaceCaptureCommand.foregroundReady,
+          WorkspaceCaptureCommand.arm,
+        ]);
 
-      resumedFrame.complete();
-      await tester.pumpAndSettle();
-      expect(session.phase, SessionPhase.eraseFailed);
-      expect(retry, findsOneWidget);
-      expect(find.text('Could not remove saved session'), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
-      expect(find.text('Sign in'), findsNothing);
-      expect(auth.refreshes, isEmpty);
-      expect(auth.endSessions, isEmpty);
-      expect(adapter.requests, hasLength(1));
-      expect(commands, [
-        WorkspaceCaptureCommand.arm,
-        WorkspaceCaptureCommand.foregroundReady,
-        WorkspaceCaptureCommand.arm,
-        WorkspaceCaptureCommand.foregroundReady,
-      ]);
+        resumedFrame.complete();
+        await tester.pumpAndSettle();
+        expect(session.phase, SessionPhase.eraseFailed);
+        expect(retry, findsOneWidget);
+        expect(find.text('Could not remove saved session'), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsNothing);
+        expect(find.text('Sign in'), findsNothing);
+        expect(auth.refreshes, isEmpty);
+        expect(auth.endSessions, isEmpty);
+        expect(adapter.requests, hasLength(1));
+        expect(commands, [
+          WorkspaceCaptureCommand.arm,
+          WorkspaceCaptureCommand.foregroundReady,
+          WorkspaceCaptureCommand.arm,
+          WorkspaceCaptureCommand.foregroundReady,
+        ]);
+      } finally {
+        semantics.dispose();
+      }
     },
   );
 
