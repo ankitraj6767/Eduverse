@@ -526,6 +526,28 @@ test('a versioned draft displays saved learner and term labels, never live conte
   assert.doesNotMatch(now,/Read-only saved draft/);
 });
 
+test('an original-term historical draft fails closed if the exact read returns the newer draft',async()=>{
+  // This ordinary fixture exercises the Web read fence, not placement writes or enrolment.
+  // With no historical row override, the fixture simulates a valid but incorrectly substituted response.
+  const latest={...draftAfter,content:{...draftAfter.content,studentName:'Synthetic newer context only'}};
+  const wrong=firstDraftFixture({draft:latest});
+  await assert.rejects(wrong.render({version:'1'}),{message:'Unexpected report card version'});
+  assert.deepEqual(wrong.calls,[path+'/context',path+'?version=1']);
+
+  const missing=firstDraftFixture();
+  await assert.rejects(missing.render({version:'1'}),{message:deniedComposer.message});
+  assert.deepEqual(missing.calls,[path+'/context',path+'?version=1']);
+
+  const preserved={...draftBefore,cardRevision:latest.cardRevision,content:{...draftBefore.content,
+    studentName:'Synthetic original-term learner'}};
+  const exact=firstDraftFixture({draft:latest,historical:preserved});
+  const html=await exact.render({version:'1'});
+  assert.match(html,/Draft version 1/);
+  assert.match(html,/Synthetic original-term learner/);
+  assert.doesNotMatch(html,/Synthetic newer context only|Existing exact draft form/);
+  assert.deepEqual(exact.calls,[path+'/context',path+'?version=1']);
+});
+
 test('the actual selected template composer associates only present data-omission warnings with exact confirmation',async()=>{
   const captured=reportCardDraftSchema.parse({...draftBefore,content:{...content,
     sections:[...content.sections,{kind:'ATTENDANCE_SUMMARY',heading:'Recorded days'}],

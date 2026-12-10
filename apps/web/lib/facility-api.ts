@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { hasBareNoStore } from './private-response-cache';
 import { FACILITY_PAGE, facilityCaps, facilityCategory, facilityId, facilityItem, facilityReceipt,
   facilityReservation, facilityReservationPredecessor, orderedFacilities, type FacilityChoice, type FacilityReview, type KnownFacility } from './facility-contracts';
 
@@ -147,9 +148,17 @@ export async function submitFacilityChange(token: string, school: string, change
             : change.kind === 'book'
               ? await response(reservations(school, change), token, { startsAt: change.startsAt, endsAt: change.endsAt, operationId: change.operation }, 'POST')
               : await response(reservations(school, change) + '/' + change.reservation + '/cancellation', token, { expectedRevision: 0 }, 'PUT');
+  if (change.kind === 'book') {
+    const type = res.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase();
+    if (![200, 201].includes(res.status) || res.headers.has('Content-Range') || type !== 'application/json' ||
+        !hasBareNoStore(res.headers.get('Cache-Control'))) {
+      void res.body?.cancel().catch(() => {});
+      throw new Error('Incomplete private facility reservation receipt');
+    }
+  }
   const receipt = facilityReceipt.parse(await res.json());
   if (change.kind === 'book') {
-    if (![200, 201].includes(res.status) || res.headers.has('Content-Range') || receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
+    if (receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
   } else if (change.kind === 'category-new' || change.kind === 'facility-new') {
     if (res.status !== 201 || receipt.revision !== 0) throw new Error('Unexpected facility creation receipt');
   } else if (change.kind === 'cancel') {

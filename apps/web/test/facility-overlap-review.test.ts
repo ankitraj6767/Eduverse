@@ -39,6 +39,7 @@ function fixture() {
   const calls:{method:string;path:string;body?:unknown}[]=[];
   const state={ actor:token, origin, initial:caps, latest:undefined as FacilityCaps|undefined,
     exact:()=>wrap([bookedRow]), replay:false, capsResponse:undefined as (()=>Response)|undefined, schedule:()=>wrap([overlapping]), capabilityCalls:0,
+    bookingReply:undefined as (()=>Response)|undefined,
     hookCursor:0, prepared:undefined as Awaited<ReturnType<typeof actions.prepareFacilityChange>>|undefined };
   const fetcher:typeof fetch=async(url,opts)=>{
     assert.ok(url instanceof URL);
@@ -55,7 +56,7 @@ function fixture() {
       if (++state.capabilityCalls%2===1) return Response.json(state.initial);
       return state.capsResponse?.()??Response.json(state.latest??state.initial);
     }
-    if (opts.method==='POST') { assert.equal(sent,path); return wrap({id:id(100),revision:0},state.replay?200:201); }
+    if (opts.method==='POST') { assert.equal(sent,path); return state.bookingReply?.()??wrap({id:id(100),revision:0},state.replay?200:201); }
     if(sent===exactPath)return state.exact();
     assert.ok(sent===slots || sent===path+'?from='+day+'&to='+day+'&limit=25');
     assert.equal(body,undefined);
@@ -222,6 +223,39 @@ test('a successful or replayed booking opens one exact current reservation and c
     assert.match(await f.receipt(confirmedReceipt.reservationUrl),/Cancelled in Eduverse/);
     assert.equal(f.calls.filter(c=>c.path===exactPath).length,2);
     assert.equal(f.writes().length,1);
+  }
+});
+
+test('booking confirmation rejects a shape-valid untrusted write receipt and retains the same reviewed operation',async()=>{
+  const receipt={id:id(100),revision:0};
+  for(const rejected of [
+    ()=>new Response(JSON.stringify(receipt),{status:201,headers:{'Content-Type':'text/plain','Cache-Control':'no-store'}}),
+    ()=>Response.json(receipt,{status:201}),
+    ()=>wrap(receipt,200,{'Cache-Control':'public, max-age=3600'}),
+    ()=>wrap(receipt,201,{'Cache-Control':'private="field, no-store, other"'}),
+    ()=>wrap(receipt,201,{'Cache-Control':'no-store, no-store="field"'}),
+    ()=>wrap(receipt,201,{'Content-Range':'items 0-0/2'}),
+    ()=>wrap(receipt,202),
+  ]){
+    const f=fixture();
+    f.state.bookingReply=rejected;
+    const review=await f.review();
+    if(review.kind!=='ready')throw new Error('Expected ready synthetic review');
+    const input={school,selection:review.selection,confirmed:true};
+    const failed=await f.actions.confirmFacilityChange(input);
+    assert.equal(failed.kind,'error');
+    assert.match(failed.message,/Retry this same review, not a duplicate/);
+    assert.equal('reservationUrl' in failed,false);
+    assert.equal(f.writes().length,1);
+    assert.equal(f.calls.filter(c=>c.path===exactPath).length,0);
+    f.state.bookingReply=()=>wrap(receipt,200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'private="marker, other", no-store'});
+    const replay=await f.actions.confirmFacilityChange(input);
+    assert.equal(replay.kind,'saved');
+    if(replay.kind!=='saved')throw new Error('Expected confirmed exact retry');
+    assert.match(replay.message,/does not confirm its current status/);
+    assert.ok(replay.reservationUrl);
+    assert.equal(f.writes().length,2);
+    assert.deepEqual(f.writes()[0],f.writes()[1]);
   }
 });
 

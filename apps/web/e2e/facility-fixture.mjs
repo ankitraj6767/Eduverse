@@ -113,7 +113,11 @@ export function createFacilitiesFixture({ school, accessToken }) {
       calls.push({ action:'book',input });
       if (mode !== 'book') return reply(403);
       const old = operations.get(input.operationId);
-      if (old) return JSON.stringify(old) === JSON.stringify(input) ? reply(200,{id:newReservation,revision:0}) : reply(409);
+      if (old) {
+        if (JSON.stringify(old) !== JSON.stringify(input)) return reply(409);
+        response.setHeader('Cache-Control','no-store');
+        return reply(200,{id:newReservation,revision:0});
+      }
       if (!input.startsAt.endsWith('-04:00') || !input.endsAt.endsWith('-05:00') || !input.operationId) return reply(400);
       operations.set(input.operationId,input);
       return reply(503);
