@@ -1284,6 +1284,58 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.termLabel").value("Ordinary cohort term"));
             mvc.perform(get(roster).with(author)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(child));
+
+            String guardianEmail="ordinary-cohort-first-guardian@example.test";
+            var guardian=jwt().jwt(j->j.subject("ordinary-cohort-first-guardian").claim("email",guardianEmail)
+                .claim("email_verified",true));
+            String invitationPath=school+"/students/"+child+"/guardian-invites";
+            var issued=mvc.perform(post(invitationPath).with(owner).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"email\":\""+guardianEmail+"\"}"))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse();
+            String token=mapper.readTree(issued.getContentAsString()).path("token").asText();
+            assertThat(token.matches("[A-Za-z0-9_-]{43}")).isTrue();
+
+            // Issuing the pending invite must not give the verified account school or child access.
+            mvc.perform(get("/api/v1/me/schools").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(school+"/my-children").with(guardian)).andExpect(status().isForbidden());
+            f.write("POST",school+"/member-invites/redeem",guardian,"{\"token\":\""+token+"\"}",204);
+
+            mvc.perform(get("/api/v1/me/schools").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(school.substring(school.lastIndexOf('/')+1)))
+                .andExpect(jsonPath("$[0].permissions.length()").value(0));
+            var linked=mvc.perform(get(school+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].studentId").value(child))
+                .andExpect(jsonPath("$[0].displayName").value("Ordinary Cohort Learner"))
+                .andReturn().getResponse();
+            String linkedChild=mapper.readTree(linked.getContentAsString()).get(0).path("studentId").asText();
+            String familyAttendance=school+"/my-attendance/children/"+linkedChild;
+            String localDay=day.toString();
+            mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].cursor").value(localDay+"~"+year))
+                .andExpect(jsonPath("$[0].date").value(localDay))
+                .andExpect(jsonPath("$[0].status").value("PRESENT"))
+                .andExpect(jsonPath("$[0].classLabel").value("Ordinary cohort class"))
+                .andExpect(jsonPath("$[0].section").value("A"));
+
+            mvc.perform(delete(school+"/students/"+child+"/guardians").with(owner)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\"ordinary-cohort-first-guardian\"}"))
+                .andExpect(status().isNoContent());
+
+            // Keep school membership and the exact observation fixed; only the guardian link changed.
+            mvc.perform(get("/api/v1/me/schools").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(school.substring(school.lastIndexOf('/')+1)))
+                .andExpect(jsonPath("$[0].permissions.length()").value(0));
+            mvc.perform(get(school+"/my-children").with(guardian)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
+                .andExpect(status().isNotFound());
         }
     }
 
