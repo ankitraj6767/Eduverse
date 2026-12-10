@@ -14,6 +14,8 @@ import {
 test('synthetic approval is state-consistent and storage keys never leave DTO', () => {
   assert.equal(documentAvailability.safeParse({ state: 'SCANNING', canUpload: false, canDownload: true }).success, false);
   assert.equal(documentAvailability.safeParse({ state: 'CLEAN', canUpload: true, canDownload: true }).success, false);
+  assert.equal(documentAvailability.safeParse({ state: 'PENDING', canUpload: true, canDownload: false }).success, true);
+  assert.equal(documentAvailability.safeParse({ state: 'PENDING', canUpload: false, canDownload: false }).success, false);
   assert.equal(documentAvailability.safeParse({ state: 'CLEAN', canUpload: false, canDownload: false }).success, true);
   const id = '1e8435c1-9da1-4969-904b-f1e021ab810f';
   assert.deepEqual(documentIntentReceipt.parse({ id, state: 'PENDING', objectKey: 'private' }), { id, state: 'PENDING' });

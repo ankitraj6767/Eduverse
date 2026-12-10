@@ -10,7 +10,7 @@ export const documentIntentReceipt = z.object({ id: z.uuid(), state: z.literal('
 export const documentUploadReceipt = z.object({ id: z.uuid(), state: z.literal('SCANNING') });
 export const documentGate = z.object({ enabled: z.literal(true) });
 export const documentAvailability = z.object({ state, canUpload: z.boolean(), canDownload: z.boolean() })
-  .refine((v) => (!v.canUpload || v.state === 'PENDING') && (!v.canDownload || v.state === 'CLEAN'));
+  .refine((v) => v.canUpload === (v.state === 'PENDING') && (!v.canDownload || v.state === 'CLEAN'));
 
 export const documentStates = {
   PENDING: 'Pending upload', SCANNING: 'Awaiting scan verdict', CLEAN: 'Clean verdict',
