@@ -329,7 +329,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('Oak Grove')), findsWidgets);
       expect(adapter.requests, hasLength(1));
 
-      final retry = find.bySemanticsLabel(RegExp('^Retry removal$'));
+      final retry = find.bySemanticsLabel(RegExp(r'^Retry removal$'));
       await tester.tap(find.byTooltip('Sign out'));
       await tester.pumpAndSettle();
       expect(session.phase, SessionPhase.eraseFailed);
