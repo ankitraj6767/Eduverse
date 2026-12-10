@@ -1455,6 +1455,69 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
                 .andExpect(jsonPath("$.attendance[0].recordedDays").value(1));
 
+            // The original template has no remarks section; append a new native template version.
+            var firstSnapshot=mapper.readTree(drafted.getContentAsString()).path("content");
+            var updatedTemplate=f.write("POST",school+"/report-card-templates",owner,"""
+                {"key":"ordinary-cohort-first-report","label":"Ordinary Cohort Revised Report","expectedVersion":1,
+                 "sections":[{"kind":"EXAM_RESULTS","heading":"Results"},{"kind":"ATTENDANCE_SUMMARY","heading":"Attendance"},
+                             {"kind":"TEACHER_REMARKS","heading":"Teacher Remarks"}]}
+                """,201);
+            assertThat(updatedTemplate.path("version").asLong(-1)).isEqualTo(2);
+            String updatedTemplateId=UUID.fromString(updatedTemplate.path("id").asText()).toString();
+            assertThat(updatedTemplateId).isNotEqualTo(reportTemplate);
+            String updatedRemark="Synthetic second report remark";
+            var second=f.write("PUT",report,author,mapper.createObjectNode().put("templateId",updatedTemplateId)
+                .put("expectedRevision",1).put("teacherRemarks",updatedRemark).toString(),200);
+            assertThat(second.path("id").asText()).isEqualTo(cardId);
+            assertThat(second.path("templateId").asText()).isEqualTo(updatedTemplateId);
+            assertThat(second.path("cardRevision").asLong(-1)).isEqualTo(2);
+            assertThat(second.path("version").asLong(-1)).isEqualTo(2);
+            var secondSnapshot=second.path("content");
+            assertThat(secondSnapshot.path("teacherRemarks").asText()).isEqualTo(updatedRemark);
+            assertThat(secondSnapshot.path("exams")).isEqualTo(firstSnapshot.path("exams"));
+            assertThat(secondSnapshot.path("attendance")).isEqualTo(firstSnapshot.path("attendance"));
+
+            var secondApproval=f.write("PUT",reviewPath,reviewer,"{\"action\":\"APPROVE\",\"version\":2,\"expectedReviewRevision\":2}",200);
+            assertThat(secondApproval.path("review").path("reviewRevision").asLong(-1)).isEqualTo(3);
+            assertThat(secondApproval.path("review").path("approvedVersion").asLong(-1)).isEqualTo(2);
+            assertThat(secondApproval.path("review").path("releasedVersion").asLong(-1)).isEqualTo(1);
+            String exactReport=years+"/terms/"+term+"/my-report-card/children/"+linkedChild+"/exact";
+            String firstCursor=selected.path("cursor").asText(), firstVersion=selected.path("version").asText();
+            mvc.perform(get(exactReport).with(guardian).header("X-Eduverse-Report-Cursor",firstCursor)
+                .header("X-Eduverse-Report-Version",firstVersion))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.templateLabel").value("Ordinary Cohort Report"))
+                .andExpect(jsonPath("$.teacherRemarks").doesNotExist());
+
+            var secondRelease=f.write("PUT",reviewPath,publisher,"{\"action\":\"RELEASE\",\"version\":2,\"expectedReviewRevision\":3}",200);
+            assertThat(secondRelease.path("review").path("reviewRevision").asLong(-1)).isEqualTo(4);
+            assertThat(secondRelease.path("review").path("releasedVersion").asLong(-1)).isEqualTo(2);
+
+            var previous=f.read(report+"?version=1",author);
+            assertThat(previous.path("id").asText()).isEqualTo(cardId);
+            assertThat(previous.path("templateId").asText()).isEqualTo(reportTemplate);
+            assertThat(previous.path("cardRevision").asLong(-1)).isEqualTo(2);
+            assertThat(previous.path("version").asLong(-1)).isEqualTo(1);
+            assertThat(previous.path("content")).isEqualTo(firstSnapshot);
+
+            // With the same guardian link active, reject only the superseded exact version.
+            mvc.perform(get(exactReport).with(guardian).header("X-Eduverse-Report-Cursor",firstCursor)
+                .header("X-Eduverse-Report-Version",firstVersion)).andExpect(status().isNotFound());
+            var currentFamily=mvc.perform(get(familyList).with(guardian)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(cardId))
+                .andExpect(jsonPath("$[0].yearId").value(year)).andExpect(jsonPath("$[0].termId").value(term))
+                .andExpect(jsonPath("$[0].version").value(2)).andReturn().getResponse();
+            var currentSelection=mapper.readTree(currentFamily.getContentAsString()).get(0);
+            mvc.perform(get(exactReport).with(guardian)
+                .header("X-Eduverse-Report-Cursor",currentSelection.path("cursor").asText())
+                .header("X-Eduverse-Report-Version",currentSelection.path("version").asText()))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.teacherRemarks").value(updatedRemark))
+                .andExpect(jsonPath("$.exams[0].points").value(77))
+                .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
+                .andExpect(jsonPath("$.attendance[0].recordedDays").value(1));
+
             mvc.perform(delete(school+"/students/"+child+"/guardians").with(owner)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\"ordinary-cohort-first-guardian\"}"))
                 .andExpect(status().isNoContent());
