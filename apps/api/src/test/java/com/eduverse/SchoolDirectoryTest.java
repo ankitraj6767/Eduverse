@@ -1124,7 +1124,169 @@ class SchoolDirectoryTest {
         mvc.perform(get(base+"/branding").with(owner)).andExpect(status().isOk())
             .andExpect(jsonPath("$.displayName").value("Synthetic New School"));
         mvc.perform(get(base.replace(created,B.toString())+"/branding").with(owner)).andExpect(status().isForbidden());
+        verifyNewlyAdmittedCohortStaff(base,"synthetic-new-school",owner);
     }
+
+    private void verifyNewlyAdmittedCohortStaff(String school,String slug,
+            org.springframework.test.web.servlet.request.RequestPostProcessor owner) throws Exception {
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        var applicant=jwt().jwt(j->j.subject("ordinary-cohort-applicant").claim("email","cohort-applicant@example.test")
+            .claim("email_verified",true));
+        var teacher=jwt().jwt(j->j.subject("ordinary-cohort-attendance").claim("email","cohort-attendance@example.test")
+            .claim("email_verified",true));
+        var author=jwt().jwt(j->j.subject("ordinary-cohort-author").claim("email","cohort-author@example.test")
+            .claim("email_verified",true));
+        class Fixture {
+            com.fasterxml.jackson.databind.JsonNode write(String method,String path,
+                    org.springframework.test.web.servlet.request.RequestPostProcessor actor,String body,int expected) throws Exception {
+                var req=method.equals("POST")?post(path):put(path);
+                var result=mvc.perform(req.with(actor).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().is(expected)).andReturn().getResponse();
+                return expected==204?null:mapper.readTree(result.getContentAsString());
+            }
+            com.fasterxml.jackson.databind.JsonNode read(String path,
+                    org.springframework.test.web.servlet.request.RequestPostProcessor actor) throws Exception {
+                return mapper.readTree(mvc.perform(get(path).with(actor)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString());
+            }
+            String create(String path,String body) throws Exception {
+                return UUID.fromString(write("POST",path,owner,body,201).path("id").asText()).toString();
+            }
+            void admitStaff(org.springframework.test.web.servlet.request.RequestPostProcessor actor,String recipient) throws Exception {
+                String invite=write("POST",school+"/member-invites",owner,"{\"email\":\""+recipient+"\"}",201)
+                    .path("token").asText();
+                assertThat(invite).matches("[A-Za-z0-9_-]{43}");
+                write("POST",school+"/member-invites/redeem",actor,"{\"token\":\""+invite+"\"}",204);
+                mvc.perform(get("/api/v1/me/schools").with(actor)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(school.substring(school.lastIndexOf('/')+1)))
+                    .andExpect(jsonPath("$[0].permissions.length()").value(0));
+            }
+        }
+        var f=new Fixture();
+        // This tenant was just provisioned by the ordinary fixture, not a previously registered school.
+        String branding="""
+            {"displayName":"Synthetic New School","brandColor":"#0A224F",
+             "locale":"en-IN","timezone":"Asia/Kolkata","publicEnabled":%s,"expectedRevision":%d}
+            """;
+        String brand=school+"/branding";
+        String form="/api/v1/public/schools/"+slug+"/admission-forms/ordinary-cohort";
+        var prior=f.read(brand,owner);
+        assertThat(prior.path("publicEnabled").isBoolean() && !prior.path("publicEnabled").asBoolean()).isTrue();
+        assertThat(prior.path("brandRevision").asLong(-1)).isZero();
+        var modules=f.read(school+"/modules",owner);
+        for(String key:java.util.List.of("attendance","exams","calendar")) {
+            var matching=java.util.stream.StreamSupport.stream(modules.spliterator(),false)
+                .filter(row->row.path("key").asText().equals(key)).toList();
+            assertThat(matching).hasSize(1);
+            var enabled=matching.getFirst().path("enabled");
+            assertThat(enabled.isBoolean() && enabled.asBoolean()).isTrue();
+            assertThat(matching.getFirst().path("revision").asLong(-1)).isZero();
+        }
+        // Register cleanup before attempting the public change; its response can fail after a commit.
+        try(AutoCloseable privateAgain=()-> {
+            var actual=f.read(brand,owner);
+            assertThat(actual.path("publicEnabled").isBoolean()).isTrue();
+            if(actual.path("publicEnabled").asBoolean()) {
+                long revision=actual.path("brandRevision").asLong(-1);
+                assertThat(revision).isGreaterThanOrEqualTo(0);
+                f.write("PUT",brand,owner,branding.formatted(false,revision),200);
+            }
+            var restored=f.read(brand,owner).path("publicEnabled");
+            assertThat(restored.isBoolean() && !restored.asBoolean()).isTrue();
+        }) {
+            f.write("PUT",brand,owner,branding.formatted(true,0),200);
+            String pipeline=f.create(school+"/admission-pipelines","""
+                {"label":"Ordinary cohort intake","stages":[
+                 {"key":"start","label":"New application","entryPoint":true,"outcome":"OPEN"},
+                 {"key":"accepted","label":"Offer approved","entryPoint":false,"outcome":"ADMITTED"}],
+                 "transitions":[{"fromStage":"start","toStage":"accepted"}]}
+                """);
+            String formId=f.create(school+"/admission-forms","""
+                {"pipelineId":"%s","formKey":"ordinary-cohort","title":"Ordinary cohort intake","guidance":"Synthetic only",
+                 "questions":[{"key":"program","label":"Program","required":true,"options":["Day","Boarding"]}]}
+                """.formatted(pipeline));
+            f.write("PUT",school+"/admission-forms/"+formId+"/publication",owner,
+                "{\"enabled\":true,\"expectedRevision\":0}",200);
+            var submitted=f.write("POST",form+"/applications",applicant,
+                "{\"applicantName\":\"Ordinary Cohort Learner\",\"answers\":{\"program\":\"Day\"}}",200);
+            assertThat(submitted.path("outcome").asText()).isEqualTo("OPEN");
+            assertThat(submitted.path("reference").asText()).matches("APP-[A-F0-9]{32}");
+            mvc.perform(get(school+"/admission-cases").with(applicant)).andExpect(status().isForbidden());
+            var cases=mapper.readTree(mvc.perform(get(school+"/admission-cases").with(owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andReturn().getResponse().getContentAsString());
+            var current=cases.get(0);
+            assertThat(current.path("reference").asText()).isEqualTo(submitted.path("reference").asText());
+            String caseId=UUID.fromString(current.path("id").asText()).toString();
+            String admitted=school+"/admission-cases/"+caseId;
+            f.write("POST",admitted+"/moves",owner,"{\"targetStage\":\"accepted\",\"expectedRevision\":0}",200);
+            var enrolled=f.write("PUT",admitted+"/enrollment",owner,"{\"studentNumber\":\"ORDINARY-COHORT-1\",\"expectedRevision\":1}",200);
+            assertThat(enrolled.path("caseId").asText()).isEqualTo(caseId);
+            String child=UUID.fromString(enrolled.path("studentId").asText()).toString();
+            mvc.perform(get(admitted+"/enrollment").with(owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.studentId").value(child));
+            mvc.perform(get(form+"/my-application").with(applicant)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reference").value(submitted.path("reference").asText()))
+                .andExpect(jsonPath("$.outcome").value("ADMITTED")).andExpect(jsonPath("$.studentId").doesNotExist());
+
+            var day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+            String year=f.create(school+"/academic-years","""
+                {"label":"Ordinary cohort year","startsOn":"%s","endsOn":"%s"}
+                """.formatted(day.minusDays(2),day.plusDays(2)));
+            String years=school+"/academic-years/"+year;
+            String term=f.create(years+"/terms","""
+                {"label":"Ordinary cohort term","startsOn":"%s","endsOn":"%s"}
+                """.formatted(day.minusDays(1),day.plusDays(1)));
+            String cls=f.create(years+"/classes","{\"label\":\"Ordinary cohort class\",\"section\":\"A\"}");
+            var placement=f.write("PUT",years+"/students/"+child+"/placement",owner,"{\"classId\":\""+cls+"\"}",200);
+            assertThat(placement.path("classId").asText()).isEqualTo(cls);
+            assertThat(placement.path("yearId").asText()).isEqualTo(year);
+            assertThat(placement.path("studentId").asText()).isEqualTo(child);
+            f.admitStaff(teacher,"cohort-attendance@example.test");
+            f.admitStaff(author,"cohort-author@example.test");
+            String attendance=years+"/classes/"+cls+"/attendance/"+day+"/"+child;
+            String report=years+"/terms/"+term+"/students/"+child+"/report-card";
+            String roster=years+"/terms/"+term+"/classes/"+cls+"/report-card-roster";
+            String mark="{\"status\":\"PRESENT\",\"expectedRevision\":0}";
+            f.write("PUT",attendance,teacher,mark,403);
+            mvc.perform(get(report+"/context").with(author)).andExpect(status().isForbidden());
+
+            // No role/fixture SQL: the ordinary newly provisioned school owner delegates only this case's test role.
+            String role=f.create(school+"/roles","{\"label\":\"Ordinary cohort author\",\"permissions\":[\"reports.cards.draft\"]}");
+            f.write("PUT",school+"/roles/"+role+"/members",owner,"{\"subject\":\"ordinary-cohort-author\"}",204);
+            mvc.perform(get("/api/v1/me/schools").with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].permissions.length()").value(1))
+                .andExpect(jsonPath("$[0].permissions[0]").value("reports.cards.draft"));
+            String staff=years+"/classes/"+cls+"/staff";
+            f.write("PUT",staff,owner,"{\"subject\":\"ordinary-cohort-attendance\",\"canMarkAttendance\":true}",204);
+            mvc.perform(get(school+"/my-classes").with(teacher)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].yearId").value(year)).andExpect(jsonPath("$[0].classId").value(cls))
+                .andExpect(jsonPath("$[0].canMarkAttendance").value(true));
+            var first=f.write("PUT",attendance,teacher,mark,200);
+            assertThat(first.path("studentId").asText()).isEqualTo(child);
+            assertThat(first.path("revision").asInt()).isEqualTo(1);
+            // A real exact attendance mark exists while the author is still unassigned.
+            String attendanceRoster=years+"/classes/"+cls+"/attendance/"+day+"/roster";
+            mvc.perform(get(attendanceRoster).with(author)).andExpect(status().isForbidden());
+            mvc.perform(get(report+"/context").with(author)).andExpect(status().isNotFound());
+            mvc.perform(get(roster).with(author)).andExpect(status().isNotFound());
+            mvc.perform(get(school+"/report-card-cohorts").with(author)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(0));
+            mvc.perform(get(school+"/exam-mark-sessions").with(author)).andExpect(status().isForbidden());
+            f.write("PUT",staff,owner,"{\"subject\":\"ordinary-cohort-author\",\"canMarkAttendance\":false}",204);
+            mvc.perform(get(school+"/my-classes").with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].yearId").value(year)).andExpect(jsonPath("$[0].classId").value(cls))
+                .andExpect(jsonPath("$[0].canMarkAttendance").value(false));
+            f.write("PUT",attendance,author,mark,403);
+            mvc.perform(get(report+"/context").with(teacher)).andExpect(status().isForbidden());
+            mvc.perform(get(report+"/context").with(author)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.classId").value(cls)).andExpect(jsonPath("$.studentName").value("Ordinary Cohort Learner"))
+                .andExpect(jsonPath("$.termLabel").value("Ordinary cohort term"));
+            mvc.perform(get(roster).with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(child));
+        }
+    }
+
 
     @Test
     void academicTermsAndSubjectCodesAreSchoolAndYearScoped() throws Exception {
