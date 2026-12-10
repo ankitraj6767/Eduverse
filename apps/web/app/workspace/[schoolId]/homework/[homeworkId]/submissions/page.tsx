@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
 import { homeworkUrl } from '../../../../../../lib/homework-contracts';
-import { NonAdvancingSubmissionPage, reviewFeedback, reviewSubmissions } from '../../../../../../lib/homework-review-api';
+import { IncompleteSubmissionPage, NonAdvancingSubmissionPage, reviewFeedback, reviewSubmissions } from '../../../../../../lib/homework-review-api';
 import {
   homeworkReviewScope, REVIEW_PAGE, reviewQuerySchema, reviewUrl, SUBMISSIONS_GRADE, SUBMISSIONS_READ,
 } from '../../../../../../lib/homework-review-contracts';
@@ -28,7 +28,7 @@ export default async function ReviewPage({ params, searchParams }: {
   // The assignment catalogue and the submission roster advance independently.
   const currentReview = (cursor?: string, learner?: string) => reviewUrl(scope.data, cursor, learner, homeworkAfter);
   const rows = await academicView(reviewSubmissions(token, scope.data, after)).catch((cause: unknown) => {
-    if (cause instanceof NonAdvancingSubmissionPage) return null;
+    if (cause instanceof IncompleteSubmissionPage || cause instanceof NonAdvancingSubmissionPage) return null;
     throw cause;
   });
   if (rows === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}

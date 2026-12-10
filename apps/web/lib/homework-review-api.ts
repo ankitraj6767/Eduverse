@@ -18,11 +18,20 @@ export class NonAdvancingSubmissionPage extends Error {
   constructor() { super('Homework submission page is not strictly advancing'); }
 }
 
+export class IncompleteSubmissionPage extends Error {
+  constructor() { super('Incomplete homework submission page'); }
+}
+
 export async function reviewSubmissions(token: string, scope: ReviewScope, after?: string) {
   const query = new URLSearchParams({ limit: String(REVIEW_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  const rows = z.array(reviewedSubmissionSchema).max(REVIEW_PAGE + 1).parse(
-    await (await response(submissionsPath(scope) + '?' + query, token)).json(),
-  );
+  const reply = await response(submissionsPath(scope) + '?' + query, token);
+  const media = reply.headers.get('content-type');
+  if (reply.status !== 200 || reply.headers.has('content-range') || !media || media.includes(',') ||
+      media.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw new IncompleteSubmissionPage();
+  }
+  const rows = z.array(reviewedSubmissionSchema).max(REVIEW_PAGE + 1).parse(await reply.json());
   // Native pagination orders unique UUIDs by bytes; include the lookahead.
   let previous = after?.toLowerCase() ?? '';
   for (const { studentId } of rows) {

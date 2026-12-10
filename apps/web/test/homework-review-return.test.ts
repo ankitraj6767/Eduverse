@@ -26,7 +26,7 @@ const selectedRead=submits+'/'+selected.studentId+'/feedback';
 const denied=new Error('Synthetic not found');
 type Query=Record<string,string|string[]>;
 
-function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, rosterReply?: (rows: typeof students) => typeof students){
+function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, rosterReply?: (rows: typeof students) => typeof students | Response){
   let assigned=true, submissionAdvanced=false;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -53,7 +53,8 @@ function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, ros
       if(!assigned)return new Response(null,{status:403});
       const rows=students.filter(row=>row.studentId>(query.after??'')).map(row=>
         submissionAdvanced&&row.studentId===selected.studentId?{...row,revision:3,answer:'Fictional updated answer'}:row);
-      return Response.json(rosterReply?.(rows) ?? rows);
+      const page = rosterReply?.(rows) ?? rows;
+      return page instanceof Response ? page : Response.json(page);
     }
     assert.equal(path,selectedRead);
     if(published){
@@ -219,4 +220,37 @@ test('a non-advancing teacher submission page cannot open an answer or fetch fee
     assert.match(current,/Fictional released comment/);
     assert.deepEqual(f.calls,[...initialCalls,{path:selectedRead,query:{}}]);
   });
+});
+
+test('an incomplete teacher submission response never opens an answer or claims the page is empty',async context=>{
+  const cases: [string, ResponseInit, typeof students][] = [
+    ['accepted but empty', {status:202}, []],
+    ['partial with selected learner', {status:206}, [selected]],
+    ['ranged 200 with selected learner', {headers:{'Content-Range':'items 0-0/8'}}, [selected]],
+    ['combined media 200 with selected learner', {headers:{'Content-Type':'application/json; charset=utf-8, text/html'}}, [selected]],
+  ];
+  for(const [label,init,rows] of cases) await context.test(label,async()=>{
+    let first=true;
+    const f=fixture(true,{advanceOnFeedback:false},normal=>{
+      if(!first)return normal;
+      first=false;
+      return Response.json(rows,init);
+    });
+    const query={year,class:cls,after,homeworkAfter,...(rows.length?{student:selected.studentId}:{})};
+    const expected=[{path:member,query:{}},{path:submits,query:{limit:'21',after}}];
+    const unavailable=await f.forPath(reviewPath,query);
+    assert.match(unavailable,/Submissions could not be verified/);
+    assert.doesNotMatch(unavailable,/Synthetic learner|Synthetic answer|Fictional released comment|Next page|No answers are available/);
+    assert.deepEqual(f.calls.splice(0),expected);
+    const retry=link(unavailable,'Reload this review');
+    assert.deepEqual(retry,{path:reviewPath,query});
+    const verified=await f.forPath(retry.path,retry.query);
+    assert.doesNotMatch(verified,/Submissions could not be verified/);
+    if(rows.length) assert.match(verified,/Synthetic answer 21/);
+    assert.deepEqual(f.calls,rows.length?[...expected,{path:selectedRead,query:{}}]:expected);
+  });
+  const empty=fixture(true,undefined,()=>[]);
+  const verifiedEmpty=await empty.forPath(reviewPath,{year,class:cls,after,homeworkAfter});
+  assert.match(verifiedEmpty,/No answers are available on this page/);
+  assert.doesNotMatch(verifiedEmpty,/Submissions could not be verified/);
 });
