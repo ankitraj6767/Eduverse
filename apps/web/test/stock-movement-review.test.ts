@@ -29,6 +29,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
 }={}){
   const movementReads:URL[]=[];
   let customRead:Response|undefined;
+  let customWrite:Response|undefined;
   let customItemRead:(()=>Response)|undefined;
   const calls:{method:string;path:string;body?:unknown}[]=[],modules=new Map<string,Record<string,unknown>>();
   const values:unknown[]=[],refs:{current:unknown}[]=[];
@@ -73,7 +74,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     if(body?.expectedRevision!==itemRevision)return new Response(null,{status:409});
     const delta=body.direction==='USED'?-Number(body.amount):Number(body.amount),after=quantity+delta;
     if(after<0||after>1_000_000_000)return new Response(null,{status:409});
-    return Response.json({id:movement,itemRevision:itemRevision+1},{status:201});
+    return customWrite ?? Response.json({id:movement,itemRevision:itemRevision+1},{status:201});
   };
   function load(file:string):Record<string,unknown>{
     const prior=modules.get(file);if(prior)return prior;
@@ -123,6 +124,7 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     await transition;
   }
   return {calls,actions,open,render,interact,receiptPage,movementReads,customMovement:(value:Response)=>{customRead=value;},posts:()=>calls.filter(({method})=>method==='POST'),
+    movementWriteReply:(value:Response)=>{customWrite=value;},
     editRevision:(value:number)=>{itemRevision=value;},
     exactItemReply:(reply?:()=>Response)=>{customItemRead=reply;},
     revokeRead:()=>{readAllowed=false;},draft:(direction:'USED'|'RECEIPT',amount:number)=>{
@@ -419,4 +421,33 @@ test('history item preflight never disguises denial, wrong identity or implement
   }
   assert.equal(f.movementReads.length,0);
   assert.equal(f.posts().length,0);
+});
+
+test('a movement confirmation cannot succeed on a valid body in an incomplete or wrong-media receipt',async()=>{
+  const receipt={id:movement,itemRevision:revision+1};
+  for(const reply of [
+    Response.json(receipt,{status:202}),
+    Response.json(receipt,{status:206}),
+    Response.json(receipt,{status:201,headers:{'Content-Range':'items 0-0/2'}}),
+    new Response(JSON.stringify(receipt),{status:201,headers:{'Content-Type':'text/plain'}}),
+    new Response(new TextEncoder().encode(JSON.stringify(receipt)),{status:200}),
+    Response.json(receipt,{status:201,headers:{'Content-Type':'application/json, text/plain'}}),
+  ]){
+    const f=fixture();
+    f.movementWriteReply(reply);
+    const prepared=await f.actions.prepareStockChange({school,draft:{kind:'movement',item,expectedRevision:revision,direction:'USED',amount:4}});
+    assert.equal(prepared.kind,'ready');
+    if(prepared.kind!=='ready')throw new Error('No reviewed movement');
+    const outcome=await f.actions.confirmStockChange({school,selection:prepared.selection,confirmed:true});
+    assert.equal(outcome.kind,'error');
+    assert.match(outcome.message,/Retry this same review/);
+    assert.equal(f.posts().length,1);
+    assert.equal(f.movementReads.length,0);
+  }
+  for(const status of [200,201]){
+    const f=fixture();
+    f.movementWriteReply(Response.json(receipt,{status,headers:{'Content-Type':'application/json; charset=UTF-8'}}));
+    await confirmedReceipt(f);
+    assert.equal(f.posts().length,1);
+  }
 });

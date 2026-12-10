@@ -98,12 +98,22 @@ export async function getExactStockMovement(
   return row;
 }
 
+function requireExactStockReceipt(reply: Response, expected: readonly number[]) {
+  const media = reply.headers.get('Content-Type') ?? '';
+  if (!expected.includes(reply.status) || reply.redirected || reply.headers.has('Content-Range') ||
+      !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:"utf-8"|utf-8))?$/i.test(media.trim())) {
+    void reply.body?.cancel().catch(() => {});
+    throw new Error('Incomplete stock change receipt');
+  }
+}
+
 export async function submitStockReview(token: string, school: string, review: StockReview) {
   if (review.kind === 'create') {
     const reply = await response(root(school) + '/items', token,
       { code: review.code, label: review.label, unitLabel: review.unitLabel }, 'POST');
+    requireExactStockReceipt(reply, [201]);
     const item = stockItemReceipt.parse(await reply.json());
-    if (reply.status !== 201 || !item.active || item.revision !== 0) throw new Error('Unexpected item receipt');
+    if (!item.active || item.revision !== 0) throw new Error('Unexpected item receipt');
     return { item: item.id, revision: item.revision };
   }
   const path = itemPath(school, review.item);
@@ -111,14 +121,16 @@ export async function submitStockReview(token: string, school: string, review: S
   if (review.kind === 'movement') {
     const reply = await response(path + '/movements', token,
       { direction: review.direction, amount: review.amount, expectedRevision, operationId: review.operationId }, 'POST');
+    requireExactStockReceipt(reply, [200, 201]);
     const receipt = stockMovementReceipt.parse(await reply.json());
-    if (![200, 201].includes(reply.status) || reply.headers.has('Content-Range') || receipt.itemRevision !== expectedRevision + 1) throw new Error('Unexpected stock movement receipt');
+    if (receipt.itemRevision !== expectedRevision + 1) throw new Error('Unexpected stock movement receipt');
     return { item: review.item, revision: receipt.itemRevision, movement: receipt.id };
   }
   const reply = await response(path + (review.kind === 'retire' ? '/retirement' : '/label'), token,
     review.kind === 'retire' ? { expectedRevision } : { label: review.label, expectedRevision }, 'PUT');
+  requireExactStockReceipt(reply, [200]);
   const receipt = stockItemReceipt.parse(await reply.json());
-  if (reply.status !== 200 || receipt.id !== review.item || receipt.revision !== expectedRevision + 1 ||
+  if (receipt.id !== review.item || receipt.revision !== expectedRevision + 1 ||
       receipt.active !== (review.kind === 'rename')) throw new Error('Unexpected exact stock item receipt');
   return { item: receipt.id, revision: receipt.revision };
 }
