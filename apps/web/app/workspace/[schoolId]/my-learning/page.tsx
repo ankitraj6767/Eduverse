@@ -9,7 +9,7 @@ import {
 } from '../../../../lib/member-learning-api';
 import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type MemberLearningQuery } from '../../../../lib/member-learning-contracts';
 import { ownStudent } from '../../../../lib/student-homework-api';
-import { ownPublishedLessonUrl } from '../../../../lib/own-published-lesson';
+import { ownPublishedLessonAnchor, ownPublishedLessonUrl } from '../../../../lib/own-published-lesson';
 import { canCheckOwnCourseExams, ownCoursePublishedExamsUrl } from '../../../../lib/own-course-published-exams';
 import { readLearningProgress } from '../../../../lib/member-learning-progress-api';
 import { matchesLearningProgress } from '../../../../lib/member-learning-progress-contracts';
@@ -65,7 +65,7 @@ export default async function MemberLearning({ params, searchParams }: {
     return null;
   })) : null;
   const verifiedProgress = detail && progress && matchesLearningProgress(progress, detail.lessons) ? progress : null;
-  const lessons = detail?.lessons.map((item) => ({ ...item, anchor: 'course-lesson-' + item.position })) ?? [];
+  const lessons = detail?.lessons.map((item) => ({ ...item, anchor: ownPublishedLessonAnchor(item.position) })) ?? [];
   const visible = rows?.slice(0, MEMBER_LEARNING_PAGE) ?? [];
   const last = visible.at(-1);
   const route = (choice: MemberLearningQuery = {}) => memberLearningUrl(school.id, choice);

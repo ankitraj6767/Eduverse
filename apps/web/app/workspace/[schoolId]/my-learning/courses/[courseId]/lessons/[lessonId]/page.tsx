@@ -5,7 +5,7 @@ import { academicView, signedSchool } from '../../../../../../../../lib/academic
 import { ApiError } from '../../../../../../../../lib/api';
 import { memberLearningEnabled, readOwnPublishedLesson } from '../../../../../../../../lib/member-learning-api';
 import { memberLearningUrl } from '../../../../../../../../lib/member-learning-contracts';
-import { ownPublishedLessonUrl } from '../../../../../../../../lib/own-published-lesson';
+import { ownPublishedLessonAnchor, ownPublishedLessonUrl } from '../../../../../../../../lib/own-published-lesson';
 import { ownStudent } from '../../../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../../../my-report-cards/print-controls';
@@ -38,7 +38,8 @@ export default async function FocusedOwnLesson({ params, searchParams }: {
   }));
   if (lesson === null) notFound();
 
-  const back = memberLearningUrl(school.id, { view: 'self', after, course: courseId });
+  const back = memberLearningUrl(school.id, { view: 'self', after, course: courseId }) +
+    (lesson ? '#' + ownPublishedLessonAnchor(lesson.lesson.position) : '');
   const toLesson = (selected: string) => ownPublishedLessonUrl(school.id, courseId, selected, after);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Focused lesson reader">
     <RevalidatePrivatePage />

@@ -15,6 +15,11 @@ export function selectOwnPublishedLesson(scope: { course: string; lesson: string
   };
 }
 
+/** A local fragment on the freshly authorized course page, never an API selector. */
+export function ownPublishedLessonAnchor(position: number) {
+  return 'course-lesson-' + position;
+}
+
 export function ownPublishedLessonUrl(school: string, course: string, lesson: string, after?: string) {
   const root = '/workspace/' + school + '/my-learning/courses/' + course + '/lessons/' + lesson;
   return after && after < course ? root + '?' + new URLSearchParams({ after }) : root;

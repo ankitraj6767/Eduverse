@@ -118,8 +118,14 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
   const {default:Page}=load(resolve(web,'app/workspace/[schoolId]/my-learning/page.tsx')) as {
     default:(props:{params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
   };
+  const {default:Focused}=load(resolve(web,'app/workspace/[schoolId]/my-learning/courses/[courseId]/lessons/[lessonId]/page.tsx')) as {
+    default:(props:{params:Promise<{schoolId:string;courseId:string;lessonId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
+  };
   return {reads,render:(query:Record<string,string>)=>Page({
     params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query),
+  }).then(renderToStaticMarkup),
+  renderFocused:(position:number,query:Record<string,string>={})=>Focused({
+    params:Promise.resolve({schoolId:school,courseId:exactId,lessonId:lesson(position).id}),searchParams:Promise.resolve(query),
   }).then(renderToStaticMarkup)};
 }
 
@@ -258,4 +264,43 @@ test('incomplete exact course replies cannot confirm no lessons or trigger progr
       assert.deepEqual(f.reads,paths);
     });
   }
+});
+
+test('the focused reader returns to the same verified lesson on the original course page, without fetching progress',async()=>{
+  const f=fixture({realCompletion:true});
+  const base={view:'self',after:previous,course:exactId};
+  const opened=await f.render(base);
+  const focusHref=opened.match(/href="([^"]+)" aria-label="Open focused lesson 4: Synthetic lesson 4"/)?.[1];
+  assert.ok(focusHref);
+  const focus=new URL(focusHref.replaceAll('&amp;','&'),'https://fixture.example');
+  assert.ok(focus.pathname.endsWith('/lessons/'+lesson(4).id));
+  assert.deepEqual(f.reads.splice(0),ownReads);
+
+  const read=await f.renderFocused(4,Object.fromEntries(focus.searchParams));
+  assert.match(read,/Synthetic lesson 4/);
+  assert.doesNotMatch(read,/Synthetic lesson 1|Synthetic lesson 2|Mark complete/);
+  const backHref=read.match(/href="([^"]+)"[^>]*>Back to my course<[/]a>/)?.[1];
+  assert.ok(backHref);
+  const back=new URL(backHref.replaceAll('&amp;','&'),'https://fixture.example');
+  assert.equal(back.pathname,'/workspace/'+school+'/my-learning');
+  assert.deepEqual(Object.fromEntries(back.searchParams),base);
+  assert.equal(back.hash,'#course-lesson-4');
+  assert.deepEqual(f.reads.splice(0),ownReads.slice(0,4));
+  const resumed=await f.render(Object.fromEntries(back.searchParams));
+  assert.match(resumed,/<h4 id="course-lesson-4" tabindex="-1">Synthetic lesson 4<[/]h4>/);
+  assert.equal(resumed.match(/id="course-lesson-4"/g)?.length,1);
+  assert.deepEqual(f.reads.splice(0),ownReads);
+});
+test('an unverified or missing focused lesson never advertises a lesson anchor or substitutes another lesson',async()=>{
+  const incomplete=fixture({realCompletion:true,courseResponse:()=>Response.json([],{status:206})});
+  const body=await incomplete.renderFocused(4,{after:previous});
+  assert.match(body,/Lesson unavailable/);
+  assert.doesNotMatch(body,/#course-lesson-|Synthetic lesson [124]/);
+  assert.deepEqual(incomplete.reads,ownReads.slice(0,4));
+  const missing=fixture({realCompletion:true});
+  await assert.rejects(missing.renderFocused(3,{after:previous}),selectorDenied);
+  assert.deepEqual(missing.reads,ownReads.slice(0,4));
+  const revoked=fixture({realCompletion:true,status:403});
+  await assert.rejects(revoked.renderFocused(4),selectorDenied);
+  assert.deepEqual(revoked.reads,ownReads.slice(0,4));
 });
