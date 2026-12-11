@@ -622,6 +622,50 @@ test('a temporarily unreadable schedule offers only exact read-only reload, with
   await assert.rejects(fixture({...opts,scheduleStatus:503,reviewStatus:503}).schedule(),/Eduverse API request failed/);
 });
 
+test('a drafter who can publish keeps both exact roster cursors through schedule, recovery and manual review',async()=>{
+  const options={permissions:['reports.cards.draft','reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}};
+  const f=fixture({...options,scheduleStatus:503});
+  const start=link(await f.list(),'Open private report draft');
+  const opened=link(await f.compose(start.query),'Review saved report card');
+  assert.deepEqual(opened,{path:draft+'/review',query:fromDiscovery});
+
+  const schedulePath=link(await f.review(opened.query),'Manage release schedule');
+  assert.deepEqual(schedulePath,{path:draft+'/review/schedule',query:fromDiscovery});
+  const readPaths=['/api/v1/me/schools',draftApi+'/schedule/availability',draftApi+'/review',draftApi+'/schedule'];
+  let before=f.paths().length;
+  const unavailable=await f.schedule(schedulePath.query);
+  assert.deepEqual(f.paths().slice(before),readPaths);
+  assert.doesNotMatch(unavailable,/Open manual release review|Synthetic schedule controls/);
+  assert.deepEqual(link(unavailable,'Back to report card review'),opened);
+  const retry=link(unavailable,'Reload schedule');
+  assert.deepEqual(retry,schedulePath);
+
+  f.setScheduleStatus(200);
+  before=f.paths().length;
+  const schedule=await f.schedule(retry.query);
+  assert.deepEqual(f.paths().slice(before),readPaths);
+  assert.deepEqual(link(schedule,'Back to report card review'),opened);
+  const manual=link(schedule,'Open manual release review for version 2');
+  assert.deepEqual(manual,{path:draft+'/review',query:{
+    scheduleVersion:'2',scheduleReviewRevision:'4',...fromDiscovery,
+  }});
+  assert.match(schedule,/rosterAfter=[^"&]+#report-review-action-title"/);
+  const back=link(await f.review(manual.query),'Back to report card draft');
+  assert.deepEqual(back,start);
+  assert.deepEqual(link(await f.compose(back.query),'Back to class report roster'),{path:base,query:discovered});
+
+  const wrongTerm={...fromDiscovery,roster:id(18)+'~'+classroom};
+  const forged=await f.schedule(wrongTerm);
+  assert.deepEqual(link(forged,'Back to report card review'),{path:draft+'/review',query:{}});
+  assert.deepEqual(link(forged,'Open manual release review for version 2'),{
+    path:draft+'/review',query:{scheduleVersion:'2',scheduleReviewRevision:'4'},
+  });
+  const wrongClass={...fromDiscovery,roster:term+'~'+id(99)};
+  const advisory=link(await f.schedule(wrongClass),'Back to report card review');
+  const wrongDraft=link(await f.review(advisory.query),'Back to report card draft');
+  assert.deepEqual(link(await f.compose(wrongDraft.query),'Back to report card drafts'),{path:base,query:{}});
+});
+
 test('schedule does not relay navigation from a direct visit, different session or draft-capable caller',async()=>{
   const options={permissions:['reports.cards.publish'],scheduleContext:{version:2,reviewRevision:4}};
   const original=fixture(options);

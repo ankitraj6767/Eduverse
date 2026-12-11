@@ -714,6 +714,8 @@ const reportScheduleReview = { reviewRevision: 1, approvedVersion: 2, releasedVe
 let reportSchedulingEnabled = false;
 let reviewSchedule = null;
 let publisherRosterSchedule = null;
+let dualRoleScheduleRoster = null;
+const dualRoleScheduleLearner = 'Synthetic scheduled roster learner';
 const reportScheduleCalls = { availability: 0, detailCalls: 0, writeCalls: [] };
 const reportReviewStudent = 'daf6859c-c5c8-4414-a29f-30c1fce67bd7';
 let currentReportSources = true;
@@ -1994,6 +1996,19 @@ const requestHandler = async (request, response) => {
     if (block && reviewSchedule?.state === 'PENDING') reviewSchedule = { ...reviewSchedule, state: 'BLOCKED',
       processedAt: new Date().toISOString(), scheduleRevision: reviewSchedule.scheduleRevision + 1 };
     return json(200, { enabled: reportSchedulingEnabled });
+  }
+  if (path.pathname === '/health/report-card-dual-role-roster') {
+    if (request.method === 'GET') return json(200, dualRoleScheduleRoster ?? {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'temporary' && !dualRoleScheduleRoster) {
+      dualRoleScheduleRoster = { unavailable: true, writes: 0 };
+    } else if (mode === 'ready' && dualRoleScheduleRoster) {
+      dualRoleScheduleRoster.unavailable = false;
+    } else if (mode === 'off') {
+      dualRoleScheduleRoster = null;
+    } else return json(400, {});
+    return json(200, {});
   }
   if (path.pathname === '/health/report-card-publisher-roster') {
     if (request.method !== 'POST') return json(405, {});
@@ -4196,6 +4211,19 @@ const requestHandler = async (request, response) => {
     const [, tenant, year, term, student, kind] = cardSchedule;
     if (kind === 'availability') reportScheduleCalls.availability++;
     else reportScheduleCalls.detailCalls++;
+    if (dualRoleScheduleRoster && tenant === school && year === seedYear &&
+        term === draftTerms.id && student === reportScheduleStudent) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      if (request.method !== 'GET' || kind === 'cancel') {
+        dualRoleScheduleRoster.writes++;
+        return json(405, {});
+      }
+      response.setHeader('Cache-Control', 'no-store');
+      if (kind === 'availability') return json(200, { enabled: true });
+      if (dualRoleScheduleRoster.unavailable) return json(503, {});
+      return json(200, { scheduleRevision: 1, cardVersion: 2, state: 'PENDING',
+        publishAt: '2027-02-12T03:30:00.000Z', processedAt: null });
+    }
     if (publisherRosterSchedule && tenant === reportPublisherSchool && year === seedYear &&
         term === draftTerms.id && student === reportReviewStudent) {
       if (request.method !== 'GET' || kind === 'cancel') return json(405, {});
@@ -4230,9 +4258,17 @@ const requestHandler = async (request, response) => {
     if (!review || year !== (tenant === instructorSchool ? instructorYear : seedYear) || term !== draftTerms.id || (!scheduledStudent && student !== reportReviewStudent))
       return json(404, {});
     const current = { id: guardianReviewId, templateId: draftTemplate.id, cardRevision: 2, version: 2,
-      content: { studentName: 'Synthetic review learner', classLabel: 'Grade 1', section: 'A', termLabel: draftTerms.termLabel,
+      content: { studentName: scheduledStudent && dualRoleScheduleRoster ? dualRoleScheduleLearner : 'Synthetic review learner',
+        classLabel: 'Grade 1', section: 'A', termLabel: draftTerms.termLabel,
         templateLabel: draftTemplate.label, sections: draftTemplate.sections, exams: [], attendance: [],
         teacherRemarks: crossCheck ? guardianSuccessorRemarks : 'Draft remarks', principalRemarks: null } };
+    if (dualRoleScheduleRoster && scheduledStudent) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      if (request.method !== 'GET') {
+        dualRoleScheduleRoster.writes++;
+        return json(405, {});
+      }
+    }
     response.setHeader('Cache-Control', 'no-store');
     if (request.method === 'GET') return json(200, { review, current });
     if (request.method !== 'PUT') return json(405, {});
@@ -4291,7 +4327,8 @@ const requestHandler = async (request, response) => {
     const [, tenant] = reportCohort;
     if (![school, instructorSchool, reportTemplateReaderSchool, reportPublisherSchool, reportApproverSchool].includes(tenant)) return json(403, {});
     if (request.method !== 'GET') return json(405, {});
-    const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...extraReportClasses] :
+    if (tenant === school && dualRoleScheduleRoster && request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+    const rows = tenant === school ? [{ id: seedGrade, label: 'Grade 1' }, ...(dualRoleScheduleRoster ? approvalReportClasses : extraReportClasses)] :
       tenant === instructorSchool ? [{ id: instructorClasses[0].classId, label: instructorClasses[0].label }] :
         tenant === reportApproverSchool ? [...approvalReportClasses, { id: seedGrade, label: 'Grade 1' }] :
           tenant === reportPublisherSchool ? [...(publisherRosterSchedule ? approvalReportClasses : []), { id: seedGrade, label: 'Grade 1' }] : [];
@@ -4316,7 +4353,10 @@ const requestHandler = async (request, response) => {
         ...(tenant === reportApproverSchool || (tenant === reportPublisherSchool && publisherRosterSchedule) ? approvalReportStudents : []),
         { studentId: reportReviewStudent, studentName: 'Synthetic review learner' },
       ]
-        : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
+        : dualRoleScheduleRoster
+          ? [...approvalReportStudents, { studentId: reportScheduleStudent, studentName: dualRoleScheduleLearner }]
+          : [...extraReportStudents, { studentId: fixtureStudentId, studentName: 'Synthetic scoped learner' }];
+    if (matchesSchool && dualRoleScheduleRoster && request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
     const after = path.searchParams.get('after') || '';
     const limit = Number(path.searchParams.get('limit') || '50');
     return json(200, rows.filter(({ studentId }) => studentId > after).slice(0, limit)
@@ -4460,6 +4500,20 @@ const requestHandler = async (request, response) => {
   if (privateDraft) {
     const [, tenant, targetYear, term, student, context] = privateDraft;
     if (!context) reportDraftRequests.push({ tenant, targetYear, term, student, method: request.method });
+    if (dualRoleScheduleRoster && tenant === school && targetYear === seedYear &&
+        term === draftTerms.id && student === reportScheduleStudent) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      if (request.method !== 'GET') {
+        dualRoleScheduleRoster.writes++;
+        return json(405, {});
+      }
+      const target = { classId: seedGrade, classLabel: 'Grade 1', section: 'A', studentName: dualRoleScheduleLearner,
+        termLabel: draftTerms.termLabel, startsOn: draftTerms.startsOn, endsOn: draftTerms.endsOn };
+      response.setHeader('Cache-Control', 'no-store');
+      return context ? json(200, target) : json(200, { id: guardianReviewId, version: 2, cardRevision: 2, templateId: draftTemplate.id,
+        content: { ...target, templateLabel: draftTemplate.label, sections: draftTemplate.sections, exams: [], attendance: [],
+          teacherRemarks: 'Draft remarks', principalRemarks: null } });
+    }
     const instructor = tenant === instructorSchool;
     const allowed = term === draftTerms.id && ((tenant === school && targetYear === seedYear && student === fixtureStudentId) ||
       (instructor && targetYear === instructorYear && student === instructorReportStudent));

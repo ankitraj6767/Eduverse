@@ -5,6 +5,7 @@ import { academicView, signedSchool } from '../../../../../../../../../lib/acade
 import { ApiError } from '../../../../../../../../../lib/api';
 import { key } from '../../../../../../../../../lib/auth';
 import { REPORT_CARD_DRAFT, reportCardScopeSchema } from '../../../../../../../../../lib/report-card-draft-contracts';
+import { draftRosterSourceForTerm, withDraftRosterSource } from '../../../../../../../../../lib/report-card-discovery-contracts';
 import { reviewedReport } from '../../../../../../../../../lib/report-card-review-api';
 import { availableReviewActions, REPORT_CARD_PUBLISH, reportCardReviewUrl } from '../../../../../../../../../lib/report-card-review-contracts';
 import { openReportReviewReturn, withReportReviewReturn } from '../../../../../../../../../lib/report-card-review-return-ticket';
@@ -37,11 +38,16 @@ export default async function ReportReleaseSchedule({ params, searchParams }: {
   ]);
 
   const query = await searchParams;
-  const ticket = !school.permissions.includes(REPORT_CARD_DRAFT) && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
+  const canDraft = school.permissions.includes(REPORT_CARD_DRAFT);
+  // These same-term hints only restore navigation. The destination draft
+  // verifies the current class before restoring the exact roster.
+  const rosterSource = canDraft ? draftRosterSourceForTerm(query, scope.data.termId) : undefined;
+  const ticket = !canDraft && typeof query.reviewRoster === 'string' ? query.reviewRoster : undefined;
   const verifiedReturn = ticket && await openReportReviewReturn(key(), token, scope.data, ticket) ? ticket : undefined;
-  const reviewUrl = withReportReviewReturn(reportCardReviewUrl(scope.data), verifiedReturn);
+  const returnTo = (path: string) => withReportReviewReturn(withDraftRosterSource(path, rosterSource), verifiedReturn);
+  const reviewUrl = returnTo(reportCardReviewUrl(scope.data));
   if (schedule === undefined) {
-    const retryUrl = withReportReviewReturn(reportScheduleUrl(scope.data), verifiedReturn);
+    const retryUrl = returnTo(reportScheduleUrl(scope.data));
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report release schedule">
       <p><Link className="text-link" href={reviewUrl} prefetch={false}>Back to report card review</Link></p>
       <section className={'panel ' + styles.panel} aria-labelledby="schedule-unavailable">
@@ -76,7 +82,7 @@ export default async function ReportReleaseSchedule({ params, searchParams }: {
           {alreadyReleased && <p className="hint">Version {schedule.cardVersion} is already released in review. The pending schedule is a separate record.</p>}
           {canReleaseNow && <>
             <p className="hint">If this version needs to be shared sooner, use the review actions. Manual release does not wait for or cancel the pending schedule.</p>
-            <p><Link className="button secondary" href={withReportReviewReturn(manualScheduleReleaseUrl(scope.data, schedule.cardVersion, reviewed.review.reviewRevision), verifiedReturn)} prefetch={false}>
+            <p><Link className="button secondary" href={returnTo(manualScheduleReleaseUrl(scope.data, schedule.cardVersion, reviewed.review.reviewRevision))} prefetch={false}>
               Open manual release review for version {schedule.cardVersion}
             </Link></p>
           </>}

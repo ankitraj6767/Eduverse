@@ -79,7 +79,7 @@ export default async function ReportCardReview({ params, searchParams }: {
     <p className="lead">Review the latest immutable draft and its approval and release status.</p>
     <p><Link className="text-link" href={back}
       prefetch={false}>{canDraft ? 'Back to report card draft' : reviewRoster ? 'Back to class report roster' : 'Back to report card review list'}</Link></p>
-    {schedulingEnabled && <p><Link className="button secondary" href={withReportReviewReturn(reportScheduleUrl(scope.data), verifiedReturn)} prefetch={false}>Manage release schedule</Link></p>}
+    {schedulingEnabled && <p><Link className="button secondary" href={withReportReviewReturn(withDraftRosterSource(reportScheduleUrl(scope.data), rosterSource), verifiedReturn)} prefetch={false}>Manage release schedule</Link></p>}
     <div className={styles.layout}>
       <section className={'panel ' + styles.panel} aria-labelledby="report-review-status">
         <h2 id="report-review-status">Review status</h2>

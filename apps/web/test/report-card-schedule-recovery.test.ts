@@ -8,6 +8,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import ts from 'typescript';
 
 import type { ScheduleSaveState } from '../app/workspace/[schoolId]/report-cards/[yearId]/[termId]/[studentId]/review/schedule/actions.ts';
+import * as discovery from '../lib/report-card-discovery-contracts.ts';
 import * as draft from '../lib/report-card-draft-contracts.ts';
 import * as review from '../lib/report-card-review-contracts.ts';
 import * as schedule from '../lib/report-card-schedule-contracts.ts';
@@ -258,6 +259,7 @@ async function renderSchedulePage(exact: review.ReviewedReport, record: schedule
       },
     },
     [actionLib+'api']:{ApiError},
+    [actionLib+'report-card-discovery-contracts']:discovery,
     [actionLib+'report-card-draft-contracts']:draft,
     [actionLib+'report-card-review-contracts']:review,
     [actionLib+'report-card-review-api']:{reviewedReport:async(token:string,requested:unknown)=>{

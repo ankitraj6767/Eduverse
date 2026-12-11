@@ -45,5 +45,8 @@ export function withDraftRosterSource(draftPath: string, source?: DiscoveryQuery
     ...(source.cohortAfter ? { rosterCohortAfter: source.cohortAfter } : {}),
     ...(source.after ? { rosterAfter: source.after } : {}),
   });
-  return draftPath + (draftPath.includes('?') ? '&' : '?') + suffix;
+  const fragmentAt = draftPath.indexOf('#');
+  const target = fragmentAt === -1 ? draftPath : draftPath.slice(0, fragmentAt);
+  const fragment = fragmentAt === -1 ? '' : draftPath.slice(fragmentAt);
+  return target + (target.includes('?') ? '&' : '?') + suffix + fragment;
 }
