@@ -53,8 +53,14 @@ export class NonAdvancingFamilyInvoicePage extends Error {
 }
 
 export async function familyInvoices(token: string, schoolId: string, after?: string) {
-  const rows = z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1)
-    .parse(await (await response(familyBase(schoolId) + page(after), token)).json());
+  const result = await response(familyBase(schoolId) + page(after), token);
+  // The private list and detail both require complete synchronous JSON.
+  // An incomplete empty page proves neither absence nor access.
+  if (!completeFamilyReceiptPoint(result)) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteFamilyInvoiceRead();
+  }
+  const rows = z.array(familyInvoiceSummarySchema).max(INVOICE_PAGE_SIZE + 1).parse(await result.json());
   // PostgreSQL orders UUID bytes. Check the whole bounded page, including
   // the lookahead that controls whether the next-page link is offered.
   let previous = after?.toLowerCase();

@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { INVOICE_PAGE_SIZE } from '../../../../lib/fee-invoice-contracts';
-import { familyInvoices, NonAdvancingFamilyInvoicePage } from '../../../../lib/fee-invoices';
+import { familyInvoices, IncompleteFamilyInvoiceRead, NonAdvancingFamilyInvoicePage } from '../../../../lib/fee-invoices';
 import { showMinorAmount } from '../../../../lib/fee-plan-contracts';
 import { FamilyInvoiceFrame, FamilyInvoiceIssueTime } from './frame';
 
@@ -18,7 +18,7 @@ export default async function FamilyInvoicesPage({ params, searchParams }: {
   const after = cursor.data;
   const { school, token } = await signedSchool((await params).schoolId);
   const rows = await academicView(familyInvoices(token, school.id, after)).catch((error: unknown) => {
-    if (error instanceof NonAdvancingFamilyInvoicePage) return null;
+    if (error instanceof NonAdvancingFamilyInvoicePage || error instanceof IncompleteFamilyInvoiceRead) return null;
     throw error;
   });
   const base = '/workspace/' + school.id + '/my-invoices';

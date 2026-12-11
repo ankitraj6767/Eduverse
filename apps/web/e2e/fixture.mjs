@@ -1192,10 +1192,11 @@ const requestHandler = async (request, response) => {
     if (request.method === 'PUT') {
       const input = JSON.parse((await read(request)) || '{}');
       if (input.variant !== undefined && !['partial', 'ranged', 'wrong-media'].includes(input.variant)) return json(400, {});
-      if (input.target !== undefined && !['invoice', 'ledger', 'point'].includes(input.target)) return json(400, {});
+      if (input.target !== undefined && !['invoice', 'ledger', 'point', 'list'].includes(input.target)) return json(400, {});
       familyInvoiceRecovery = { unavailable: true, details: [], lists: 0, receipts: 0, writes: 0 };
       familyInvoiceRecoveryVariant = input.variant ?? null;
       familyInvoiceRecoveryTarget = input.target ?? 'invoice';
+      if (familyInvoiceRecoveryTarget === 'list') familyInvoiceRecovery.listQueries = [];
     } else if (request.method === 'PATCH' && familyInvoiceRecovery) {
       familyInvoiceRecovery.unavailable = false;
     } else if (request.method === 'DELETE') {
@@ -2496,9 +2497,28 @@ const requestHandler = async (request, response) => {
     const toFamily = ({invoice, totalMinor}) => ({id: invoice.id, reference: invoice.reference, studentName: 'Synthetic Learner',
       currency: invoice.currency, currencyMinorDigits: invoice.currencyMinorDigits, issuedAt: invoice.issuedAt, totalMinor,
       studentId: 'do-not-expose-student-id', applicantEmail: 'do-not-expose@example.test'});
+    if (!id && family && familyInvoiceRecoveryTarget === 'list' && familyInvoiceRecovery) {
+      const query = Object.fromEntries(path.searchParams);
+      familyInvoiceRecovery.listQueries.push(query);
+      const expected = familyReceiptScenario === 'empty' && familyReceiptFixtureId > (query.after ?? '') ?
+        [{ id: familyReceiptFixtureId, reference: 'FEE-RECEIPTS-01', studentName: 'Synthetic Receipt Learner',
+          currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' }] : [];
+      const variant = familyInvoiceRecovery.unavailable ? familyInvoiceRecoveryVariant : null;
+      if (variant) {
+        const body = JSON.stringify(expected);
+        const bytes = Buffer.byteLength(body);
+        response.writeHead(variant === 'partial' ? 206 : 200, {
+          'Content-Type': variant === 'wrong-media' ? 'text/plain' : 'application/json',
+          ...(variant === 'ranged' ? {'Content-Range': `bytes 0-${bytes - 1}/${bytes + 1}`} : {}),
+        });
+        return response.end(body);
+      }
+      return json(200, expected);
+    }
     if (!id) return json(200, rows.map(toFamily));
     const exactFixture = family && id === familyReceiptFixtureId;
-    const issuedFixture = exactFixture && ['receipts', 'empty', 'revoked'].includes(familyReceiptScenario);
+    const revokedListFixture = familyInvoiceRecoveryTarget === 'list' && familyReceiptScenario === 'revoked';
+    const issuedFixture = exactFixture && !revokedListFixture && ['receipts', 'empty', 'revoked'].includes(familyReceiptScenario);
     const visible = rows.find(({invoice}) => invoice.id === id);
     const fixtureInvoice = issuedFixture ? { invoice: { id, reference: 'FEE-RECEIPTS-01', studentName: 'Synthetic Receipt Learner',
       currency: 'KWD', currencyMinorDigits: 3, totalMinor: 1234, issuedAt: '2026-11-25T08:00:00Z' },

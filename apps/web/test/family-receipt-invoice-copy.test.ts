@@ -26,7 +26,7 @@ class FixtureApiError extends Error {
   constructor(status:number) { super('fixture API error'); this.status=status; }
 }
 
-type Errors = { invoiceList?:boolean; invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; invoiceResponse?:(body:string)=>Response; calls?:string[] };
+type Errors = { invoiceList?:boolean; invoiceDetail?:boolean; invoiceStatus?:number; invoiceTimeout?:boolean; wrongInvoice?:boolean; receiptStatus?:number; invalidLedger?:boolean; invoiceAfter?:string|string[]; invoiceResponse?:(body:string)=>Response; invoiceListResponse?:(body:string)=>Response; calls?:string[] };
 
 async function renderFixture(remainingMinor: number, cursor?: string, errors:Errors={}) {
   const modules = new Map<string, Record<string, unknown>>();
@@ -48,8 +48,9 @@ async function renderFixture(remainingMinor: number, cursor?: string, errors:Err
       assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'25',...(cursor?{after:cursor}:{})});
       calls.push('invoice list');
       if(errors.invoiceStatus)return new Response(null,{status:errors.invoiceStatus});
-      return Response.json([earlierInvoice,{...invoice,issuedAt:exactIssuedAt}].map(entry=>({...entry,
-        studentName:'Synthetic learner',totalMinor:1234,currencyMinorDigits:3,currency:'KWD'})));
+      const rows=[earlierInvoice,{...invoice,issuedAt:exactIssuedAt}].map(entry=>({...entry,
+        studentName:'Synthetic learner',totalMinor:1234,currencyMinorDigits:3,currency:'KWD'}));
+      return errors.invoiceListResponse?.(JSON.stringify(rows))??Response.json(rows);
     }
     assert.equal(url.pathname,'/api/v1/schools/'+school.id+'/my-fee-invoices/'+invoice.id);
     calls.push('invoice');
@@ -315,4 +316,34 @@ test('same-price issued invoices show each verified issue moment on the existing
   const denied:string[]=[];
   await assert.rejects(renderFixture(0,after,{invoiceList:true,invoiceStatus:403,calls:denied}),/fixture:notFound/);
   assert.deepEqual(denied,['school','invoice list']);
+});
+
+test('an incomplete family invoice list cannot reveal references or claim an empty page; only the same cursor is retried',async()=>{
+  const root='/workspace/'+school.id+'/my-invoices';
+  const json={'Content-Type':'application/json; charset=utf-8'};
+  for(const [status,headers,blank] of [
+    [206,json,false], [200,{...json,'Content-Range':'bytes 0-19/100'},false],
+    [200,{'Content-Type':'text/plain'},false], [202,json,true],
+  ] as const){
+    const calls:string[]=[];
+    let decoded=false;
+    const unverified=await renderFixture(0,after,{invoiceList:true,calls,invoiceListResponse:(body)=>{
+      const raw=new Response(blank?'[]':body,{status,headers});
+      const parse=raw.json.bind(raw);
+      raw.json=()=>{decoded=true;return parse();};
+      return raw;
+    }});
+    assert.match(unverified,/Issued invoice list could not be verified/);
+    assert.ok(unverified.includes('href="'+root+'?after='+after+'">Reload this invoice page'));
+    assert.doesNotMatch(unverified,/INV-SYNTHETIC|INV-EARLIER|Synthetic learner|KWD|No issued invoices are available|View invoice |Next page/);
+    assert.equal(decoded,false);
+    assert.deepEqual(calls,['school','invoice list']);
+  }
+  const again:string[]=[];
+  const verified=await renderFixture(0,after,{invoiceList:true,calls:again,
+    invoiceListResponse:(body)=>new Response(body,{headers:json})});
+  assert.match(verified,/INV-SYNTHETIC/);
+  assert.ok(verified.includes(root+'/'+invoice.id+'?invoiceAfter='+after));
+  assert.doesNotMatch(verified,/Reload this invoice page/);
+  assert.deepEqual(again,['school','invoice list']);
 });
