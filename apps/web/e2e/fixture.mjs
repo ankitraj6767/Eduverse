@@ -559,6 +559,7 @@ const fixtureMarkManagerExam = 'b1acc723-1f1d-4c4f-bda8-3082b2db5711';
 const fixtureMarkStudent = { studentId: 'a7861884-6d87-4300-a29e-0909701a3ee0', studentName: 'Fixture Marks Learner',
   studentNumber: 'Fixture Sensitive Roster Field' };
 const savedMarks = new Map();
+let teacherMarkReceiptFixture = null;
 const fixtureScales = new Map();
 
 const examReadSchool = 'f64bf769-1e02-4b0b-80e7-d99180f7720d';
@@ -2038,6 +2039,17 @@ const requestHandler = async (request, response) => {
     publisherRosterSchedule = enabled ? { scheduleRevision: 1, cardVersion: 2, state: 'PENDING',
       publishAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(), processedAt: null } : null;
     return json(200, { enabled });
+  }
+  if (path.pathname === '/health/exam-mark-recording-receipt') {
+    if (request.method === 'GET') return json(200, teacherMarkReceiptFixture ?? {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'accepted' && !teacherMarkReceiptFixture) {
+      teacherMarkReceiptFixture = { writes: [], transitions: 0, revision: 1 };
+    } else if (mode === 'off') {
+      teacherMarkReceiptFixture = null;
+    } else return json(400, {});
+    return json(200, {});
   }
   if (path.pathname === '/health/report-card-review') {
     if (request.method === 'GET') return json(200, { putCalls: reportReviewPutCalls });
@@ -3738,6 +3750,23 @@ const requestHandler = async (request, response) => {
     if (kind === 'mark-roster' && request.method === 'GET')
       return json(200, fixtureMarkStudent.studentId > (path.searchParams.get('after') || '') ? [fixtureMarkStudent] : []);
     if (student !== fixtureMarkStudent.studentId) return json(404, {});
+    if (teacherMarkReceiptFixture && tenant === instructorSchool && exam === seededTeacherExam) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      const prior = { revision: teacherMarkReceiptFixture.revision, version: 1, approvedVersion: null,
+        releasedVersion: null, status: 'SCORED', points: 8.25, maximumPoints: spec.maximumPoints };
+      response.setHeader('Cache-Control', 'no-store');
+      if (request.method === 'GET' && !stateRoute) return json(200, prior);
+      if (stateRoute) {
+        if (request.method !== 'GET') teacherMarkReceiptFixture.transitions++;
+        return json(403, {});
+      }
+      if (request.method !== 'PUT') return json(405, {});
+      const {status,points,expectedRevision} = JSON.parse(await read(request));
+      teacherMarkReceiptFixture.writes.push({status,points,expectedRevision});
+      if (status !== 'SCORED' || points !== 6.25 || expectedRevision !== prior.revision) return json(409, {});
+      // A plausible body is not a committed mark. Keep the synthetic previous read exact.
+      return json(202, { ...prior, revision: prior.revision + 1, version: 2, status, points });
+    }
     const current = savedMarks.get(exam);
     if (request.method === 'GET' && !stateRoute) return current ? json(200, current) : json(404, {});
     if (request.method !== 'PUT' || (stateRoute && tenant !== school)) return json(403, {});

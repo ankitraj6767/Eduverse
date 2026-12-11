@@ -142,7 +142,7 @@ class WorkflowApiError extends Error {
   constructor(status:number) {super('Synthetic response status');this.status=status;}
 }
 function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
-  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; permissions?:readonly string[]; transitionEnvelope?:Response;
+  before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; recordEnvelope?:Response; permissions?:readonly string[]; transitionEnvelope?:Response;
   approvalReadEnvelope?:Response; policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
   decisionChecks?:Partial<Record<'APPROVE'|'RELEASE',string>>;
 }={}){
@@ -175,7 +175,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       if(mode==='denial')throw new WorkflowApiError(403);
       if(args[0]===receiptBase && args[3]==='PUT'){
         if(fixture.recordStatus)throw new WorkflowApiError(fixture.recordStatus);
-        return Response.json(fixture.after??{...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null});
+        return fixture.recordEnvelope??Response.json(fixture.after??{...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null});
       }
       assert.equal(args[0],receiptBase+'/state');
       if(fixture.transitionEnvelope)return fixture.transitionEnvelope;
@@ -578,6 +578,45 @@ test('an ambiguous private mark recording requires a fresh exact read before eit
     assert.equal(ui.clientCalls(),0);
     assert.deepEqual(ui.requests,[]);
   }
+});
+
+test('a private exam mark does not claim a save for an accepted, partial, or non-JSON receipt',async()=>{
+  const snapshot={...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null};
+  assert.equal(staffMarkSchema.safeParse(snapshot).success,true);
+  const body=new TextEncoder().encode(JSON.stringify(snapshot));
+  const attempts=[
+    ['accepted',Response.json(snapshot,{status:202})],
+    ['partial',Response.json(snapshot,{status:206})],
+    ['ranged',Response.json(snapshot,{headers:{'Content-Range':'bytes 0-63/256'}})],
+    ['wrong media',new Response(body,{headers:{'Content-Type':'text/plain'}})],
+    ['absent media',new Response(body)],
+    ['combined media',new Response(body,{headers:{'Content-Type':'application/json; charset=utf-8, text/plain'}})],
+  ] as const;
+  for(const [why,recordEnvelope] of attempts){
+    const f=workflow('success',{kind:'idle'},{recordEnvelope});
+    f.html();
+    const reply=await f.dispatch({kind:'idle'},recordingForm());
+    assert.equal(reply.kind,'unconfirmed',why);
+    const html=f.html(workflowMark,reply);
+    assert.match(html,/could not confirm.*private mark.*Reload the current mark/);
+    assert.match(html,/Reload current marks/);
+    assert.match(html,/<select name="status"[^>]* disabled=""/);
+    assert.doesNotMatch(html,/A new private mark version was saved/);
+    assert.equal(await f.dispatch(reply,recordingForm()),reply);
+    assert.equal(await f.dispatch(reply,releaseForm()),reply);
+    assert.equal(f.clientCalls(),1);
+    assert.deepEqual(f.requests,[[receiptBase,syntheticToken,{status:'SCORED',points:6.25,expectedRevision:4},'PUT']]);
+    assert.deepEqual(f.invalidations,[]);
+  }
+  const canonical=workflow('success',{kind:'idle'},{recordEnvelope:new Response(body,{
+    status:200,headers:{'Content-Type':'application/json; charset=UTF-8'},
+  })});
+  canonical.html();
+  const saved=await canonical.dispatch({kind:'idle'},recordingForm());
+  assert.equal(saved.kind,'success');
+  assert.match(canonical.html(workflowMark,saved),/A new private mark version was saved\. Nothing was published/);
+  assert.equal(canonical.requests.length,1);
+  assert.equal(canonical.invalidations.length,2);
 });
 
 test('losing the browser recording response returns an unconfirmed result without a queued retry',async()=>{

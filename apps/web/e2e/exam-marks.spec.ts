@@ -110,3 +110,45 @@ test('mark entry, approval, release and withdrawal preserve exact versions and p
   await page.setViewportSize({ width: 320, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
+
+
+test('assigned teacher does not confirm or replay an accepted private mark recording', async ({ page, request, baseURL }) => {
+  const control = 'http://127.0.0.1:8024/health/exam-mark-recording-receipt';
+  const mode = (value: string) => request.post(control, { data: { mode: value } });
+  expect((await mode('accepted')).ok()).toBeTruthy();
+  try {
+    await login(page);
+    await page.goto(teacher);
+    await page.getByRole('link', { name: 'Exam marks', exact: true }).click();
+    await page.getByRole('link', { name: 'Open marks for Fixture Assigned Marking' }).click();
+    await page.getByRole('link', { name: 'Review mark for ' + name }).click();
+    const target = new URL(marksUrl(teacher, teacherExam, mainStudent), baseURL);
+    await expect(page).toHaveURL(target.href);
+    await expect(page.getByText('Current version 1:', { exact: true })).toBeVisible();
+    const entry = page.getByRole('form', { name: 'Record private exam mark' });
+    const score = entry.getByLabel('Points');
+    await expect(score).toHaveValue('8.25');
+    await score.fill('6.25');
+    await entry.getByRole('button', { name: 'Save private mark' }).click();
+    const feedback = page.getByText(/We could not confirm whether the private mark was saved|A new private mark version was saved/);
+    await expect(feedback).toContainText('We could not confirm whether the private mark was saved');
+    await expect(page.getByText('Current version 2:', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('form', { name: 'Approve, release or withdraw exam mark' })).toHaveCount(0);
+    await expect(entry.getByRole('button', { name: 'Save private mark' })).toBeDisabled();
+    await expect(score).toBeDisabled();
+    await expect(score).toHaveValue('6.25');
+    await entry.evaluate((node) => (node as HTMLFormElement).requestSubmit());
+    const beforeReload = await (await request.get(control)).json();
+    expect(beforeReload).toEqual({ revision: 1, transitions: 0,
+      writes: [{status:'SCORED',points:6.25,expectedRevision:1}] });
+
+    await page.getByRole('button', { name: 'Reload current marks' }).click();
+    await expect(page).toHaveURL(target.href);
+    await expect(page.getByText('Current version 1:', { exact: true })).toBeVisible();
+    await expect(score).toHaveValue('8.25');
+    await expect(page.getByText('Current version 2:', { exact: true })).toHaveCount(0);
+    expect(await (await request.get(control)).json()).toEqual(beforeReload);
+  } finally {
+    await mode('off');
+  }
+});

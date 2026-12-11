@@ -71,7 +71,14 @@ export async function createMarkPolicy(token: string, schoolId: string, examId: 
   return result;
 }
 export async function saveExamMark(token: string, schoolId: string, examId: string, studentId: string, input: MarkInput) {
-  const result = staffMarkSchema.parse(await (await response(mark(schoolId, examId, studentId), token, input, 'PUT')).json());
+  const receipt = await response(mark(schoolId, examId, studentId), token, input, 'PUT');
+  // A queued or partial reply does not prove this private version was recorded.
+  if (receipt.status !== 200 || receipt.headers.has('Content-Range') ||
+      receipt.headers.get('Content-Type')?.includes(',') || !isJsonMarkResponse(receipt)) {
+    void receipt.body?.cancel().catch(() => {});
+    throw new Error('Incomplete examination mark recording receipt');
+  }
+  const result = staffMarkSchema.parse(await receipt.json());
   if (result.revision !== input.expectedRevision + 1 || result.status !== input.status || result.points !== input.points ||
       result.approvedVersion !== null || result.releasedVersion === result.version ||
       (input.expectedRevision === 0 && result.releasedVersion !== null))
