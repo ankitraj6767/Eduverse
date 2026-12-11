@@ -7,7 +7,7 @@ export const placementHealth = '/health/enrolled-placement';
 export const placementControl = 'x-eduverse-synthetic-enrolled-placement';
 const id = (n) => '9de6005c-7acc-4711-bd10-' + String(n).padStart(12, '0');
 export const ids = Object.freeze({ school: id(1), foreign: id(2), caseId: id(3), pipeline: id(4),
-  student: id(5), year: id(6), original: id(7), other: id(8) });
+  student: id(5), year: id(6), original: id(7), other: id(8), term: id(9), exam: id(10) });
 export const labels = Object.freeze({ name: 'Synthetic Enrolled Placement Learner', number: 'FIX-PLACED-1',
   year: 'Fixture enrollment school year', original: 'Fixture enrolled original class', other: 'Fixture enrolled other class' });
 
@@ -27,6 +27,21 @@ const classes = [
 const student = { id: ids.student, displayName: labels.name, studentNumber: labels.number, revision: 0 };
 const receipt = { caseId: ids.caseId, studentId: ids.student, studentNumber: labels.number, enrolledAt: '2026-11-27T09:02:00Z' };
 const placement = { yearId: ids.year, classId: ids.original, classLabel: labels.original, section: 'A' };
+export const reportTerm = 'Fixture released-exam report term';
+const template = {id:id(11), key:'synthetic-admitted-exam', label:'Synthetic exam report', version:1,
+  sections:[{kind:'EXAM_RESULTS',heading:'Captured exam results'}]};
+const reportPath = academics + '/' + ids.year + '/terms/' + ids.term + '/students/' + ids.student + '/report-card';
+const reportRoster = academics + '/' + ids.year + '/terms/' + ids.term + '/classes/' + ids.original + '/report-card-roster';
+const cohort = {cursor:ids.term+'~'+ids.original, yearId:ids.year, yearLabel:labels.year, termId:ids.term,
+  termLabel:reportTerm, classId:ids.original, classLabel:labels.original, section:'A'};
+const reportContext = {studentName:student.displayName, termLabel:reportTerm, classId:ids.original,
+  classLabel:labels.original, section:'A', startsOn:'2026-06-01', endsOn:'2026-12-31'};
+const reportDraft = {id:id(12), templateId:template.id, cardRevision:1, version:1, content:{
+  studentName:student.displayName, termLabel:reportTerm, classLabel:labels.original, section:'A', templateLabel:template.label,
+  sections:template.sections, exams:[{examId:ids.exam,markVersion:1,examTitle:'Synthetic original-class mathematics',
+    subjectLabel:'Mathematics',status:'SCORED',points:82.5,maximumPoints:100}], attendance:[],
+  teacherRemarks:null, principalRemarks:null,
+}};
 export const attendanceDate = '2026-11-27';
 export const attendanceCursor = 'AT-024';
 const attendanceRows = Array.from({ length: 24 }, (_, index) => ({
@@ -35,10 +50,11 @@ const attendanceRows = Array.from({ length: 24 }, (_, index) => ({
 })).concat([{ studentId: student.id, displayName: student.displayName, studentNumber: student.studentNumber,
   status: 'PRESENT', revision: 1 }]);
 const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0,
-  attendanceReads: [] });
+  attendanceReads: [], reportReads: 0, reportWrites: [] });
 
 export function createAdmissionPlacementFixture() {
   let token, active = false, member = false, ambiguousScope = false, counts = initial();
+  let reportEnabled = false, reportReleased = false, contradictoryRead = false;
   return {
     selected(request) {
       const candidates = (request.headers.cookie ?? '').split(';').map((entry) => entry.trim()).filter((entry) =>
@@ -66,16 +82,18 @@ export function createAdmissionPlacementFixture() {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'finish'].includes(change.action)) { json(400, {}); return true; }
-        if (change.action === 'start') {
+            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'finish'].includes(change.action)) { json(400, {}); return true; }
+        if (change.action === 'start' || change.action === 'start-report') {
           if (active) { json(409, {}); return true; }
           token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
+          reportEnabled = change.action === 'start-report'; reportReleased = false; contradictoryRead = reportEnabled;
         } else {
           if (!active) { json(404, {}); return true; }
           if (change.action === 'revoke') member = false;
           if (change.action === 'restore') member = true;
           if (change.action === 'ambiguous') ambiguousScope = true;
           if (change.action === 'clear-scope') ambiguousScope = false;
+          if (change.action === 'report-exact' && reportEnabled) contradictoryRead = false;
           if (change.action === 'finish') { active = false; member = false; }
         }
         json(200, {});
@@ -83,10 +101,38 @@ export function createAdmissionPlacementFixture() {
       }
       if (!trusted || !active) { json(401, {}); return true; }
       if (inSchool || inForeign) counts.scopedAttempts++;
-      if (request.method !== 'GET') { counts.writesAttempted++; json(405, {}); return true; }
-      if (target === '/api/v1/me/schools') { json(200, member ? memberships : memberships.slice(1)); return true; }
+      if (request.method !== 'GET') {
+        counts.writesAttempted++;
+        if (request.method !== 'PUT' || !member || !reportEnabled || target !== reportPath+'/review') { json(405, {}); return true; }
+        let input;
+        try { input=JSON.parse(await read(request)); } catch { json(400, {}); return true; }
+        counts.reportWrites.push(input);
+        if (reportReleased || input.action!=='RELEASE' || input.version!==1 ||
+            input.expectedReviewRevision!==3 || Object.keys(input).length!==3) { json(409, {}); return true; }
+        reportReleased=true;
+        json(503, {}); // Store the exact release but make the write acknowledgment uncertain.
+        return true;
+      }
+      if (target === '/api/v1/me/schools') {
+        json(200, !member ? memberships.slice(1) : reportEnabled
+          ? [{...memberships[0],permissions:[...memberships[0].permissions,'reports.cards.draft','reports.cards.publish']},memberships[1]]
+          : memberships);
+        return true;
+      }
       if (inForeign || !inSchool || !member) { json(404, {}); return true; }
-      if (target === admission) json(200, { id: ids.caseId, pipelineId: ids.pipeline, reference: 'FIX-ADMITTED-1',
+      if (reportEnabled && target === school+'/report-card-cohorts') json(200, [cohort]);
+      else if (reportEnabled && target === reportRoster) json(200, [{studentId:ids.student,studentName:student.displayName}]);
+      else if (reportEnabled && target === reportPath+'/context') json(200, reportContext);
+      else if (reportEnabled && target === reportPath) json(200, reportDraft);
+      else if (reportEnabled && target === school+'/report-card-templates') json(200, [template]);
+      else if (reportEnabled && target === school+'/report-card-templates/'+template.id) json(200, template);
+      else if (reportEnabled && target === reportPath+'/review') {
+        counts.reportReads++;
+        const current=reportReleased && contradictoryRead ? {...reportDraft,content:{...reportDraft.content,
+          exams:[{...reportDraft.content.exams[0], points:73}]}} : reportDraft;
+        json(200, {current,review:{reviewRevision:reportReleased?4:3,approvedVersion:1,releasedVersion:reportReleased?1:null}});
+      }
+      else if (target === admission) json(200, { id: ids.caseId, pipelineId: ids.pipeline, reference: 'FIX-ADMITTED-1',
         applicantName: labels.name, stageKey: 'approved', stageLabel: 'Approved', outcome: 'ADMITTED', revision: 1 });
       else if (target === school + '/admission-pipelines/' + ids.pipeline) json(200, {
         id: ids.pipeline, label: 'Fixture placement intake', createdAt: '2026-11-26T08:00:00Z',

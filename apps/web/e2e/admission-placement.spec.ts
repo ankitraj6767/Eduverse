@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { attendanceCursor, attendanceDate, ids, labels, placementControl, placementCookie, placementHealth } from './admission-placement-fixture.mjs';
+import { attendanceCursor, attendanceDate, ids, labels, placementControl, placementCookie, placementHealth, reportTerm } from './admission-placement-fixture.mjs';
 
 const origin = 'http://127.0.0.1:3024';
 const base = '/workspace/' + ids.school;
@@ -157,6 +157,66 @@ test('temporary attendance scope ambiguity keeps the exact admitted learner’s 
     const final = await counters();
     expect(final.attendanceReads).toEqual([firstRead, {date:attendanceDate, after:attendanceCursor, limit:'25'}]);
     expect(final.writesAttempted).toBe(0);
+  } finally {
+    await set('finish');
+  }
+});
+
+test('exact release readback keeps the same admitted learner’s reviewed exam snapshot after a lost acknowledgement', async ({page,context,request}) => {
+  const headers={ [placementControl]:'1' };
+  const set=async(action:'start-report'|'report-exact'|'finish') =>
+    expect((await request.post(health,{headers,data:{action}})).ok()).toBe(true);
+  const observed=async()=>(await request.get(health,{headers})).json();
+  await set('start-report');
+  try {
+    const [name,value]=placementCookie.split('=');
+    await context.addCookies([{name:name!,value:value!,domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
+    await page.goto('/workspace');
+    await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+    await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    await page.goto(admission);
+    await page.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    await page.getByRole('link',{name:'View classes for '+labels.year,exact:true}).click();
+    await page.getByRole('link',{name:'Check report-card terms for this placement',exact:true}).click();
+    await page.getByRole('link',{name:'Check report context for '+reportTerm,exact:true}).click();
+    const verified=page.getByRole('region',{name:'Verified report context',exact:true});
+    await expect(verified).toContainText(labels.name);
+    await verified.getByRole('link',{name:'Leave this check and open the regular class report roster',exact:true}).click();
+    await page.getByRole('link',{name:'Open report draft for '+labels.name,exact:true}).click();
+    await page.getByRole('link',{name:'Review saved report card',exact:true}).click();
+    const snapshot=page.getByRole('region',{name:'Draft version 1',exact:true});
+    await expect(snapshot).toContainText(labels.name);
+    await expect(snapshot).toContainText('Captured mark version 1');
+    await expect(snapshot).toContainText('82.50 out of 100.00');
+    const form=page.getByRole('form',{name:'Review actions',exact:true});
+    await form.getByRole('radio',{name:'Release version 1',exact:true}).check();
+    await form.getByRole('checkbox').check();
+    await form.getByRole('button',{name:'Release version 1',exact:true}).click();
+    await expect(form.getByRole('alert')).toContainText('We could not confirm the change');
+    const beforeCheck=await observed();
+    expect(beforeCheck.reportWrites).toEqual([{action:'RELEASE',expectedReviewRevision:3,version:1}]);
+
+    const check=form.getByRole('link',{name:'Check this exact release',exact:true});
+    await check.click();
+    const releasePath=base+'/report-cards/'+ids.year+'/'+ids.term+'/'+ids.student+'/review/release-check';
+    await expect(page).toHaveURL((url)=>url.pathname===releasePath);
+    const readback=page.getByRole('region',{name:'Exact release readback',exact:true});
+    await expect(readback.getByRole('alert')).toHaveText('The current review does not confirm this exact release.');
+    await expect(readback.getByText('Reviewed report version 1 is currently recorded as released.')).toHaveCount(0);
+    await expect(readback).not.toContainText(labels.name);
+    await expect(readback).not.toContainText('73.00 out of 100.00');
+    await expect(readback.getByRole('form')).toHaveCount(0);
+    expect((await observed()).reportReads).toBe(beforeCheck.reportReads+1);
+
+    await set('report-exact');
+    const retry=readback.getByRole('link',{name:'Check this exact release again',exact:true});
+    expect(new URL((await retry.getAttribute('href'))!,origin).href).toBe(page.url());
+    await retry.click();
+    await expect(readback.getByRole('status')).toHaveText('Reviewed report version 1 is currently recorded as released.');
+    const final=await observed();
+    expect(final.reportReads).toBe(beforeCheck.reportReads+2);
+    expect(final.reportWrites).toEqual(beforeCheck.reportWrites);
+    expect(final.writesAttempted).toBe(1);
   } finally {
     await set('finish');
   }

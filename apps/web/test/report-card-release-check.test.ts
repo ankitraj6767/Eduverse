@@ -179,6 +179,37 @@ test('later revisions, approved-only reports and incomplete or cached replies do
   }
 });
 
+test('manual exact release readback rejects a different immutable exam snapshot even when the release pointers match',async()=>{
+  const exam={examId:id(71),markVersion:1,examTitle:'Synthetic immutable exam',subjectLabel:'Mathematics',
+    status:'SCORED',points:82.5,maximumPoints:100};
+  const before=review.reviewedReportSchema.parse({...firstApproved,current:{...firstApproved.current,
+    content:{...firstApproved.current.content,sections:[{kind:'EXAM_RESULTS',heading:'Captured exam results'}],
+      exams:[exam],teacherRemarks:null}}});
+  const complete={...before,review:firstReleased.review};
+  const f=fixture({prior:before});
+  const action=await f.change('RELEASE',1,1);
+  assert.equal(action.kind,'unconfirmed');
+  assert.ok(action.releaseCheck);
+  const ticket=new URL(action.releaseCheck,origin).searchParams.get('selection');
+  assert.ok(ticket);
+  for(const altered of [{...exam,points:73},{...exam,markVersion:2}]){
+    f.setRead(()=>Response.json({...complete,current:{...complete.current,content:{
+      ...complete.current.content,exams:[altered],
+    }}},{headers:noStore}));
+    const body=await f.show(ticket);
+    assert.match(body,/current review does not confirm this exact release/);
+    assert.match(body,/Check this exact release again/);
+    assert.doesNotMatch(body,/currently recorded as released|Synthetic hidden learner|Synthetic immutable exam|<form/);
+  }
+  const reordered=Object.fromEntries(Object.entries(complete.current.content).reverse());
+  f.setRead(()=>Response.json({...complete,current:{...complete.current,content:reordered}},{headers:noStore}));
+  const repaired=await f.show(ticket);
+  assert.match(repaired,/Reviewed report version 1 is currently recorded as released/);
+  assert.doesNotMatch(repaired,/Check this exact release again|Synthetic immutable exam|<form/);
+  assert.deepEqual(f.calls,['GET','PUT','GET','GET','GET']);
+  assert.deepEqual(f.revalidated,[]);
+});
+
 test('quoted cache field values cannot certify a fresh release, and the same exact check can recover',async()=>{
   const f=fixture(),ticket=await f.helper.sealReportReleaseCheck(key,actor,scope,snapshot);
   f.setRead(()=>Response.json(recorded,{headers:{'Cache-Control':'private="example, no-store, other", max-age=30'}}));
@@ -203,8 +234,9 @@ test('other bearers, altered scope and revoked release permission deny before th
   parts[3]=(parts[3].startsWith('A')?'B':'A')+parts[3].slice(1);
   const bad=parts.join('.');
   const expiredAt=Math.floor(Date.now()/1000)-1;
-  const expired=await new EncryptJWT({viewer:createHash('sha256').update(actor).digest('hex'),
-    check:{scope,card:snapshot.current.id,template:snapshot.current.templateId,version:2,before:4}})
+  const originalProof=await f.helper.openReportReleaseCheck(key,actor,scope,ticket);
+  assert.ok(originalProof);
+  const expired=await new EncryptJWT({viewer:createHash('sha256').update(actor).digest('hex'),check:originalProof})
     .setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer('eduverse-web').setAudience('eduverse-report-card-release-check-v1')
     .setIssuedAt(expiredAt-300).setExpirationTime(expiredAt).encrypt(key);
   for(const [target,value,params] of [

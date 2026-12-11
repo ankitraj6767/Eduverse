@@ -10,10 +10,15 @@ const id=z.uuid();
 const version=z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const revision=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1);
 const tokenText=z.string().min(32).max(1600).regex(/^[A-Za-z0-9_.-]+$/);
-const proofSchema=z.strictObject({scope:reportCardScopeSchema,card:id,template:id,version,before:revision});
-const claims=z.object({check:proofSchema,viewer:z.string().regex(/^[a-f0-9]{64}$/)});
+const snapshotDigest=z.string().regex(/^[a-f0-9]{64}$/);
+const proofSchema=z.strictObject({scope:reportCardScopeSchema,card:id,template:id,version,before:revision,snapshot:snapshotDigest});
+const claims=z.object({check:proofSchema,viewer:snapshotDigest});
 const audience='eduverse-report-card-release-check-v1',issuer='eduverse-web',ttl=300;
 const binding=(token:string)=>createHash('sha256').update(token).digest('hex');
+// Both snapshots were normalized by the same fixed report schema. Preserve
+// the order of captured exam and section arrays; JSON object wire order is not evidence.
+const fingerprint=(content:ReviewedReport['current']['content'])=>
+  createHash('sha256').update('eduverse-reviewed-report-snapshot-v1\0').update(JSON.stringify(content)).digest('hex');
 export const reportReleaseCheckQuery=z.strictObject({selection:tokenText});
 export const reportReleaseCheckPath=(scope:ReportCardScope,selection:string)=>
   reportCardReviewUrl(scope)+'/release-check?'+new URLSearchParams({selection:tokenText.parse(selection)});
@@ -24,7 +29,7 @@ const sameScope=(left:ReportCardScope,right:ReportCardScope)=>
 export async function sealReportReleaseCheck(key:Uint8Array,token:string,scope:ReportCardScope,previous:ReviewedReport){
   return new EncryptJWT(claims.parse({viewer:binding(token),check:{
     scope,card:previous.current.id,template:previous.current.templateId,version:previous.current.version,
-    before:previous.review.reviewRevision,
+    before:previous.review.reviewRevision,snapshot:fingerprint(previous.current.content),
   }})).setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer(issuer).setAudience(audience).setIssuedAt()
     .setExpirationTime(Math.floor(Date.now()/1000)+ttl).encrypt(key);
 }
@@ -59,7 +64,7 @@ export async function readExactReportRelease(token:string,check:Proof){
     const {current,review}=parsed.data;
     if(current.id!==check.card||current.templateId!==check.template||current.version!==check.version||
       review.reviewRevision!==check.before+1||review.approvedVersion!==check.version||
-      review.releasedVersion!==check.version)return 'unverified' as const;
+      review.releasedVersion!==check.version||fingerprint(current.content)!==check.snapshot)return 'unverified' as const;
     return 'recorded' as const;
   } catch(error) {
     if(error instanceof ApiError&&[502,503,504].includes(error.status)||
