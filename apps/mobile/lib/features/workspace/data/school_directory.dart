@@ -47,6 +47,7 @@ part 'academic_catalogue.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
+part 'admission_enrollment.dart';
 part 'staff_admission_pipelines.dart';
 part 'applicant_status.dart';
 part 'applicant_submission.dart';
@@ -504,21 +505,20 @@ class SchoolDirectory {
   Future<List<SchoolMembership>> memberships({
     CancelToken? cancel,
     bool retryUnauthorized = true,
-  }) => _readMemberships(
-    cancel: cancel,
-    retryUnauthorized: retryUnauthorized,
-  );
+  }) => _readMemberships(cancel: cancel, retryUnauthorized: retryUnauthorized);
 
   Future<List<SchoolMembership>> _readMemberships({
     CancelToken? cancel,
     bool retryUnauthorized = true,
     bool requireCompleteResponse = false,
+    bool exactPrivateJson = false,
   }) async {
     final result = await _get(
       '/api/v1/me/schools',
       cancel: cancel,
       retryUnauthorized: retryUnauthorized,
       requireCompleteResponse: requireCompleteResponse,
+      exactPrivateJson: exactPrivateJson,
       parse: SchoolMembership.fromJson,
     );
     if (result.map((school) => school.id).toSet().length != result.length) {
@@ -589,7 +589,8 @@ class SchoolDirectory {
       return StudentPage(
         List<StudentSummary>.unmodifiable(
           page.students.map(
-            (row) => StudentSummary._(row.id, row.number, row.displayName, null),
+            (row) =>
+                StudentSummary._(row.id, row.number, row.displayName, null),
           ),
         ),
         page.next,
@@ -688,6 +689,7 @@ class SchoolDirectory {
     DirectoryFailure? badRequest,
     bool retryUnauthorized = true,
     bool requireCompleteResponse = false,
+    bool exactPrivateJson = false,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
     path,
@@ -696,6 +698,8 @@ class SchoolDirectory {
     badRequest: badRequest,
     retryUnauthorized: retryUnauthorized,
     requireCompleteResponse: requireCompleteResponse,
+    requirePrivateNoStore: exactPrivateJson,
+    requireExactUtf8JsonMediaType: exactPrivateJson,
     parse: (data) {
       if (data is! List) throw _invalid;
       return List<T>.unmodifiable(
@@ -739,6 +743,7 @@ class SchoolDirectory {
     bool requireCompleteResponse = false,
     bool requirePrivateNoStore = false,
     bool requireJsonMediaType = false,
+    bool requireExactUtf8JsonMediaType = false,
     ExactOwnReportRead? exactOwnReport,
     required T Function(Object?) parse,
   }) async {
@@ -773,16 +778,18 @@ class SchoolDirectory {
 
     void checkCompleteResponse(Response<Object?> response) {
       checkPrivateNoStore(response);
-      if (requireJsonMediaType) {
+      if (requireJsonMediaType || requireExactUtf8JsonMediaType) {
         final mediaTypes = response.headers.map.entries
             .where((row) => row.key.toLowerCase() == 'content-type')
             .expand((row) => row.value)
             .toList(growable: false);
-        if (mediaTypes.length != 1 ||
-            mediaTypes.single.split(';').first.trim().toLowerCase() !=
-                Headers.jsonContentType) {
-          throw _invalid;
-        }
+        if (mediaTypes.length != 1) throw _invalid;
+        final media = mediaTypes.single.trim();
+        final valid = requireExactUtf8JsonMediaType
+            ? _exactUtf8JsonMedia.hasMatch(media)
+            : media.split(';').first.trim().toLowerCase() ==
+                  Headers.jsonContentType;
+        if (!valid) throw _invalid;
       }
       if (requireCompleteResponse &&
           (response.statusCode != 200 ||

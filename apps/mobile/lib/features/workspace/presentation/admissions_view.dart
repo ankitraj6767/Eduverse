@@ -84,90 +84,215 @@ class _AdmissionDetailView extends StatelessWidget {
   final WorkspaceRuntime runtime;
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => _WorkspacePager<AdmissionProgressPage, AdmissionHistoryCursor>(
-    load: (after, cancel) => runtime.directory.admissionProgress(
-      school,
-      selection,
-      after: after,
-      cancel: cancel,
-    ),
-    signOut: runtime.session.signOut,
-    errorTitle: 'Admission case could not be loaded',
-    content: (data, page, first, next) {
-      final (detail, stages, history) = data;
-      return _List(
-        count: history.records.length + 4,
-        item: (_, index) {
-          if (index == 0) {
-            return _Heading(
-              detail.applicantName,
-              'Reference: ${detail.reference}',
-            );
-          }
-          if (index == 1) {
-            return Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Stage: ${detail.stageLabel}'),
-                    Text('Decision: ${detail.outcome.label}'),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'An admission decision is not an enrollment confirmation.',
-                    ),
-                  ],
+  Widget build(BuildContext context) {
+    return _WorkspacePager<AdmissionProgressPage, AdmissionHistoryCursor>(
+      load: (after, cancel) => runtime.directory.admissionProgress(
+        school,
+        selection,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Admission case could not be loaded',
+      content: (data, page, first, next) {
+        final (detail, stages, history) = data;
+        return _List(
+          count: history.records.length + 4,
+          item: (_, index) {
+            if (index == 0) {
+              return _Heading(
+                detail.applicantName,
+                'Reference: ${detail.reference}',
+              );
+            }
+            if (index == 1) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Stage: ${detail.stageLabel}'),
+                      Text('Decision: ${detail.outcome.label}'),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'An admission decision is not an enrollment confirmation.',
+                      ),
+                      if (school.canReadAdmissions &&
+                          school.canReadStudents &&
+                          detail.outcome == AdmissionOutcome.admitted)
+                        _AdmissionEnrollmentCheck(
+                          key: ObjectKey(detail.link),
+                          school: school,
+                          runtime: runtime,
+                          selection: detail.link,
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            );
-          }
-          if (index == 2) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const _Heading(
-                  'Stage history',
-                  'Times shown in this device’s time zone.',
+              );
+            }
+            if (index == 2) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const _Heading(
+                    'Stage history',
+                    'Times shown in this device’s time zone.',
+                  ),
+                  _WorkspacePageStart(
+                    page: page,
+                    first: first,
+                    label: 'Refresh case',
+                  ),
+                ],
+              );
+            }
+            if (index < history.records.length + 3) {
+              final record = history.records[index - 3];
+              final when = record.occurredAt.toLocal();
+              final locale = MaterialLocalizations.of(context);
+              final date = locale.formatFullDate(when);
+              final time = locale.formatTimeOfDay(TimeOfDay.fromDateTime(when));
+              final previous = record.previousStage;
+              final stage = stages[record.nextStage]!;
+              return Card(
+                child: ListTile(
+                  title: Text(
+                    previous == null
+                        ? 'Started in $stage'
+                        : 'From ${stages[previous]} to $stage',
+                  ),
+                  subtitle: Text('$date · $time'),
                 ),
-                _WorkspacePageStart(
-                  page: page,
-                  first: first,
-                  label: 'Refresh case',
-                ),
-              ],
+              );
+            }
+            return _WorkspacePageEnd(
+              page: page,
+              empty: history.records.isEmpty
+                  ? 'No stage changes were found on this page.'
+                  : null,
+              onNext: history.next == null ? null : () => next(history.next!),
             );
-          }
-          if (index < history.records.length + 3) {
-            final record = history.records[index - 3];
-            final when = record.occurredAt.toLocal();
-            final locale = MaterialLocalizations.of(context);
-            final date = locale.formatFullDate(when);
-            final time = locale.formatTimeOfDay(TimeOfDay.fromDateTime(when));
-            final previous = record.previousStage;
-            final stage = stages[record.nextStage]!;
-            return Card(
-              child: ListTile(
-                title: Text(
-                  previous == null
-                      ? 'Started in $stage'
-                      : 'From ${stages[previous]} to $stage',
-                ),
-                subtitle: Text('$date · $time'),
-              ),
-            );
-          }
-          return _WorkspacePageEnd(
-            page: page,
-            empty: history.records.isEmpty
-                ? 'No stage changes were found on this page.'
-                : null,
-            onNext: history.next == null ? null : () => next(history.next!),
-          );
-        },
+          },
+        );
+      },
+    );
+  }
+}
+
+class _AdmissionEnrollmentCheck extends StatefulWidget {
+  const _AdmissionEnrollmentCheck({
+    required this.school,
+    required this.runtime,
+    required this.selection,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AdmissionCaseLink selection;
+
+  @override
+  State<_AdmissionEnrollmentCheck> createState() =>
+      _AdmissionEnrollmentCheckState();
+}
+
+class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _selection = widget.selection;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+
+  CancelToken? _operation;
+  bool? _confirmed;
+
+  bool get _current =>
+      mounted &&
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      identical(widget.selection, _selection) &&
+      _session.phase == SessionPhase.signedIn &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch &&
+      !_session.protectedReadsSuspended;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_sessionChanged);
+  }
+
+  void _sessionChanged() {
+    if (!_current && (_operation != null || _confirmed != null)) {
+      setState(_clear);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _AdmissionEnrollmentCheck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  void _clear() {
+    _operation?.cancel();
+    _operation = null;
+    _confirmed = null;
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_sessionChanged);
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current || _operation != null) return;
+    final token = CancelToken();
+    setState(() {
+      _confirmed = null;
+      _operation = token;
+    });
+    var confirmed = false;
+    try {
+      await _runtime.directory.confirmExactAdmissionEnrollment(
+        _school,
+        _selection,
+        cancel: token,
       );
-    },
-  );
+      confirmed = true;
+    } on DirectoryFailure {
+      // A denial or incomplete proof must not imply absence of enrollment.
+    }
+    if (!_current || !identical(_operation, token)) return;
+    setState(() {
+      _operation = null;
+      _confirmed = confirmed;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final message = switch ((_operation != null, _confirmed)) {
+      (true, _) => 'Checking recorded enrollment…',
+      (false, true) => 'Recorded enrollment confirmed.',
+      (false, false) => 'Recorded enrollment could not be verified.',
+      _ => null,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _operation == null ? _check : null,
+          child: const Text('Check recorded enrollment'),
+        ),
+        if (message != null) Semantics(liveRegion: true, child: Text(message)),
+      ],
+    );
+  }
 }

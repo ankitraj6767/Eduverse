@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -35,6 +37,67 @@ const pipeline = {
 final admissionsMember = {
   ...allowedSchool,
   'permissions': ['admissions.read'],
+};
+
+const enrollmentPath = '$firstCasePath/enrollment';
+const syntheticStudentId = '4fa13c69-86ba-4d87-b013-5892d5f2161f';
+const syntheticStudentNumber = 'SYN-42';
+
+class _EnrollmentWidgetAdapter extends DirectoryAdapter {
+  _EnrollmentWidgetAdapter({this.students = true}) : super((_) => (404, null));
+
+  final bool students;
+  FutureOr<(int, Object?)> Function()? enrollmentReply;
+
+  Future<(int, Object?)> _readEnrollment() async {
+    final reply = enrollmentReply;
+    return reply == null ? (200, _enrollmentReceipt) : await reply();
+  }
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions r,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(r);
+    final (code, body) = switch (r.path) {
+      membershipPath => (
+        200,
+        [
+          {
+            ...admissionsMember,
+            'permissions': ['admissions.read', if (students) 'students.read'],
+          },
+        ],
+      ),
+      casesPath => (200, [caseAt(1, decided: true, revision: 1), caseAt(2)]),
+      // The exact selected revision comes from the visible coherent detail
+      // (revision 2), not the earlier case list (revision 1).
+      firstCasePath => (200, caseAt(1, decided: true, revision: 2)),
+      secondCasePath => (200, caseAt(2)),
+      pipelinePath => (200, pipeline),
+      historyPath => (200, [event(0), event(1), event(2)]),
+      '$secondCasePath/history' => (200, [event(0)]),
+      enrollmentPath => await _readEnrollment(),
+      _ => (404, null),
+    };
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      code,
+      headers: {
+        'content-type': ['application/json'],
+        'cache-control': ['no-cache, no-store, max-age=0, must-revalidate'],
+      },
+    );
+  }
+}
+
+const _enrollmentReceipt = {
+  'caseId': firstCaseId,
+  'studentId': syntheticStudentId,
+  'studentNumber': syntheticStudentNumber,
+  'enrolledAt': '2026-11-25T10:15:00+05:30',
 };
 
 Map<String, Object?> caseAt(int i, {bool decided = false, int revision = 0}) =>
@@ -440,4 +503,122 @@ void main() {
       expect(find.text('Synthetic applicant 2'), findsNothing);
     },
   );
+
+  const checkEnrollment = 'Check recorded enrollment';
+  const confirmed = 'Recorded enrollment confirmed.';
+  const failed = 'Recorded enrollment could not be verified.';
+
+  Future<void> openAdmitted(
+    WidgetTester tester,
+    _EnrollmentWidgetAdapter adapter,
+  ) async {
+    await openCases(tester, adapter);
+    await tester.tap(find.text('Synthetic applicant 1'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('staff explicitly check the exact current enrollment status', (
+    tester,
+  ) async {
+    final adapter = _EnrollmentWidgetAdapter();
+    await openAdmitted(tester, adapter);
+    expect(find.text('Decision: Admitted'), findsOneWidget);
+    expect(find.text(confirmed), findsNothing);
+    expect(adapter.requests.where((r) => r.path == enrollmentPath), isEmpty);
+
+    final requestStart = adapter.requests.length;
+    await tester.tap(find.text(checkEnrollment));
+    await tester.pumpAndSettle();
+
+    expect(find.text(confirmed), findsOneWidget);
+    expect(find.textContaining(syntheticStudentId), findsNothing);
+    expect(find.textContaining(syntheticStudentNumber), findsNothing);
+    expect(find.text('Enroll student'), findsNothing);
+    final reads = adapter.requests.skip(requestStart).toList();
+    expect(reads.map((r) => r.path), [
+      firstCasePath,
+      enrollmentPath,
+      firstCasePath,
+      membershipPath,
+    ]);
+    expect(reads.every((r) => r.method == 'GET' && r.data == null), isTrue);
+
+    await tester.tap(find.text('Refresh case'));
+    await tester.pumpAndSettle();
+    expect(find.text(confirmed), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == enrollmentPath),
+      hasLength(1),
+    );
+  });
+
+  testWidgets('admissions-only staff cannot ask for recorded enrollment', (
+    tester,
+  ) async {
+    final adapter = _EnrollmentWidgetAdapter(students: false);
+    await openAdmitted(tester, adapter);
+    expect(find.text('Decision: Admitted'), findsOneWidget);
+    expect(find.text(checkEnrollment), findsNothing);
+    expect(find.text(confirmed), findsNothing);
+    expect(adapter.requests.where((r) => r.path == enrollmentPath), isEmpty);
+  });
+
+  testWidgets('denial clears previous confirmation without replacing case', (
+    tester,
+  ) async {
+    final adapter = _EnrollmentWidgetAdapter();
+    await openAdmitted(tester, adapter);
+    await tester.tap(find.text(checkEnrollment));
+    await tester.pumpAndSettle();
+    expect(find.text(confirmed), findsOneWidget);
+
+    final response = Completer<(int, Object?)>();
+    adapter.enrollmentReply = () => response.future;
+    final start = adapter.requests.length;
+    await tester.tap(find.text(checkEnrollment));
+    await tester.pumpAndSettle();
+    expect(find.text(confirmed), findsNothing);
+    expect(find.text('Checking recorded enrollment…'), findsOneWidget);
+    response.complete((403, null));
+    await tester.pumpAndSettle();
+
+    expect(find.text(failed), findsOneWidget);
+    expect(find.text(confirmed), findsNothing);
+    expect(find.text('Decision: Admitted'), findsOneWidget);
+    expect(adapter.requests.skip(start).map((r) => r.path), [
+      firstCasePath,
+      enrollmentPath,
+    ]);
+  });
+
+  testWidgets('moving to a different case discards the delayed confirmation', (
+    tester,
+  ) async {
+    final response = Completer<(int, Object?)>();
+    final adapter = _EnrollmentWidgetAdapter()
+      ..enrollmentReply = () => response.future;
+    await openAdmitted(tester, adapter);
+    await tester.tap(find.text(checkEnrollment));
+    await tester.pumpAndSettle();
+    final previous = adapter.requests.last;
+    expect(previous.path, enrollmentPath);
+
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(previous.cancelToken?.isCancelled, isTrue);
+    await tester.tap(find.text('Synthetic applicant 2'));
+    await tester.pumpAndSettle();
+    response.complete((200, _enrollmentReceipt));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reference: CASE-2'), findsOneWidget);
+    expect(find.text('Reference: CASE-1'), findsNothing);
+    expect(find.text(confirmed), findsNothing);
+    expect(find.text(failed), findsNothing);
+    expect(find.text(checkEnrollment), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == enrollmentPath),
+      hasLength(1),
+    );
+  });
 }
