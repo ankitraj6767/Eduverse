@@ -33,6 +33,11 @@ export type CalendarEvent = z.output<typeof calendarEventSchema>;
 export type NewCalendarEvent = z.output<typeof newCalendarEventSchema>;
 export type CalendarStateInput = z.output<typeof calendarStateInput>;
 
+export function calendarDraftUnconfirmed(verifyWindow?: Pick<CalendarWindow, 'from' | 'to'>) {
+  return { kind: 'uncertain' as const, verifyWindow,
+    message: 'Could not confirm whether the private calendar draft was saved. Check the calendar before creating another draft.' };
+}
+
 export function defaultCalendarWindow(now: number): CalendarWindow {
   return { from: new Date(now - 7 * dayMs).toISOString().slice(0, 10), to: new Date(now + 30 * dayMs).toISOString().slice(0, 10) };
 }

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useActionState, useState, useSyncExternalStore } from 'react';
-import { calendarEventUrl } from '../../../../../lib/calendar-event-contracts';
+import { calendarDraftUnconfirmed, calendarEventUrl, calendarWindowSchema } from '../../../../../lib/calendar-event-contracts';
 import { createEvent, type CalendarSaveState } from '../actions';
 import styles from '../calendar.module.css';
 
@@ -22,11 +22,21 @@ export function CalendarDraftForm({ schoolId, year, classes, schoolWide }: {
   const [audience, setAudience] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [state, dispatch, pending] = useActionState<CalendarSaveState, FormData>(
-    (_previous, form) => createEvent(schoolId, year.id, form), { kind: 'idle' });
-  const locked = !hydrated || pending || !!state.created;
+  const [state, dispatch, pending] = useActionState<CalendarSaveState, FormData>(async (previous, form) => {
+    // Ignore an already queued submission for this draft after a success or an unknown write outcome.
+    if (previous.kind === 'success' || previous.kind === 'uncertain') return previous;
+    try {
+      return await createEvent(schoolId, year.id, form);
+    } catch {
+      const exact = calendarWindowSchema.safeParse({ from: form.get('startsOn'), to: form.get('endsOn') });
+      return calendarDraftUnconfirmed(exact.success ? exact.data : undefined);
+    }
+  }, { kind: 'idle' });
+  const uncertain = state.kind === 'uncertain';
+  const locked = !hydrated || pending || state.kind === 'success' || uncertain;
 
-  return <form className={'panel ' + styles.form} action={dispatch} onReset={(e) => e.preventDefault()} aria-label="New calendar draft">
+  return <form className={'panel ' + styles.form} action={dispatch} onReset={(e) => e.preventDefault()}
+    onSubmit={(e) => { if (locked) e.preventDefault(); }} aria-label="New calendar draft">
     <p className="hint">Academic year: {year.label}. Dates must remain inside this academic year.</p>
     <fieldset className={styles.fields} disabled={locked}>
       <label>Event title<input name="title" required maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} /></label>
@@ -48,6 +58,8 @@ export function CalendarDraftForm({ schoolId, year, classes, schoolWide }: {
       <button className="button" type="submit" disabled={locked}>{pending ? 'Saving…' : 'Save private draft'}</button>
       {state.created && <Link className="button secondary" href={calendarEventUrl(schoolId, { from: state.created.startsOn, to: state.created.endsOn })}
         prefetch={false}>View calendar for these dates</Link>}
+      {uncertain && <a className="button secondary" href={calendarEventUrl(schoolId, state.verifyWindow)}>{state.verifyWindow
+        ? 'Check calendar for these dates' : 'Check school calendar'}</a>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
   </form>;

@@ -648,6 +648,10 @@ const calendarRead = 'calendar.read';
 const calendarManage = 'calendar.manage';
 const calendarCreates = [];
 const calendarChanges = [];
+const calendarDraftTrialTitle = 'Queued calendar draft fixture';
+const calendarDraftTrialFrom = '2025-10-21';
+const calendarDraftTrialTo = '2025-10-22';
+let calendarDraftTrial;
 const personalCalendarCalls = [];
 // Only this Ordinary Web test opts in; do not change the shared calendar rows otherwise.
 let personalClosureMode = null;
@@ -1992,6 +1996,27 @@ const requestHandler = async (request, response) => {
       personalClosureMode = mode;
     } else if (request.method !== 'GET') return json(405, {});
     return json(200, { mode: personalClosureMode, pointReads: personalClosurePointReads });
+  }
+  if (path.pathname === '/health/calendar-draft-queue') {
+    if (request.method === 'GET') return json(200, calendarDraftTrial
+      ? { writes: calendarDraftTrial.writes, drafts: calendarDraftTrial.events.length } : {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'off') {
+      if (calendarDraftTrial) {
+        calendarDraftTrial.release();
+        const known = new Set(calendarDraftTrial.events.map(({ id }) => id));
+        calendarRows.set(school, calendarRows.get(school).filter(({ id }) => !known.has(id)));
+      }
+      calendarDraftTrial = undefined;
+    } else if (mode === 'release' && calendarDraftTrial) {
+      calendarDraftTrial.release();
+    } else if (['confirmed', 'unconfirmed'].includes(mode) && !calendarDraftTrial) {
+      let release;
+      const firstReply = new Promise(resolve => { release = resolve; });
+      calendarDraftTrial = { mode, writes: [], events: [], firstReply, release };
+    } else return json(400, {});
+    return json(200, {});
   }
   if (path.pathname === '/health/calendar-events') return json(200, { states: calendarChanges, creates: calendarCreates,
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
@@ -4398,13 +4423,26 @@ const requestHandler = async (request, response) => {
         instructorClasses.some(({ classId }) => classId === input.classId) :
         input.yearId === seedYear && (input.classId === null || input.classId === seedGrade);
       if (!known) return json(404, {});
-      calendarCreates.push(input);
+      const trial = tenant === school && calendarDraftTrial && input.title === calendarDraftTrialTitle
+        ? calendarDraftTrial : undefined;
+      if (trial && (input.yearId !== seedYear || input.classId !== null || input.kind !== 'CLOSURE' ||
+          input.startsOn !== calendarDraftTrialFrom || input.endsOn !== calendarDraftTrialTo)) return json(400, {});
+      if (!trial) calendarCreates.push(input);
       const target = input.classId === null ? undefined : tenant === instructorSchool ?
         instructorClasses.find(({ classId }) => classId === input.classId) : classes.get(input.classId);
       const event = { id: crypto.randomUUID(), ...input, state: 'DRAFT', revision: 0,
         yearLabel: tenant === instructorSchool ? 'Fixture Year' : academicYears.get(input.yearId).label,
         classLabel: target?.label ?? null, section: target?.section ?? null };
       rows.push(event);
+      if (trial) {
+        trial.events.push(event);
+        trial.writes.push(input);
+        if (trial.writes.length === 1) {
+          // Hold the first real synthetic create reply until both submits have been queued in one browser task.
+          await trial.firstReply;
+          if (trial.mode === 'unconfirmed') return json(503, {});
+        }
+      }
       return json(201, event);
     }
     if (request.method !== 'PUT' || !id) return json(405, {});

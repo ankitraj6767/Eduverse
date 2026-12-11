@@ -17,6 +17,11 @@ const school = {id:id(100), slug:'synthetic-school', displayName:'Synthetic scho
 const membershipsApi = '/api/v1/me/schools';
 const calendarApi = '/api/v1/schools/'+school.id+'/calendar-events';
 const range={from:'2027-01-01',to:'2027-01-31'};
+const schoolYear={ id:id(50), label:'Synthetic academic year', startsOn:'2027-01-01', endsOn:'2027-12-31' };
+const draftDisplay={title:'Synthetic closure for a queued save',kind:'CLOSURE',audience:'school',startsOn:'2027-03-10',endsOn:'2027-03-12'};
+const draftRequest={title:draftDisplay.title,kind:draftDisplay.kind,yearId:schoolYear.id,classId:null,startsOn:draftDisplay.startsOn,endsOn:draftDisplay.endsOn};
+const persistedDraft:CalendarEvent={...draftRequest,kind:'CLOSURE',id:id(90), revision:0, state:'DRAFT'};
+const yearPath='/api/v1/schools/'+school.id+'/academic-years';
 const unavailable = new Error('Exact school unavailable'), signIn = new Error('Synthetic session required');
 const common={yearId:id(50),yearLabel:'Synthetic academic year',startsOn:'2027-01-05',endsOn:'2027-01-07',revision:3};
 const rows:CalendarEvent[]=[
@@ -30,18 +35,31 @@ const rows:CalendarEvent[]=[
 type State=import('../app/workspace/[schoolId]/calendar-events/actions.ts').CalendarSaveState;
 type Submit=(previous:State,form:FormData)=>Promise<State>;
 const origin='https://eduverse.example';
-function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse}:{
+function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse,createResponse,loseClientResponse=false}:{
   permissions?:string[]; signedIn?:boolean; calendarStatus?:number;
   updateResponse?:(event:CalendarEvent)=>Response;
   calendarResponse?:()=>Response;
+  createResponse?:(attempt:number)=>Response; loseClientResponse?:boolean;
 }={}){
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
   const writes:string[]=[],invalidations:string[]=[];
+  const createCalls:unknown[]=[];
   let chosen:CalendarEvent['state']='PUBLISHED', saved:State={kind:'idle'}, submit:Submit|undefined, hook=0;
   const fetchFixture:typeof fetch = async (url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,'http://127.0.0.1:8080');
+    if(options?.method==='POST'){
+      assert.ok(createResponse);
+      assert.equal(url.pathname,calendarApi);
+      assert.equal(url.search,'');
+      assert.equal(options.cache,'no-store');
+      assert.equal(new Headers(options.headers).get('Authorization'),'Bearer synthetic-only');
+      const body:unknown=JSON.parse(String(options.body));
+      assert.deepEqual(body,draftRequest);
+      createCalls.push(body);
+      return createResponse(createCalls.length);
+    }
     if(options?.method==='PUT'){
       assert.ok(updateResponse);
       assert.equal(url.search,'');
@@ -59,6 +77,8 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-only');
     calls.push({path:url.pathname,query:Object.fromEntries(url.searchParams)});
     if(url.pathname===membershipsApi) return Response.json([{...school,permissions}]);
+    if(createResponse&&url.pathname===yearPath) return Response.json([schoolYear]);
+    if(createResponse&&url.pathname===yearPath+'/'+schoolYear.id+'/classes') return Response.json([]);
     assert.equal(url.pathname,calendarApi);
     return calendarResponse?.() ?? (calendarStatus===200 ? Response.json(rows) : new Response(null,{status:calendarStatus}));
   };
@@ -75,13 +95,20 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
       if(name==='next/navigation') return {notFound:()=>{throw unavailable;},redirect:(where:string)=>{assert.equal(where,'/workspace'); throw signIn;}};
       if(name==='next/cache')return {revalidatePath:(path:string)=>{invalidations.push(path);}};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
-      if(name==='react'&&updateResponse)return {
+      if(name==='react'&&(updateResponse||createResponse))return {
         useId:()=>':fixture:',
         useSyncExternalStore:()=>{hook=0;return true;},
-        useState:()=>[++hook===1?chosen:true,()=>{}],
+        useState:()=>[createResponse?Object.values(draftDisplay)[hook++]:++hook===1?chosen:true,()=>{}],
         useActionState:(callback:Submit)=>{submit=callback;return [saved,()=>{},false];},
       };
       if(name==='next/link') return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name==='../actions'&&loseClientResponse){
+        const server=load(resolve(dirname(file),name+'.ts'));
+        return {...server,createEvent:async(...args:Parameters<typeof import('../app/workspace/[schoolId]/calendar-events/actions.ts').createEvent>)=>{
+          await (server.createEvent as typeof import('../app/workspace/[schoolId]/calendar-events/actions.ts').createEvent)(...args);
+          throw new TypeError('Fixture lost the Next action response');
+        }};
+      }
       if(name.endsWith('.module.css')) return {panel:'panel',list:'records',item:'record',form:'form',filters:'filters'};
       if(!name.startsWith('.')) return requireExternal(name);
       const path=resolve(dirname(file),name);
@@ -101,7 +128,17 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
     const {CalendarStateForm}=load(resolve(web,'app/workspace/[schoolId]/calendar-events/state-form.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/state-form.tsx');
     return renderToStaticMarkup(CalendarStateForm({schoolId:school.id,event,view:query}));
   };
-  return {calls,writes,invalidations,form,async submit(target:CalendarEvent['state'],revision:number){
+  const draftForm=()=>{
+    const {CalendarDraftForm}=load(resolve(web,'app/workspace/[schoolId]/calendar-events/new/form.tsx')) as typeof import('../app/workspace/[schoolId]/calendar-events/new/form.tsx');
+    return renderToStaticMarkup(CalendarDraftForm({schoolId:school.id,year:schoolYear,classes:[],schoolWide:true}));
+  };
+  return {calls,writes,invalidations,form,draftForm,createCalls,async submitDraft(){
+    assert.ok(submit);
+    const body=new FormData();
+    for(const [key,value] of Object.entries(draftDisplay))body.set(key,value);
+    saved=await submit(saved,body);
+    return saved;
+  },async submit(target:CalendarEvent['state'],revision:number){
     assert.ok(submit);
     chosen=target;
     const body=new FormData();
@@ -292,4 +329,58 @@ test('an incomplete calendar page cannot support a change to an already opened e
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(f.invalidations,[]);
   assert.equal(responseNumber,2);
+});
+
+
+const draftAuditReads=[membershipsApi,yearPath,yearPath+'/'+schoolYear.id+'/classes'];
+
+test('calendar draft ignores an already queued POST after a confirmed private create',async()=>{
+  const f=fixture({permissions:[CALENDAR_MANAGE,'academics.read'],createResponse:()=>Response.json(persistedDraft,{status:201})});
+  assert.doesNotMatch(f.draftForm(),/<fieldset[^>]*disabled/);
+  const first=await f.submitDraft();
+  assert.equal(first.kind,'success');
+  assert.deepEqual((await f.submitDraft()),first);
+  assert.deepEqual(f.createCalls,[draftRequest]);
+  assert.deepEqual(f.calls.map(({path})=>path),draftAuditReads);
+  assert.deepEqual(f.invalidations,['/workspace/'+school.id+'/calendar-events']);
+});
+
+test('unknown post or lost action response keeps one unsent retry and preserves a precise read-only calendar check',async()=>{
+  for(const sample of [
+    {createResponse:()=>new Response(null,{status:503})},
+    {createResponse:()=>{throw new TypeError('Fixture ambiguous native transport');}},
+    {createResponse:()=>Response.json(persistedDraft,{status:201}),loseClientResponse:true},
+  ]){
+    const f=fixture({permissions:[CALENDAR_MANAGE,'academics.read'],...sample});
+    f.draftForm();
+    const first=await f.submitDraft();
+    assert.deepEqual(await f.submitDraft(),first);
+    assert.deepEqual(f.createCalls,[draftRequest]);
+    assert.deepEqual(f.calls.map(({path})=>path),draftAuditReads);
+    assert.equal(first.kind,'uncertain');
+    assert.ok(first.message?.includes('Could not confirm whether the private calendar draft was saved'));
+    const html=f.draftForm();
+    assert.match(html,/<fieldset[^>]*disabled/);
+    assert.match(html,/<button[^>]*disabled[^>]*>Save private draft/);
+    assert.match(html,/Synthetic closure for a queued save/);
+    assert.ok(html.includes('href="/workspace/'+school.id+'/calendar-events?from=2027-03-10&amp;to=2027-03-12"'));
+    assert.match(html,/Check calendar for these dates/);
+    assert.doesNotMatch(html,/Private calendar draft saved/);
+  }
+});
+
+test('definitive validation or permission refusal does not become a possible duplicate write',async()=>{
+  const editable=fixture({permissions:[CALENDAR_MANAGE,'academics.read'],createResponse:()=>new Response(null,{status:400})});
+  editable.draftForm();
+  const result=await editable.submitDraft();
+  assert.equal(result.kind,'error');
+  assert.match(String(result.message),/Check the dates/);
+  assert.doesNotMatch(editable.draftForm(),/<fieldset[^>]*disabled|Check calendar for these dates/);
+  assert.deepEqual(editable.createCalls,[draftRequest]);
+  assert.deepEqual(editable.invalidations,[]);
+  const denied=fixture({permissions:[CALENDAR_READ,'academics.read'],createResponse:()=>{throw new Error('Unexpected POST');}});
+  denied.draftForm();
+  assert.equal((await denied.submitDraft()).kind,'error');
+  assert.deepEqual(denied.createCalls,[]);
+  assert.deepEqual(denied.calls.map(({path})=>path),[membershipsApi]);
 });
