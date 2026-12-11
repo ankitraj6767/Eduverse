@@ -86,7 +86,9 @@ export default async function AcademicSetup({ params, searchParams }: {
         return { kind: 'temporarily-unavailable' as const };
       throw error;
     }) : null;
-  const placementTemporarilyUnavailable = placementState?.kind === 'temporarily-unavailable';
+  // A partial or otherwise unconfirmed placement cannot open an admission handoff's next step.
+  const placementTemporarilyUnavailable = placementState?.kind === 'temporarily-unavailable' ||
+    Boolean(admissionReturn && selectedClass && placementState?.kind === 'unverified');
   // Keep the exact admission year selected, but do not route to a class until the placement is known.
   const admissionYearNeedsRecheck = !!(admissionReturn && year && !selectedClass && placementState?.kind === 'unverified');
   const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
@@ -238,7 +240,8 @@ export default async function AcademicSetup({ params, searchParams }: {
         </AcademicForm>}
       </div>}
       {classQuery && placementTemporarilyUnavailable && <section className="panel" aria-labelledby="class-placement-unavailable">
-        <h2 id="class-placement-unavailable">Placement temporarily unavailable</h2>
+        <h2 id="class-placement-unavailable">{placementState?.kind === 'unverified'
+          ? 'Placement could not be verified' : 'Placement temporarily unavailable'}</h2>
         <p role="alert">The current placement could not be checked. Nothing was changed.</p>
         <a className="button secondary" href={pagedClassUrl(classQuery, after.data, '')}>Check this classroom placement again</a>
       </section>}

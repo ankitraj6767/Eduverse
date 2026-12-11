@@ -1510,3 +1510,46 @@ test('a sealed admission year is rechecked before any class choice when current 
     assert.ok(f.calls.every(({method})=>method==='GET'));
   }
 });
+
+test('an incomplete classroom placement read can be rechecked without losing the admitted learner or opening a write',async()=>{
+  const caseContext={revisionAfter:'1',caseListAfter:id(84)};
+  const incomplete=[
+    ()=>Response.json([],{status:202}),
+    ()=>Response.json([placed()],{status:206}),
+    ()=>Response.json([],{headers:{'Content-Range':'items 0-0/2'}}),
+  ];
+  for(const [i,broken] of incomplete.entries()){
+    let verified=true;
+    const alreadyPlaced=i%2===1;
+    const f=fixture({permissions:[...admissionGrants,'attendance.read'],academicPaging:true,
+      placementStatus:()=>verified?Response.json(alreadyPlaced?[placed()]:[]):broken()});
+    const fromCase=extract(await f.admission(caseContext),'Continue to class placement');
+    const yearEntry=extract(await f.academics(fromCase.query),'View classes');
+    const classEntry=extract(await f.academics(yearEntry.query),alreadyPlaced?'Open recorded class roster':'Choose class for placement');
+    const exact={...classEntry.query,after:'ROSTER-024'};
+    verified=false;
+    const before=f.calls.length;
+    const unavailable=await f.academics(exact);
+    assert.match(unavailable,/Placement could not be verified/);
+    assert.doesNotMatch(unavailable,/data-kind="placement"|name="studentId"|Placement already recorded|Placing:|Class attendance|Class agenda|Class roster table/);
+    const retry=extract(unavailable,'Check this classroom placement again');
+    assert.deepEqual(retry,{path:academics,query:exact});
+    assert.deepEqual(extract(unavailable,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:caseContext});
+    assert.deepEqual(f.paths().slice(before),[member,detail,years,classes,placements]);
+    assert.deepEqual(f.prepared,[]);
+    verified=true;
+    const recovered=await f.academics(retry.query);
+    assert.match(recovered,/Synthetic roster learner 25/);
+    assert.doesNotMatch(recovered,/Placement could not be verified|Placement temporarily unavailable/);
+    if(alreadyPlaced){
+      assert.match(recovered,/Placement already recorded/);
+      assert.doesNotMatch(recovered,/data-kind="placement"/);
+      assert.deepEqual(f.prepared,[]);
+    }else{
+      assert.match(recovered,/data-kind="placement" data-exact="true"/);
+      assert.doesNotMatch(recovered,/Placement already recorded/);
+      assert.equal(f.prepared.length,1);
+    }
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+});

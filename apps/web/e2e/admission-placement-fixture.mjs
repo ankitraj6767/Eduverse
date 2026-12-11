@@ -55,6 +55,7 @@ const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, sco
 export function createAdmissionPlacementFixture() {
   let token, active = false, member = false, ambiguousScope = false, counts = initial();
   let reportEnabled = false, reportReleased = false, contradictoryRead = false;
+  let placementEnvelope = 'recorded';
   return {
     selected(request) {
       const candidates = (request.headers.cookie ?? '').split(';').map((entry) => entry.trim()).filter((entry) =>
@@ -82,10 +83,11 @@ export function createAdmissionPlacementFixture() {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'finish'].includes(change.action)) { json(400, {}); return true; }
+            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'finish'].includes(change.action)) { json(400, {}); return true; }
         if (change.action === 'start' || change.action === 'start-report') {
           if (active) { json(409, {}); return true; }
           token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
+          placementEnvelope = 'recorded';
           reportEnabled = change.action === 'start-report'; reportReleased = false; contradictoryRead = reportEnabled;
         } else {
           if (!active) { json(404, {}); return true; }
@@ -93,6 +95,9 @@ export function createAdmissionPlacementFixture() {
           if (change.action === 'restore') member = true;
           if (change.action === 'ambiguous') ambiguousScope = true;
           if (change.action === 'clear-scope') ambiguousScope = false;
+          if (change.action === 'placement-partial') placementEnvelope = 'partial';
+          if (change.action === 'placement-empty') placementEnvelope = 'empty';
+          if (change.action === 'placement-recorded') placementEnvelope = 'recorded';
           if (change.action === 'report-exact' && reportEnabled) contradictoryRead = false;
           if (change.action === 'finish') { active = false; member = false; }
         }
@@ -146,7 +151,12 @@ export function createAdmissionPlacementFixture() {
       ].filter(({ revision }) => revision > Number(path.searchParams.get('after') ?? '-1')));
       else if (target === admission + '/enrollment') { counts.enrollment++; json(200, receipt); }
       else if (target === studentRoute) { counts.student++; json(200, student); }
-      else if (target === studentRoute + '/placements') { counts.placement++; json(200, [placement]); }
+      else if (target === studentRoute + '/placements') {
+        counts.placement++;
+        // Read-only synthetic views; this never simulates recording a new placement.
+        if (placementEnvelope === 'partial') response.setHeader('Content-Range', 'items 0-0/2');
+        json(placementEnvelope === 'partial' ? 206 : 200, placementEnvelope === 'empty' ? [] : [placement]);
+      }
       else if (target === academics) json(200, [{ id: ids.year, label: labels.year, startsOn: '2026-06-01', endsOn: '2027-05-31' }]);
       else if (target === academics + '/' + ids.year + '/classes') json(200, ambiguousScope
         ? [...classes, { ...classes[0], id: ids.original.toUpperCase(), label: 'Synthetic conflicting attendance scope' }]
@@ -160,7 +170,7 @@ export function createAdmissionPlacementFixture() {
       }
       else if ([ids.original, ids.other].some((cls) => target === academics + '/' + ids.year + '/classes/' + cls + '/students')) {
         counts.roster++;
-        json(200, target.endsWith('/' + ids.original + '/students') &&
+        json(200, placementEnvelope !== 'empty' && target.endsWith('/' + ids.original + '/students') &&
           student.studentNumber > (path.searchParams.get('after') ?? '') ? [student] : []);
       } else json(404, {});
       return true;

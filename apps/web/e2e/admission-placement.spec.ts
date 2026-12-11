@@ -221,3 +221,58 @@ test('exact release readback keeps the same admitted learner’s reviewed exam s
     await set('finish');
   }
 });
+
+test('an incomplete admission classroom rechecks the same authorized selection before showing a placement form', async ({page,context,request}) => {
+  const headers={ [placementControl]:'1' };
+  const set=async(action:'start'|'placement-partial'|'placement-empty'|'placement-recorded'|'finish') =>
+    expect((await request.post(health,{headers,data:{action}})).ok()).toBe(true);
+  const counts=async():Promise<Counts>=>{
+    const response=await request.get(health,{headers});
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  await set('start');
+  try {
+    const [name,value]=placementCookie.split('=');
+    await context.addCookies([{name:name!,value:value!,domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
+    await page.goto('/workspace');
+    await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+    await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    await page.goto(admission);
+    await page.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    await page.getByRole('link',{name:'View classes for '+labels.year,exact:true}).click();
+    const link=page.getByRole('link',{name:'Open recorded class roster',exact:true});
+    await expect(link).toBeVisible();
+    const selected=new URL((await link.getAttribute('href'))!,origin);
+    expect(selected.searchParams.get('placement')).toBeTruthy();
+    expect(selected.searchParams.get('class')).toBe(ids.original);
+    const before=await counts();
+    await set('placement-partial');
+    await link.click();
+    const form=page.getByRole('form',{name:'Place a student',exact:true});
+    await expect(page.getByRole('heading',{name:'Placement could not be verified',exact:true})).toBeVisible();
+    await expect(page.getByText('Placing:',{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('region',{name:'Class roster table',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Class attendance'})).toHaveCount(0);
+    await expect(form).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Back to this admission case'})).toHaveAttribute('href',admission);
+    const retry=page.getByRole('link',{name:'Check this classroom placement again',exact:true});
+    await expect(retry).toBeVisible();
+    expect(new URL((await retry.getAttribute('href'))!,origin).href).toBe(selected.href);
+    const failed=await counts();
+    expect(failed.placement).toBe(before.placement+1);
+    expect(failed.roster).toBe(before.roster);
+    expect(failed.writesAttempted).toBe(0);
+
+    await set('placement-empty');
+    await retry.click();
+    await expect(form).toBeVisible();
+    await expect(form.getByRole('combobox',{name:'Student'})).toHaveValue(ids.student);
+    await expect(page.getByRole('region',{name:'Placement already recorded',exact:true})).toHaveCount(0);
+    await set('placement-recorded');
+    await page.reload();
+    await expect(page.getByRole('region',{name:'Placement already recorded',exact:true})).toBeVisible();
+    await expect(form).toHaveCount(0);
+    expect((await counts()).writesAttempted).toBe(0);
+  } finally {await set('finish');}
+});
