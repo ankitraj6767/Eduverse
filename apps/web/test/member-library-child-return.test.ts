@@ -38,6 +38,7 @@ function fixture({ student = false }: { student?: boolean } = {}) {
   const cache = new Map<string, Record<string, unknown>>();
   let token = 'fictional-family-session', current = true, copies = 1, withdrawn = false, enabled = student, catalogAllowed = true;
   let cancelled = false, loseCancellation = false;
+  let reservationReply = (rows:unknown[]) => Response.json(rows);
   const confirmation: { selection: string; cancel: boolean }[] = [];
   const fetchFixture: typeof fetch = async (url, opts) => {
     assert.ok(url instanceof URL);
@@ -59,7 +60,7 @@ function fixture({ student = false }: { student?: boolean } = {}) {
       assert.ok(student && enabled);
       assert.equal(url.searchParams.get('limit'),'25');
       const cursor=url.searchParams.get('after');
-      return Response.json(ownerRows.filter(({id})=>!cursor||id>cursor).map((row)=>row.id===ownerLast.id&&cancelled
+      return reservationReply(ownerRows.filter(({id})=>!cursor||id>cursor).map((row)=>row.id===ownerLast.id&&cancelled
         ? {...row,state:'CANCELLED',position:null,revision:1}:row));
     }
     if (url.pathname === '/api/v1/me/schools') return Response.json([memberSchool]);
@@ -79,7 +80,7 @@ function fixture({ student = false }: { student?: boolean } = {}) {
       return Response.json((current ? people : people.slice(0, 24)).filter(({ studentId }) => !cursor || studentId > cursor));
     }
     assert.equal(url.pathname + url.search, exactHistory);
-    return Response.json([{ id: id(90), bookId: id(91), title: 'Fictional held edition', state: 'WAITING',
+    return reservationReply([{ id: id(90), bookId: id(91), title: 'Fictional held edition', state: 'WAITING',
       position: 1, expiresOn: '2028-02-29', revision: 0 }]);
   };
   function load(file: string): Record<string, unknown> {
@@ -127,6 +128,7 @@ function fixture({ student = false }: { student?: boolean } = {}) {
   return { reads, writes, render, confirmation, submit, loseCancel: () => { loseCancellation=true; },
     retireLastCopy: () => { copies = 0; }, withdraw: () => { withdrawn = true; },
     denyCatalogue: () => { catalogAllowed = false; }, disableReservations: () => { enabled = false; },
+    history: (reply?:typeof reservationReply) => { reservationReply=reply??((rows)=>Response.json(rows)); },
     revoke: () => { current = false; }, switchSession: () => { token = 'different-fictional-session'; } };
 }
 
@@ -249,4 +251,76 @@ test('an uncertain cancellation returns no confirmed target and no second operat
   assert.ok(!Object.hasOwn(response,'url'));
   assert.match(await f.render(reservations,query(existingBack)),/<dd>Cancelled<[/]dd>/);
   assert.deepEqual(f.writes,[{path:cancelPath,body:'{"expectedRevision":0}'}]);
+});
+
+test('incomplete own reservation history and cancellation review require the same sealed read before showing any row',async()=>{
+  const f=fixture({student:true});
+  const own=link(await f.render(reservations),'View my reservations');
+  const pageTwo=link(await f.render(reservations,query(own)),'Next page');
+  const confirm=link(await f.render(reservations,query(pageTwo)),'Review cancellation');
+  const read=ownerHistory+'?limit=25&after='+ownerRows[23]!.id;
+  const faults=[
+    () => Response.json([],{status:206}),
+    (rows:unknown[]) => Response.json(rows,{status:202}),
+    (rows:unknown[]) => Response.json(rows,{headers:{'Content-Range':'items 0-0/2'}}),
+    (rows:unknown[]) => Response.json(rows,{headers:{'Content-Type':'text/plain'}}),
+    () => new Response('{',{headers:{'Content-Type':'application/json'}}),
+    () => Response.json([{...ownerLast,position:-4}]),
+    () => Response.json([ownerRows[23]]),
+    () => new Response(null,{status:503}),
+    () => { throw new DOMException('Synthetic reservation timeout','TimeoutError'); },
+  ];
+  for(const fault of faults){
+    f.history(fault);
+    for(const source of [pageTwo,confirm]){
+      f.reads.length=0;
+      const uncertain=await f.render(reservations,query(source));
+      assert.match(uncertain,/This reservation history page could not be verified/);
+      assert.doesNotMatch(uncertain,/No reservations are recorded|Fictional own reservation|Current queue position|Review cancellation|Test exact reservation confirmation|can no longer be cancelled|Next page/);
+      const retry=link(uncertain,'Retry this reservation page');
+      assert.equal(retry.href,source.href);
+      assert.equal(f.confirmation.length,0);
+      assert.deepEqual(f.reads,[membership,capabilities,read]);
+      assert.deepEqual(f.writes,[]);
+    }
+  }
+  f.history();
+  f.reads.length=0;
+  assert.match(await f.render(reservations,query(pageTwo)),/Fictional own reservation 25/);
+  assert.match(await f.render(reservations,query(confirm)),/Test exact reservation confirmation/);
+  assert.deepEqual(f.reads,[membership,capabilities,read,membership,capabilities,read]);
+  assert.equal(f.confirmation.length,1);
+  assert.deepEqual(f.writes,[]);
+  f.history(()=>Response.json([]));
+  assert.match(await f.render(reservations,query(pageTwo)),/No reservations are recorded on this page/);
+  f.history(()=>new Response(null,{status:403}));
+  await assert.rejects(f.render(reservations,query(pageTwo)),denied);
+});
+
+test('a linked child reservation interruption retries only the same child selection and rechecks a revoked link',async()=>{
+  const f=fixture();
+  const later=link(await f.render('my-children'),'Next page');
+  const pick=await f.render('my-children',query(later));
+  const source=link(pick,'View library reservations for '+selected.displayName);
+  const childRead=api+'/my-children?limit=25&after='+after;
+  f.history((rows)=>Response.json(rows,{status:206}));
+  f.reads.length=0;
+  const neutral=await f.render(reservations,query(source));
+  assert.match(neutral,/This reservation history page could not be verified/);
+  assert.doesNotMatch(neutral,/Fictional held edition|Current queue position|Review cancellation|No reservations are recorded/);
+  const retry=link(neutral,'Retry this reservation page');
+  assert.equal(retry.href,source.href);
+  assert.deepEqual(query(link(neutral,'Choose another linked child')),{after});
+  assert.deepEqual(f.reads,[membership,capabilities,childRead,exactHistory]);
+  f.history();
+  f.reads.length=0;
+  const ready=await f.render(reservations,query(retry));
+  assert.match(ready,/Fictional held edition/);
+  assert.doesNotMatch(ready,/Review cancellation|Retry this reservation page/);
+  assert.deepEqual(f.reads,[membership,capabilities,childRead,exactHistory]);
+  f.revoke();
+  f.reads.length=0;
+  await assert.rejects(f.render(reservations,query(retry)),denied);
+  assert.deepEqual(f.reads,[membership,capabilities,childRead]);
+  assert.deepEqual(f.writes,[]);
 });

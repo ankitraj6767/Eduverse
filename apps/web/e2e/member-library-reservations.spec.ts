@@ -100,3 +100,53 @@ test('linked child exact history is read-only, unnamed, and unavailable after li
     expect(calls.filter(({action}:{action:string}) => action==='read')).toHaveLength(2);
   } finally { await request.post(trace,{data:{mode:null}}); await request.post(catalogueTrace,{data:{enabled:null}}); await other.close(); }
 });
+
+for(const role of ['student','family'] as const){
+  test('incomplete '+role+' reservation history keeps the exact read private until a manual retry',async({page,context,request})=>{
+    await login(page,context,role);
+    const set=async(mode:string|null,reset=false)=>expect((await request.post(trace,{data:{mode,reset}})).ok()).toBe(true);
+    const calls=async()=>await(await request.get(trace)).json();
+    await set('history-complete',true);
+    await request.post(catalogueTrace,{data:{enabled:true}});
+    try{
+      await page.goto(root);
+      const own=role==='student';
+      const history=page.getByRole('region',{name:own?'My reservation history':'Linked child reservation history'});
+      const title=own?'Synthetic Library Volume 01':'Synthetic linked reservation 25';
+      let entry;
+      if(own){
+        entry=page.getByRole('link',{name:'View my reservations'});
+      }else{
+        await page.getByRole('link',{name:'Choose a linked child'}).click();
+        await page.getByRole('link',{name:'View library reservations for Synthetic Learner',exact:true}).click();
+        await expect(history.getByRole('listitem')).toHaveCount(24);
+        entry=history.getByRole('link',{name:'Next page'});
+      }
+      const href=(await entry.getAttribute('href'))!;
+      expect(href).not.toContain(child);
+      expect(href).not.toContain(book);
+      const before=(await calls()).length;
+      await set('history-partial');
+      await entry.click();
+      await expect(history.getByRole('status')).toContainText('This reservation history page could not be verified');
+      await expect(history.getByRole('heading',{name:title,exact:true})).toHaveCount(0);
+      await expect(history.getByText('No reservations are recorded on this page.')).toHaveCount(0);
+      await expect(history.getByRole('link',{name:'Review cancellation'})).toHaveCount(0);
+      const retry=history.getByRole('link',{name:'Retry this reservation page',exact:true});
+      await expect(retry).toHaveAttribute('href',href);
+      const expected={action:'read',linked:!own,after:own?'':'1ded01ff-6fe7-443a-83ef-000000000024'};
+      expect((await calls()).slice(before)).toEqual([expected]);
+      await set('history-complete');
+      expect((await calls()).slice(before)).toEqual([expected]);
+      await retry.click();
+      await expect(history.getByRole('heading',{name:title,exact:true})).toBeVisible();
+      await expect(history.getByRole('link',{name:'Review cancellation'})).toHaveCount(own?1:0);
+      await expect(history.getByRole('link',{name:'Retry this reservation page'})).toHaveCount(0);
+      expect((await calls()).slice(before)).toEqual([expected,expected]);
+      expect((await calls()).every(({action}:{action:string})=>action==='read')).toBe(true);
+    }finally{
+      await set(null);
+      await request.post(catalogueTrace,{data:{enabled:null}});
+    }
+  });
+}

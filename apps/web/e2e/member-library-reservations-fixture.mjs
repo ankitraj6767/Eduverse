@@ -16,7 +16,7 @@ export function createMemberLibraryReservationsFixture({ school, studentToken, f
     if (request.method === 'GET') return json(200,calls);
     if (request.method !== 'POST') return json(405,{});
     const input = JSON.parse(await read(request));
-    if (![null,'on','off','ambiguous','revoked','stale'].includes(input.mode)) return json(400,{});
+    if (![null,'on','off','ambiguous','revoked','stale','history-partial','history-complete'].includes(input.mode)) return json(400,{});
     mode = input.mode;
     if (input.reset) { calls.length=0; own=[]; operations=new Map(); }
     return json(200,{mode});
@@ -39,7 +39,9 @@ export function createMemberLibraryReservationsFixture({ school, studentToken, f
       const after = path.searchParams.get('after') ?? '';
       const limit = Number(path.searchParams.get('limit') ?? '30');
       calls.push({action:'read', linked:!!reader[3], after});
-      return reply(200,(reader[3] ? familyRows : own).filter(({id}) => id > after).slice(0,limit));
+      const ownHistory = mode === 'history-partial' || mode === 'history-complete' ? [reserveRow] : own;
+      return reply(mode === 'history-partial' ? 206 : 200,
+        (reader[3] ? familyRows : ownHistory).filter(({id}) => id > after).slice(0,limit));
     }
     if (!learner || writer[2] !== book) return reply(404);
     const input = JSON.parse(await read(request));

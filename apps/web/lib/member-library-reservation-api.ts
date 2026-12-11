@@ -10,13 +10,23 @@ const base = (school: string) => '/api/v1/schools/' + z.uuid().parse(school) + '
 export async function getMemberLibraryReservationCapability(token: string, school: string) {
   return memberLibraryReservationCapability.parse(await (await response(base(school) + '/reservations/capabilities', token)).json());
 }
+export class UnverifiedMemberReservationHistory extends Error {
+  constructor() { super('Incomplete private library reservation history'); }
+}
 export async function getMemberLibraryReservations(token: string, school: string, after?: string, child?: string) {
   const path = base(school) + '/reservations' + (child ? '/children/' + z.uuid().parse(child) : '');
   const search = new URLSearchParams({ limit: String(LIBRARY_RESERVATION_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
-  const result = z.array(memberLibraryReservation).max(LIBRARY_RESERVATION_PAGE + 1)
-    .parse(await (await response(path + '?' + search, token)).json());
-  if (!orderedLibraryReservations(result, after)) throw new Error('Unexpected private library reservation page');
-  return result;
+  const reply = await response(path + '?' + search, token);
+  const media = reply.headers.get('content-type');
+  if (reply.status !== 200 || reply.headers.has('content-range') || !media || media.includes(',') ||
+      media.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw new UnverifiedMemberReservationHistory();
+  }
+  const body:unknown = await reply.json().catch(() => { throw new UnverifiedMemberReservationHistory(); });
+  const result = z.array(memberLibraryReservation).max(LIBRARY_RESERVATION_PAGE + 1).safeParse(body);
+  if (!result.success || !orderedLibraryReservations(result.data, after)) throw new UnverifiedMemberReservationHistory();
+  return result.data;
 }
 export async function confirmLibraryReservation(token: string, school: string, review: LibraryReservationReview) {
   const path = base(school) + '/books/' + review.book + '/reservations';

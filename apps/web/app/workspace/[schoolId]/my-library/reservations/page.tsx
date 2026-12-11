@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../lib/academic-view';
+import { ApiError } from '../../../../../lib/api';
 import { key } from '../../../../../lib/auth';
 import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { memberLibraryCatalog } from '../../../../../lib/member-library-api';
 import { MEMBER_LIBRARY_PAGE, memberLibraryUrl } from '../../../../../lib/member-library-contracts';
-import { getMemberLibraryReservationCapability, getMemberLibraryReservations } from '../../../../../lib/member-library-reservation-api';
+import { getMemberLibraryReservationCapability, getMemberLibraryReservations, UnverifiedMemberReservationHistory }
+  from '../../../../../lib/member-library-reservation-api';
 import { LIBRARY_RESERVATION_PAGE, canCancelLibraryReservation, libraryReservationQuery, libraryReservationStateText,
   libraryReservationUrl, type LibraryReservationChoice, type LibraryReservationRow } from '../../../../../lib/member-library-reservation-contracts';
 import { openLibraryReservation, sealLibraryReservation } from '../../../../../lib/member-library-reservation-ticket';
@@ -61,14 +63,25 @@ export default async function MemberReservations({ params, searchParams }: {
 
   const historyTarget = view?.kind === 'self' || view?.kind === 'child' || view?.kind === 'cancel' ? view : null;
   const history = historyTarget ? await academicView(getMemberLibraryReservations(token, school.id, historyTarget.after,
-    historyTarget.kind === 'child' ? historyTarget.child : undefined)) : [];
-  const rows = history.slice(0, LIBRARY_RESERVATION_PAGE);
+    historyTarget.kind === 'child' ? historyTarget.child : undefined)).catch((cause:unknown) => {
+      if (cause instanceof UnverifiedMemberReservationHistory ||
+          (cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
+          (cause instanceof DOMException && cause.name === 'TimeoutError')) return null;
+      throw cause;
+    }) : [];
+  const rows = history?.slice(0, LIBRARY_RESERVATION_PAGE) ?? [];
+  const unverified = history === null ? <>
+    <p role="status">This reservation history page could not be verified. No reservation status is shown.</p>
+    <a className="button secondary" referrerPolicy="no-referrer" href={libraryReservationUrl(school.id, selection)}>
+      Retry this reservation page
+    </a>
+  </> : null;
   const requestedCancel = view?.kind === 'cancel' ? rows.find((item) => item.id === view.reservation &&
     item.bookId === view.book && item.revision === view.revision && canCancelLibraryReservation(item)) : null;
   const canPage = view?.kind === 'self' || view?.kind === 'child';
   const [first, next, reserve, cancel, back] = await Promise.all([
-    canPage && view.after ? link({ ...view, after:undefined }) : null,
-    canPage && history.length > rows.length ? link({ ...view, after:rows.at(-1)!.id }) : null,
+    history !== null && canPage && view.after ? link({ ...view, after:undefined }) : null,
+    history !== null && canPage && history.length > rows.length ? link({ ...view, after:rows.at(-1)!.id }) : null,
     canReviewReservation ? sign({ kind:'review-reserve', book:book.cursor, operation:randomUUID() }) : null,
     requestedCancel && view?.kind === 'cancel' ? sign({ kind:'review-cancel', book:requestedCancel.bookId,
       reservation:requestedCancel.id, revision:0, after:view.after }) : null,
@@ -100,20 +113,20 @@ export default async function MemberReservations({ params, searchParams }: {
         <h2 id="library-reservation-history">{view.kind === 'self' ? 'My reservation history' : 'Linked child reservation history'}</h2>
         {view.kind === 'child' && <p>Read-only. <a href={view.childAfter
           ? childrenPath + '?' + new URLSearchParams({ after: view.childAfter }) : childrenPath}>Choose another linked child</a>.</p>}
-        {rows.length ? <ul className={styles.rows} role="list">{rows.map((row, index) => <li className={styles.row} key={row.id}>
+        {unverified ?? (rows.length ? <ul className={styles.rows} role="list">{rows.map((row, index) => <li className={styles.row} key={row.id}>
           <h3>{row.title}</h3><ReservationFields row={row} />
           {rowLinks[index] && <a className="button secondary" href={rowLinks[index]!}>Review cancellation</a>}
-        </li>)}</ul> : <p>No reservations are recorded on this page.</p>}
+        </li>)}</ul> : <p>No reservations are recorded on this page.</p>)}
         {(first || next) && <nav className="pagination" aria-label="Reservation pages">
           {first && <a href={first}>First page</a>}{next && <a href={next}>Next page</a>}
         </nav>}
       </section>}
       {view?.kind === 'cancel' && <section className="panel" aria-labelledby="library-cancel-exact"><h2 id="library-cancel-exact">Review exact cancellation</h2>
         {back && <p><a href={back}>Back to current reservations</a></p>}
-        {requestedCancel && cancel ? <><h3>{requestedCancel.title}</h3><ReservationFields row={requestedCancel} />
+        {unverified ?? (requestedCancel && cancel ? <><h3>{requestedCancel.title}</h3><ReservationFields row={requestedCancel} />
           <p>This removes the reservation from your queue. It does not return a loan.</p>
           <LibraryReservationConfirmation key={cancel} school={school.id} selection={cancel} cancel />
-        </> : <p>This reservation can no longer be cancelled. Check its latest status in your history.</p>}
+        </> : <p>This reservation can no longer be cancelled. Check its latest status in your history.</p>)}
       </section>}
     </div>
   </HomeworkFrame>;
