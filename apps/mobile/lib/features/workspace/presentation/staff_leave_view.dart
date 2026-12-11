@@ -6,6 +6,7 @@ enum _LeaveScreen {
   form,
   reviewSubmit,
   requests,
+  knownReference,
   detail,
   reviewWithdraw,
 }
@@ -78,6 +79,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
           break;
         case _LeaveScreen.categories:
         case _LeaveScreen.requests:
+        case _LeaveScreen.knownReference:
           _clearDraft();
           _request = null;
           _confirmed = null;
@@ -240,6 +242,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       _LeaveScreen.form => _form(),
       _LeaveScreen.reviewSubmit => _reviewSubmit(),
       _LeaveScreen.requests => _requests(access),
+      _LeaveScreen.knownReference => _knownReference(access),
       _LeaveScreen.detail => _detail(access, _request!),
       _LeaveScreen.reviewWithdraw => _reviewWithdraw(_request!),
     };
@@ -253,7 +256,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       signOut: runtime.session.signOut,
       errorTitle: 'Staff leave access could not be verified',
       content: (access, _, _, _) => _List(
-        count: 3,
+        count: 4,
         item: (_, index) => switch (index) {
           0 => _Heading('Staff leave', widget.school.displayName),
           1 => Card(
@@ -267,7 +270,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
               }),
             ),
           ),
-          _ => Card(
+          2 => Card(
             child: ListTile(
               title: const Text('Request staff leave'),
               subtitle: const Text(
@@ -280,8 +283,39 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
               }),
             ),
           ),
+          _ => Card(
+            child: ListTile(
+              title: const Text('Check a leave request reference'),
+              subtitle: const Text('Look up one of your own requests only.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => setState(() {
+                _access = access;
+                _stage = _LeaveScreen.knownReference;
+              }),
+            ),
+          ),
         },
       ),
+    );
+  }
+
+  Widget _knownReference(StaffLeaveAccess access) {
+    final runtime = widget.runtime;
+    final session = runtime.session;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (_, _) => session.protectedReadsSuspended
+          ? const _Busy()
+          : _StaffLeaveReferenceView(
+              key: ValueKey((
+                widget.school.id,
+                session.generation,
+                session.protectedReadEpoch,
+              )),
+              school: widget.school,
+              runtime: runtime,
+              access: access,
+            ),
     );
   }
 
@@ -610,6 +644,136 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       ),
     );
   }
+}
+
+class _StaffLeaveReferenceView extends StatefulWidget {
+  const _StaffLeaveReferenceView({
+    required this.school,
+    required this.runtime,
+    required this.access,
+    super.key,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffLeaveAccess access;
+
+  @override
+  State<_StaffLeaveReferenceView> createState() =>
+      _StaffLeaveReferenceViewState();
+}
+
+class _StaffLeaveReferenceViewState extends State<_StaffLeaveReferenceView> {
+  final _reference = TextEditingController();
+  CancelToken? _request;
+  OwnStaffLeave? _verified;
+  String? _message;
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    _reference.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (_request != null) return;
+    final reference = StaffLeaveReference.tryParse(_reference.text);
+    if (reference == null) {
+      setState(() {
+        _verified = null;
+        _message = 'Enter one full leave request reference.';
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final session = widget.runtime.session;
+    final account = session.generation;
+    final epoch = session.protectedReadEpoch;
+    if (session.protectedReadsSuspended) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _verified = null;
+      _message = null;
+    });
+    bool isCurrent() =>
+        mounted &&
+        identical(request, _request) &&
+        !request.isCancelled &&
+        session.generation == account &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+    try {
+      final row = await widget.runtime.directory.knownOwnStaffLeave(
+        widget.school,
+        widget.access,
+        reference,
+        cancel: request,
+      );
+      if (!isCurrent()) return;
+      setState(() {
+        _request = null;
+        _verified = row;
+      });
+    } catch (_) {
+      if (!isCurrent()) return;
+      setState(() {
+        _request = null;
+        _message =
+            'This reference could not be verified for your school account. '
+            'No leave request was changed.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _List(
+    count: 2,
+    item: (_, index) => index == 0
+        ? _Heading('Check a leave request reference', widget.school.displayName)
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              const Text(
+                'Enter the reference from one of your own private leave '
+                'requests. This only checks its current status.',
+              ),
+              TextField(
+                controller: _reference,
+                enabled: _request == null,
+                decoration: const InputDecoration(
+                  labelText: 'Leave request reference',
+                ),
+                autocorrect: false,
+                enableSuggestions: false,
+                enableIMEPersonalizedLearning: false,
+                autofillHints: null,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _check(),
+                onChanged: (_) => setState(() {
+                  _verified = null;
+                  _message = null;
+                }),
+              ),
+              FilledButton(
+                onPressed: _request == null ? _check : null,
+                child: Text(
+                  _request == null ? 'Check this reference' : 'Checking…',
+                ),
+              ),
+              if (_message case final message?)
+                Semantics(liveRegion: true, child: Text(message)),
+              if (_verified case final row?) ...[
+                Semantics(
+                  liveRegion: true,
+                  child: Text('${row.categoryLabel} · ${row.state.label}'),
+                ),
+                _LeaveDates(row.startsOn, row.endsOn),
+              ],
+            ],
+          ),
+  );
 }
 
 class _LeaveDates extends StatelessWidget {

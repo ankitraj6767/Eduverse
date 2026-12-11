@@ -8,6 +8,18 @@ class StaffLeaveAccess {
   final DateTime schoolToday;
 }
 
+class StaffLeaveReference {
+  const StaffLeaveReference._(this._id);
+  final String _id;
+
+  static StaffLeaveReference? tryParse(String value) {
+    final canonical = value.trim().toLowerCase();
+    return canonical.length == 36 && _uuid.stringMatch(canonical) == canonical
+        ? StaffLeaveReference._(canonical)
+        : null;
+  }
+}
+
 enum _LeaveList { categories, requests }
 
 class StaffLeaveCursor {
@@ -213,10 +225,14 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
     String path, {
     CancelToken? cancel,
     required T Function(Map<String, Object?>) parse,
+    bool exactPrivate = false,
   }) => _read(
     path,
     cancel: cancel,
+    retryUnauthorized: !exactPrivate,
     requireCompleteResponse: true,
+    requireJsonMediaType: exactPrivate,
+    requirePrivateNoStore: exactPrivate,
     parse: (data) {
       if (data is! Map<String, Object?>) throw _invalid;
       return parse(data);
@@ -226,12 +242,19 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
   Future<StaffLeaveAccess> staffLeaveAccess(
     SchoolMembership school, {
     CancelToken? cancel,
+  }) => _staffLeaveAccess(school, cancel);
+
+  Future<StaffLeaveAccess> _staffLeaveAccess(
+    SchoolMembership school,
+    CancelToken? cancel, {
+    bool exactPrivate = false,
   }) async {
     final scope = _leaveScope(school);
     if (!school.canRequestStaffLeave) throw _forbidden;
     final (allowed, today) = await _readCompleteLeaveObject(
       '/api/v1/schools/${school.id}/staff-leave/capabilities',
       cancel: cancel,
+      exactPrivate: exactPrivate,
       parse: (row) {
         final canRequest = row['canRequest'];
         final today = _parseLeaveDay(row['schoolToday']);
@@ -251,9 +274,14 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
   Future<StaffLeaveAccess> _recheckLeave(
     SchoolMembership school,
     _LeaveScope scope,
-    CancelToken? cancel,
-  ) async {
-    final fresh = await staffLeaveAccess(school, cancel: cancel);
+    CancelToken? cancel, {
+    bool exactPrivate = false,
+  }) async {
+    final fresh = await _staffLeaveAccess(
+      school,
+      cancel,
+      exactPrivate: exactPrivate,
+    );
     if (fresh._scope != scope || scope != _leaveScope(school)) throw _forbidden;
     return fresh;
   }
@@ -347,6 +375,29 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
     if (scope != _leaveScope(school) || !row._sameRequest(selected)) {
       throw _forbidden;
     }
+    return row;
+  }
+
+  Future<OwnStaffLeave> knownOwnStaffLeave(
+    SchoolMembership school,
+    StaffLeaveAccess access,
+    StaffLeaveReference reference, {
+    CancelToken? cancel,
+  }) async {
+    final scope = _leaveScope(school);
+    if (access._scope != scope) throw _forbidden;
+    await _recheckLeave(school, scope, cancel, exactPrivate: true);
+    final row = await _readCompleteLeaveObject(
+      '${_leaveEndpoint(school)}/requests/${reference._id}',
+      cancel: cancel,
+      exactPrivate: true,
+      parse: (row) => OwnStaffLeave._parse(scope, row),
+    );
+    if (scope != _leaveScope(school) || row._requestId != reference._id) {
+      throw _forbidden;
+    }
+    // Do not reveal a result if the grant was lost while its read was in flight.
+    await _recheckLeave(school, scope, cancel, exactPrivate: true);
     return row;
   }
 

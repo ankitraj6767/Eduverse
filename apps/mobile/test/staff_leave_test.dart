@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -80,6 +81,36 @@ Map<String, Object?> _request(
 Matcher _issue(StaffLeaveWriteIssue value) => throwsA(
   isA<StaffLeaveWriteFailure>().having((error) => error.issue, 'issue', value),
 );
+
+class _ReferenceAdapter extends DirectoryAdapter {
+  _ReferenceAdapter(super.reply);
+
+  bool private = true;
+  bool ranged = false;
+  String detailMedia = 'application/json';
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (status, body) = await reply(options);
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: [
+          options.path == _detail ? detailMedia : 'application/json',
+        ],
+        if (options.path != _detail || private) 'cache-control': ['no-store'],
+        if (options.path == _detail && ranged)
+          'content-range': ['bytes 0-40/100'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -446,6 +477,218 @@ void main() {
         directory.ownStaffLeaveRequests(school, access),
         failure(DirectoryFailureKind.invalidResponse),
       );
+    },
+  );
+
+  test('parses exactly one full canonical leave reference', () {
+    final reference = _requestId(1);
+    expect(
+      StaffLeaveReference.tryParse(' ${reference.toUpperCase()} '),
+      isNotNull,
+    );
+    for (final malformed in [
+      '',
+      reference.substring(0, 35),
+      '$reference/$reference',
+      '$reference?x=1',
+      '$reference\n$reference',
+    ]) {
+      expect(StaffLeaveReference.tryParse(malformed), isNull);
+    }
+  });
+
+  test('known leave rechecks scope around exactly one private GET', () async {
+    var detailReads = 0;
+    var allowed = true;
+    var answer = _request(1, state: 'APPROVED', revision: 1);
+    var status = 200;
+    final adapter = _ReferenceAdapter((r) {
+      if (r.path == _cap) return (200, _capability(allowed: allowed));
+      if (r.path == _detail) {
+        detailReads++;
+        return (status, answer);
+      }
+      return _standard(r);
+    });
+    final access = await authorized(adapter);
+    final reference = StaffLeaveReference.tryParse(_requestId(1))!;
+    final denied = failure(DirectoryFailureKind.forbidden);
+    final invalid = failure(DirectoryFailureKind.invalidResponse);
+    Future<OwnStaffLeave> lookup() =>
+        directory.knownOwnStaffLeave(school, access, reference);
+    for (final wrong in [
+      SchoolMembership.fromJson(otherMember),
+      SchoolMembership.fromJson({..._member, 'permissions': <String>[]}),
+    ]) {
+      adapter.requests.clear();
+      await expectLater(
+        directory.knownOwnStaffLeave(wrong, access, reference),
+        denied,
+      );
+      expect(adapter.requests, isEmpty);
+    }
+
+    adapter.requests.clear();
+    expect((await lookup()).state, OwnStaffLeaveState.approved);
+    expect(adapter.requests.map((r) => r.path), [_cap, _detail, _cap]);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    final point = adapter.requests[1];
+    expect(point.headers['Cache-Control'], 'no-store');
+    expect(point.followRedirects, isFalse);
+
+    for (final deniedStatus in [403, 404]) {
+      status = deniedStatus;
+      adapter.requests.clear();
+      await expectLater(lookup(), denied);
+      expect(adapter.requests.map((r) => r.path), [_cap, _detail]);
+    }
+    status = 401;
+    adapter.requests.clear();
+    await expectLater(lookup(), failure(DirectoryFailureKind.signInRequired));
+    expect(adapter.requests.map((r) => r.path), [_cap, _detail]);
+
+    status = 200;
+    answer = _request(2);
+    await expectLater(lookup(), denied);
+    answer = _request(1);
+    adapter.private = false;
+    await expectLater(lookup(), invalid);
+    adapter.private = true;
+    adapter.ranged = true;
+    await expectLater(lookup(), invalid);
+    adapter.ranged = false;
+    adapter.detailMedia = 'text/plain';
+    await expectLater(lookup(), invalid);
+    adapter.detailMedia = 'application/json';
+    status = 206;
+    await expectLater(lookup(), invalid);
+    status = 200;
+
+    final lastReads = detailReads;
+    allowed = false;
+    adapter.requests.clear();
+    await expectLater(lookup(), denied);
+    expect(adapter.requests.map((r) => r.path), [_cap]);
+    expect(detailReads, lastReads);
+  });
+
+  testWidgets(
+    'known reference shows only its private status, then removes it on a denied manual recheck',
+    (tester) async {
+      var mode = 'current';
+      final adapter = _ReferenceAdapter((r) {
+        if (r.path == _detail) {
+          return switch (mode) {
+            'current' => (200, _request(1, state: 'APPROVED', revision: 1)),
+            'denied' => (403, null),
+            _ => (404, null),
+          };
+        }
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Check a leave request reference');
+      adapter.requests.clear();
+
+      await tester.enterText(find.byType(TextField), 'not-a-reference');
+      await tapList(tester, 'Check this reference');
+      expect(
+        find.text('Enter one full leave request reference.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, isEmpty);
+      await tester.enterText(find.byType(TextField), _requestId(1));
+      await tapList(tester, 'Check this reference');
+      expect(find.text('$_label · Approved'), findsOneWidget);
+      expect(find.text('Review leave withdrawal'), findsNothing);
+      expect(adapter.requests.map((r) => r.path), [_cap, _detail, _cap]);
+      final notVerified = find.text(
+        'This reference could not be verified for your school account. '
+        'No leave request was changed.',
+      );
+      for (final failure in ['denied', 'absent']) {
+        mode = failure;
+        adapter.requests.clear();
+        await tapList(tester, 'Check this reference');
+        expect(notVerified, findsOneWidget);
+        expect(find.text('$_label · Approved'), findsNothing);
+        expect(adapter.requests.map((r) => r.path), [_cap, _detail]);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        await tester.pumpAndSettle();
+        expect(adapter.requests.length, 2);
+      }
+    },
+  );
+
+  testWidgets(
+    'known leave is not displayed when its grant disappears in flight',
+    (tester) async {
+      final held = Completer<(int, Object?)>();
+      var allowed = true;
+      final adapter = _ReferenceAdapter((request) {
+        if (request.path == _cap) return (200, _capability(allowed: allowed));
+        if (request.path == _detail) return held.future;
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Check a leave request reference');
+      adapter.requests.clear();
+      await tester.enterText(find.byType(TextField), _requestId(1));
+      await tapList(tester, 'Check this reference', settle: false);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [_cap, _detail]);
+      expect(find.text('Checking…'), findsOneWidget);
+      allowed = false;
+      held.complete((200, _request(1)));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.map((r) => r.path), [_cap, _detail, _cap]);
+      expect(
+        find.textContaining('No leave request was changed.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_label), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'backgrounding cancels a known lookup and clears its local reference',
+    (tester) async {
+      final held = Completer<(int, Object?)>();
+      final started = Completer<void>();
+      final adapter = _ReferenceAdapter((request) {
+        if (request.path == _detail) {
+          if (!started.isCompleted) started.complete();
+          return held.future;
+        }
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Check a leave request reference');
+      final input = find.byType(TextField);
+      final field = tester.widget<TextField>(input);
+      expect(field.autofillHints, isNull);
+      expect(field.enableIMEPersonalizedLearning, isFalse);
+      await tester.enterText(input, _requestId(1));
+      await tapList(tester, 'Check this reference', settle: false);
+      for (var i = 0; i < 30 && !started.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(started.isCompleted, isTrue);
+      expect(tester.widget<TextField>(input).enabled, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(input, findsNothing);
+      held.complete((200, _request(1, state: 'APPROVED', revision: 1)));
+      await tester.pump();
+      expect(find.textContaining(_label), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Oak Grove'), findsOneWidget);
+      expect(find.text(_requestId(1)), findsNothing);
+      expect(find.textContaining(_label), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _detail), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 
