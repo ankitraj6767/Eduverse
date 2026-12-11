@@ -11,7 +11,10 @@ import ts from 'typescript';
 
 const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
 const id = (n: number) => '4b8dcb74-22a7-4fe4-9b03-' + String(n).padStart(12, '0');
-const schoolId = id(1), studentId = id(2), anchor = id(120), target = id(121);
+const schoolId = id(1), studentId = id(2), year = id(50), anchor = id(120), target = id(121);
+const draftReference = 'EXACT-DRAFT-1';
+const draftReview = { schoolLabel: 'Fictional school', studentLabel: 'Fictional student',
+  academicYearLabel: 'Fictional year', classLabel: 'Fictional class', section: 'A', capturedOn: '2028-02-29' };
 const student = '/workspace/' + schoolId + '/students/' + studentId;
 const list = student + '/certificates', exact = list + '/' + target;
 const api = '/api/v1/schools/' + schoolId + '/students/' + studentId + '/certificates';
@@ -25,9 +28,10 @@ const rows = Array.from({ length: 21 }, (_, i) => ({
   section: 'A', capturedOn: '2028-02-29', issuedOn: null, state: 'DRAFT', revision: 0,
 }));
 
-function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exactBody, contentRange, transition }: {
+function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exactBody, contentRange, transition, draftReceipt }: {
   withdrawn?: boolean; actionStatus?: number; exactStatus?: number; exactBody?: unknown; contentRange?: string;
   transition?: { operation: 'release' | 'withdrawal'; expectedRevision: number; receipt: Response };
+  draftReceipt?: Response;
 } = {}) {
   const cache = new Map<string, Record<string, unknown>>();
   const reads: string[] = [], writes: string[] = [], refreshed: string[] = [];
@@ -37,6 +41,13 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
     assert.equal(url.origin, 'https://fixture-api.example.test');
     assert.equal(opts?.cache, 'no-store');
     assert.equal(new Headers(opts?.headers).get('authorization'), 'Bearer ' + token);
+    if (opts?.method === 'POST') {
+      assert.ok(draftReceipt);
+      assert.equal(url.pathname + url.search, api);
+      assert.deepEqual(JSON.parse(String(opts.body)), { academicYearId: year, reference: draftReference });
+      writes.push('draft:' + url.pathname);
+      return draftReceipt;
+    }
     if (opts?.method === 'PUT') {
       assert.ok(transition);
       const path = url.pathname + url.search;
@@ -49,10 +60,12 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
     reads.push(url.pathname + url.search);
     if (url.pathname === membership)
       return Response.json([{ id: schoolId, slug: 'fictional-school', displayName: 'Fictional school',
-        permissions: [transition ? 'certificates.publish' : 'certificates.review'] }]);
+        permissions: [draftReceipt ? 'certificates.draft' : transition ? 'certificates.publish' : 'certificates.review'] }]);
     if (url.pathname === api + '/capabilities')
-      return allowed ? Response.json({ canDraft: false, canReview: !transition, canPublish: !!transition, schoolToday: '2028-02-29',
-        schoolLabel: 'Fictional school', studentLabel: 'Fictional student', eligibleYears: [] }) : new Response(null, { status: 403 });
+      return allowed ? Response.json({ canDraft: !!draftReceipt, canReview: !draftReceipt && !transition, canPublish: !!transition, schoolToday: '2028-02-29',
+        schoolLabel: 'Fictional school', studentLabel: 'Fictional student', eligibleYears: draftReceipt ? [
+          { academicYearId: year, academicYearLabel: draftReview.academicYearLabel, classLabel: draftReview.classLabel, section: draftReview.section },
+        ] : [] }) : new Response(null, { status: 403 });
     if (url.pathname === api) {
       assert.equal(url.searchParams.get('limit'), '21');
       const after = url.searchParams.get('after');
@@ -110,7 +123,16 @@ function fixture({ withdrawn = false, actionStatus = 200, exactStatus = 200, exa
     form.set('confirmed', 'yes');
     return changeReviewedCertificate({ schoolId, studentId }, row, operation, form);
   };
-  return { reads, writes, refreshed, render, change, removeAccess: () => { allowed = false; } };
+  const draft = () => {
+    const { draftReviewedCertificate } = load(resolve(web, 'app/workspace/[schoolId]/students/[studentId]/certificates/actions.ts')) as
+      typeof import('../app/workspace/[schoolId]/students/[studentId]/certificates/actions.ts');
+    const form = new FormData();
+    form.set('confirmed', 'yes');
+    form.set('reference', 'exact-draft-1');
+    form.set('academicYearId', year);
+    return draftReviewedCertificate({ schoolId, studentId }, draftReview, form);
+  };
+  return { reads, writes, refreshed, render, change, draft, removeAccess: () => { allowed = false; } };
 }
 
 const query = (url: URL) => Object.fromEntries(url.searchParams);
@@ -257,3 +279,47 @@ for (const operation of ['release', 'withdrawal'] as const) {
     assert.deepEqual(f.refreshed, [list, exact]);
   });
 }
+
+
+test('a complete private draft receipt confirms only the exact reviewed draft', async () => {
+  const row = { ...rows[20], reference: draftReference };
+  const f = fixture({ draftReceipt: Response.json(row, { status: 201, headers: {
+    'Cache-Control': 'private, NO-STORE', 'Content-Type': 'application/json; charset=utf-8',
+  } }) });
+  assert.deepEqual(await f.draft(), { kind: 'saved', id: target, message: 'Private Bonafide certificate metadata drafted. Nothing was released.' });
+  assert.deepEqual(f.reads, [membership, api + '/capabilities']);
+  assert.deepEqual(f.writes, ['draft:' + api]);
+  assert.deepEqual(f.refreshed, [list]);
+});
+
+test('an incomplete or nonprivate draft receipt never confirms creation or supplies an open-draft link', async () => {
+  const good = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
+  const cases = [
+    { name: 'ranged 201', status: 201, headers: { ...good, 'Content-Range': 'bytes 0-42/999' } },
+    { name: 'unexpected success status', status: 202, headers: good },
+    { name: 'partial success status', status: 206, headers: good },
+    { name: 'wrong media', status: 201, headers: { ...good, 'Content-Type': 'text/plain' } },
+    { name: 'missing media', status: 201, headers: { 'Cache-Control': 'no-store' } },
+    { name: 'missing cache directive', status: 201, headers: { 'Content-Type': 'application/json' } },
+    { name: 'cacheable', status: 201, headers: { ...good, 'Cache-Control': 'private, max-age=60' } },
+    { name: 'quoted token is not a directive', status: 201, headers: { ...good, 'Cache-Control': 'x-fixture="one, no-store, two"' } },
+    { name: 'invalid no-store argument', status: 201, headers: { ...good, 'Cache-Control': 'no-store=fixture' } },
+  ];
+  for (const { name, status, headers } of cases) {
+    const receipt = new Response(new TextEncoder().encode(JSON.stringify({ ...rows[20], reference: draftReference })), {
+      status, headers: new Headers(Object.entries(headers).filter(([, value]) => value !== undefined) as [string, string][]),
+    });
+    let parsed = 0;
+    const read = receipt.json.bind(receipt);
+    receipt.json = () => { parsed++; return read(); };
+    const f = fixture({ draftReceipt: receipt });
+    const result = await f.draft();
+    assert.equal(result.kind, 'stale', name);
+    assert.equal(result.id, undefined, name);
+    assert.match(result.message ?? '', /not confirmed/, name);
+    assert.equal(parsed, 0, name);
+    assert.deepEqual(f.reads, [membership, api + '/capabilities'], name);
+    assert.deepEqual(f.writes, ['draft:' + api], name);
+    assert.deepEqual(f.refreshed, [], name);
+  }
+});

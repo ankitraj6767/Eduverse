@@ -2,6 +2,7 @@ import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
 import {schoolIdSchema} from './contracts';
+import {hasBareNoStore} from './private-response-cache';
 import {CERT_PAGE,CERT_TRANSITIONS,certActionCapabilities,certCapability,certScope,sameCertificateSnapshot,staffCertificate,
   type certDraftInput,type CertificateOperation,type CertificateScope,type StaffCertificate} from './staff-certificate-contracts';
 
@@ -38,8 +39,15 @@ export async function staffCertificateActions(token:string,scope:CertificateScop
 }
 export async function newCertificateDraft(token:string,scope:CertificateScope,input:z.output<typeof certDraftInput>){
   const result=await response(root(scope),token,input,'POST');
+  // A write may have committed without a complete private receipt. Do not infer success.
+  const media=result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(result.status!==201||result.headers.has('content-range')||media!=='application/json'||
+    !hasBareNoStore(result.headers.get('cache-control'))){
+    void result.body?.cancel().catch(()=>{});
+    throw new Error('Certificate draft not confirmed');
+  }
   const row=staffCertificate.parse(await result.json());
-  if(result.status!==201||row.reference!==input.reference||row.state!=='DRAFT'||row.revision!==0)
+  if(row.reference!==input.reference||row.state!=='DRAFT'||row.revision!==0)
     throw new Error('Certificate draft not confirmed');
   return row;
 }
