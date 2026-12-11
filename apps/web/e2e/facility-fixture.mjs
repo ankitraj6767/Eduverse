@@ -107,6 +107,7 @@ export function createFacilitiesFixture({ school, accessToken }) {
       const row = rows.find(({ id }) => id===resv);
       if (!row || row.state !== 'BOOKED' || input.expectedRevision !== 0) return reply(409);
       row.state = 'CANCELLED'; row.revision = 1;
+      response.setHeader('Cache-Control','no-store');
       return reply(200,{id:row.id, revision:1});
     }
     if (isSchedule && request.method === 'POST') {

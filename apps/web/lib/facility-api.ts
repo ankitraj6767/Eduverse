@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import { hasBareNoStore } from './private-response-cache';
+import { readOwnCancellationPrivateJson } from './facility-own-cancellation';
 import { FACILITY_PAGE, facilityCaps, facilityCategory, facilityId, facilityItem, facilityReceipt,
   facilityReservation, facilityReservationPredecessor, orderedFacilities, type FacilityChoice, type FacilityReview, type KnownFacility } from './facility-contracts';
 
@@ -156,7 +157,10 @@ export async function submitFacilityChange(token: string, school: string, change
       throw new Error('Incomplete private facility reservation receipt');
     }
   }
-  const receipt = facilityReceipt.parse(await res.json());
+  // Stock cancellation and its own-status read use the same bounded private JSON envelope.
+  const receipt = change.kind === 'cancel'
+    ? facilityReceipt.strict().parse(await readOwnCancellationPrivateJson(res))
+    : facilityReceipt.parse(await res.json());
   if (change.kind === 'book') {
     if (receipt.revision !== 0) throw new Error('Unexpected facility reservation receipt');
   } else if (change.kind === 'category-new' || change.kind === 'facility-new') {

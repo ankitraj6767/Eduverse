@@ -26,10 +26,15 @@ const scan = { mode: 'accession' as const, accessionCode: 'a' };
 const input = { copyPage: scan, borrowerPage: { search: 'Synthetic' }, bookId: exact.bookId, copyId: exact.copyId,
   studentId: borrower.studentId, dueOn };
 type Call = { path: string; method: string; query: Record<string, string>; body: unknown };
+const privateCopies=(body:unknown,init:ResponseInit={})=>{
+  const headers=new Headers(init.headers);
+  if(!headers.has('Cache-Control'))headers.set('Cache-Control','no-store');
+  return Response.json(body,{...init,headers});
+};
 
 function fixture({
   permissions=['library.loans.manage'], canIssue=true, requestOrigin=origin,
-  copies=()=>Response.json([noise(112), exact]),
+  copies=()=>privateCopies([noise(112), exact]),
 }: {
   permissions?: string[]; canIssue?: boolean; requestOrigin?: string;
   copies?: (query: Record<string,string>)=>Response;
@@ -101,8 +106,8 @@ test('scanner lookup selects only the exact school accession, including a config
 
 test('mixed title/prefix pages return no other book, and a lookahead row needs explicit next-page review',async()=>{
   const f=fixture({copies:query=>query.after
-    ?Response.json([exact])
-    :Response.json([...Array.from({length:20},(_,i)=>noise(i+101)),exact])});
+    ?privateCopies([exact])
+    :privateCopies([...Array.from({length:20},(_,i)=>noise(i+101)),exact])});
   const first=await f.action.searchLibraryAccession(school.id,scan);
   assert.deepEqual(first,{kind:'more',scope:{mode:'accession',accessionCode:'A',after:id(120)}});
   assert.equal(f.copyReads().length,1);
@@ -111,7 +116,7 @@ test('mixed title/prefix pages return no other book, and a lookahead row needs e
   if(first.kind!=='more')assert.fail('Expected next result window');
   assert.deepEqual(await f.action.searchLibraryAccession(school.id,first.scope),{kind:'found',row:exact,scope:first.scope});
   assert.deepEqual(f.copyReads().at(-1)?.query,{limit:'21',search:'A',after:id(120)});
-  const without=fixture({copies:()=>Response.json([noise(112)])});
+  const without=fixture({copies:()=>privateCopies([noise(112)])});
   assert.deepEqual(await without.action.searchLibraryAccession(school.id,scan),{kind:'not-found'});
   assert.deepEqual(f.writes(),[]);
 });
@@ -137,9 +142,10 @@ test('accession authority independently denies invalid payloads, foreign school,
 
 test('an invalid or incomplete lookup is never an exact result or negative proof',async()=>{
   for(const copies of [
-    ()=>Response.json([], {status:206}),()=>Response.json([], {headers:{'Content-Range':'items 0-0/100'}}),
-    ()=>Response.json([exact,{...exact,copyId:id(122)}]),()=>Response.json([exact,noise(112)]),
-    ()=>Response.json([noise(112),noise(112)]),()=>new Response('unreadable',{status:200}),
+    ()=>privateCopies([], {status:206}),()=>privateCopies([], {headers:{'Content-Range':'items 0-0/100'}}),
+    ()=>privateCopies([exact,{...exact,copyId:id(122)}]),()=>privateCopies([exact,noise(112)]),
+    ()=>privateCopies([noise(112),noise(112)]),
+    ()=>new Response('unreadable',{status:200,headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
   ]){
     const f=fixture({copies});
     assert.equal((await f.action.searchLibraryAccession(school.id,scan)).kind,'error');
@@ -167,7 +173,7 @@ test('review independently rechecks the scanned accession, book, physical copy a
     assert.equal((await other.action.reviewLibraryIssue(school.id,{...input,...wrong})).kind,'error');
     assert.deepEqual(other.writes(),[]);
   }
-  const stale=fixture({copies:()=>Response.json([noise(112)])});
+  const stale=fixture({copies:()=>privateCopies([noise(112)])});
   assert.equal((await stale.action.reviewLibraryIssue(school.id,input)).kind,'error');
   assert.deepEqual(stale.writes(),[]);
 });
@@ -232,4 +238,24 @@ test('keyboard submission loads the selected exact code, never selects automatic
   assert.deepEqual(selected,[]);
   choose()!.props.onClick!();
   assert.deepEqual(selected,[{row:revised,scope:confirmed.scope}]);
+});
+
+test('exact accession needs a complete native private JSON result before search or a loan review',async()=>{
+  const noStore={'Cache-Control':'no-store'};
+  const invalid=[
+    ()=>new Response('[]',{headers:{...noStore,'Content-Type':'text/plain'}}),
+    ()=>new Response(JSON.stringify([exact]),{headers:{...noStore,'Content-Type':'text/plain'}}),
+    ()=>Response.json([]),
+    ()=>privateCopies([exact],{headers:{'Cache-Control':'public, max-age=60'}}),
+  ];
+  for(const response of invalid){
+    const f=fixture({copies:response});
+    assert.equal((await f.action.searchLibraryAccession(school.id,scan)).kind,'error');
+    assert.equal((await f.action.reviewLibraryIssue(school.id,input)).kind,'error');
+    assert.equal(f.copyReads().length,2);
+    assert.deepEqual(f.writes(),[]);
+  }
+  const genuine=fixture({copies:()=>privateCopies([])});
+  assert.deepEqual(await genuine.action.searchLibraryAccession(school.id,scan),{kind:'not-found'});
+  assert.deepEqual(genuine.writes(),[]);
 });

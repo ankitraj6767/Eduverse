@@ -50,12 +50,13 @@ export async function lendableCopies(token:string, school:string, view:Circulati
 export async function readLendableAccession(token:string,school:string,raw:AccessionLookup):Promise<Exclude<AccessionLookupOutcome,{kind:'error'}>> {
   const scope=accessionLookupInput.parse(raw);
   const res=await response(library(school)+'/lendable-copies'+params(scope.after,scope.accessionCode),token);
-  if(res.status!==200||res.headers.has('Content-Range')){
+  // Do not turn a mislabelled or cacheable reply into a found copy or a verified empty result.
+  if(res.headers.get('Cache-Control')?.trim().toLowerCase()!=='no-store'){
     void res.body?.cancel().catch(()=>{});
-    throw new Error('Incomplete accession lookup');
+    throw new Error('Incomplete private accession lookup');
   }
   const rows=strictCirculationPage(
-    z.array(lendableCopySchema).max(CIRCULATION_PAGE+1).parse(await res.json()),({copyId})=>copyId,scope.after);
+    z.array(lendableCopySchema).max(CIRCULATION_PAGE+1).parse(await readWholeLoanLedger(res)),({copyId})=>copyId,scope.after);
   const matches=rows.filter(row=>row.accessionCode===scope.accessionCode);
   if(matches.length>1)throw new Error('Duplicate exact school accession');
   const visible=rows.slice(0,CIRCULATION_PAGE);

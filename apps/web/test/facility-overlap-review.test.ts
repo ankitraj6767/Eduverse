@@ -9,7 +9,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { FACILITY_PAGE, facilityReservationPredecessor, type FacilityCaps } from '../lib/facility-contracts.ts';
-import { openFacility } from '../lib/facility-ticket.ts';
+import { openFacility, sealFacility } from '../lib/facility-ticket.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id=(n:number)=>'5301adb5-7682-4772-a9ed-'+String(n).padStart(12,'0');
@@ -39,12 +39,12 @@ function fixture() {
   const calls:{method:string;path:string;body?:unknown}[]=[];
   const state={ actor:token, origin, initial:caps, latest:undefined as FacilityCaps|undefined,
     exact:()=>wrap([bookedRow]), replay:false, capsResponse:undefined as (()=>Response)|undefined, schedule:()=>wrap([overlapping]), capabilityCalls:0,
-    bookingReply:undefined as (()=>Response)|undefined,
+    bookingReply:undefined as (()=>Response)|undefined, cancellationReply:undefined as (()=>Response)|undefined,
     hookCursor:0, prepared:undefined as Awaited<ReturnType<typeof actions.prepareFacilityChange>>|undefined };
   const fetcher:typeof fetch=async(url,opts)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
-    assert.ok(opts?.method==='GET'||opts?.method==='POST');
+    assert.ok(opts?.method==='GET'||opts?.method==='POST'||opts?.method==='PUT');
     assert.equal(opts?.cache,'no-store');
     assert.equal(opts?.redirect,'error');
     assert.equal(new Headers(opts?.headers).get('Authorization'),'Bearer '+state.actor);
@@ -57,6 +57,11 @@ function fixture() {
       return state.capsResponse?.()??Response.json(state.latest??state.initial);
     }
     if (opts.method==='POST') { assert.equal(sent,path); return state.bookingReply?.()??wrap({id:id(100),revision:0},state.replay?200:201); }
+    if (opts.method==='PUT') {
+      assert.equal(sent,path+'/'+id(100)+'/cancellation');
+      if (!state.cancellationReply) throw new Error('Unexpected synthetic cancellation');
+      return state.cancellationReply();
+    }
     if(sent===exactPath)return state.exact();
     assert.ok(sent===slots || sent===path+'?from='+day+'&to='+day+'&limit=25');
     assert.equal(body,undefined);
@@ -298,4 +303,44 @@ test('no links for booking-only, no reads across actor or stale window or revoke
   assert.match(await f.receipt(result.reservationUrl),/outside the current school schedule window/);
   assert.equal(f.calls.filter(c=>c.path===exactPath).length,0);
   assert.equal(f.writes().length,1);
+});
+
+test('staff cancellation requires one complete private JSON receipt before confirmation, without automatic resend',async()=>{
+  const reservation=id(100);
+  const cancelPath=path+'/'+reservation+'/cancellation';
+  const receipt={id:reservation,revision:1};
+  const cases=[
+    ['native exact response',()=>wrap(receipt,200,{'Content-Type':'application/json; charset=utf-8'}),true],
+    ['wrong media',()=>new Response(JSON.stringify(receipt),{status:200,headers:{
+      'Content-Type':'text/plain','Cache-Control':'no-store',
+    }}),false],
+    ['ranged 200',()=>wrap(receipt,200,{'Content-Range':'items 0-0/2'}),false],
+    ['missing no-store',()=>Response.json(receipt),false],
+    ['public caching',()=>wrap(receipt,200,{'Cache-Control':'public, max-age=60'}),false],
+    ['wrong status',()=>wrap(receipt,202),false],
+    ['missing object terminator',()=>new Response('{',{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}}),false],
+    ['unexpected receipt data',()=>wrap({...receipt,state:'CANCELLED'}),false],
+    ['overlong response',()=>new Response(JSON.stringify(receipt)+' '.repeat(513),{headers:{
+      'Content-Type':'application/json','Cache-Control':'no-store',
+    }}),false],
+    ['another reservation',()=>wrap({...receipt,id:id(101)}),false],
+    ['nonterminal revision',()=>wrap({...receipt,revision:0}),false],
+  ] as const;
+  for(const [label,reply,accepted] of cases){
+    const f=fixture();
+    f.state.initial={...caps,canBook:false,canManageReservations:true};
+    f.state.cancellationReply=reply;
+    const selection=await sealFacility(key,token,school,
+      {kind:'review',change:{kind:'cancel',category,facility,reservation,expectedRevision:0}});
+    const result=await f.actions.confirmFacilityChange({school,selection,confirmed:true});
+    if(accepted){
+      assert.deepEqual(result,{kind:'saved',id:reservation,revision:1,message:'Reservation cancelled.'},label);
+    }else{
+      assert.equal(result.kind,'denied',label);
+      assert.match(result.message,/Verify the current record before attempting another/,label);
+      assert.doesNotMatch(result.message,/Reservation cancelled/,label);
+    }
+    assert.deepEqual(f.writes(),[{method:'PUT',path:cancelPath,body:{expectedRevision:0}}],label);
+    assert.deepEqual(f.calls.map(({path})=>path),[membership,capsPath,cancelPath],label);
+  }
 });

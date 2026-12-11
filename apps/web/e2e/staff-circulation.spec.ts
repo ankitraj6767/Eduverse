@@ -21,6 +21,33 @@ test('catalogue managers do not inherit circulation; circulation readers cannot 
   expect((await page.goto(reader+'/issue'))?.status()).toBe(404);
   expect(await (await request.get(stats)).json()).toEqual(original);
 });
+test('typed accession shows only the exact private copy and selection does not issue it',async({page,request})=>{
+  await login(page);
+  const calls=async()=>(await (await request.get(stats)).json()) as {event:string;search?:string}[];
+  const before=await calls();
+  await page.goto(manager);
+  await page.getByRole('link',{name:'Review a new loan'}).click();
+  const lookup=page.getByRole('region',{name:'Find a copy by exact accession'});
+  const code=lookup.getByLabel('Exact accession code');
+  const check=lookup.getByRole('button',{name:'Check accession',exact:true});
+  const select=lookup.getByRole('button',{name:'Select this exact copy'});
+  await code.fill('BOOK.COPY');
+  await check.click();
+  await expect(lookup.getByRole('status')).toHaveText('No exact lendable copy was returned for this accession.');
+  await expect(lookup.getByText('Fictional physical edition · BOOK.COPY-A',{exact:true})).toHaveCount(0);
+  await expect(select).toHaveCount(0);
+  await code.fill('book.copy-a');
+  await check.click();
+  await expect(lookup.getByRole('status')).toHaveText('Fictional physical edition · BOOK.COPY-A');
+  await select.click();
+  await expect(select).toHaveAttribute('aria-pressed','true');
+  const details=page.getByRole('region',{name:'Selected loan details'});
+  await expect(details.getByText('Copy: Fictional physical edition · BOOK.COPY-A',{exact:true})).toBeVisible();
+  await expect(details.getByRole('button',{name:'Review loan',exact:true})).toBeDisabled();
+  expect((await calls()).slice(before.length)).toEqual([
+    {event:'copies',search:'book.copy'},{event:'copies',search:'book.copy-a'},
+  ]);
+});
 test('an explicitly reviewed lost issue replays the encrypted same operation after reload; exact return is idempotent',async({page,context,request})=>{
   await login(page);
   await page.setViewportSize({width:320,height:820});

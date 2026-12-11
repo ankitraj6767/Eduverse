@@ -3100,6 +3100,7 @@ const requestHandler = async (request, response) => {
     const [,,resource,loanId,markReturn] = circulationPath;
     if (resource==='loan-capabilities' && request.method==='GET') return json(200,{canRead:true,canIssue,schoolToday:circulationFixtureDate});
     if (resource==='lendable-copies' && request.method==='GET' && canIssue) {
+      response.setHeader('Cache-Control','no-store');
       circulationFixtureLog.push({event:'copies',search:term});
       const open = rows.some((row)=>row.copyId===circulationFixtureCopy&&!row.returnedOn);
       return json(200,!open && circulationCopy.copyId>after && [circulationCopy.title,circulationCopy.accessionCode]
