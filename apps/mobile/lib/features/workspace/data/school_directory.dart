@@ -744,10 +744,10 @@ class SchoolDirectory {
     bool requirePrivateNoStore = false,
     bool requireJsonMediaType = false,
     bool requireExactUtf8JsonMediaType = false,
-    ExactOwnReportRead? exactOwnReport,
+    ExactReleasedReportRead? exactReleasedReport,
     required T Function(Object?) parse,
   }) async {
-    if (exactOwnReport != null && exactOwnReport.path != path) {
+    if (exactReleasedReport != null && exactReleasedReport.path != path) {
       throw _invalid;
     }
     void checkPrivateNoStore(Response<Object?> response) {
@@ -817,7 +817,7 @@ class SchoolDirectory {
         final options = Options(
           followRedirects: false,
           headers: {
-            ...?exactOwnReport?.headers,
+            ...?exactReleasedReport?.headers,
             'Authorization': 'Bearer ${lease.token}',
             'Accept': 'application/json',
             'Cache-Control': 'no-store',

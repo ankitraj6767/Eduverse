@@ -460,16 +460,22 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     final root =
         '/api/v1/schools/${school.id}/academic-years/${current._yearId}'
         '/terms/${current._termId}/my-report-card';
-    final own = child == null
-        ? exactOwnReportRead(root, current._snapshotKey)
-        : null;
+    final exact = exactReleasedReportRead(
+      child == null ? root : '$root/children/${child._id}',
+      current._snapshotKey,
+    );
     return _read<ReleasedReportCard?>(
-      own?.path ?? '$root/children/${child!._id}',
-      exactOwnReport: own,
+      exact.path,
+      exactReleasedReport: exact,
       cancel: cancel,
+      // Only an exact response can decide this selection. Never use the
+      // legacy child route, a newer snapshot, or the learner's own route.
+      retryUnauthorized: child == null,
       onNotFound: () => null,
       rawJsonByteLimit: _maxReleasedReportBytes,
       requireCompleteResponse: true,
+      requirePrivateNoStore: child != null,
+      requireExactUtf8JsonMediaType: child != null,
       parse: (wire) => _parseReleasedReportCard(wire, selection),
     );
   }

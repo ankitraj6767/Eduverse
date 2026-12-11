@@ -20,11 +20,11 @@ T? findReleasedReportSnapshot<T>(
   return null;
 }
 
-/// An explicit own-student request for an already reverified report pointer.
+/// An explicit own or linked-child request for an already reverified report pointer.
 /// A different route, including an older server's legacy route, is not a
 /// substitute for this exact read.
-final class ExactOwnReportRead {
-  const ExactOwnReportRead._(this.path, this._cursor, this._version);
+final class ExactReleasedReportRead {
+  const ExactReleasedReportRead._(this.path, this._cursor, this._version);
 
   final String path;
   final String _cursor;
@@ -36,11 +36,11 @@ final class ExactOwnReportRead {
   };
 }
 
-ExactOwnReportRead exactOwnReportRead(
-  String ownReportPath,
+ExactReleasedReportRead exactReleasedReportRead(
+  String reportPath,
   ReleasedReportSnapshotKey verified,
-) => ExactOwnReportRead._(
-  '$ownReportPath/exact',
+) => ExactReleasedReportRead._(
+  '$reportPath/exact',
   verified.cursor,
   verified.version,
 );

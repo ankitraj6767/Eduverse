@@ -29,7 +29,8 @@ const _detail = '$_legacyDetail/exact';
 const _cursorHeader = 'X-Eduverse-Report-Cursor';
 const _versionHeader = 'X-Eduverse-Report-Version';
 final _familyCards = '$_cards/children/${child(1)['studentId']}';
-final _familyDetail = '$_legacyDetail/children/${child(1)['studentId']}';
+final _legacyFamilyDetail = '$_legacyDetail/children/${child(1)['studentId']}';
+final _familyDetail = '$_legacyFamilyDetail/exact';
 const _remarks =
     'Improve your diagrams. <em>Practice</em> https://example.test/just-text';
 
@@ -42,7 +43,25 @@ Map<String, Object?> _summary(int i) => {
   'version': 7,
 };
 
-class _DetailEnvelopeAdapter extends DirectoryAdapter {
+class _ReportDirectoryAdapter extends DirectoryAdapter {
+  _ReportDirectoryAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    final path = options.path;
+    if (path.contains('/my-report-card/children/') && path.endsWith('/exact')) {
+      response.headers['cache-control'] = ['no-store'];
+    }
+    return response;
+  }
+}
+
+class _DetailEnvelopeAdapter extends _ReportDirectoryAdapter {
   _DetailEnvelopeAdapter(
     super.reply, {
     required this.ranged,
@@ -114,9 +133,11 @@ final _card = {
   'principalRemarks': null,
 };
 
-class _WireAdapter extends DirectoryAdapter {
+class _WireAdapter extends _ReportDirectoryAdapter {
   _WireAdapter(super.reply);
   String wire = jsonEncode(_card);
+  String? cacheControl = 'no-store';
+  String media = 'application/json';
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -131,13 +152,14 @@ class _WireAdapter extends DirectoryAdapter {
       wire,
       200,
       headers: {
-        Headers.contentTypeHeader: ['application/json'],
+        Headers.contentTypeHeader: [media],
+        if (cacheControl != null) 'cache-control': [cacheControl!],
       },
     );
   }
 }
 
-class _OwnReportProofEnvelopeAdapter extends DirectoryAdapter {
+class _OwnReportProofEnvelopeAdapter extends _ReportDirectoryAdapter {
   _OwnReportProofEnvelopeAdapter(super.reply, {required this.ranged});
 
   final bool ranged;
@@ -168,7 +190,7 @@ class _OwnReportProofEnvelopeAdapter extends DirectoryAdapter {
   }
 }
 
-class _GuardianListEnvelopeAdapter extends DirectoryAdapter {
+class _GuardianListEnvelopeAdapter extends _ReportDirectoryAdapter {
   _GuardianListEnvelopeAdapter(super.reply, {required this.ranged});
 
   final bool ranged;
@@ -266,7 +288,7 @@ void main() {
   test(
     'own details recheck exact cursor and return precise marks in template order',
     () async {
-      final adapter = DirectoryAdapter(standard);
+      final adapter = _ReportDirectoryAdapter(standard);
       dio.httpClientAdapter = adapter;
       await signIn();
       final item = (await directory.releasedReportCards(school)).cards.single;
@@ -311,7 +333,7 @@ void main() {
       final first = _summary(1);
       final second = {...first, 'cursor': _summary(2)['cursor']};
       var replaced = false;
-      final adapter = DirectoryAdapter((request) {
+      final adapter = _ReportDirectoryAdapter((request) {
         if (request.path == _cards) {
           return (200, [replaced ? second : first]);
         }
@@ -385,7 +407,7 @@ void main() {
       final guardianRoute =
           '/api/v1/schools/$schoolId$historicalRoute/children/${child(1)['studentId']}';
       var version = 7;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == _cards || r.path == otherList) {
           return r.queryParameters['after'] == after
               ? (
@@ -468,7 +490,7 @@ void main() {
   test(
     'guardian paging uses exact authorized child and source comparison before read',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => r.path == _familyCards
             ? r.queryParameters['after'] == null
                   ? (200, List.generate(50, (i) => _summary(i + 1)))
@@ -509,14 +531,108 @@ void main() {
       expect(
         adapter.requests.last.path,
         contains(
-          '/terms/${_summary(51)['termId']}/my-report-card/children/${child(1)['studentId']}',
+          '/terms/${_summary(51)['termId']}/my-report-card/children/${child(1)['studentId']}/exact',
         ),
       );
-      expect(adapter.requests.last.headers[_cursorHeader], isNull);
-      expect(adapter.requests.last.headers[_versionHeader], isNull);
+      expect(
+        adapter.requests.last.headers[_cursorHeader],
+        _summary(51)['cursor'],
+      );
+      expect(adapter.requests.last.headers[_versionHeader], '7');
       expect(
         adapter.requests.every((r) => r.path != _proof && r.path != _cards),
         isTrue,
+      );
+    },
+  );
+
+  test(
+    'guardian requires the selected cursor and version even if legacy detail would succeed',
+    () async {
+      var exactAvailable = false;
+      final adapter = _ReportDirectoryAdapter((r) {
+        if (r.path == _legacyFamilyDetail) return (200, _card);
+        if (r.path == _familyDetail) {
+          return exactAvailable ? (200, _card) : (404, null);
+        }
+        return standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final item = (await directory.releasedReportCards(
+        school,
+        child: linked,
+      )).cards.single;
+      final before = adapter.requests.length;
+      expect(
+        await directory.releasedReportCard(school, item, child: linked),
+        isNull,
+      );
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+        _familyDetail,
+      ]);
+      final requested = adapter.requests.last;
+      expect(requested.headers[_cursorHeader], _summary(1)['cursor']);
+      expect(requested.headers[_versionHeader], '7');
+      expect(requested.headers['Cache-Control'], 'no-store');
+      expect(requested.queryParameters, isEmpty);
+      expect(requested.followRedirects, isFalse);
+
+      exactAvailable = true;
+      final accepted = await directory.releasedReportCard(
+        school,
+        item,
+        child: linked,
+      );
+      expect(accepted?.teacherRemarks, _remarks);
+      expect(
+        adapter.requests.where((r) => r.path == _familyDetail),
+        hasLength(2),
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _legacyFamilyDetail),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'linked exact detail rejects an unverified cache or media envelope',
+    () async {
+      final adapter = _WireAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final item = (await directory.releasedReportCards(
+        school,
+        child: linked,
+      )).cards.single;
+      for (final (cache, media) in [
+        (null, 'application/json'),
+        ('public, no-store', 'application/json'),
+        ('no-store', 'text/html'),
+      ]) {
+        adapter.cacheControl = cache;
+        adapter.media = media;
+        await expectLater(
+          directory.releasedReportCard(school, item, child: linked),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+      }
+      expect(
+        adapter.requests.where((r) => r.path == _familyDetail),
+        hasLength(3),
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _legacyFamilyDetail),
+        isEmpty,
       );
     },
   );
@@ -527,7 +643,7 @@ void main() {
       var unlinked = false;
       var version = 7;
       var detailVersion = 7;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           childrenPath when unlinked => (200, [child(2)]),
           _ when r.path == _familyCards => (
@@ -721,7 +837,7 @@ void main() {
     () async {
       var summary = _summary(1);
       var snapshot = _card;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           _ when r.path == _familyCards => (200, [summary]),
           _ when r.path == _familyDetail => (200, snapshot),
@@ -771,7 +887,7 @@ void main() {
       final secondTarget = '$_cards/children/${child(51)['studentId']}';
       final sourceCursor = child(50)['studentId'];
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           childrenPath when r.queryParameters['after'] == null => (
             200,
@@ -854,7 +970,7 @@ void main() {
     () async {
       var renamed = false;
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           childrenPath when revoked => (200, [child(2)]),
           childrenPath when renamed => (
@@ -908,7 +1024,7 @@ void main() {
     (tester) async {
       var renamed = false;
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           childrenPath when revoked => (200, [child(2)]),
           childrenPath when renamed => (
@@ -949,7 +1065,7 @@ void main() {
       final pending = Completer<(int, Object?)>();
       var held = false;
       var reads = 0;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == childrenPath) {
           if (++reads == 2) {
             held = true;
@@ -1002,7 +1118,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final adapter = DirectoryAdapter(standard);
+      final adapter = _ReportDirectoryAdapter(standard);
       await mount(tester, adapter);
       expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
       expect(find.text('Linked child 1'), findsNothing);
@@ -1028,7 +1144,7 @@ void main() {
   testWidgets(
     'guardian reads a selected section without requests or losing the full report',
     (tester) async {
-      final adapter = DirectoryAdapter(standard);
+      final adapter = _ReportDirectoryAdapter(standard);
       await mount(tester, adapter);
       await tapInList(tester, 'Linked report cards');
       await tapInList(tester, 'Linked child 1');
@@ -1054,7 +1170,7 @@ void main() {
     (tester) async {
       Completer<(int, Object?)>? pending;
       var omitRemarks = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path != _detail) return standard(r);
         final waiting = pending;
         if (waiting != null) return waiting.future;
@@ -1148,9 +1264,9 @@ void main() {
             '/api/v1/schools/$schoolId/academic-years/$historicalYear'
             '/terms/$historyTerm/my-report-card';
         final historicalPath = guardian
-            ? '$currentPath/children/${child(1)['studentId']}'
+            ? '$currentPath/children/${child(1)['studentId']}/exact'
             : '$currentPath/exact';
-        final adapter = DirectoryAdapter((r) {
+        final adapter = _ReportDirectoryAdapter((r) {
           if (r.path == listPath) {
             return r.queryParameters['after'] == anchor
                 ? (200, [historical])
@@ -1182,10 +1298,7 @@ void main() {
         );
         final opened = adapter.requests.last;
         expect(opened.path, historicalPath);
-        expect(
-          opened.headers[_cursorHeader],
-          guardian ? isNull : historical['cursor'],
-        );
+        expect(opened.headers[_cursorHeader], historical['cursor']);
 
         await tester.tap(find.byTooltip('Back'));
         await tester.pumpAndSettle();
@@ -1237,7 +1350,7 @@ void main() {
         '/terms/$_term/',
         '/terms/${later['termId']}/',
       );
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == _cards) {
           return r.queryParameters['after'] == originalAfter
               ? (200, [later])
@@ -1325,50 +1438,46 @@ void main() {
   for (final ranged in [false, true]) {
     for (final incompletePath in [_proof, _cards]) {
       final gate = incompletePath == _proof ? 'learner identity' : 'summary';
-      testWidgets(
-        'own selected report rejects '
-        '${ranged ? 'ranged 200' : '206'} $gate before detail',
-        (tester) async {
-          final adapter = _OwnReportProofEnvelopeAdapter(
-            standard,
-            ranged: ranged,
-          );
-          await mount(tester, adapter);
-          await tapInList(tester, 'My report cards');
-          expect(find.text('Synthetic term 1'), findsOneWidget);
-          expect(adapter.requests.where((r) => r.path == _detail), isEmpty);
+      testWidgets('own selected report rejects '
+          '${ranged ? 'ranged 200' : '206'} $gate before detail', (
+        tester,
+      ) async {
+        final adapter = _OwnReportProofEnvelopeAdapter(
+          standard,
+          ranged: ranged,
+        );
+        await mount(tester, adapter);
+        await tapInList(tester, 'My report cards');
+        expect(find.text('Synthetic term 1'), findsOneWidget);
+        expect(adapter.requests.where((r) => r.path == _detail), isEmpty);
 
-          adapter.incompletePath = incompletePath;
-          final opening = adapter.requests.length;
-          await tapInList(tester, 'Synthetic term 1');
-          expect(find.text('Report card could not be verified'), findsOneWidget);
-          expect(find.text('Learning reflections'), findsNothing);
-          expect(find.text('Released report card not available'), findsNothing);
-          expect(find.text(_remarks), findsNothing);
-          expect(
-            adapter.requests.skip(opening).map((r) => r.path),
-            incompletePath == _proof ? [_proof] : [_proof, _cards],
-          );
+        adapter.incompletePath = incompletePath;
+        final opening = adapter.requests.length;
+        await tapInList(tester, 'Synthetic term 1');
+        expect(find.text('Report card could not be verified'), findsOneWidget);
+        expect(find.text('Learning reflections'), findsNothing);
+        expect(find.text('Released report card not available'), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+        expect(
+          adapter.requests.skip(opening).map((r) => r.path),
+          incompletePath == _proof ? [_proof] : [_proof, _cards],
+        );
 
-          adapter.incompletePath = null;
-          final retry = adapter.requests.length;
-          await tester.tap(find.text('Try again'));
-          await tester.pumpAndSettle();
-          expect(find.text('Learning reflections'), findsOneWidget);
-          final requests = adapter.requests.skip(retry).toList();
-          expect(requests.map((r) => r.path), [_proof, _cards, _detail]);
-          expect(requests[1].queryParameters, {'limit': 50});
-          expect(requests.last.queryParameters, isEmpty);
-          expect(requests.last.headers[_cursorHeader], _summary(1)['cursor']);
-          expect(requests.last.headers[_versionHeader], '7');
-          expect(
-            adapter.requests.where((r) => r.path == _detail),
-            hasLength(1),
-          );
-          expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
-          expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
-        },
-      );
+        adapter.incompletePath = null;
+        final retry = adapter.requests.length;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(find.text('Learning reflections'), findsOneWidget);
+        final requests = adapter.requests.skip(retry).toList();
+        expect(requests.map((r) => r.path), [_proof, _cards, _detail]);
+        expect(requests[1].queryParameters, {'limit': 50});
+        expect(requests.last.queryParameters, isEmpty);
+        expect(requests.last.headers[_cursorHeader], _summary(1)['cursor']);
+        expect(requests.last.headers[_versionHeader], '7');
+        expect(adapter.requests.where((r) => r.path == _detail), hasLength(1));
+        expect(adapter.requests.where((r) => r.path == _legacyDetail), isEmpty);
+        expect(adapter.requests.where((r) => r.path == _familyDetail), isEmpty);
+      });
     }
   }
 
@@ -1389,9 +1498,7 @@ void main() {
           (r) => r.path == _familyCards
               ? (
                   200,
-                  r.queryParameters['after'] == after
-                      ? [selected]
-                      : firstPage,
+                  r.queryParameters['after'] == after ? [selected] : firstPage,
                 )
               : standard(r),
           ranged: ranged,
@@ -1448,8 +1555,11 @@ void main() {
           });
           final detail = detailReads[offset + 2];
           expect(detail.queryParameters, isEmpty);
-          expect(detail.headers[_cursorHeader], isNull);
-          expect(detail.headers[_versionHeader], isNull);
+          expect(detail.headers[_cursorHeader], selected['cursor']);
+          expect(
+            detail.headers[_versionHeader],
+            selected['version'].toString(),
+          );
         }
         expect(detailReads.every((r) => r.method == 'GET'), isTrue);
       },
@@ -1462,7 +1572,7 @@ void main() {
       const unavailable = 'Released report card not available';
       var withdraw = false;
       var denied = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => switch (r.path) {
           _proof when denied => (404, null),
           _detail when withdraw => (404, null),
@@ -1519,7 +1629,7 @@ void main() {
       const unavailable = 'Released report card not available';
       Completer<(int, Object?)>? pending;
       var denied = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == childrenPath && denied) return (200, [child(2)]);
         final waiting = pending;
         if (r.path == _familyDetail && waiting != null) {
@@ -1607,11 +1717,11 @@ void main() {
       final after = first.last['cursor'];
       final exactReport =
           '/api/v1/schools/$schoolId/academic-years/$historicalYear'
-          '/terms/${historical['termId']}/my-report-card/children/${child(1)['studentId']}';
+          '/terms/${historical['termId']}/my-report-card/children/${child(1)['studentId']}/exact';
       final otherReports = '$_cards/children/${child(2)['studentId']}';
       var unavailable = false;
       var revoked = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == childrenPath && revoked) return (200, [child(2)]);
         if (r.path == _familyCards) {
           return r.queryParameters['after'] == after
@@ -1706,7 +1816,7 @@ void main() {
       final firstSibling = '$_cards/children/${child(51)['studentId']}';
       final secondSibling = '$_cards/children/${child(52)['studentId']}';
       var laterDenied = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReportDirectoryAdapter((r) {
         if (r.path == childrenPath) {
           return r.queryParameters['after'] == anchor
               ? laterDenied
@@ -1785,7 +1895,7 @@ void main() {
     'privacy lock cancels pending details and never restores the report',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter(
+      final adapter = _ReportDirectoryAdapter(
         (r) => r.path == _detail ? pending.future : standard(r),
       );
       await mount(tester, adapter);
@@ -1853,7 +1963,10 @@ void main() {
           {'limit': 50, 'after': _summary(50)['cursor']},
           {'limit': 50, 'after': _summary(50)['cursor']},
         ]);
-        expect(adapter.requests.any((r) => r.path.contains('/terms/')), isFalse);
+        expect(
+          adapter.requests.any((r) => r.path.contains('/terms/')),
+          isFalse,
+        );
         expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
       },
     );
@@ -1862,7 +1975,7 @@ void main() {
   testWidgets('no guardian links means no discovery or detail request', (
     tester,
   ) async {
-    final adapter = DirectoryAdapter(
+    final adapter = _ReportDirectoryAdapter(
       (r) => r.path == childrenPath ? (200, []) : standard(r),
     );
     await mount(tester, adapter);
