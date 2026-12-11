@@ -30,15 +30,16 @@ export async function readPersonalCalendarPage(token: string, schoolId: string, 
     return !previous || row.id.toLowerCase() > previous.toLowerCase();
   })) throw new NonAdvancingMyCalendarPage();
   const rows = page.data;
-  const explicitSchoolWideClosures = new Set<string>();
+  const explicitSchoolWideRows = new Set<string>();
   if (Array.isArray(wire)) rows.forEach((row, index) => {
     const raw: unknown = wire[index];
-    if (row.kind === 'CLOSURE' && raw && typeof raw === 'object' &&
+    // Normalized optional labels are not authoritative evidence of school-wide scope.
+    if (raw && typeof raw === 'object' &&
         'classLabel' in raw && raw.classLabel === null && 'section' in raw && raw.section === null) {
-      explicitSchoolWideClosures.add(row.id);
+      explicitSchoolWideRows.add(row.id);
     }
   });
-  return { rows, explicitSchoolWideClosures };
+  return { rows, explicitSchoolWideRows };
 }
 
 export async function myCalendarEvents(token: string, schoolId: string, window: CalendarWindow) {

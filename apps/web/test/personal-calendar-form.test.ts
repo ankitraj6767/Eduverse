@@ -342,3 +342,34 @@ test('signed calendar continuation does not show event or seats from a nonadvanc
     assert.deepEqual(f.requests,['/api/v1/me/schools',calendarCaps,scopedCalendar,...(own?[ownSeatPath]:[])]);
   }
 });
+
+test('published calendar dates distinguish verified school and class closure scope from absent audience fields',async()=>{
+  const dates={from:'2025-09-03',to:'2025-09-30'};
+  const parent='/api/v1/me/schools';
+  const query=calendarPath+'?from='+dates.from+'&to='+dates.to+'&limit=25';
+  const titles=['Synthetic school closure','Synthetic class closure','Synthetic closure with omitted audience',
+    'Synthetic closure missing both audience fields'];
+  const rows=[
+    closure,
+    {...closure,id:closure.id.slice(0,-1)+'2',title:titles[1],classLabel:'Fixture class',section:'B'},
+    {...closure,id:closure.id.slice(0,-1)+'3',title:titles[2],classLabel:undefined},
+    {...closure,id:closure.id.slice(0,-1)+'4',title:titles[3],classLabel:undefined,section:undefined},
+  ];
+  const f=fixture({own:ownerProof,calendar:()=>Response.json(rows)});
+  const html=await f.render(dates);
+  const cards=Object.fromEntries([...html.matchAll(/<li[^>]*>.*?<h3>([^<]+)<\/h3>(.*?)<\/li>/g)].map(([,title,content])=>[title,content]));
+  assert.match(cards[titles[0]],/School-wide.*Attendance marking is closed.*Verify published closure/);
+  assert.match(cards[titles[1]],/Fixture class · Section B.*Attendance marking is closed/);
+  assert.doesNotMatch(cards[titles[1]],/Verify published closure/);
+  for(const title of titles.slice(2)){
+    assert.match(cards[title],/2025-09-04.*Audience could not be verified/);
+    assert.doesNotMatch(cards[title],/School-wide|Attendance marking is closed|Verify published closure/);
+  }
+  assert.doesNotMatch(html,/Synthetic private learner label/);
+  assert.deepEqual(f.requests,[parent,query,ownPath]);
+  const unknown=fixture({own:ownerProof,calendar:()=>Response.json(rows.slice(2))});
+  const body=await unknown.render(dates);
+  assert.match(body,/Synthetic closure missing both audience fields/);
+  assert.doesNotMatch(body,/Verify published closure|Attendance marking is closed/);
+  assert.deepEqual(unknown.requests,[parent,query]);
+});

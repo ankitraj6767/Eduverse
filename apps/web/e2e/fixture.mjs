@@ -1984,7 +1984,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/my-calendar-closure') {
     if (request.method === 'POST') {
       const { mode } = JSON.parse(await read(request));
-      if (![null, 'on', 'list-partial', 'point-partial'].includes(mode)) return json(400, {});
+      if (![null, 'on', 'list-partial', 'point-partial', 'audience-missing'].includes(mode)) return json(400, {});
       if (mode === null || personalClosureMode === null) personalClosurePointReads = 0;
       personalClosureMode = mode;
     } else if (request.method !== 'GET') return json(405, {});
@@ -2357,6 +2357,10 @@ const requestHandler = async (request, response) => {
     if (!from || !to || from > to || Date.parse(to) - Date.parse(from) > 366 * 86400000) return json(400, {});
     personalCalendarCalls.push({ tenant, from, to, after });
     const source = personalClosureMode === null ? personalCalendarRows : [...personalCalendarRows, personalSchoolClosure];
+    if (student && tenant === school && personalClosureMode === 'audience-missing') source.push({
+      ...personalSchoolClosure, id: '23abc421-2590-4820-bb81-000000000002',
+      title: 'Recorded closure with missing audience', classLabel: undefined,
+    });
     const visible = source.filter((row) => row.tenant === tenant && row.state === 'PUBLISHED' && row.id > after &&
       row.startsOn <= to && row.endsOn >= from && (row.scope === 'school' ||
         (row.scope === 'linked' && (student || family)) || (row.scope === 'assigned' && staff && tenant === instructorSchool)));

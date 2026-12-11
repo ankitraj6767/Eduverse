@@ -32,7 +32,7 @@ export default async function MyCalendarPage({ params, searchParams }: {
           (error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return { kind: 'unverified' as const };
       throw error;
-    })) : { kind: 'received' as const, rows: [], explicitSchoolWideClosures: new Set<string>() };
+    })) : { kind: 'received' as const, rows: [], explicitSchoolWideRows: new Set<string>() };
   const incomplete = received.kind === 'unverified';
   const result = received.kind === 'received' ? received.rows : null;
   const rows = result?.slice(0, MY_CALENDAR_PAGE) ?? [];
@@ -42,8 +42,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
     .filter((row) => mayOfferEventRegistration(row, registrationCaps))
     .map(async(row) => [row.id, memberEventUrl(school.id, await sealMemberEvent(key(), token, school.id,
       {kind:'event',event:row.id,range}))] as const)) : []);
-  const closureRows = received.kind === 'received'
-    ? rows.filter((row) => received.explicitSchoolWideClosures.has(row.id)) : [];
+  const schoolWideRows = received.kind === 'received' ? received.explicitSchoolWideRows : null;
+  const closureRows = rows.filter((row) => row.kind === 'CLOSURE' && schoolWideRows?.has(row.id));
   const ownClosureLinks = new Map(range && closureRows.length && await canCheckOwnSchoolClosure(token, school.id)
     ? await Promise.all(closureRows.map(async (row) => [row.id, schoolClosureUrl(school.id,
         await sealOwnSchoolClosure(key(), token, school.id, {
@@ -81,10 +81,12 @@ export default async function MyCalendarPage({ params, searchParams }: {
             <h3>{row.title}</h3>
             <p><time dateTime={row.startsOn}>{row.startsOn}</time>{row.endsOn !== row.startsOn &&
               <> through <time dateTime={row.endsOn}>{row.endsOn}</time></>}</p>
-            <p className="hint">{row.classLabel ? row.classLabel + ' · Section ' + row.section : 'School-wide'}</p>
+            <p className="hint">{row.classLabel ? row.classLabel + ' · Section ' + row.section :
+              schoolWideRows?.has(row.id) ? 'School-wide' : 'Audience could not be verified'}</p>
             {registrationEntries.has(row.id) && <a className="button secondary" href={registrationEntries.get(row.id)}
               aria-label={'View registration for ' + row.title}>View registration</a>}
-            {row.kind === 'CLOSURE' && <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
+            {row.kind === 'CLOSURE' && (row.classLabel !== null || schoolWideRows?.has(row.id)) &&
+              <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
             {ownClosureLinks.has(row.id) && <a className="button secondary" href={ownClosureLinks.get(row.id)}>
               Verify published closure
             </a>}

@@ -66,7 +66,7 @@ test('assigned staff see exact class dates, while ordinary members see only scho
 });
 
 const closureStats = 'http://127.0.0.1:8024/health/my-calendar-closure';
-type ClosureFixtureMode = 'on' | 'list-partial' | 'point-partial' | null;
+type ClosureFixtureMode = 'on' | 'list-partial' | 'point-partial' | 'audience-missing' | null;
 const ownClosureTitle = 'Recorded school-wide closure';
 const ownClosureId = '23abc421-2590-4820-bb81-000000000001';
 
@@ -157,5 +157,28 @@ test.describe('exact own school-wide closure', () => {
     await expect(page.getByRole('heading', { name: ownClosureTitle, exact: true })).toHaveCount(0);
     await expect(verify).toHaveCount(0);
     expect((await trace()).pointReads).toBe(2);
+  });
+
+  test('an ordinary learner sees definite class and school closure effects but not an unverified audience claim', async ({ page, context, request }) => {
+    await setMode(request, 'audience-missing');
+    await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    await login(page);
+    expect((await page.goto(base + dates))?.headers()['cache-control']).toContain('no-store');
+    const card = (name: string) => page.getByRole('listitem').filter({ has: page.getByRole('heading', { name, exact: true }) });
+    const unknown = card('Recorded closure with missing audience');
+    await expect(unknown.getByText('Audience could not be verified', { exact: true })).toBeVisible();
+    await expect(unknown.locator('time')).toHaveText(['2025-09-06', '2025-09-07']);
+    await expect(unknown.getByText(/School-wide|Attendance marking is closed/)).toHaveCount(0);
+    await expect(unknown.getByRole('link', { name: 'Verify published closure' })).toHaveCount(0);
+
+    const school = card(ownClosureTitle);
+    await expect(school.getByText('School-wide', { exact: true })).toBeVisible();
+    await expect(school.getByText(/Attendance marking is closed/)).toBeVisible();
+    await expect(school.getByRole('link', { name: 'Verify published closure' })).toBeVisible();
+    const classCard = card('Linked class closure');
+    await expect(classCard.getByText('Grade 1 · Section A')).toBeVisible();
+    await expect(classCard.getByText(/Attendance marking is closed/)).toBeVisible();
+    await expect(classCard.getByRole('link', { name: 'Verify published closure' })).toHaveCount(0);
+    expect((await (await request.get(closureStats)).json()).pointReads).toBe(0);
   });
 });
