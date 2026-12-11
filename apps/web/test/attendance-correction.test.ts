@@ -167,7 +167,7 @@ const pendingNotice=/A correction for this student on this date is already await
 const denied=new Error('Synthetic not found');
 const chooserQuery={year:id,class:id,date:scope.date,student:id,after,markAfter};
 type Source = typeof correctionContracts.sourceMark._output;
-function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean;actualDecision?:boolean;source?:Source[];choice?:string;renderedDecision?:Reply}={}){
+function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boolean;actualDecision?:boolean;source?:Source[];choice?:string;renderedDecision?:Reply;reads?:Partial<Record<'history'|'marks',()=>Error|undefined>>}={}){
   const canRequest=opts.canRequest??true,canDecide=opts.canDecide??false;
   const permissions=[...(canRequest?[correctionContracts.CORRECTIONS_REQUEST]:[]),
     ...(canDecide?[correctionContracts.CORRECTIONS_DECIDE]:[])];
@@ -193,8 +193,14 @@ function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boole
       assert.equal(method,'GET');
       if(url===path+'/capabilities')return Response.json({canRequest,canDecide,requiresApprovalForExisting:!opts.actualDecision,
         classLabel:'Grade 6',section:'C',yearLabel:'2026'});
-      if(url.startsWith(path+'?')) return Response.json(currentRows);
+      if(url.startsWith(path+'?')) {
+        const failure=opts.reads?.history?.();
+        if(failure)throw failure;
+        return Response.json(currentRows);
+      }
       assert.ok(url.startsWith(path+'/source-marks?'));
+      const failure=opts.reads?.marks?.();
+      if(failure)throw failure;
       return Response.json(opts.source??[{studentId:id,studentName:view.studentName,status:'LATE',revision:5}]);
     },
   };
@@ -356,5 +362,37 @@ test('the pending decision recovery uses the correction history cursor, not the 
   assert.deepEqual(Object.fromEntries(url.searchParams),{year:id,class:id,date:scope.date,after});
   assert.doesNotMatch(html,/Reload current attendance/);
   assert.match(html,/<button class="button secondary" type="submit" disabled="">Save decision/);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('an unavailable correction read keeps the exact dates and both queues for an explicit safe retry',async()=>{
+  for(const leg of ['history','marks'] as const){
+    let online=false;
+    const f=correctionPage([],{
+      reads:{[leg]:()=>online?undefined:leg==='history'?new FixtureApiError(503):new DOMException('Read timeout','TimeoutError')},
+    });
+    const loading=await f.render();
+    assert.match(loading,/Attendance corrections could not be checked/);
+    assert.doesNotMatch(loading,/Synthetic Learner|Exact request editor|Existing decision component|No correction requests|No existing attendance marks/);
+    const href=loading.match(/<a[^>]*href="([^"]+)">Reload these attendance corrections<\/a>/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,'/workspace/'+id+'/attendance/corrections');
+    assert.deepEqual(Object.fromEntries(retry.searchParams),chooserQuery);
+    online=true;
+    const fresh=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(fresh,/Synthetic Learner.*Recorded as Late.*Revision 5/);
+    assert.match(fresh,/Exact request editor/);
+    assert.doesNotMatch(fresh,/Attendance corrections could not be checked/);
+    const history=path+'?limit='+(correctionContracts.CORRECTION_PAGE+1)+'&after='+after,marks=path+'/source-marks?limit='+(correctionContracts.CORRECTION_PAGE+1)+'&after='+markAfter;
+    assert.deepEqual(f.calls,[path+'/capabilities',history,marks,path+'/capabilities',history,marks]);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+test('explicit authorization denial still wins if the independent source mark read is temporarily unavailable',async()=>{
+  const f=correctionPage([],{
+    reads:{history:()=>new FixtureApiError(403),marks:()=>new FixtureApiError(503)},
+  });
+  await assert.rejects(f.render(),(error:unknown)=>error instanceof FixtureApiError&&error.status===403);
   assert.deepEqual(f.writes,[]);
 });

@@ -17,6 +17,12 @@ export const metadata: Metadata = { title: 'Attendance corrections', robots: { i
 export const dynamic = 'force-dynamic';
 const states = { PENDING: 'Awaiting review', APPROVED: 'Approved', REJECTED: 'Rejected' };
 
+function recoverCorrectionRead(error: unknown): null {
+  if ((error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
+      (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+  throw error;
+}
+
 function Pages({ first, next, label }: { first?: string; next?: string; label: string }) {
   return first || next ? <nav className="pagination" aria-label={label}>
     {first && <a className="button secondary" href={first}>First page</a>}
@@ -39,10 +45,26 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
   const mayRequest = rights.canRequest && school.permissions.includes(CORRECTIONS_REQUEST);
   const mayDecide = rights.canDecide && school.permissions.includes(CORRECTIONS_DECIDE);
   if ((!mayRequest && !mayDecide) || (!mayRequest && (student || markAfter))) notFound();
+  // Only degrade known temporary reads individually so an authorization
+  // denial from the other read still reaches the normal access handler.
   const [corrections, marks] = await academicView(Promise.all([
-    attendanceCorrections(token, scope, after),
-    mayRequest ? attendanceCorrectionSourceMarks(token, scope, markAfter) : [],
+    attendanceCorrections(token, scope, after).catch(recoverCorrectionRead),
+    mayRequest ? attendanceCorrectionSourceMarks(token, scope, markAfter).catch(recoverCorrectionRead) : [],
   ]));
+  const workspace = '/workspace/' + school.id;
+  const canReadAttendance = canAccessAttendance(school.permissions);
+  const attendanceUrl = canReadAttendance ? workspace + '/attendance?' + new URLSearchParams({ year, class: classId, date }) : workspace;
+  const caption = [rights.yearLabel, rights.classLabel, rights.section ? 'Section ' + rights.section : '', date].filter(Boolean).join(' · ');
+  const back = <p><a className="button secondary" href={attendanceUrl}>{canReadAttendance ? 'Back to class attendance' : 'Back to school workspace'}</a></p>;
+  if (corrections === null || marks === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Attendance corrections" caption={caption}>
+    {back}
+    <section className="panel" aria-labelledby="corrections-read-unavailable">
+      <h2 id="corrections-read-unavailable">Attendance corrections could not be checked</h2>
+      <p role="alert">No marks or requests are shown. Reload this date before submitting or deciding a correction.</p>
+      <p><a className="button secondary" href={correctionsUrl(scope, { after, markAfter, student })}>Reload these attendance corrections</a></p>
+    </section>
+  </HomeworkFrame>;
   const page = corrections.slice(0, CORRECTION_PAGE);
   const source = marks.slice(0, CORRECTION_PAGE);
   // An observed newer mark permanently invalidates this request's original
@@ -55,13 +77,9 @@ export default async function AttendanceCorrectionsPage({ params, searchParams }
   const hasVisiblePending = selected && page.some((row) => row.studentId === selected.studentId && row.state === 'PENDING');
   const lastMark = source.at(-1);
   const lastCorrection = page.at(-1);
-  const workspace = '/workspace/' + school.id;
-  const canReadAttendance = canAccessAttendance(school.permissions);
-  const attendanceUrl = canReadAttendance ? workspace + '/attendance?' + new URLSearchParams({ year, class: classId, date }) : workspace;
-  const caption = [rights.yearLabel, rights.classLabel, rights.section ? 'Section ' + rights.section : '', date].filter(Boolean).join(' · ');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Attendance corrections" caption={caption}>
     <p className="lead">Correction requests on <time dateTime={date}>{date}</time> are private. Only approval by a different authorized staff member changes the official mark.</p>
-    <p><a className="button secondary" href={attendanceUrl}>{canReadAttendance ? 'Back to class attendance' : 'Back to school workspace'}</a></p>
+    {back}
     <form className="panel attendance-date" action={workspace + '/attendance/corrections'} method="get" aria-label="Choose date for correction history">
       <input type="hidden" name="year" value={year} />
       <input type="hidden" name="class" value={classId} />

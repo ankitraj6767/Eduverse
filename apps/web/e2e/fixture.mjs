@@ -674,8 +674,10 @@ const correctionFixtureDay = '2025-07-10';
 const correctionFixtureStudent = 'f4140406-c255-4030-832e-9e09760a5dbc';
 const correctionFixtureKey = seedGrade + ':' + correctionFixtureDay;
 const fixtureCorrections = new Map();
+let correctionReadFault = null;
 function resetCorrections() {
   fixtureCorrections.clear();
+  correctionReadFault = null;
   attendanceMarks.set(correctionFixtureKey, new Map([[correctionFixtureStudent, { studentId: correctionFixtureStudent, status: 'ABSENT', revision: 1 }]]));
 }
 resetCorrections();
@@ -1964,6 +1966,11 @@ const requestHandler = async (request, response) => {
     if (request.method !== 'POST') return json(405, {});
     const body = JSON.parse(await read(request));
     if (body.reset === true) { resetCorrections(); return json(200, { reset: true }); }
+    if ('readFault' in body) {
+      if (body.readFault !== null && !['history', 'marks'].includes(body.readFault)) return json(400, {});
+      correctionReadFault = body.readFault;
+      return json(200, { readFault: correctionReadFault });
+    }
     if (!['PRESENT','ABSENT','LATE','EXCUSED'].includes(body.status)) return json(400, {});
     attendanceMarks.get(correctionFixtureKey).set(correctionFixtureStudent, { ...mark, status: body.status, revision: mark.revision + 1 });
     return json(200, { updated: true });
@@ -2580,10 +2587,14 @@ const requestHandler = async (request, response) => {
     });
     if (request.method === 'GET' && operation === 'source-marks') {
       if (!canRequest) return json(403, {});
+      if (correctionReadFault === 'marks') return json(503, {});
       return json(200, page([...bucket.values()].map((record) => ({ ...record, studentName: name(record.studentId),
         extraNumber: 'Never expose roster metadata' })), 'studentId'));
     }
-    if (request.method === 'GET' && !operation) return json(200, page([...fixtureCorrections.values()], 'id').map(view));
+    if (request.method === 'GET' && !operation) {
+      if (correctionReadFault === 'history') return json(503, {});
+      return json(200, page([...fixtureCorrections.values()], 'id').map(view));
+    }
     if (request.method === 'POST' && !operation) {
       if (!canRequest) return json(403, {});
       const { studentId, requestedStatus, expectedMarkRevision, reason } = JSON.parse(await read(request));

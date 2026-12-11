@@ -131,3 +131,40 @@ test('a correction-only reviewer can select a school date without loading the cl
     expect(Object.fromEntries(new URL(reviewer.url()).searchParams)).toEqual({ year, class: group, date: unauthorizedDate });
   } finally { await reviewerContext.close(); }
 });
+
+
+test('temporary correction history or mark outages preserve both selected pages for one manual read', async ({ page, request }) => {
+  expect((await request.post(control, { data: { reset: true } })).ok()).toBeTruthy();
+  const initialMark = await (await request.get(control)).json();
+  await login(page);
+  const selected = {
+    year, class: group, date,
+    after: '266ec2d9-d684-49d8-8c9b-ab8410aff407',
+    markAfter: '266ec2d9-d684-49d8-8c9b-ab8410aff408',
+    student: studentId,
+  };
+  const exact = school + '/attendance/corrections?' + new URLSearchParams(selected);
+  try {
+    for (const readFault of ['history', 'marks']) {
+      expect((await request.post(control, { data: { readFault } })).ok()).toBeTruthy();
+      await page.goto(exact);
+      await expect(page.getByRole('heading', { name: 'Attendance corrections could not be checked' })).toBeVisible();
+      await expect(page.getByText('Synthetic Learner', { exact: false })).toHaveCount(0);
+      await expect(page.getByText('No correction requests are available on this page.')).toHaveCount(0);
+      await expect(page.getByRole('form', { name: 'Request attendance correction' })).toHaveCount(0);
+      await expect(page.getByRole('form', { name: /^Decide correction for/ })).toHaveCount(0);
+      const retry = page.getByRole('link', { name: 'Reload these attendance corrections' });
+      await expect(retry).toHaveAttribute('href', exact);
+      expect((await request.post(control, { data: { readFault: null } })).ok()).toBeTruthy();
+      // Recovery is an explicit new navigation, not an automatic request or submit.
+      await expect(retry).toBeVisible();
+      await retry.click();
+      await expect(page.getByRole('form', { name: 'Request attendance correction' })).toBeVisible();
+      await expect(page.getByText('Synthetic Learner · Recorded as Absent · Revision 1')).toBeVisible();
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(selected);
+      expect(await (await request.get(control)).json()).toEqual(initialMark);
+    }
+  } finally {
+    await request.post(control, { data: { readFault: null } });
+  }
+});
