@@ -25,12 +25,12 @@ const queue=[...Array.from({length:20},(_,i)=>({...historical,id:id(i+11),summar
 
 function fixture(mixed=false){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
-  let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200;
+  let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200,triaged=false;
   const writes:unknown[]=[],revalidations:string[]=[];
   let writeHeaders:HeadersInit={'Cache-Control':'no-store'};
   let listHeaders:HeadersInit={'Cache-Control':'no-store'};
   let detailHeaders:HeadersInit={'Cache-Control':'no-store'};
-  const row=()=>terminal?historical:active;
+  const row=()=>terminal?historical:triaged?{...active,state:'TRIAGED',revision:1}:active;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -40,6 +40,7 @@ function fixture(mixed=false){
     if(url.pathname===put){
       assert.equal(options?.method,'PUT');assert.equal(url.search,'');assert.equal(typeof options?.body,'string');
       writes.push(JSON.parse(options!.body as string));
+      if(writeStatus===200)triaged=true;
       return Response.json({id:request,state:'TRIAGED',revision:1},{status:writeStatus,headers:writeHeaders});
     }
     assert.equal(options?.method,'GET');
@@ -72,9 +73,9 @@ function fixture(mixed=false){
       if(!name.startsWith('.'))return external(name);
       if(name.endsWith('/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)};
-      if(name.endsWith('/form'))return {MaintenanceTriageForm:()=>knownOnly
+      if(name.endsWith('/form'))return {MaintenanceTriageForm:({reloadUrl}:{reloadUrl?:string})=>knownOnly
         ?createElement('span',{},'Synthetic permitted known-ID triage')
-        :manager?createElement('span',{},'Synthetic guided exact triage'):assert.fail('No write controls for the read-only actor')};
+        :manager?createElement('a',{href:reloadUrl},'Synthetic guided exact triage'):assert.fail('No write controls for the read-only actor')};
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -155,10 +156,10 @@ test('missing, malformed, repeated, equal or later navigation hints do not block
   }
   f.asOpen();
   const later=await f.render('list',{after});
-  assert.deepEqual(query(link(later,'Synthetic historical entry')),{});
+  assert.deepEqual(query(link(later,'Synthetic historical entry')),{queueAfter:after});
   const open=await f.render('detail',{queueAfter:after});
   assert.match(open,/Open · Revision 0/);
-  assert.deepEqual(query(link(open,'Back to exact facility queue')),{});
+  assert.deepEqual(query(link(open,'Back to exact facility queue')),{after});
   f.setDetailStatus(404);
   await assert.rejects(f.render('detail',{queueAfter:after}),err=>err===denied);
   assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
@@ -250,7 +251,7 @@ test('active exact detail shows no report or controls for an unverified selected
     const body=await f.render('detail',{queueAfter:after});
     assert.match(body,/The exact request could not be verified/);
     assert.doesNotMatch(body,/Synthetic guided exact triage|Synthetic historical entry|Open · Revision/);
-    const retry=link(body,'Recheck this exact request');assert.equal(retry.pathname,detail);assert.equal(retry.search,'');
+    const retry=link(body,'Recheck this exact request');assert.equal(retry.pathname,detail);assert.deepEqual(query(retry),{queueAfter:after});
     assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
     assert.deepEqual(f.writes,[]);
   }
@@ -289,4 +290,32 @@ test('an unverifiable write receipt gives no status confirmation or replay in gu
       assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);assert.deepEqual(f.revalidations,[]);
     }
   }
+});
+
+test('a guided active maintenance review preserves the exact queue page across action, reload and return',async()=>{
+  const f=fixture();f.asGuided();
+  const later=link(await f.render('list'),'Next page');
+  assert.deepEqual(query(later),{after});
+  const selected=link(await f.render('list',query(later)),'Synthetic historical entry');
+  assert.equal(selected.pathname,detail);
+  assert.deepEqual(query(selected),{queueAfter:after});
+  const exact=await f.render('detail',query(selected));
+  assert.match(exact,/Open · Revision 0/);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+  const reload=link(exact,'Synthetic guided exact triage');
+  assert.equal(reload.href,selected.href);
+  assert.equal((await f.submit()).kind,'saved');
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request,put]);
+  assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);
+  const refreshed=await f.render('detail',query(reload));
+  assert.match(refreshed,/Triaged · Revision 1/);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+  const back=link(refreshed,'Back to exact facility queue');
+  assert.equal(back.href,later.href);
+  assert.match(await f.render('list',query(back)),/Synthetic historical entry/);
+  assert.deepEqual(f.calls,[...authorised,review+'?limit=21&after='+after]);
+  f.dropRead();
+  await assert.rejects(f.render('detail',query(reload)),err=>err===denied);
+  assert.deepEqual(f.calls,authorised);
+  assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);
 });

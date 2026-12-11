@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
 import {IncompleteMaintenanceHistory,readStaffFacilityMaintenanceQueue} from '../../../../../../lib/staff-maintenance-api';
-import {MAINTENANCE_KIND_LABELS,MAINTENANCE_PAGE,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,isTerminalMaintenanceState,nextMaintenanceStates,staffMaintenanceHome,staffMaintenancePath,staffMaintenanceQueueQuery,
+import {MAINTENANCE_KIND_LABELS,MAINTENANCE_PAGE,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,exactMaintenanceReviewPath,isTerminalMaintenanceState,staffMaintenanceHome,staffMaintenancePath,staffMaintenanceQueueQuery,
   staffMaintenanceScope} from '../../../../../../lib/staff-maintenance-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../my-report-cards/print-controls';
@@ -51,9 +51,7 @@ export default async function ExactFacilityMaintenanceQueue({params,searchParams
       {data===null?<><p role="alert">This page could not be verified. No request status is shown.</p>
         <p><a href={queuePath(after)}>Recheck this exact page</a></p></>
         : rows.length?<ul className={styles.items}>{rows.map(row=><li className={styles.item} key={row.id}>
-          <h3><a href={staffMaintenancePath(scope,row.id)+
-            (closed?'?'+new URLSearchParams({queueView:'closed',...(after?{queueAfter:after}:{})}):
-            after&&nextMaintenanceStates(row.state).length===0?'?'+new URLSearchParams({queueAfter:after}):'')}>{row.summary}</a></h3>
+          <h3><a href={exactMaintenanceReviewPath(scope,row.id,after,closed)}>{row.summary}</a></h3>
           <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]}</p>
           {closed&&<p>Last recorded change <time dateTime={row.changedAt}>{format.format(new Date(row.changedAt))}</time> UTC.</p>}
         </li>)}</ul>:<p>{closed?'No closed requests were returned on this page.':'No reports were found for this facility on this page.'}</p>}

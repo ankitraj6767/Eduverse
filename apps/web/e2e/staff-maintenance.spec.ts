@@ -82,3 +82,56 @@ test('guided legal transitions reprove exact current revision; manage-only sends
   expect(calls.filter(call=>call.tenant===full&&call.method==='PUT').map(call=>call.body))
     .toEqual([{state:'TRIAGED',expectedRevision:0},{state:'IN_PROGRESS',expectedRevision:1},{state:'RESOLVED',expectedRevision:2}]);
 });
+
+test('an active page-two maintenance request returns to the same exact queue after triage and reload',async({page,request})=>{
+  await signIn(page);
+  const queue=room(full),name='Fictional fixture 22';
+  const id='f00030fe-02b7-4ed2-8d27-000000000022',detail=room(full,facility,id);
+  const selectedWrites=async()=>{
+    const reply=await request.get(stats);
+    expect(reply.ok()).toBeTruthy();
+    const entries=await reply.json() as {tenant:string;method:string;id?:string;body?:{state:string;expectedRevision:number}}[];
+    return entries.filter(entry=>entry.tenant===full&&entry.method==='PUT'&&entry.id===id).map(entry=>entry.body);
+  };
+  expect(await selectedWrites()).toEqual([]);
+  await page.goto(queue);
+  const list=page.getByRole('region',{name:'Exact physical issue queue'});
+  const next=list.getByRole('link',{name:'Next page',exact:true});
+  const later=await next.getAttribute('href');
+  expect(later).toMatch(/[?]after=[0-9a-f-]{36}$/);
+  const cursor=new URL(later!,'http://127.0.0.1:3024').searchParams.get('after');
+  expect(cursor).not.toBeNull();
+  await next.click();
+  const target=list.getByRole('link',{name,exact:true});
+  const selected=detail+'?'+new URLSearchParams({queueAfter:cursor!});
+  await expect(target).toHaveAttribute('href',selected);
+  await target.click();
+  const record=page.getByRole('region',{name:'Physical request details'});
+  await expect(record.getByRole('heading',{name,exact:true})).toBeVisible();
+  await expect(record.getByText('Equipment · Open · Revision 0')).toBeVisible();
+  const form=page.getByRole('form',{name:'Review exact maintenance transition'});
+  await form.getByRole('combobox',{name:/Next maintenance status/}).selectOption('TRIAGED');
+  await form.getByRole('checkbox').check();
+  await form.getByRole('button',{name:'Save reviewed maintenance status'}).click();
+  await expect(record.getByText('Equipment · Triaged · Revision 1')).toBeVisible();
+  expect(await selectedWrites()).toEqual([{state:'TRIAGED',expectedRevision:0}]);
+
+  // The successful refresh can replace the form when its revision key changes.
+  // Reload the live exact page explicitly rather than waiting for a transient form result.
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(selected);
+  expect((await page.reload())?.headers()['cache-control']).toContain('no-store');
+  await expect(record.getByText('Equipment · Triaged · Revision 1')).toBeVisible();
+  const back=page.getByRole('link',{name:'Back to exact facility queue'});
+  await expect(back).toHaveAttribute('href',later!);
+  await back.click();
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(later);
+  await expect(list.getByRole('link',{name,exact:true})).toBeVisible();
+  await expect(list.getByRole('link',{name:summary,exact:true})).toHaveCount(0);
+
+  for(const hint of ['queueAfter=not-a-cursor','queueAfter='+id,'queueAfter='+cursor+'&queueAfter='+cursor]){
+    expect((await page.goto(detail+'?'+hint))?.status()).toBe(200);
+    await expect(record.getByRole('heading',{name,exact:true})).toBeVisible();
+    await expect(back).toHaveAttribute('href',queue);
+  }
+  expect(await selectedWrites()).toEqual([{state:'TRIAGED',expectedRevision:0}]);
+});

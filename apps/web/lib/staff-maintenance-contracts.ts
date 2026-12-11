@@ -59,3 +59,15 @@ export function closedMaintenanceQueuePath(scope:StaffMaintenanceScope,after?:st
   const base=staffMaintenancePath(scope,undefined,after);
   return base+(after?'&':'?')+'view=closed';
 }
+
+// A queue cursor locates an already-authorized list page; it is never a record lookup input.
+export function maintenanceQueueReturnAfter(request:string,rawAfter:unknown){
+  const after=maintenanceId.safeParse(rawAfter);
+  return after.success&&after.data<maintenanceId.parse(request)?after.data:undefined;
+}
+export function exactMaintenanceReviewPath(scope:StaffMaintenanceScope,request:string,rawAfter?:unknown,closed=false){
+  const base=staffMaintenancePath(scope,request);
+  const after=maintenanceQueueReturnAfter(request,rawAfter);
+  const query=new URLSearchParams({...(closed?{queueView:'closed'}:{}),...(after?{queueAfter:after}:{})});
+  return query.size?base+'?'+query:base;
+}

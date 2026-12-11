@@ -9,7 +9,7 @@ const subscribe=()=>()=>{};
 const clientReady=()=>true;
 const serverReady=()=>false;
 
-export function MaintenanceTriageForm({scope,review}:{scope:StaffMaintenanceScope;review:StaffMaintenanceRequest|null}){
+export function MaintenanceTriageForm({scope,review,reloadUrl}:{scope:StaffMaintenanceScope;review:StaffMaintenanceRequest|null;reloadUrl?:string}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [request,setRequest]=useState('');
   const [revision,setRevision]=useState('');
@@ -54,6 +54,6 @@ export function MaintenanceTriageForm({scope,review}:{scope:StaffMaintenanceScop
     </fieldset>
     {result.message&&<p role={result.kind==='saved'?'status':'alert'}>{result.message}</p>}
     {result.receipt&&<p className={styles.instructions}>Receipt: {result.receipt.id} · {MAINTENANCE_STATE_LABELS[result.receipt.state]} · Revision {result.receipt.revision}.</p>}
-    {settled&&<p><a href={staffMaintenancePath(scope,review?.id)}>Reload exact maintenance workspace</a></p>}
+    {settled&&<p><a href={reloadUrl??staffMaintenancePath(scope,review?.id)}>Reload exact maintenance workspace</a></p>}
   </form>;
 }
