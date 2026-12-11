@@ -169,3 +169,53 @@ test('incomplete publication stays unconfirmed until staff manually reads the sa
   const trail=(await(await request.get(stats)).json()).filter((row:{id:string})=>row.id===id);
   expect(trail).toEqual([{id,event:'create',year,cls},{id,event:'PUBLISHED',year,cls}]);
 });
+
+for(const mode of ['confirmed','unconfirmed'] as const){
+  test('private draft '+mode+' from the next class page returns to that page',async({page,request})=>{
+    const set=async(value:typeof mode|null)=>expect((await request.post(stats+'/draft-navigation',{
+      headers:{'x-staff-draft-navigation-fixture':'1'},data:{mode:value},
+    })).ok()).toBe(true);
+    const changes=async():Promise<{id:string;event:string;year:string;cls:string}[]>=>await(await request.get(stats)).json();
+    await login(page);
+    await set(mode);
+    try{
+      await page.goto(teacher+base+scope);
+      const next=page.getByRole('navigation',{name:'Announcement pages'}).getByRole('link',{name:'Next page'});
+      const current=new URL((await next.getAttribute('href'))!,page.url());
+      const after=current.searchParams.get('after')!;
+      expect(after).toBe('00000000-0000-4000-8000-000000000024');
+      await next.click();
+      await expect(page.getByRole('link',{name:'Synthetic navigation notice 25'})).toBeVisible();
+      await expect(page.getByRole('link',{name:'Synthetic navigation notice 24'})).toHaveCount(0);
+      const before=(await changes()).length;
+      const create=page.getByRole('form',{name:'Create announcement draft'});
+      const title='Synthetic navigation '+mode;
+      await create.getByLabel('Announcement title').fill(title);
+      await create.getByLabel('Announcement text').fill('The draft stays private.');
+      await create.getByRole('button',{name:'Save private announcement draft'}).click();
+      const open=create.getByRole('link',{name:'Open created announcement draft'});
+      if(mode==='confirmed'){
+        await expect(open).toBeVisible();
+        const exact=new URL((await open.getAttribute('href'))!,page.url());
+        expect(exact.searchParams.get('listAfter')).toBe(after);
+        await open.click();
+        await expect(page.getByRole('heading',{name:title,level:1})).toBeVisible();
+        await expect(page.getByRole('region',{name:'Exact announcement text'})
+          .getByText(/^Status:\s*Private draft$/)).toBeVisible();
+        const back=page.getByRole('link',{name:'Back to announcements for this audience'});
+        await expect(back).toHaveAttribute('href',current.pathname+current.search);
+        await back.click();
+      }else{
+        await expect(create.getByRole('alert')).toContainText('The change could not be confirmed');
+        await expect(open).toHaveCount(0);
+        const reload=create.getByRole('link',{name:/Reload .*discards unsaved text/});
+        await expect(reload).toHaveAttribute('href',current.pathname+current.search);
+        await reload.click();
+      }
+      await expect(page).toHaveURL(current.href);
+      await expect(page.getByRole('link',{name:'Synthetic navigation notice 25'})).toBeVisible();
+      const events=(await changes()).slice(before);
+      expect(events).toEqual([{id:expect.any(String),event:'create',year,cls}]);
+    }finally{await set(null);}
+  });
+}

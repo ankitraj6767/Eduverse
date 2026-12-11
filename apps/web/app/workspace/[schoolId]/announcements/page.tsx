@@ -61,7 +61,7 @@ export default async function StaffAnnouncementList({params,searchParams}:{
       </section>
       {exact.canManage&&<section className={'panel '+styles.panel} aria-labelledby="announcement-create">
         <h2 id="announcement-create">Create a private announcement</h2>
-        <AnnouncementDraft key={exact.audience} scope={scope} audience={exact.audience}/>
+        <AnnouncementDraft key={exact.audience} scope={scope} audience={exact.audience} listAfter={after}/>
       </section>}
     </div>}
   </HomeworkFrame>;

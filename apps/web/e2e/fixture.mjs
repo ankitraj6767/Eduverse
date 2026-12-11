@@ -317,6 +317,11 @@ const seededStaffAnnouncement='c7621b86-5bbb-4cdd-b479-7b15b85937be';
 const staffAnnouncementRecords=new Map();
 const staffAnnouncementChanges=[];
 const staffAnnouncementIncompleteReplies=new Map();
+const staffDraftNavigationPage=Array.from({length:25},(_,i)=>({
+  id:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),title:'Synthetic navigation notice '+(i+1),
+  body:'Synthetic draft navigation record.',state:'DRAFT',revision:0,publishedAt:null,
+}));
+let staffDraftNavigationMode=null;
 const homeworkReader = 'c39b7dea-600e-4094-93e4-1be402f6bba9';
 const homeworkRead = 'academics.assignments.read';
 const homeworkManage = 'academics.assignments.manage';
@@ -1170,6 +1175,13 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health') return json(200, { ready: true });
   if(path.pathname==='/health/staff-transport-trips')return json(200,fixtureTripEvents);
   if(path.pathname==='/health/staff-announcements')return json(200,staffAnnouncementChanges);
+  if(path.pathname==='/health/staff-announcements/draft-navigation'&&request.method==='POST'&&
+      request.headers['x-staff-draft-navigation-fixture']==='1'){
+    const {mode}=JSON.parse(await read(request));
+    if(![null,'confirmed','unconfirmed'].includes(mode))return json(400,{});
+    staffDraftNavigationMode=mode;
+    return json(200,{mode});
+  }
   const announcementReply=path.pathname.match(/^\/health\/staff-announcements\/([0-9a-f-]{36})\/incomplete-publication$/);
   if(announcementReply){
     const [,id]=announcementReply;
@@ -3667,9 +3679,12 @@ const requestHandler = async (request, response) => {
       state:'PUBLISHED',revision:1,publishedAt:'2026-11-26T09:00:00Z',
     });
     const projection=(record)=>({...record,privateStaff:'must-not-show-synthetic-announcement-staff'});
+    const navigation=staffDraftNavigationMode&&manage&&tenant===instructorSchool&&
+      year===instructorYear&&cls===instructorClasses[0].classId;
     if(request.method==='GET'&&!id){
       const after=path.searchParams.get('after')||'',limit=Number(path.searchParams.get('limit')||'40');
-      return json(200,[...rows.values()].filter((row)=>row.id>after&&(manage||row.state==='PUBLISHED'))
+      const seeded=navigation?staffDraftNavigationPage.map((draft)=>({...draft,yearId:year,classId:cls})):[];
+      return json(200,[...rows.values(),...seeded].filter((row)=>row.id>after&&(manage||row.state==='PUBLISHED'))
         .sort((a,b)=>a.id.localeCompare(b.id)).slice(0,limit).map(projection));
     }
     const current=rows.get(id);
@@ -3678,7 +3693,7 @@ const requestHandler = async (request, response) => {
       const draft={id:crypto.randomUUID(),yearId:year,classId:cls,title:input.title,body:input.body,state:'DRAFT',revision:0,publishedAt:null};
       rows.set(draft.id,draft);
       staffAnnouncementChanges.push({id:draft.id,event:'create',year,cls});
-      return json(201,projection(draft));
+      return json(navigation&&staffDraftNavigationMode==='unconfirmed'?202:201,projection(draft));
     }
     if(!current||request.method!=='PUT')return json(404,{});
     const patch=JSON.parse(await read(request));

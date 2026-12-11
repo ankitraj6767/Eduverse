@@ -17,7 +17,7 @@ function Result({state,url,reloadLabel='Reload current announcement (discards un
     {state.kind==='stale'&&<p><a href={url}>{reloadLabel}</a></p>}
   </>;
 }
-export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audience:string}){
+export function AnnouncementDraft({scope,audience,listAfter}:{scope:AnnouncementScope;audience:string;listAfter?:string}){
   const [state,send,busy]=useActionState<AnnouncementSave,FormData>((_prior,form)=>makeAnnouncementDraft(scope,form),idle);
   return <form action={send} onReset={(e)=>e.preventDefault()} className={styles.form} aria-label="Create announcement draft">
     <p><strong>Exact audience:</strong> {audience}</p>
@@ -27,8 +27,9 @@ export function AnnouncementDraft({scope,audience}:{scope:AnnouncementScope;audi
       <label>Announcement text<textarea name="body" maxLength={8000} required/></label>
       <div><button type="submit" className="button primary">{busy?'Saving draft…':'Save private announcement draft'}</button></div>
     </fieldset>
-    <Result state={state} url={scopedAnnouncementPath(scope)}/>
-    {state.id&&<p><Link prefetch={false} href={scopedAnnouncementPath(scope,state.id)}>Open created announcement draft</Link></p>}
+    <Result state={state} url={scopedAnnouncementPath(scope,undefined,listAfter)}
+      reloadLabel="Reload this announcement list (discards unsaved text)"/>
+    {state.id&&<p><Link prefetch={false} href={scopedAnnouncementPath(scope,state.id,listAfter)}>Open created announcement draft</Link></p>}
   </form>;
 }
 export function EditAnnouncementDraft({scope,announcement,editUrl,savedUrl}:{

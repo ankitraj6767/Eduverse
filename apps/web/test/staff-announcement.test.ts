@@ -72,9 +72,10 @@ const member='/api/v1/me/schools';
 const reads=[member,caps,yearApi,classApi,itemApi];
 
 function announcementFixture(options:{reply?:Response;publicationReply?:Response;createReply?:Response;draftReply?:Response;current?:typeof item|typeof published;
-    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean;realPublication?:boolean}={}){
+    manage?:boolean;changed?:boolean;assignedOnly?:boolean;assignment?:boolean;realEditor?:boolean;realPublication?:boolean;realCreation?:boolean}={}){
   const calls:{path:string;method:string;query:Record<string,string>;body?:string}[]=[],revalidations:string[]=[];
   let publicationState:Awaited<ReturnType<typeof import('../app/workspace/[schoolId]/announcements/actions.ts').reviewAnnouncementPublication>>|undefined;
+  let creationState:Awaited<ReturnType<typeof import('../app/workspace/[schoolId]/announcements/actions.ts').makeAnnouncementDraft>>|undefined;
   const loaded=new Map<string,Record<string,unknown>>();
   const manage=options.manage??true;
   const fetchFixture:typeof fetch=async(url,request)=>{
@@ -123,12 +124,12 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
-      if(name==='react'&&options.realPublication)return {...external(name),
-        useActionState:(_action:unknown,initial:unknown)=>[publicationState??initial,()=>{},false]};
+      if(name==='react'&&(options.realPublication||options.realCreation))return {...external(name),
+        useActionState:(_action:unknown,initial:unknown)=>[(options.realCreation?creationState:publicationState)??initial,()=>{},false]};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>'synthetic-staff-announcement',appOrigin:()=>origin};
-      if(path===resolve(web,where,'forms')&&!options.realEditor&&!options.realPublication)return {
+      if(path===resolve(web,where,'forms')&&!options.realEditor&&!options.realPublication&&!options.realCreation)return {
         EditAnnouncementDraft:()=>createElement('p',null,'Synthetic editor marker'),
         AnnouncePublication:()=>createElement('p',null,'Synthetic publication review marker'),
       };
@@ -153,7 +154,7 @@ function announcementFixture(options:{reply?:Response;publicationReply?:Response
   const create=()=>{
     const form=new FormData();
     form.set('title','New draft');form.set('body','New exact text');
-    return actions.makeAnnouncementDraft(classScope,form);
+    return actions.makeAnnouncementDraft(classScope,form).then((result)=>{creationState=result;return result;});
   };
   return {calls,revalidations,submit,create,async renderList(search:Query=query){
     const list=load(resolve(web,where,'page.tsx')) as typeof import('../app/workspace/[schoolId]/announcements/page.tsx');
@@ -429,4 +430,33 @@ test('a conflicted publication or withdrawal readback keeps the exact notice and
       assert.deepEqual(call.query,query,'The list cursor is navigation only.');
     assert.deepEqual(f.revalidations,[]);
   }
+});
+
+test('a created private draft and any unconfirmed save keep the same exact class announcements page',async()=>{
+  const draft={...item,revision:0,title:'New draft',body:'New exact text'};
+  for(const status of [201,202]){
+    const f=announcementFixture({realCreation:true,current:draft,createReply:Response.json(draft,{status})});
+    const current=announcementHref(await f.renderList(),'Next page');
+    assert.deepEqual(current.query,{...query,after:anchor});
+    assert.match(await f.renderList(current.query),/Create announcement draft/);
+    assert.equal((await f.create()).kind,status===201?'success':'stale');
+    const response=await f.renderList(current.query);
+    if(status===201){
+      const saved=announcementHref(response,'Open created announcement draft');
+      assert.deepEqual(saved.query,{...query,listAfter:anchor});
+      const exact=await f.render({id:saved.path.split('/').at(-1)!,query:saved.query});
+      assert.match(exact,/New exact text/);
+      assert.deepEqual(f.calls.at(-1),{path:itemApi,method:'GET',query,body:undefined});
+      assert.deepEqual(announcementHref(exact,'Back to announcements for this audience'),current);
+    }else{
+      assert.doesNotMatch(response,/Open created announcement draft|Private draft saved/);
+      assert.deepEqual(announcementHref(response,'Reload this announcement list (discards unsaved text)'),current);
+      assert.deepEqual(f.revalidations,[]);
+    }
+    assert.deepEqual(f.calls.filter(({method})=>method!=='GET'),[{path:listApi,method:'POST',query:{},
+      body:JSON.stringify({title:draft.title,body:draft.body,yearId:year,classId:schoolClass})}]);
+  }
+  const first=announcementFixture({realCreation:true,current:draft});
+  await first.create();
+  assert.deepEqual(announcementHref(await first.renderList(),'Open created announcement draft').query,query);
 });
