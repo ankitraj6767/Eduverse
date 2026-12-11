@@ -435,6 +435,27 @@ for(const [label,ownReply] of [
   });
 }
 
+test('an owner receipt with an inexact media type never opens applicant controls or establishes a status',async()=>{
+  const sameForm='/schools/'+school+'/apply/'+formKey;
+  for(const rawMedia of [undefined,'text/plain','application/problem+json']){
+    const headers=new Headers({'Cache-Control':'no-store'});
+    if(rawMedia)headers.set('Content-Type',rawMedia);
+    // Bytes keep the no-media case from getting an implicit text/plain header.
+    const ownReply=new Response(new TextEncoder().encode(JSON.stringify({...receipt,outcome:'OPEN'})),{headers});
+    ownReply.json=async()=>{assert.fail('Incomplete receipt must not be decoded');};
+    const f=fixture({ownReply});
+    const html=await f.render();
+    assert.match(html,/Application status temporarily unavailable/);
+    assert.ok(html.includes('href="'+sameForm+'">Try checking application status again</a>'));
+    assert.doesNotMatch(html,/Application reference|Under review|Review application cancellation|TEST: applicant form/);
+    assert.deepEqual(f.received,ownReads);
+  }
+  const exact=new Response(JSON.stringify(receipt),{headers:{'Content-Type':'Application/JSON; Charset=UTF-8'}});
+  const f=fixture({ownReply:exact});
+  assert.match(await f.render(),/>Approved</);
+  assert.deepEqual(f.received,ownReads);
+});
+
 test('denied owner receipt is not downgraded to a transient retry',async()=>{
   const denied=fixture({ownReply:403});
   await assert.rejects(denied.render(),{status:403});

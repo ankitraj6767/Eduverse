@@ -3,7 +3,8 @@ import { expect, test, type Page } from '@playwright/test';
 const web = 'http://127.0.0.1:3024';
 const api = 'http://127.0.0.1:8024';
 const controls = api + '/health/applicant-verified-status-bookmark';
-const status = '/schools/synthetic-status-bookmark/apply/historic-closed-cycle/status';
+const application = '/schools/synthetic-status-bookmark/apply/historic-closed-cycle';
+const status = application + '/status';
 const login = web + '/auth/login?' + new URLSearchParams({
   applySchool: 'synthetic-status-bookmark', applyForm: 'historic-closed-cycle', applyView: 'verified-status',
 });
@@ -77,4 +78,35 @@ test('a real cross-origin form cannot start the bookmarked status sign-in', asyn
   expect(denied.headers().location).toBeUndefined();
   await expect(page).toHaveURL(login);
   expect(await (await request.get(controls)).json()).toEqual({ enabled: true, events: [] });
+});
+
+test('ordinary signed-in applicant must recheck the exact legacy receipt after a wrong-media response', async ({page, request}) => {
+  const legacyMode = async (mode: 'wrong-media' | 'complete') =>
+    expect((await request.put(controls + '/legacy-receipt?mode=' + mode)).ok()).toBe(true);
+  await legacyMode('wrong-media');
+  await page.goto(application);
+  await page.getByRole('button', {name:'Sign in to check application status', exact:true}).click();
+  const waiting = page.getByRole('region', {name:'Application status temporarily unavailable', exact:true});
+  await expect(waiting).toBeVisible();
+  await expect(page).toHaveURL(web + application);
+  await expect(page.getByText('APP-' + 'F'.repeat(32), {exact:true})).toHaveCount(0);
+  await expect(page.getByText('Under review', {exact:true})).toHaveCount(0);
+  await expect(page.locator('time')).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Submit application', exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link', {name:'Review application cancellation'})).toHaveCount(0);
+
+  const ownerRead = {resource:'generic-receipt', method:'GET', actor:'original'};
+  const privateReads = async () => (await (await request.get(controls)).json()).events
+    .filter((event: {resource: string}) => event.resource !== 'closed-form');
+  expect(await privateReads()).toEqual([ownerRead]);
+  const retry = waiting.getByRole('link', {name:'Try checking application status again', exact:true});
+  await expect(retry).toHaveAttribute('href', application);
+  await legacyMode('complete');
+  await retry.click();
+  await expect(page).toHaveURL(web + application);
+  await expect(page.getByText('APP-' + 'A'.repeat(32), {exact:true})).toBeVisible();
+  await expect(page.getByText('Approved', {exact:true})).toBeVisible();
+  await expect(page.locator('time')).toHaveAttribute('datetime', '2026-11-27T08:15:00Z');
+  await expect(waiting).toHaveCount(0);
+  expect(await privateReads()).toEqual([ownerRead, ownerRead]);
 });

@@ -82,9 +82,9 @@ export async function publishedSchoolForApplicationRetry(school: string) {
 export async function privateReceipt(token: string, school: string, form: string) {
   try {
     const result = await response(formPath(school,form) + '/my-application',token);
-    // The owner receipt getter is synchronous. Accepted, partial or other
-    // successful envelopes cannot establish a receipt or a missing submission.
-    if (result.status !== 200 || result.headers.has('Content-Range')) {
+    const media = result.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+    // Only a full synchronous JSON reply can establish the private receipt.
+    if (result.status !== 200 || result.headers.has('Content-Range') || media !== 'application/json') {
       await result.body?.cancel().catch(() => {});
       return { kind: 'unavailable' as const };
     }

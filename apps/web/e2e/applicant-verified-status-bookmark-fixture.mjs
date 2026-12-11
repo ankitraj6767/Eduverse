@@ -8,6 +8,7 @@ const submittedAt = '2026-11-27T08:15:00Z';
 export function createApplicantVerifiedStatusBookmarkFixture() {
   let enabled = false;
   let events = [];
+  let legacyReceiptMode = null;
   return {
     handle({ path, request, response, json, origin, accessToken, familyAccessToken }) {
       const method = request.method;
@@ -15,6 +16,7 @@ export function createApplicantVerifiedStatusBookmarkFixture() {
         if (method === 'PUT' || method === 'DELETE') {
           enabled = method === 'PUT';
           events = [];
+          legacyReceiptMode = null;
         } else if (method !== 'GET') {
           json(405, {});
           return true;
@@ -23,6 +25,16 @@ export function createApplicantVerifiedStatusBookmarkFixture() {
         return true;
       }
       if (!enabled) return false;
+      if (path.pathname === fixture + '/legacy-receipt') {
+        const mode = path.searchParams.get('mode');
+        if (method !== 'PUT' || !['wrong-media', 'complete'].includes(mode)) {
+          json(400, {});
+        } else {
+          legacyReceiptMode = mode;
+          json(200, {});
+        }
+        return true;
+      }
       if (path.pathname === fixture + '/foreign-form') {
         if (method !== 'GET') {
           json(405, {});
@@ -40,6 +52,7 @@ export function createApplicantVerifiedStatusBookmarkFixture() {
       const resource = {
         [api]: 'closed-form',
         [api + '/my-application']: 'generic-receipt',
+        [api + '/my-application/cancellation']: 'cancellation',
         [api + '/my-application/verified-status']: 'verified-status',
       }[path.pathname];
       if (!resource) return false;
@@ -49,6 +62,17 @@ export function createApplicantVerifiedStatusBookmarkFixture() {
       events.push({ resource, method, actor });
       if (method !== 'GET') {
         json(405, {});
+      } else if (resource === 'generic-receipt' && actor === 'original' && legacyReceiptMode) {
+        const complete = legacyReceiptMode === 'complete';
+        response.writeHead(200, {
+          'Content-Type': complete ? 'application/json; charset=utf-8' : 'text/plain',
+          'Cache-Control': 'no-store',
+        });
+        response.end(JSON.stringify({
+          reference: 'APP-' + (complete ? 'A' : 'F').repeat(32),
+          outcome: complete ? 'ADMITTED' : 'OPEN',
+          submittedAt,
+        }));
       } else if (resource !== 'verified-status' || actor !== 'original') {
         json(404, {});
       } else {
