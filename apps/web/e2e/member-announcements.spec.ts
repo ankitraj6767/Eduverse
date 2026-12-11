@@ -146,7 +146,8 @@ test('a temporary exact child page outage retries only the same sealed page afte
     await request.post(trace, { data: { mode: 'unavailable', reset: true } });
 
     await next.click();
-    await expect(page.getByRole('alert')).toHaveText('We couldn’t load this announcement page. Try again to check the same view.');
+    const unavailable = page.getByRole('region', { name: 'Announcements are temporarily unavailable' });
+    await expect(unavailable.getByRole('alert')).toHaveText('We couldn’t load this announcement page. Try again to check the same view.');
     await expect(feed).toHaveCount(0);
     await expect(page.getByText('There are no published notices for this view.')).toHaveCount(0);
     expect(await page.content()).not.toContain('must-not-expose-temporary-fixture');
@@ -161,4 +162,47 @@ test('a temporary exact child page outage retries only the same sealed page afte
     await expect(feed.getByText('Exact child class notice')).toHaveCount(0);
     expect(await (await request.get(trace)).json()).toEqual([failedCalls[0], failedCalls[0]]);
   } finally { await request.post(trace, { data: { mode: null } }); }
+});
+
+test('unavailable linked roster hides child data and retries only the original linked announcement page', async ({page, context, request}) => {
+  await context.addCookies([{ name:'fixture-family', value:'enabled', domain:'127.0.0.1', path:'/authorize' }]);
+  await login(page);
+  const chooser = path + '?view=children';
+  const mode = async (value: 'on' | 'roster-unavailable' | null, reset = false) => {
+    expect((await request.post(trace,{data:{mode:value,reset}})).ok()).toBeTruthy();
+  };
+  const retry = page.getByRole('link',{name:'Check linked child choices again'});
+  const assertUnavailable = async (target: string) => {
+    await expect(page.getByRole('region',{name:'Linked child choices are temporarily unavailable'})).toBeVisible();
+    await expect(retry).toHaveAttribute('href',target);
+    await expect(page.getByRole('link',{name:'Back to my announcements'})).toHaveAttribute('href',path);
+    await expect(page.getByText(/Synthetic Learner|Exact child class notice|No linked children are available/)).toHaveCount(0);
+    expect(await page.content()).not.toContain('must-not-expose-announcement-roster-fixture');
+    expect(await page.content()).not.toContain(child);
+    expect(await (await request.get(trace)).json()).toEqual([]);
+  };
+  await mode('roster-unavailable',true);
+  try {
+    await page.goto(chooser);
+    await assertUnavailable(chooser);
+    await mode('on');
+    await retry.click();
+    const selected = page.getByRole('link',{name:'View announcements for Synthetic Learner'});
+    await expect(selected).toBeVisible();
+    await selected.click();
+    const feed = page.getByRole('region',{name:'Announcements for Synthetic Learner'});
+    await expect(feed.getByRole('heading',{name:'Exact child class notice'})).toBeVisible();
+    const next = feed.getByRole('link',{name:'Next page'});
+    const target = await next.getAttribute('href');
+    expect(target).toMatch(/view=children&selection=ey/);
+
+    await mode('roster-unavailable',true);
+    await next.click();
+    await assertUnavailable(target!);
+    await mode('on');
+    await retry.click();
+    await expect(feed.getByRole('listitem')).toHaveCount(2);
+    await expect(feed.getByText('Exact child class notice')).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([{child,after:expect.stringMatching(/^[0-9a-f-]{36}$/)}]);
+  } finally { await mode(null); }
 });

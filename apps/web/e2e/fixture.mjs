@@ -1453,11 +1453,18 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, memberNoticeCalls);
     if (request.method !== 'POST') return json(405, {});
     const { mode, reset } = JSON.parse(await read(request));
-    if (![null, 'on', 'off', 'withdrawn', 'revoked', 'unavailable', 'long-index-title'].includes(mode)) return json(400, {});
+    if (![null, 'on', 'off', 'withdrawn', 'revoked', 'unavailable', 'long-index-title', 'roster-unavailable'].includes(mode)) return json(400, {});
     memberAnnouncementMode = mode;
     if (reset) memberNoticeCalls.length = 0;
     return json(200, { mode });
   }
+  // Simulate unavailable exact roster proof only for the ordinary family used
+  // by the announcement fixture. The independent school feed remains readable.
+  if (memberAnnouncementMode === 'roster-unavailable' &&
+      path.pathname === '/api/v1/schools/' + school + '/my-children' &&
+      request.headers.authorization === 'Bearer ' + familyAccessToken &&
+      request.method === 'GET' && path.searchParams.get('limit') === '25')
+    return json(503, { detail: 'must-not-expose-announcement-roster-fixture' });
   const memberNoticePath = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-announcements(?:\/(capabilities|children\/([0-9a-f-]+)))?$/);
   if (memberNoticePath && memberAnnouncementMode !== null) {
     const [, tenant, operation, child] = memberNoticePath;

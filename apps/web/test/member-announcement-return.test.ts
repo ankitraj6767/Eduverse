@@ -26,7 +26,7 @@ const denied=new Error('Synthetic private not found');
 
 function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles=false}:
   {revoked?:boolean;anyLinked?:boolean;ownFeedStatus?:number;duplicateTitles?:boolean}={}) {
-  let exactStatus=200, childPreviewFailure:number|Error|undefined, childChooserFailure:number|undefined;
+  let exactStatus=200, childPreviewFailure:number|Error|undefined, childChooserFailure:number|Error|undefined;
   let exactFeedResponse:(()=>Response)|undefined, childResponseEnvelope:ResponseInit|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -48,6 +48,7 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
         return Response.json(anyLinked?[linked[0]]:[],childResponseEnvelope);
       }
       assert.equal(query.limit,'25');
+      if(childChooserFailure instanceof Error)throw childChooserFailure;
       if(childChooserFailure!==undefined)return new Response(null,{status:childChooserFailure});
       assert.ok(query.after===undefined||query.after===firstAnchor);
       return Response.json(linked.filter(row=>row.studentId>(query.after??'')&&!(revoked&&row.studentId===exact.studentId)).slice(0,25),
@@ -109,7 +110,7 @@ function fixture({revoked=false,anyLinked=true,ownFeedStatus=200,duplicateTitles
     setExactFeedResponse:(response?:()=>Response)=>{exactFeedResponse=response;},
     setChildResponseEnvelope:(envelope?:ResponseInit)=>{childResponseEnvelope=envelope;},
     setChildPreviewFailure:(failure?:number|Error)=>{childPreviewFailure=failure;},
-    setChooserFailure:(status:number)=>{childChooserFailure=status;}};
+    setChooserFailure:(failure?:number|Error)=>{childChooserFailure=failure;}};
 }
 
 function readLink(html:string,label:string){
@@ -269,16 +270,18 @@ test('a temporary optional child preview failure does not block already-publishe
   }
 });
 
-test('hard authorization and exact child chooser failures do not enter the preview fallback',async()=>{
+test('hard authorization does not enter the preview or exact-child recovery',async()=>{
   const f=fixture();
   f.setChildPreviewFailure(401);
   await assert.rejects(f.render({}),denied);
   assert.ok(!f.calls.some(({path})=>path===feedApi));
   f.calls.length=0;
 
-  f.setChooserFailure(503);
-  await assert.rejects(f.render({view:'children'}),{status:503});
-  assert.deepEqual(f.calls.splice(0),[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
+  for(const denial of [401,403,404]){
+    f.setChooserFailure(denial);
+    await assert.rejects(f.render({view:'children'}),denied);
+    assert.deepEqual(f.calls.splice(0),[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
+  }
 
   f.setChildPreviewFailure(403);
   const ordinary=await f.render({});
@@ -295,9 +298,15 @@ test('partial guardian child scope cannot open a chooser or read a selected chil
     {path:childApi,query:{limit:'25',after:firstAnchor}}];
   for(const envelope of [{status:202},{status:206},{status:200,headers:{'Content-Range':'items 0-1/26'}}]){
     f.setChildResponseEnvelope(envelope);
-    await assert.rejects(f.render({view:'children'}),{status:502});
+    const unverifiedChooser=await f.render({view:'children'});
+    assert.match(unverifiedChooser,/Linked child choices are temporarily unavailable/);
+    assert.deepEqual(readLink(unverifiedChooser,'Check linked child choices again'),{view:'children'});
+    assert.doesNotMatch(unverifiedChooser,/Synthetic linked student|No linked children|Next page/);
     assert.deepEqual(f.calls.splice(0),[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25'}}]);
-    await assert.rejects(f.render(input),{status:502});
+    const unverifiedChild=await f.render(input);
+    assert.match(unverifiedChild,/Linked child choices are temporarily unavailable/);
+    assert.deepEqual(readLink(unverifiedChild,'Check linked child choices again'),input);
+    assert.doesNotMatch(unverifiedChild,/Synthetic linked student|Synthetic first child notice|No linked children|Next page/);
     assert.deepEqual(f.calls.splice(0),scopeReads);
   }
   f.setChildResponseEnvelope();
@@ -359,4 +368,32 @@ test('an incomplete selected announcement page never looks complete or empty; re
   f.setExactStatus(200);
   assert.match(await f.render(input),/Synthetic first child notice 25/);
   assert.deepEqual(f.calls.splice(0),reads);
+});
+
+test('a later linked-child chooser and selected alert recover only on the original sealed page',async()=>{
+  const f=fixture();
+  const chooser=readLink(await f.render({view:'children'}),'Next page');
+  const child=readLink(await f.render(chooser),'View announcements for '+exact.displayName);
+  const page=readLink(await f.render(child),'Next page');
+  f.calls.length=0;
+  const proof=[{path:member,query:{}},{path:caps,query:{}},{path:childApi,query:{limit:'25',after:firstAnchor}}];
+  for(const failure of [503,new DOMException('Synthetic roster timeout','TimeoutError')]){
+    f.setChooserFailure(failure);
+    for(const target of [chooser,page]){
+      const unavailable=await f.render(target);
+      assert.match(unavailable,/Linked child choices are temporarily unavailable/);
+      assert.doesNotMatch(unavailable,/Synthetic linked student|Synthetic first child notice|Synthetic sibling notice|No linked children|Next page/);
+      assert.deepEqual(readLink(unavailable,'Check linked child choices again'),target);
+      assert.deepEqual(readLink(unavailable,'Back to my announcements'),{});
+      assert.ok(!unavailable.includes(firstAnchor)&&!unavailable.includes(exact.studentId)&&!unavailable.includes(noticeAnchor));
+      assert.deepEqual(f.calls.splice(0),proof);
+    }
+  }
+  f.setChooserFailure();
+  assert.match(await f.render(chooser),/Synthetic linked student 25/);
+  assert.deepEqual(f.calls.splice(0),proof);
+  const recovered=await f.render(page);
+  assert.match(recovered,/Synthetic first child notice 25/);
+  assert.doesNotMatch(recovered,/Synthetic sibling notice|Linked child choices are temporarily unavailable/);
+  assert.deepEqual(f.calls.splice(0),[...proof,{path:feedApi+'/children/'+exact.studentId,query:{limit:'25',after:noticeAnchor}}]);
 });

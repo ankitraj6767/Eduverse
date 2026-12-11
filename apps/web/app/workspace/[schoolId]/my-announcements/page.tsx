@@ -25,10 +25,10 @@ export const dynamic = 'force-dynamic';
 const publication = new Intl.DateTimeFormat('en-GB', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
 });
-function optional<T>(request: Promise<T>, tolerateTemporaryPreviewFailure = false) {
+function optional<T>(request: Promise<T>, tolerateTemporaryFailure = false) {
   return request.catch((cause: unknown) => {
     if (cause instanceof ApiError && [403, 404].includes(cause.status)) return null;
-    if (tolerateTemporaryPreviewFailure && ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+    if (tolerateTemporaryFailure && ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
         (cause instanceof DOMException && cause.name === 'TimeoutError'))) return undefined;
     throw cause;
   });
@@ -57,9 +57,23 @@ export default async function MemberAnnouncements({ params, searchParams }: {
     // A partial linked-child page cannot bind a chooser or an exact child feed.
     // The independently scoped school feed may still load if its optional preview fails.
     optional(linkedChildren(token, school.id, childAfter, showingChildren ? CHILD_PAGE_SIZE + 1 : 1,
-      { requireCompleteResponse: true }), !showingChildren),
+      { requireCompleteResponse: true }), true),
   ]));
   if (showingChildren && links === null) notFound();
+  const root = memberAnnouncementsUrl(school.id);
+  if (showingChildren && links === undefined) return (
+    <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="School announcements">
+      <RevalidatePrivatePage />
+      <section className="panel" aria-labelledby="announcement-link-scope-unavailable">
+        <h2 id="announcement-link-scope-unavailable">Linked child choices are temporarily unavailable</h2>
+        <p role="alert">We couldn’t check the linked children for this view. No child announcements are shown.</p>
+        <div className={styles.actions}>
+          <a className="button secondary" href={memberAnnouncementsUrl(school.id, true, selection)}>Check linked child choices again</a>
+          <a href={root}>Back to my announcements</a>
+        </div>
+      </section>
+    </HomeworkFrame>
+  );
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const selected = open?.kind === 'child' ? children.find((row) => row.studentId === open.child) : undefined;
   if (open?.kind === 'child' && !selected) notFound();
@@ -85,7 +99,6 @@ export default async function MemberAnnouncements({ params, searchParams }: {
       { kind: 'notice', cursor: notice.cursor, audience: notice.audience,
         context: selected ? { kind: 'child', child: selected.studentId, childAfter, after } : { kind: 'feed', after } })),
   })));
-  const root = memberAnnouncementsUrl(school.id);
   const picker = memberAnnouncementsUrl(school.id, true);
   const ticket = async (target: AnnouncementSelection) => memberAnnouncementsUrl(school.id, target.kind !== 'feed',
     await sealAnnouncementSelection(key(), token, school.id, target));
