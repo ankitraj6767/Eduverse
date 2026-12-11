@@ -31,12 +31,14 @@ export default async function MyStaffTimePage({params,searchParams}:{
   const allowed=!!day&&staffTimeDateAllowed(day,caps.schoolToday);
   const current=day===caps.schoolToday;
   const record=allowed&&day?await academicView(ownStaffTimeDay(session.token,school.id,day)):null;
-  // A date-addressed 404 can race the independently read school clock.
-  const checkedClock=current&&record===null?await academicView(ownStaffTimeCapability(session.token,school.id)):null;
+  // An empty or open day can race the independently read school clock. Verify
+  // it again before offering either review, not just when the day was empty.
+  const reviewAction:StaffTimeAction|null=allowed&&current?
+    !record?'CHECK_IN':record.state==='OPEN'&&record.timezone===caps.timezone?'CHECK_OUT':null : null;
+  const checkedClock=reviewAction?await academicView(ownStaffTimeCapability(session.token,school.id)):null;
   const clockChanged=checkedClock!==null&&(checkedClock.schoolToday!==caps.schoolToday||checkedClock.timezone!==caps.timezone);
   const interval=record?.state==='CLOSED'?staffTimeRecordedInterval(record):null;
-  const action:StaffTimeAction|null=allowed&&current&&!clockChanged?
-    !record?'CHECK_IN':record.state==='OPEN'&&record.timezone===caps.timezone?'CHECK_OUT':null : null;
+  const action=clockChanged?null:reviewAction;
   const ticket=action&&day?await sealOwnStaffTime(key(),session.binding,{
     school:school.id,day,timezone:caps.timezone,action,operationId:randomUUID(),entry:record?.id??null,
   }):null;
@@ -71,6 +73,7 @@ export default async function MyStaffTimePage({params,searchParams}:{
           {interval&&<div><dt>Between check-in and check-out</dt><dd>{interval}</dd></div>}
         </dl>
         {interval&&<p className="hint">Rounded down to whole minutes. This is not a calculation of hours worked.</p>}
+        {clockChanged&&<p className="hint">This view is read-only. Check the current school date before reviewing an action.</p>}
         {current&&record.state==='OPEN'&&record.timezone!==caps.timezone&&
           <p className="hint">The school timezone changed after check-in. Check-out is unavailable for this record.</p>}
       </>}

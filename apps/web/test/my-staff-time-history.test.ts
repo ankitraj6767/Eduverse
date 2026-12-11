@@ -69,7 +69,7 @@ async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=c
 }
 const reads=[member,api+'/capabilities'];
 const dayRead=(day:string)=>[...reads,api+'/days/'+day];
-const currentMissingReads=[...dayRead(today),api+'/capabilities'];
+const currentReviewReads=[...dayRead(today),api+'/capabilities'];
 
 test('an oldest history day closed between the two authorized reads does not claim no check-in was recorded',async()=>{
   const f=await fixture(day=>{
@@ -103,7 +103,7 @@ test('today, date validation, denied reads and temporary errors keep their old b
   assert.match(current,/No check-in was found for this date/);
   assert.match(current,/Synthetic review: CHECK_IN/);
   assert.doesNotMatch(current,/Could not confirm/);
-  assert.deepEqual(missing.calls,currentMissingReads);
+  assert.deepEqual(missing.calls,currentReviewReads);
   assert.match(await missing.render('2026-10-27'),/Choose an exact date within/);
   assert.deepEqual(missing.calls,reads);
   const noGrant=await fixture(()=>assert.fail('An ungranted actor does not read a record.'),{hasGrant:false});
@@ -131,16 +131,57 @@ test('midnight rollover or a changed timezone cannot show check-in controls for 
     assert.ok(html.includes('<h2 id="time-own">My record for <time dateTime="'+today+'">'+today+'</time>'));
     assert.ok(html.includes('href="'+root+'"'));
     assert.doesNotMatch(html,/No check-in was (?:found|recorded)|Synthetic review|School today is|2026-11-28|Europe\/London/);
-    assert.deepEqual(f.calls,currentMissingReads);
+    assert.deepEqual(f.calls,currentReviewReads);
+  }
+});
+
+test('an otherwise actionable checkout requires a fresh unchanged school clock after reading the open record',async()=>{
+  for(const [requested,clock] of [
+    [undefined,()=>cap('2026-11-28')],
+    [today,()=>cap(today,recordZone)],
+  ] as const){
+    const f=await fixture(day=>{
+      assert.equal(day,today);
+      return Response.json({id:entry,day,timezone,state:'OPEN',checkedInAt:day+'T08:30:00Z',checkedOutAt:null});
+    },{clock});
+    const html=await f.render(requested);
+    assert.match(html,/The school date or timezone changed/);
+    assert.match(html,/This view is read-only/);
+    assert.ok(html.includes('dateTime="'+today+'T08:30:00Z"'));
+    assert.match(html,/Recorded timezone: Asia\/Kolkata/);
+    assert.ok(html.includes('href="'+root+'"'));
+    assert.doesNotMatch(html,/Synthetic review|School today is|2026-11-28|Europe\/London/);
+    assert.deepEqual(f.calls,currentReviewReads);
+  }
+});
+
+test('historical, closed and already blocked open records never require an extra school clock probe',async()=>{
+  for(const [day,zone,state] of [
+    [oldest,timezone,'OPEN'],
+    [today,timezone,'CLOSED'],
+    [today,recordZone,'OPEN'],
+  ] as const){
+    const f=await fixture(selected=>Response.json({id:entry,day:selected,timezone:zone,state,
+      checkedInAt:selected+'T08:30:00Z',checkedOutAt:state==='CLOSED'?selected+'T09:30:00Z':null}),
+    {clock:()=>assert.fail('Read-only records require no extra capability request.')});
+    const html=await f.render(day);
+    assert.match(html,/Recorded timezone/);
+    assert.doesNotMatch(html,/Synthetic review/);
+    assert.deepEqual(f.calls,dayRead(day));
   }
 });
 
 test('the extra capability check retains normal access and temporary-error handling',async()=>{
   for(const status of [401,403,404,503]){
-    const f=await fixture(()=>new Response(null,{status:404}),{clock:()=>new Response(null,{status})});
-    if(status===503)await assert.rejects(f.render(today),{status});
-    else await assert.rejects(f.render(today),err=>err===denied);
-    assert.deepEqual(f.calls,currentMissingReads);
+    for(const point of [
+      ()=>new Response(null,{status:404}),
+      (day:string)=>Response.json({id:entry,day,timezone,state:'OPEN',checkedInAt:day+'T08:30:00Z',checkedOutAt:null}),
+    ]){
+      const f=await fixture(point,{clock:()=>new Response(null,{status})});
+      if(status===503)await assert.rejects(f.render(today),{status});
+      else await assert.rejects(f.render(today),err=>err===denied);
+      assert.deepEqual(f.calls,currentReviewReads);
+    }
   }
 });
 
@@ -163,7 +204,7 @@ test('only an authorized complete pair shows an interval; open records do not im
   assert.match(html,/Not recorded/);
   assert.match(html,/Synthetic review: CHECK_OUT/);
   assert.doesNotMatch(html,/Between check-in and check-out|Less than 1 minute|hours worked/);
-  assert.deepEqual(f.calls,dayRead(today));
+  assert.deepEqual(f.calls,currentReviewReads);
   const wrongDate=await fixture(()=>Response.json({id:entry,day:today,timezone,state:'CLOSED',
     checkedInAt:today+'T08:30:00Z',checkedOutAt:today+'T09:30:00Z'}));
   await assert.rejects(wrongDate.render(oldest),/Unexpected own time date/);

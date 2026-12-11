@@ -98,3 +98,57 @@ test('day rollover stops ambiguous retries and exact past days remain read-only'
     expect((await state(request)).events).toEqual([]);
   }finally{await scenario(request,'off');}
 });
+
+
+for(const [mode,verifiedDay,verifiedTimezone] of [
+  ['open-rollover','2026-11-28','Asia/Kolkata'],
+  ['open-zone-change',schoolDay,'Asia/Singapore'],
+] as const){
+  test('an open checkout is read-only when the school clock changes: '+mode,async({page,request})=>{
+    await scenario(request,mode);
+    try{
+      await login(page);
+      const res=await page.goto(root+'?day='+schoolDay);
+      expect(res?.status()).toBe(200);
+      expect(res?.headers()['cache-control']).toContain('no-store');
+      const record=page.getByRole('region',{name:'My record for '+schoolDay});
+      await expect(record.getByText('08:45:00 GMT+5:30')).toBeVisible();
+      await expect(record.getByText('Recorded timezone: Asia/Kolkata.')).toBeVisible();
+      await expect(page.getByRole('button',{name:'Review check-out',exact:true})).toHaveCount(0);
+      await expect(page.getByText('The school date or timezone changed while checking this record.')).toBeVisible();
+      await expect(record.getByText('This view is read-only.',{exact:false})).toBeVisible();
+      await expect(page.getByRole('link',{name:'Check the current school date'})).toHaveAttribute('href',root);
+      expect((await state(request)).clockProof).toEqual([
+        {capability:schoolDay,timezone:'Asia/Kolkata'},{day:schoolDay},{capability:verifiedDay,timezone:verifiedTimezone},
+      ]);
+      expect(await punches(request)).toEqual([]);
+    }finally{await scenario(request,'off');}
+  });
+}
+
+test('verified checkout needs a fresh clock while exact historical or closed records do not',async({page,request})=>{
+  await scenario(request,'open-stable');
+  try{
+    await login(page);
+    const clock={capability:schoolDay,timezone:'Asia/Kolkata'};
+    await page.goto(root);
+    await expect(page.getByRole('button',{name:'Review check-out',exact:true})).toBeVisible();
+    expect((await state(request)).clockProof).toEqual([clock,{day:schoolDay},clock]);
+    expect(await punches(request)).toEqual([]);
+
+    await scenario(request,'open-stable');
+    await page.goto(root+'?day='+recentDay);
+    await expect(page.getByText('Past days are read-only.',{exact:false})).toBeVisible();
+    await expect(page.getByText('08:30:00 GMT+5:30')).toBeVisible();
+    await expect(page.getByRole('button',{name:/Review check/})).toHaveCount(0);
+    expect((await state(request)).clockProof).toEqual([clock,{day:recentDay}]);
+    expect(await punches(request)).toEqual([]);
+
+    await scenario(request,'closed-stable');
+    await page.goto(root+'?day='+schoolDay);
+    await expect(page.getByText('16:00:00 GMT+5:30')).toBeVisible();
+    await expect(page.getByRole('button',{name:/Review check/})).toHaveCount(0);
+    expect((await state(request)).clockProof).toEqual([clock,{day:schoolDay}]);
+    expect(await punches(request)).toEqual([]);
+  }finally{await scenario(request,'off');}
+});
