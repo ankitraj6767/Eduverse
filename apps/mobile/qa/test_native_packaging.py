@@ -36,15 +36,48 @@ class NativePackagingSourceTest(unittest.TestCase):
         self.assertEqual(app.get(A + "fullBackupContent"), "false")
         self.assertEqual(app.get(A + "dataExtractionRules"), "@xml/eduverse_data_extraction")
         extraction = xml(ANDROID / "main/res/xml/eduverse_data_extraction.xml")
+        self.assert_unchanged_android_extraction_destinations(extraction)
+
+    def assert_unchanged_android_extraction_destinations(self, extraction):
         self.assertEqual(extraction.tag, "data-extraction-rules")
-        for mode in ("cloud-backup", "device-transfer"):
-            with self.subTest(mode=mode):
-                policies = extraction.findall(mode)
-                self.assertEqual(len(policies), 1)
-                self.assertTrue(any(
-                    row.get("domain") == "sharedpref" and row.get("path") == "."
-                    for row in policies[0].findall("exclude")
-                ))
+        # Each destination has independent rules. Review any newly configured
+        # destination or include explicitly; excluding shared preferences alone
+        # does not establish that an unrelated included file cannot transfer.
+        self.assertCountEqual(
+            [mode.tag for mode in extraction], ["cloud-backup", "device-transfer"]
+        )
+        for mode in extraction:
+            self.assertTrue(
+                all(row.tag == "exclude" for row in mode),
+                f"{mode.tag} has an unreviewed non-exclusion rule",
+            )
+            self.assertTrue(
+                any(row.get("domain") == "sharedpref" and row.get("path") == "." for row in mode),
+                f"{mode.tag} needs its shared preferences exclusion",
+            )
+
+    def test_android_extraction_policy_rejects_unreviewed_destination_or_include(self):
+        # Parsed only here; fixture values do not describe any app or device.
+        # Android 16 QPR2 documents a separately configured iOS destination.
+        for name, parent, fragment in (
+            ("cloud include", "cloud-backup", '<include domain="database" path="fixture.db" />'),
+            ("device include", "device-transfer", '<include domain="file" path="fixture.txt" />'),
+            ("unknown destination", None, "<future-transfer />"),
+            ("duplicate destination", None, '<device-transfer><exclude domain="sharedpref" path="." /></device-transfer>'),
+            ("iOS transfer", None, (
+                '<cross-platform-transfer platform="ios">'
+                '<include domain="database" path="fixture.db" />'
+                '<platform-specific-params bundleId="invalid.example.fixture" '
+                'teamId="FIXTURE000" contentVersion="1" />'
+                '</cross-platform-transfer>'
+            )),
+        ):
+            with self.subTest(fixture=name):
+                extraction = xml(ANDROID / "main/res/xml/eduverse_data_extraction.xml")
+                target = extraction if parent is None else extraction.find(parent)
+                target.append(ElementTree.fromstring(fragment))
+                with self.assertRaises(AssertionError):
+                    self.assert_unchanged_android_extraction_destinations(extraction)
 
     def test_android_non_debug_has_no_development_callback_or_cleartext_override(self):
         for variant in ("main", "profile", "release"):
