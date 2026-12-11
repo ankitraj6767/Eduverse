@@ -1,6 +1,6 @@
 import type {Metadata} from 'next';
 import {HOMEPAGE_PUBLISH} from '../../../../lib/homepage-cms-contracts';
-import {SchoolHomepageBlocks} from '../../../schools/school-homepage-blocks';
+import {PrivateHomepagePreview} from './preview';
 import {HomeworkFrame} from '../homework/frame';
 import {staffHomepageAccess} from './access';
 import {HomepageDraftForm,HomepagePointerForm} from './forms';
@@ -18,7 +18,7 @@ export default async function SchoolHomepageContent({params}:{params:Promise<{sc
     <p>Workspace revision {revision}.</p>
     <section className="panel" aria-labelledby="homepage-draft">
       <h2 id="homepage-draft">Saved private draft</h2>
-      {draft?.blocks.length?<SchoolHomepageBlocks blocks={draft.blocks} preview/>:
+      {draft?.blocks.length?<PrivateHomepagePreview blocks={draft.blocks}/>:
         <p>{draft?'The saved private draft has no sections.':'There is no saved homepage draft.'}</p>}
       {published&&draft?.id===published.id&&<p>This saved draft matches the current published snapshot.</p>}
       {draft&&grants.canPublish&&writable?<HomepagePointerForm school={school.id} snapshot={draft} revision={revision} change="publish"/>:
@@ -28,7 +28,7 @@ export default async function SchoolHomepageContent({params}:{params:Promise<{sc
       <h2 id="homepage-published">Published snapshot preview</h2>
       {published?<>
         <p>These are the last published custom sections. The public school page and website add-on must be enabled for visitors to see them.</p>
-        <SchoolHomepageBlocks blocks={published.blocks} preview/>
+        <PrivateHomepagePreview blocks={published.blocks}/>
         {grants.canWithdraw&&writable&&<HomepagePointerForm school={school.id} snapshot={published} revision={revision} change="withdraw"/>}
       </>:<p>There is no published custom snapshot. The school page may still show its built-in information.</p>}
     </section>

@@ -3,7 +3,7 @@ import {useActionState,useState,useSyncExternalStore} from 'react';
 import {HOMEPAGE_BLOCK_LABELS,homepageCmsPath,sameHomepageBlocks,type HomepageCmsChange,type HomepageSnapshot}
   from '../../../../lib/homepage-cms-contracts';
 import {schoolHomepageBlocks,type SchoolHomepageBlock} from '../../../../lib/school-homepage-contracts';
-import {SchoolHomepageBlocks} from '../../../schools/school-homepage-blocks';
+import {PrivateHomepagePreview} from './preview';
 import styles from '../homework/homework.module.css';
 import {saveReviewedHomepage,updateReviewedHomepagePointer,type HomepageCmsSave} from './actions';
 
@@ -99,7 +99,7 @@ export function HomepageDraftForm({school,draft,revision}:{school:string;draft:H
       <fieldset className={styles.form} disabled={!ready||busy||locked(result)}>
         <legend>Private draft preview · Workspace revision {revision}</legend>
         <p>This preview is visible only in the staff workspace. Saving does not make it public.</p>
-        {preview.length?<SchoolHomepageBlocks blocks={preview} preview/>:
+        {preview.length?<PrivateHomepagePreview blocks={preview}/>:
           <p>This saves an empty private draft. It cannot be published and does not remove existing public content.</p>}
         <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" required checked={checked}
           onChange={e=>setChecked(e.target.checked)}/> I reviewed these exact sections and their order.</label>

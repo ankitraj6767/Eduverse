@@ -22,6 +22,8 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     await expect(faq.getByText('When can we visit?',{exact:true})).toBeVisible();
     await expect(faq.getByText('Visitors can request an appointment after classes.',{exact:true})).toBeVisible();
     const about=main.getByRole('region',{name:'Our learning community'});
+    await expect.poll(()=>about.evaluate(section=>getComputedStyle(section).gridTemplateColumns.split(' ').length)).toBe(1);
+    await expect(main.getByRole('button',{name:'Phone-width preview',exact:true})).toHaveCount(0);
     await expect(about.getByText('Practice **curiosity** every day & learn together.',{exact:true})).toBeVisible();
     await expect(about.getByRole('link')).toHaveCount(0);
     await expect(about.locator('strong')).toHaveCount(0);

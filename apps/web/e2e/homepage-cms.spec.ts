@@ -15,6 +15,7 @@ async function signIn(page:Page){
   await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
 }
 test('private author previews ordered constrained blocks without links and saves a draft only',async({page,request})=>{
+  await page.setViewportSize({width:1280,height:900});
   await signIn(page);
   for(const school of [off,unrelated]){
     await page.goto(workspace(school));
@@ -42,6 +43,22 @@ test('private author previews ordered constrained blocks without links and saves
   await expect(reviewed.getByRole('heading')).toHaveText(['Fictional private draft school','Fictional questions','Fictional welcome']);
   await expect(reviewed.getByText('Live application links are not included in this private preview.')).toBeVisible();
   await expect(reviewed.getByRole('link')).toHaveCount(0);
+  const preview=reviewed.getByRole('region',{name:'Homepage sections preview'});
+  const about=preview.getByRole('region',{name:'Fictional private draft school'});
+  const phone=reviewed.getByRole('button',{name:'Phone-width preview',exact:true});
+  const columns=()=>about.evaluate(section=>getComputedStyle(section).gridTemplateColumns.split(' ').length);
+  const original=await(await request.get(stats)).json() as Trace;
+  await expect(phone).toHaveAttribute('aria-pressed','false');
+  await expect.poll(columns).toBe(2);
+  await phone.click();
+  await expect(phone).toHaveAttribute('aria-pressed','true');
+  await expect.poll(columns).toBe(1);
+  expect(await preview.evaluate(region=>region.clientWidth)).toBeLessThanOrEqual(320);
+  await expect(preview.getByRole('heading')).toHaveText(['Fictional private draft school','Fictional questions','Fictional welcome']);
+  await expect(preview.getByRole('link')).toHaveCount(0);
+  await phone.click();
+  await expect.poll(columns).toBe(2);
+  expect(await(await request.get(stats)).json()).toEqual(original);
   await expect(reviewed.getByRole('button',{name:'Save reviewed private draft'})).toBeDisabled();
   await reviewed.getByRole('checkbox').check();
   await reviewed.getByRole('button',{name:'Save reviewed private draft'}).click();

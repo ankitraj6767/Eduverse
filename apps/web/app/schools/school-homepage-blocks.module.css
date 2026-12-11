@@ -36,3 +36,17 @@
 @media (max-width: 730px) {
   .section { grid-template-columns: minmax(0,1fr); }
 }
+
+/* Evaluate the published phone column layout inside the private staff preview.
+   No container is created on the anonymous page; its media query stays in force. */
+.phonePreview {
+  container: school-homepage-phone-preview / inline-size;
+  inline-size: 100%;
+  max-inline-size: 320px;
+  min-inline-size: 0;
+  margin-inline: auto;
+}
+
+@container school-homepage-phone-preview (max-width: 730px) {
+  .section { grid-template-columns: minmax(0,1fr); }
+}
