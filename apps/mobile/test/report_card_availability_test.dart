@@ -524,6 +524,84 @@ void main() {
   );
 
   testWidgets(
+    'revocation while checking availability never reopens the child history or selects a sibling',
+    (tester) async {
+      final history = _linked(_list, 1);
+      final checkPath = _linked(_available, 1);
+      final siblingHistory = _linked(_list, 2);
+      final opened = Completer<void>();
+      final held = Completer<(int, Object?)>();
+      var revoked = false;
+      final wire = DirectoryAdapter((r) {
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == history) {
+          return (
+            200,
+            [
+              {..._summary(), 'termLabel': 'Private original term'},
+            ],
+          );
+        }
+        if (r.path == checkPath) {
+          if (!opened.isCompleted) opened.complete();
+          return held.future;
+        }
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      expect(find.text('Private original term'), findsOneWidget);
+      expect(find.text(_check), findsOneWidget);
+
+      final before = wire.requests.length;
+      await tap(tester, _check, settle: false);
+      for (var i = 0; i < 25 && !opened.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(opened.isCompleted, isTrue);
+      expect(wire.requests.skip(before).map((r) => r.path), [checkPath]);
+      expect(find.text('Private original term'), findsNothing);
+
+      revoked = true;
+      held.complete((404, null));
+      await tester.pumpAndSettle();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Try again'), findsNothing);
+      expect(find.textContaining(_some), findsNothing);
+      expect(find.textContaining(_none), findsNothing);
+      expect(find.text('Private original term'), findsNothing);
+      expect(wire.requests.skip(before).map((r) => r.path), [checkPath]);
+
+      Future<void> back() async {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+
+      await back();
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        checkPath,
+        childrenPath,
+      ]);
+      await back();
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(find.text('Linked child 2'), findsOneWidget);
+      expect(wire.requests.where((r) => r.path == siblingHistory), isEmpty);
+
+      await tap(tester, 'Linked child 2');
+      expect(wire.requests.last.path, siblingHistory);
+      expect(wire.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Fictional term'), findsOneWidget);
+      expect(find.text('Private original term'), findsNothing);
+      expect(wire.requests.where((r) => r.path == checkPath), hasLength(1));
+      expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'no exact learner proof means no availability action, no alternate query',
     (tester) async {
       final wire = DirectoryAdapter(
