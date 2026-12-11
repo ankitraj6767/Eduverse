@@ -289,7 +289,9 @@ const invoiceIntegrityFixture=createInvoiceIntegrityFixture();
 const staffTerminologyFixture=createStaffTerminologyFixture();
 const subjectGroupFixture=createSubjectGroupFixture();
 const campusDirectoryFixture=createCampusDirectoryFixture();
-let orchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
+const originalOrchard = { slug: 'orchard', displayName: 'Orchard Learning School', brandColor: '#2B4C6B', timezone: 'Asia/Kolkata', locale: 'en-IN', publicEnabled: true, brandRevision: 0 };
+let orchard = originalOrchard;
+let brandingReceiptFixture;
 const limited = '343b14d5-3481-46e7-9c0c-3b00ec53d29c';
 const instructorSchool = '8554818c-eb0d-41af-8c34-e89ed704ac82';
 const instructorYear = '2c4aff88-e3bb-4c7b-a0f3-6edcf7d4c73f';
@@ -2039,6 +2041,20 @@ const requestHandler = async (request, response) => {
     publisherRosterSchedule = enabled ? { scheduleRevision: 1, cardVersion: 2, state: 'PENDING',
       publishAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(), processedAt: null } : null;
     return json(200, { enabled });
+  }
+  if (path.pathname === '/health/branding-receipt') {
+    if (request.method === 'GET') return json(200, brandingReceiptFixture
+      ? { writes: brandingReceiptFixture.writes, revision: orchard.brandRevision } : {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'off') {
+      if (brandingReceiptFixture) orchard = brandingReceiptFixture.previous;
+      brandingReceiptFixture = undefined;
+    } else if (['wrong-name', 'wrong-color'].includes(mode) && !brandingReceiptFixture) {
+      brandingReceiptFixture = { mode, previous: orchard, writes: [] };
+      orchard = originalOrchard;
+    } else return json(400, {});
+    return json(200, {});
   }
   if (path.pathname === '/health/exam-mark-recording-receipt') {
     if (request.method === 'GET') return json(200, teacherMarkReceiptFixture ?? {});
@@ -4721,7 +4737,20 @@ const requestHandler = async (request, response) => {
       return json(400, {});
     }
     if (typeof publicEnabled !== 'boolean' || !displayName || !/^#[0-9a-f]{6}$/i.test(brandColor)) return json(400, {});
-    orchard = { slug: orchard.slug, displayName, brandColor, timezone, locale, publicEnabled, brandRevision: orchard.brandRevision + 1 };
+    const next = { slug: orchard.slug, displayName, brandColor, timezone, locale, publicEnabled, brandRevision: orchard.brandRevision + 1 };
+    if (brandingReceiptFixture) {
+      // Only target the signed existing manager's exact synthetic payload after the ordinary CAS and validation.
+      if (displayName !== 'Śānti Learning School' || brandColor !== '#215099' || timezone !== originalOrchard.timezone ||
+          locale !== originalOrchard.locale || publicEnabled !== originalOrchard.publicEnabled) return json(400, {});
+      brandingReceiptFixture.writes.push({ displayName, brandColor, expectedRevision });
+      if (brandingReceiptFixture.writes.length === 1) {
+        // The first deliberately mismatched receipt is not a persisted branding change.
+        return json(200, brandingReceiptFixture.mode === 'wrong-name'
+          ? { ...next, displayName: originalOrchard.displayName }
+          : { ...next, brandColor: originalOrchard.brandColor });
+      }
+    }
+    orchard = next;
     return json(200, orchard);
   }
   const staffStudentAccount = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/students\/([0-9a-f-]+)\/(account|account-invites)(?:\/([0-9a-f-]+))?$/);

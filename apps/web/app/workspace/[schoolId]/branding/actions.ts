@@ -16,6 +16,12 @@ export type SaveState = {
 
 const staleBranding: SaveState = { kind: 'conflict', message: 'Someone saved a newer version of these settings. Your changes were not saved. Copy anything you want to keep, then reload the latest version before editing again.' };
 
+// Match SchoolService.schoolDisplayName's Java 21 String.strip(), then the
+// existing displayName trim in brandConfigurationSchema on the returned JSON.
+function confirmedDisplayName(value: string) {
+  return value.replace(/^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/gu, '').trim();
+}
+
 export async function saveBranding(schoolId: string, form: FormData): Promise<SaveState> {
   if ((await headers()).get('origin') !== appOrigin()) return { kind: 'error', message: 'Request not permitted.' };
   const id = schoolIdSchema.safeParse(schoolId);
@@ -41,7 +47,8 @@ export async function saveBranding(schoolId: string, form: FormData): Promise<Sa
     const saved = await reviseBranding(token, id.data, validated.data);
     // A branding save cannot change the school slug; the CAS always advances once.
     if (saved.slug !== school.slug || saved.brandRevision !== validated.data.expectedRevision + 1 ||
-        saved.publicEnabled !== validated.data.publicEnabled || saved.timezone !== validated.data.timezone)
+        saved.publicEnabled !== validated.data.publicEnabled || saved.timezone !== validated.data.timezone ||
+        saved.displayName !== confirmedDisplayName(validated.data.displayName) || saved.brandColor !== validated.data.brandColor)
       throw new Error('Unexpected branding confirmation');
     revalidatePath('/workspace');
     revalidatePath('/workspace/' + id.data);

@@ -18,8 +18,8 @@ const current={...saved,brandRevision:reviewed.expectedRevision};
 const readCalls=['GET '+memberships,'GET '+branding];
 const standardCalls=[...readCalls,'PUT '+branding];
 
-function fixture({result=saved,stored=current,status=200,range=false,readStatus=200,readRange=false,permission=true,race=false}:
-  {result?:typeof saved;stored?:typeof saved;status?:number;range?:boolean;readStatus?:number;readRange?:boolean;permission?:boolean;race?:boolean}={}){
+function fixture({result=saved,stored=current,status=200,range=false,readStatus=200,readRange=false,permission=true,race=false,displayName=reviewed.displayName}:
+  {result?:typeof saved;stored?:typeof saved;status?:number;range?:boolean;readStatus?:number;readRange?:boolean;permission?:boolean;race?:boolean;displayName?:string}={}){
   const calls:string[]=[],refreshes:string[]=[],modules=new Map<string,Record<string,unknown>>();
   let release!:()=>void;
   const queued=new Promise<void>(resolve=>{release=resolve;});
@@ -43,7 +43,7 @@ function fixture({result=saved,stored=current,status=200,range=false,readStatus=
       return Response.json(snapshot,{status:readStatus,headers:readRange?{'Content-Range':'bytes 0-99/300'}:{}});
     }
     assert.equal(options?.method,'PUT');
-    assert.deepEqual(JSON.parse(String(options?.body)),reviewed);
+    assert.deepEqual(JSON.parse(String(options?.body)),{...reviewed,displayName:displayName.trim()});
     if(race){
       contenders++;
       if(contenders===2)release();
@@ -75,7 +75,7 @@ function fixture({result=saved,stored=current,status=200,range=false,readStatus=
     (school:string,form:FormData)=>Promise<SaveState>;
   return {calls,refreshes,persisted:()=>persisted,save:(confirmations:string[]=[])=>{
     const form=new FormData();
-    for(const [key,value] of Object.entries(reviewed))if(key!=='publicEnabled')form.set(key,String(value));
+    for(const [key,value] of Object.entries(reviewed))if(key!=='publicEnabled')form.set(key,key==='displayName'?displayName:String(value));
     for(const confirmation of confirmations)form.append('schoolTimezoneReview',confirmation);
     return save(id,form);
   }};
@@ -86,6 +86,8 @@ for(const [label,init] of [
   ['an old or unrelated revision',{result:{...saved,brandRevision:4}}],
   ['opposite public visibility',{result:{...saved,publicEnabled:true}}],
   ['a different saved school timezone',{result:{...saved,timezone:'Europe/London'}}],
+  ['a different saved school name',{result:{...saved,displayName:'Old synthetic name'}}],
+  ['a different saved school color',{result:{...saved,brandColor:'#654321'}}],
   ['a queued success status',{status:202}],
   ['a partial success status',{status:206}],
   ['a 200 carrying partial metadata',{range:true}],
@@ -101,6 +103,14 @@ for(const [label,init] of [
 test('correct whole response confirms, preserves Java canonical locale, and refreshes only the expected school',async()=>{
   const f=fixture();
   assert.deepEqual(await f.save(),{kind:'success',message:'Branding settings saved.',saved});
+  assert.deepEqual(f.calls,standardCalls);
+  assert.deepEqual(f.refreshes,['/workspace','/workspace/'+id,'/schools/'+slug]);
+});
+
+test('an exact persisted name still confirms through the native strip and response parser',async()=>{
+  const name='Śānti Vidyālaya';
+  const f=fixture({displayName:' \u001c\u2003'+name+'\u2003\u001f ',result:{...saved,displayName:name}});
+  assert.equal((await f.save()).kind,'success');
   assert.deepEqual(f.calls,standardCalls);
   assert.deepEqual(f.refreshes,['/workspace','/workspace/'+id,'/schools/'+slug]);
 });
