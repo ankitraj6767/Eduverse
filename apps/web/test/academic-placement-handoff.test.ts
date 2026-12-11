@@ -1553,3 +1553,47 @@ test('an incomplete classroom placement read can be rechecked without losing the
     assert.ok(f.calls.every(({method})=>method==='GET'));
   }
 });
+
+test('a temporary initial report placement reproof offers only the same exact read-only retry',async()=>{
+  const cursor=reportCohort(id(90)).cursor,cohort=reportCohort().cursor;
+  const failures=[
+    ()=>new Response(null,{status:502}),
+    ()=>new Response(null,{status:503}),
+    ()=>new Response(null,{status:504}),
+    ()=>{throw new DOMException('Private synthetic placement outage','TimeoutError');},
+  ];
+  for(const fail of failures){
+    let placementReply=()=>Response.json([placed()]);
+    const f=fixture({permissions:reportGrants,placementStatus:()=>placementReply(),
+      reportCohortReply:()=>Response.json([reportCohort()])});
+    const from=await reportPlacementLink(f);
+    const selection={...from.query,cohortAfter:cursor,cohort};
+    const before=f.calls.length;
+    placementReply=fail;
+    const unavailable=await f.reports(selection);
+    assert.match(unavailable,/Report placement check temporarily unavailable/);
+    assert.doesNotMatch(unavailable,/Synthetic enrolled learner|Fixture midyear|Private synthetic placement outage|Verified report context|<form|Open private report draft/);
+    assert.deepEqual(f.calls.slice(before).map(({path,method})=>[path,method]),[[member,'GET'],[placements,'GET']]);
+    const retry=extract(unavailable,'Retry this report placement check');
+    assert.deepEqual(retry,{path:reportPreviewPath,query:selection});
+    const beforeRetry=f.calls.length;
+    placementReply=()=>Response.json([placed()]);
+    const restored=await f.reports(retry.query);
+    assert.match(restored,/Verified report context/);
+    assert.match(restored,/Synthetic enrolled learner/);
+    assert.doesNotMatch(restored,/<form|Open private report draft/);
+    assert.deepEqual(f.calls.slice(beforeRetry).map(({path})=>path),[member,placements,reportCohortsPath,reportContextPath]);
+    assert.ok(f.calls.every(({method,body})=>method==='GET'&&body===undefined));
+    assert.deepEqual(f.revalidated,[]);
+
+    for(const reply of [
+      ()=>new Response(null,{status:401}), ()=>new Response(null,{status:403}), ()=>new Response(null,{status:404}),
+      ()=>Response.json([]), ()=>Response.json([placed(assignedElsewhere)]), ()=>Response.json([placed()],{status:206}),
+    ]){
+      placementReply=reply;
+      const start=f.calls.length;
+      await assert.rejects(f.reports(retry.query),denied);
+      assert.deepEqual(f.calls.slice(start).map(({path,method})=>[path,method]),[[member,'GET'],[placements,'GET']]);
+    }
+  }
+});

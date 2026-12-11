@@ -276,3 +276,68 @@ test('an incomplete admission classroom rechecks the same authorized selection b
     expect((await counts()).writesAttempted).toBe(0);
   } finally {await set('finish');}
 });
+
+test('an initial report placement outage retries exactly once before loading report context',async({page,context,request})=>{
+  const headers={ [placementControl]:'1' };
+  const set=async(action:'start-report'|'placement-outage'|'placement-recorded'|'placement-denied'|'finish') =>
+    expect((await request.post(health,{headers,data:{action}})).ok()).toBe(true);
+  type ReportCounts=Counts&{reportCohorts:number;reportContexts:number;reportWrites:unknown[]};
+  const counts=async():Promise<ReportCounts>=>{
+    const reply=await request.get(health,{headers});
+    expect(reply.ok()).toBe(true);
+    return reply.json();
+  };
+  await set('start-report');
+  try {
+    const [name,value]=placementCookie.split('=');
+    await context.addCookies([{name:name!,value:value!,domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
+    await page.goto('/workspace');
+    await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+    await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    await page.goto(admission);
+    await page.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    await page.getByRole('link',{name:'View classes for '+labels.year,exact:true}).click();
+    await page.getByRole('link',{name:'Check report-card terms for this placement',exact:true}).click();
+    const chosen=page.getByRole('link',{name:'Check report context for '+reportTerm,exact:true});
+    const target=new URL((await chosen.getAttribute('href'))!,origin);
+    expect(target.pathname).toBe(base+'/report-cards');
+    expect(target.searchParams.get('reportPlacement')).toBeTruthy();
+    expect(target.searchParams.get('cohort')).toBeTruthy();
+    expect(target.search).not.toContain(ids.student);
+    const before=await counts();
+    await set('placement-outage');
+    await chosen.click();
+    await expect(page.getByRole('heading',{name:'Could not verify the report context',exact:true})).toBeVisible();
+    await expect(page.getByRole('region',{name:'Verified report context',exact:true})).toHaveCount(0);
+    await expect(page.getByText(labels.name,{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('link',{name:/Open private report draft|regular class report roster/})).toHaveCount(0);
+    const retry=page.getByRole('link',{name:'Retry this report placement check',exact:true});
+    await expect(retry).toHaveAttribute('href',target.pathname+target.search);
+    const failed=await counts();
+    expect(failed.placement).toBe(before.placement+1);
+    expect(failed.reportCohorts).toBe(before.reportCohorts);
+    expect(failed.reportContexts).toBe(before.reportContexts);
+    expect(failed.writesAttempted).toBe(0);
+    await set('placement-recorded');
+    expect(await counts()).toEqual(failed);
+    await retry.click();
+    const exact=page.getByRole('region',{name:'Verified report context',exact:true});
+    await expect(exact).toContainText(labels.name);
+    await expect(exact).toContainText(reportTerm);
+    await expect(exact.getByRole('form')).toHaveCount(0);
+    const verified=await counts();
+    expect(verified.placement).toBe(failed.placement+1);
+    expect(verified.reportCohorts).toBe(failed.reportCohorts+1);
+    expect(verified.reportContexts).toBe(failed.reportContexts+1);
+    await set('placement-denied');
+    expect((await page.goto(target.href))?.status()).toBe(404);
+    await expect(page.getByRole('link',{name:'Retry this report placement check'})).toHaveCount(0);
+    await expect(page.getByText(labels.name,{exact:true})).toHaveCount(0);
+    const denied=await counts();
+    expect(denied.placement).toBe(verified.placement+1);
+    expect(denied.reportCohorts).toBe(verified.reportCohorts);
+    expect(denied.reportContexts).toBe(verified.reportContexts);
+    expect(denied.writesAttempted).toBe(0);
+    expect(denied.reportWrites).toEqual([]);
+  } finally {await set('finish');}
+});

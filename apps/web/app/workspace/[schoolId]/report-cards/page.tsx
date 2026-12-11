@@ -43,9 +43,10 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
   if (selection) {
     if (!canPreviewPlacementReport(school.permissions)) notFound();
     const placement = await openPlacementReport(key(), token, school.id, selection);
-    if (!placement || !await academicView(hasCurrentReportPlacement(token, placement))) notFound();
+    if (!placement) notFound();
     const handoff = (options?: Parameters<typeof placementReportUrl>[2]) => placementReportUrl(school.id, selection, options);
     const verified = await (async () => {
+      if (!await academicView(hasCurrentReportPlacement(token, placement))) notFound();
       const page = await academicView(placementReportCohorts(token, school.id, cohortAfter));
       if (!page) notFound();
       const { choices, next } = placementReportChoices(placement, page);

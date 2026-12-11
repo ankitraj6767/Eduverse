@@ -50,7 +50,7 @@ const attendanceRows = Array.from({ length: 24 }, (_, index) => ({
 })).concat([{ studentId: student.id, displayName: student.displayName, studentNumber: student.studentNumber,
   status: 'PRESENT', revision: 1 }]);
 const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0,
-  attendanceReads: [], reportReads: 0, reportWrites: [] });
+  attendanceReads: [], reportReads: 0, reportWrites: [], reportCohorts: 0, reportContexts: 0 });
 
 export function createAdmissionPlacementFixture() {
   let token, active = false, member = false, ambiguousScope = false, counts = initial();
@@ -83,7 +83,7 @@ export function createAdmissionPlacementFixture() {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'finish'].includes(change.action)) { json(400, {}); return true; }
+            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'placement-outage', 'placement-denied', 'finish'].includes(change.action)) { json(400, {}); return true; }
         if (change.action === 'start' || change.action === 'start-report') {
           if (active) { json(409, {}); return true; }
           token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
@@ -98,6 +98,8 @@ export function createAdmissionPlacementFixture() {
           if (change.action === 'placement-partial') placementEnvelope = 'partial';
           if (change.action === 'placement-empty') placementEnvelope = 'empty';
           if (change.action === 'placement-recorded') placementEnvelope = 'recorded';
+          if (change.action === 'placement-outage') placementEnvelope = 'outage';
+          if (change.action === 'placement-denied') placementEnvelope = 'denied';
           if (change.action === 'report-exact' && reportEnabled) contradictoryRead = false;
           if (change.action === 'finish') { active = false; member = false; }
         }
@@ -125,9 +127,9 @@ export function createAdmissionPlacementFixture() {
         return true;
       }
       if (inForeign || !inSchool || !member) { json(404, {}); return true; }
-      if (reportEnabled && target === school+'/report-card-cohorts') json(200, [cohort]);
+      if (reportEnabled && target === school+'/report-card-cohorts') { counts.reportCohorts++; json(200, [cohort]); }
       else if (reportEnabled && target === reportRoster) json(200, [{studentId:ids.student,studentName:student.displayName}]);
-      else if (reportEnabled && target === reportPath+'/context') json(200, reportContext);
+      else if (reportEnabled && target === reportPath+'/context') { counts.reportContexts++; json(200, reportContext); }
       else if (reportEnabled && target === reportPath) json(200, reportDraft);
       else if (reportEnabled && target === school+'/report-card-templates') json(200, [template]);
       else if (reportEnabled && target === school+'/report-card-templates/'+template.id) json(200, template);
@@ -154,8 +156,12 @@ export function createAdmissionPlacementFixture() {
       else if (target === studentRoute + '/placements') {
         counts.placement++;
         // Read-only synthetic views; this never simulates recording a new placement.
-        if (placementEnvelope === 'partial') response.setHeader('Content-Range', 'items 0-0/2');
-        json(placementEnvelope === 'partial' ? 206 : 200, placementEnvelope === 'empty' ? [] : [placement]);
+        if (placementEnvelope === 'outage') json(503, {});
+        else if (placementEnvelope === 'denied') json(403, {});
+        else {
+          if (placementEnvelope === 'partial') response.setHeader('Content-Range', 'items 0-0/2');
+          json(placementEnvelope === 'partial' ? 206 : 200, placementEnvelope === 'empty' ? [] : [placement]);
+        }
       }
       else if (target === academics) json(200, [{ id: ids.year, label: labels.year, startsOn: '2026-06-01', endsOn: '2027-05-31' }]);
       else if (target === academics + '/' + ids.year + '/classes') json(200, ambiguousScope
