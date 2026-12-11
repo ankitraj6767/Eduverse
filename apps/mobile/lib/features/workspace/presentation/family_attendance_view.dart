@@ -166,8 +166,14 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
       return _pointView(
         point.date,
         linked: false,
-        read: (cancel) =>
-            runtime.directory.ownAttendancePoint(school, point, cancel: cancel),
+        read: (cancel) async => (
+          mark: await runtime.directory.ownAttendancePoint(
+            school,
+            point,
+            cancel: cancel,
+          ),
+          verifiedChildName: null,
+        ),
       );
     }
     if (point is LinkedAttendancePointSelection && child != null) {
@@ -355,9 +361,9 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
   Widget _pointView(
     DateTime date, {
     required bool linked,
-    required Future<FamilyAttendanceRecord?> Function(CancelToken) read,
-  }) => _WorkspacePager<({FamilyAttendanceRecord? mark}), Never>(
-    load: (_, cancel) async => (mark: await read(cancel)),
+    required Future<FamilyAttendancePointRead> Function(CancelToken) read,
+  }) => _WorkspacePager<FamilyAttendancePointRead, Never>(
+    load: (_, cancel) => read(cancel),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Attendance mark could not be verified',
     content: (result, _, recheck, _) {
@@ -389,6 +395,8 @@ class _FamilyAttendanceViewState extends State<_FamilyAttendanceView> {
                             ? 'Linked child’s current recorded mark'
                             : 'Your current recorded mark',
                       ),
+                      if (result.verifiedChildName case final name?)
+                        Text('Linked child: $name'),
                       _AttendanceRecordCard(mark),
                     ],
                   );

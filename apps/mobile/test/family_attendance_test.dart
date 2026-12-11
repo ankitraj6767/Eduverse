@@ -280,8 +280,7 @@ void main() {
           proofStatus,
           proofStatus == 200 ? {'displayName': 'Synthetic student'} : null,
         ),
-        _mine when r.queryParameters['limit'] == 1 =>
-          (pointStatus, [mark(1)]),
+        _mine when r.queryParameters['limit'] == 1 => (pointStatus, [mark(1)]),
         _ => standard(r),
       },
     );
@@ -296,9 +295,7 @@ void main() {
           if (name != null && response.requestOptions.path == _mine) {
             response.headers.set(
               name,
-              name == Headers.contentTypeHeader
-                  ? 'text/plain'
-                  : 'items 0-0/2',
+              name == Headers.contentTypeHeader ? 'text/plain' : 'items 0-0/2',
             );
           }
           handler.next(response);
@@ -392,9 +389,10 @@ void main() {
         childrenPath,
       ]);
       expect(
-        adapter.requests.skip(2).where((r) => r.path == childrenPath).map(
-          (r) => r.queryParameters['after'],
-        ),
+        adapter.requests
+            .skip(2)
+            .where((r) => r.path == childrenPath)
+            .map((r) => r.queryParameters['after']),
         List.filled(3, child(50)['studentId']),
       );
     },
@@ -666,7 +664,9 @@ void main() {
       expect(reads[1].queryParameters, {'from': _from, 'to': _to, 'limit': 50});
       expect(reads.every((r) => r.method == 'GET'), isTrue);
       expect(
-        reads.every((r) => r.headers['Authorization'] == 'Bearer access-initial'),
+        reads.every(
+          (r) => r.headers['Authorization'] == 'Bearer access-initial',
+        ),
         isTrue,
       );
     },
@@ -757,7 +757,8 @@ void main() {
     (tester) async {
       var denyOldSelection = false;
       final adapter = DirectoryAdapter((r) {
-        final rejected = denyOldSelection &&
+        final rejected =
+            denyOldSelection &&
             r.path == _linked &&
             r.queryParameters['to'] == _to;
         return rejected ? (400, null) : standard(r);
@@ -875,7 +876,9 @@ void main() {
             ? (
                 200,
                 matching
-                    ? [{...mark(1), 'status': 'PRESENT'}]
+                    ? [
+                        {...mark(1), 'status': 'PRESENT'},
+                      ]
                     : [mark(2)],
               )
             : standard(r),
@@ -916,9 +919,9 @@ void main() {
       expect(find.textContaining('Late: 1'), findsOneWidget);
       expect(find.text('Your current recorded mark'), findsNothing);
       expect(
-        adapter.requests.where((r) => r.path == _mine).map(
-          (r) => r.queryParameters['limit'],
-        ),
+        adapter.requests
+            .where((r) => r.path == _mine)
+            .map((r) => r.queryParameters['limit']),
         [50, 1, 1, 50],
       );
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
@@ -930,16 +933,33 @@ void main() {
     'guardian checks one recorded child and academic year without another range',
     (tester) async {
       var matching = false;
-      final adapter = DirectoryAdapter(
-        (r) => r.path == _linked && r.queryParameters['limit'] == 1
-            ? (
-                200,
-                matching
-                    ? [{...mark(2), 'status': 'PRESENT'}]
-                    : [mark(1)],
-              )
-            : standard(r),
-      );
+      var renamed = false;
+      var revokeAfterMark = false;
+      var revoked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _linked && r.queryParameters['limit'] == 1) {
+          if (!matching) return (200, [mark(1)]);
+          renamed = true;
+          revoked = revokeAfterMark;
+          return (
+            200,
+            [
+              {...mark(2), 'status': 'PRESENT'},
+            ],
+          );
+        }
+        if (r.path == childrenPath && revoked) return (200, [child(2)]);
+        if (r.path == childrenPath && renamed) {
+          return (
+            200,
+            [
+              {...child(1), 'displayName': 'Renamed synthetic child'},
+              child(2),
+            ],
+          );
+        }
+        return standard(r);
+      });
       await mount(tester, adapter, 'Linked attendance');
       await tapInList(tester, 'Linked child 1');
       await enterDates(tester, _to);
@@ -955,6 +975,7 @@ void main() {
         find.textContaining('does not mean the child was absent'),
         findsOneWidget,
       );
+      expect(find.textContaining('Linked child:'), findsNothing);
       expect(find.text('Status: Excused'), findsNothing);
       expect(find.text('Status: Late'), findsNothing);
       expect(adapter.requests.skip(start).map((r) => r.path), [
@@ -974,6 +995,12 @@ void main() {
       matching = true;
       await tapInList(tester, 'Check this mark again');
       expect(find.text('Linked child’s current recorded mark'), findsOneWidget);
+      expect(
+        find.text('Linked child: Renamed synthetic child'),
+        findsOneWidget,
+      );
+      expect(find.text('Linked child: Linked child 1'), findsNothing);
+      expect(find.text('Linked child: Linked child 2'), findsNothing);
       expect(find.text('Status: Present'), findsOneWidget);
       expect(find.text('Status: Excused'), findsNothing);
       expect(adapter.requests.where((r) => r.path == _mine), isEmpty);
@@ -986,9 +1013,94 @@ void main() {
             .map((r) => r.queryParameters['limit']),
         [50, 1, 1, 50],
       );
+      await tapInList(tester, 'Check this child’s recorded mark');
+      expect(
+        find.text('Linked child: Renamed synthetic child'),
+        findsOneWidget,
+      );
+      final beforeRevocation = adapter.requests.length;
+      revokeAfterMark = true;
+      await tapInList(tester, 'Check this mark again');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining('Linked child:'), findsNothing);
+      expect(find.text('Status: Present'), findsNothing);
+      expect(adapter.requests.skip(beforeRevocation).map((r) => r.path), [
+        childrenPath,
+        _linked,
+        childrenPath,
+      ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  test(
+    'same-day sibling marks retain their own verified child label',
+    () async {
+      final secondPath = '$_mine/children/${child(2)['studentId']}';
+      final adapter = DirectoryAdapter(
+        (r) => r.path == secondPath ? (200, [mark(2)]) : standard(r),
+      );
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final children = (await directory.attendanceChildren(school)).children;
+      for (final (selected, path, expectedName) in [
+        (children.first, _linked, 'Linked child 1'),
+        (children.last, secondPath, 'Linked child 2'),
+      ]) {
+        final page = await directory.familyAttendance(
+          school,
+          range,
+          child: selected,
+        );
+        final point = page.records.single.linkedPoint!;
+        final start = adapter.requests.length;
+        final result = await directory.linkedAttendancePoint(
+          school,
+          selected,
+          point,
+        );
+        expect(result.verifiedChildName, expectedName);
+        expect(result.mark?.classLabel, 'Synthetic class');
+        expect(result.mark?.yearLabel, 'Synthetic year');
+        expect(adapter.requests.skip(start).map((r) => r.path), [
+          childrenPath,
+          path,
+          childrenPath,
+        ]);
+      }
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test('partial final link proof cannot confirm a mark or name', () async {
+    var afterMark = false;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _linked && r.queryParameters['limit'] == 1) {
+        afterMark = true;
+      }
+      if (r.path == childrenPath && afterMark) return (206, [child(1)]);
+      return standard(r);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected = (await directory.attendanceChildren(
+      school,
+    )).children.first;
+    final page = await directory.familyAttendance(
+      school,
+      range,
+      child: selected,
+    );
+    await expectLater(
+      directory.linkedAttendancePoint(
+        school,
+        selected,
+        page.records.single.linkedPoint!,
+      ),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 
   test(
     'linked point cannot cross child and a lost exact link hides a late mark',

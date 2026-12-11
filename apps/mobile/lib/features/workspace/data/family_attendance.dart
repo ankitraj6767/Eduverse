@@ -75,11 +75,8 @@ sealed class AttendancePointSelection {
 }
 
 class OwnAttendancePointSelection extends AttendancePointSelection {
-  const OwnAttendancePointSelection._(
-    super._scope,
-    super._cursor,
-    super.date,
-  ) : super._();
+  const OwnAttendancePointSelection._(super._scope, super._cursor, super.date)
+    : super._();
 }
 
 class LinkedAttendancePointSelection extends AttendancePointSelection {
@@ -173,6 +170,12 @@ class FamilyAttendancePage {
       attendancePageStatusCounts(records.map((record) => record.status));
 }
 
+/// The exact current mark and, only for a successful linked-child read, its name.
+typedef FamilyAttendancePointRead = ({
+  FamilyAttendanceRecord? mark,
+  String? verifiedChildName,
+});
+
 extension FamilyAttendanceDirectory on SchoolDirectory {
   _FamilyAttendanceScope _familyAttendanceScope(SchoolMembership school) => (
     _familyAttendanceAuthority,
@@ -209,12 +212,14 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     SchoolMembership school,
     _FamilyAttendanceScope scope,
     AttendanceChild child,
-    CancelToken? cancel,
-  ) async {
-    final proof = await myChildren(
+    CancelToken? cancel, {
+    bool requireCompleteResponse = false,
+  }) async {
+    final proof = await _readLinkedChildren(
       school,
       after: child._after,
       cancel: cancel,
+      requireCompleteResponse: requireCompleteResponse,
     );
     if (scope != _familyAttendanceScope(school) ||
         proof.familyAccess?._scope != _familyScope(school)) {
@@ -314,10 +319,10 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     SchoolMembership school,
     OwnAttendancePointSelection selection, {
     CancelToken? cancel,
-  }) => _attendancePoint(school, selection, cancel: cancel);
+  }) async => (await _attendancePoint(school, selection, cancel: cancel)).mark;
 
   /// The existing native exact-child list with a one-row civil-day/year bound.
-  Future<FamilyAttendanceRecord?> linkedAttendancePoint(
+  Future<FamilyAttendancePointRead> linkedAttendancePoint(
     SchoolMembership school,
     AttendanceChild child,
     LinkedAttendancePointSelection selection, {
@@ -327,7 +332,7 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
     return _attendancePoint(school, selection, child: child, cancel: cancel);
   }
 
-  Future<FamilyAttendanceRecord?> _attendancePoint(
+  Future<FamilyAttendancePointRead> _attendancePoint(
     SchoolMembership school,
     AttendancePointSelection selection, {
     AttendanceChild? child,
@@ -425,13 +430,23 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
         );
         if (candidate._cursor == selection._cursor) mark = candidate;
       }
+      String? verifiedChildName;
       if (child != null) {
         // An authorized query can observe a removed link as no rows. Recheck
         // the original child after the read even for inconclusive results.
-        await _verifiedAttendanceChild(school, selection._scope, child, request);
+        verifiedChildName = await _verifiedAttendanceChild(
+          school,
+          selection._scope,
+          child,
+          request,
+          requireCompleteResponse: true,
+        );
         ensureCurrent();
       }
-      return mark;
+      return (
+        mark: mark,
+        verifiedChildName: mark == null ? null : verifiedChildName,
+      );
     } on DioException catch (error) {
       ensureCurrent();
       throw switch (error.response?.statusCode) {
