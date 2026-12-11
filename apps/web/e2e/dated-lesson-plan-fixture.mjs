@@ -7,7 +7,7 @@ export function createDatedLessonPlanFixture() {
   const lessonOn='2026-11-27',classLabel='Synthetic class',subjectLabel='Geometry';
   const dates={startsOn:'2026-10-01',endsOn:'2026-12-31'};
   const lessons='/academic-years/'+year+'/classes/'+cls+'/terms/'+term+'/timetable/'+period+'/lesson-plans/';
-  let mode='off',closed=false,timezone='Asia/Kolkata',schoolToday=lessonOn,record=null,events=[];
+  let mode='off',closed=false,timezone='Asia/Kolkata',schoolToday=lessonOn,record=null,events=[],nextContextUnavailable=false;
   return {
     get memberSchools(){return mode==='off'?[]:[{id:school,slug:'synthetic-dated-lessons',displayName:'Synthetic Dated Lessons School',
       permissions:['academics.read',...(mode==='reader'?['lesson_plans.read']:mode==='wrong-grant'?[]:
@@ -17,13 +17,14 @@ export function createDatedLessonPlanFixture() {
         const body=JSON.parse(await read(request));
         if(body.mode&&!['off','writer','reader','wrong-grant','outside-period'].includes(body.mode))return json(400,{});
         if(body.mode)mode=body.mode;
-        if(body.reset){closed=false;timezone='Asia/Kolkata';schoolToday=lessonOn;record=null;events=[];}
+        if(body.reset){closed=false;timezone='Asia/Kolkata';schoolToday=lessonOn;record=null;events=[];nextContextUnavailable=false;}
+        if(typeof body.nextContextUnavailable==='boolean')nextContextUnavailable=body.nextContextUnavailable;
         if(typeof body.closed==='boolean')closed=body.closed;
         if(body.changeZone)timezone='Asia/Singapore';
         if(body.nextDay)schoolToday='2026-11-28';
         if(body.external&&record)record={...record,revision:record.revision+1,objective:'Changed in another review'};
       }
-      return json(200,{events,record,schoolToday,timezone});
+      return json(200,{events,record,schoolToday,timezone,nextContextUnavailable});
     },
     async handle({path,request,read,json,accessToken}){
       const base='/api/v1/schools/'+school;
@@ -41,6 +42,11 @@ export function createDatedLessonPlanFixture() {
       const canRead=mode==='writer'||mode==='reader',canDraft=mode==='writer'&&!closed&&schoolToday===lessonOn;
       if(tail===lessonOn+'/context'){
         events.push({method:request.method,target:'context'});
+        // Only an exact authorized context GET can consume this one-shot fixture fault.
+        if(canRead&&request.method==='GET'&&nextContextUnavailable){
+          nextContextUnavailable=false;
+          json(503,{});return true;
+        }
         json(canRead?200:404,canRead?{lessonOn,startsAt:'09:00',endsAt:'10:00',timezone,schoolToday,classLabel,subjectLabel,closed,canDraft}:{});
         return true;
       }

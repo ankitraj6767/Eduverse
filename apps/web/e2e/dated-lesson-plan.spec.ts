@@ -109,3 +109,46 @@ test('reviewed timezone change stops before write; reader, closure and outside a
     expect((await writes(request)).length).toBe(1);
   }finally{await set(request,{mode:'off',reset:true});}
 });
+
+test('a first timetable context outage retains the exact dated lesson for manual checking',async({page,request})=>{
+  expect((await set(request,{mode:'writer',reset:true})).ok()).toBeTruthy();
+  await login(page);
+  try{
+    await openPicker(page);
+    const exact=new URL(page.url());
+    expect(exact.searchParams.has('selection')).toBe(true);
+    exact.searchParams.set('date',date);
+    expect((await set(request,{nextContextUnavailable:true})).ok()).toBeTruthy();
+    await page.goto(exact.href);
+    await expect(page.getByRole('heading',{name:'Could not verify the selected dated period',exact:true})).toBeVisible();
+    const dateInput=page.getByLabel('School date',{exact:true});
+    await expect(dateInput).toHaveValue(date);
+    const retry=page.getByRole('link',{name:'Retry this dated plan',exact:true});
+    await expect(retry).toHaveAttribute('href',exact.pathname+exact.search);
+    await expect(page.getByRole('link',{name:'Back to selected timetable',exact:true})).toHaveAttribute('href',timetable);
+    await expect(page.getByText('No saved draft is available',{exact:false})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Review exact draft',exact:true})).toHaveCount(0);
+    expect(await state(request)).toMatchObject({events:[{method:'GET',target:'context'}],nextContextUnavailable:false});
+
+    await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content','no-referrer');
+    const explicit=page.waitForRequest(req=>req.isNavigationRequest()&&req.frame()===page.mainFrame()&&req.url()===exact.href);
+    await retry.click();
+    expect((await (await explicit).allHeaders()).referer).toBeUndefined();
+    await expect(page).toHaveURL(exact.href);
+    await expect(page.getByText('No saved draft is available',{exact:false})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Review exact draft',exact:true})).toBeVisible();
+    expect((await state(request)).events).toEqual([
+      {method:'GET',target:'context'},{method:'GET',target:'context'},
+      {method:'GET',target:'record'},{method:'GET',target:'context'},
+    ]);
+
+    expect((await set(request,{mode:'outside-period',nextContextUnavailable:true})).ok()).toBeTruthy();
+    expect((await page.goto(exact.href))?.status()).toBe(404);
+    await expect(page.getByRole('link',{name:'Retry this dated plan',exact:true})).toHaveCount(0);
+    expect(await state(request)).toMatchObject({nextContextUnavailable:true,events:[
+      {method:'GET',target:'context'},{method:'GET',target:'context'},
+      {method:'GET',target:'record'},{method:'GET',target:'context'},{method:'GET',target:'context'},
+    ]});
+    expect(await writes(request)).toEqual([]);
+  }finally{await set(request,{mode:'off',reset:true});}
+});

@@ -44,11 +44,16 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   const invalidDate=!!date&&!eligible;
   const scope=eligible&&date?{school:school.id,year,cls,term,period:period.period,lessonOn:date}:null;
   let contextUnverified=false;
-  let context=scope?await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
-    if(!(error instanceof UnverifiedDatedLessonRead))throw error;
+  // The first check and the post-404 recheck must preserve the same exact
+  // manual recovery without ever converting an authorization denial into one.
+  const readContext=()=>scope?academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
+    if(!(error instanceof UnverifiedDatedLessonRead||
+      (error instanceof ApiError&&[429,502,503,504].includes(error.status))||
+      (error instanceof DOMException&&error.name==='TimeoutError')))throw error;
     contextUnverified=true;
     return null;
-  }):null;
+  }):Promise.resolve(null);
+  let context=await readContext();
   const savedRead=scope&&context?await academicView(getExactLessonPlan(token,scope))
     .then((saved)=>({kind:'loaded' as const,saved}))
     .catch((error:unknown)=>{
@@ -59,13 +64,7 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
   // A missing draft and lost exact assignment both use 404. Recheck the
   // same native context before showing a first draft or using edit authority.
   if(scope&&context&&savedRead?.kind==='loaded'&&savedRead.saved===null){
-    context=await academicView(getLessonPlanContext(token,scope)).catch((error:unknown)=>{
-      if(!(error instanceof UnverifiedDatedLessonRead||
-        (error instanceof ApiError&&[429,502,503,504].includes(error.status))||
-        (error instanceof DOMException&&error.name==='TimeoutError')))throw error;
-      contextUnverified=true;
-      return null;
-    });
+    context=await readContext();
   }
   const saved=savedRead?.kind==='loaded'?savedRead.saved:null;
   const revision=saved?.revision??0;

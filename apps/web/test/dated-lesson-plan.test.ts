@@ -254,11 +254,45 @@ test('an uncertain saved-plan read retains the exact retry and timetable Back wi
   assert.deepEqual(editor.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
 });
 
-test('initial context failures, exact denial and malformed plan do not take the saved-draft recovery path',async()=>{
-  const initial=new FixtureApiError(503);
+test('a temporary first context failure keeps the exact timetable date and selection without reading the plan',async()=>{
+  for(const error of [429,502,503,504].map(status=>new FixtureApiError(status))){
+    await assertContextRetry(error);
+  }
+  await assertContextRetry(new DOMException('Synthetic private exception text','TimeoutError'));
+
+  async function assertContextRetry(error:Error){
+    let failure=true;
+    const f=await pickerFixture(period,{editable:true,editorProbe:true,
+      contextFailure:()=>failure?error:undefined,planResult:()=>Response.json(storedPlan)});
+    const initial=await f.render(date);
+    assert.match(initial,/Could not verify the selected dated period/);
+    assert.match(dateControl(initial),/value="2026-11-27"/);
+    assert.ok(initial.includes('href="'+lessonPlanPath(school,f.selection,date).replaceAll('&','&amp;')+'">Retry this dated plan</a>'));
+    assert.ok(initial.includes('href="'+timetable.replaceAll('&','&amp;')+'">Back to selected timetable</a>'));
+    assert.doesNotMatch(initial,/Geometry|Compare sets|No saved draft|Latest saved draft|Synthetic draft editor|Synthetic private exception text/);
+    // No automatic retry, native plan access or write after an unverified first context.
+    assert.deepEqual(f.exact,[['context',exactScope]]);
+    failure=false;
+    const recovered=await f.render(date);
+    assert.match(recovered,/Compare sets/);
+    assert.match(recovered,/Latest saved draft · Revision 1/);
+    assert.match(recovered,/data-draft-revision="1"/);
+    assert.doesNotMatch(recovered,/Retry this dated plan/);
+    assert.deepEqual(f.exact,[['context',exactScope],['context',exactScope],['plan',exactScope]]);
+  }
+});
+
+test('unexpected initial context failures, exact denial and malformed plan do not take the saved-draft recovery path',async()=>{
+  const initial=new FixtureApiError(500);
   const contextDown=await pickerFixture(period,{contextFailure:()=>initial});
   await assert.rejects(contextDown.render(date),initial);
   assert.deepEqual(contextDown.exact,[['context',exactScope]]);
+  for(const denial of [401,403,404]){
+    const error=new FixtureApiError(denial);
+    const f=await pickerFixture(period,{contextFailure:()=>error});
+    await assert.rejects(f.render(date),error);
+    assert.deepEqual(f.exact,[['context',exactScope]]);
+  }
   for(const denial of [401,403,429,500]){
     const error=new FixtureApiError(denial);
     const f=await pickerFixture(period,{planResult:()=>error});
