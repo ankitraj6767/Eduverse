@@ -130,7 +130,7 @@ export default async function MemberAnnouncements({ params, searchParams }: {
         <p role="status">Linked child choices are temporarily unavailable.</p>
         <p><a href={memberAnnouncementsUrl(school.id, false, selection)}>Check linked child choices again</a></p>
       </>}
-      {indexed && <nav aria-label="Notices on this page">
+      {indexed && <nav className={styles.noticeIndex} aria-label="Notices on this page">
         <details>
           <summary>Find a notice on this page</summary>
           <ol>{notices.map(({ notice, number, anchor, audience }) => <li key={anchor}>

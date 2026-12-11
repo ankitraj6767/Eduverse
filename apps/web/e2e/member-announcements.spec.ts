@@ -54,6 +54,37 @@ test('ordinary members only see published school notices and private cursors; no
   } finally { await request.post(trace, { data: { mode: null } }); }
 });
 
+test('the expanded notice index wraps a maximum-length single-line title at 320 pixels', async ({ page, request }) => {
+  await page.setViewportSize({ width: 320, height: 760 });
+  await login(page);
+  await request.post(trace, { data: { mode: 'long-index-title', reset: true } });
+  try {
+    await page.goto(path);
+    const title = 'Q'.repeat(160);
+    const feed = page.getByRole('region', { name: 'School-wide notices' });
+    const index = feed.getByRole('navigation', { name: 'Notices on this page' });
+    await index.getByText('Find a notice on this page', { exact: true }).click();
+    const entry = index.getByRole('link', { name: title + ' · School-wide · Notice 1 on this page' });
+    await expect(entry).toBeVisible();
+    await expect(entry).toHaveText(title);
+    await expect(entry).toHaveAttribute('href', '#published-notice-1');
+    await expect(feed.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    expect(await page.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }))).toEqual({ viewport: 320, scroll: 320 });
+    const wrapped = await entry.evaluate((link) =>
+      Array.from(link.getClientRects(), (line) => ({ left: line.left, right: line.right })));
+    expect(wrapped.length).toBeGreaterThan(1);
+    expect(wrapped.every(({ left, right }) => left >= 0 && right <= 320)).toBe(true);
+    await expect(feed.getByText('<strong>Read as text</strong>', { exact: false }).first()).toBeVisible();
+    await expect(feed.locator('strong, [href*="example.invalid"]')).toHaveCount(0);
+    expect(await page.content()).not.toContain('fa1a54ee-304a-4129-b19e-000000000001');
+    expect(await page.content()).not.toContain('must-not-expose-notice-fixture');
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, after: '' }]);
+  } finally { await request.post(trace, { data: { mode: null } }); }
+});
+
 test('current class notices distinguish verified self from an explicitly selected child; revoked access fails closed', async ({ page, context, request, browser, baseURL }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await login(page);

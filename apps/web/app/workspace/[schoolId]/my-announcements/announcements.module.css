@@ -3,3 +3,4 @@
 .notice { border-block-start: 1px solid var(--line, #dce4ea); padding-block: 1rem; }
 .notice h3 { margin: 0.35rem 0; overflow-wrap: anywhere; }
 .plain { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 78ch; }
+.noticeIndex { overflow-wrap: anywhere; }
