@@ -53,11 +53,14 @@ test('explicit authorized PDF download returns only a complete bounded private a
   expect((await readFile(await download.path())).subarray(0, 8).toString()).toBe('%PDF-1.4');
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toBeVisible();
 
-  for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked']) {
+  for (const mode of ['busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked', 'public-cache']) {
     expect((await request.post(toggle, { data: { mode } })).ok()).toBeTruthy();
     const failed = page.waitForResponse(isDownload);
     await button.click();
-    expect((await failed).status()).toBe(503);
+    const denied = await failed;
+    expect(denied.status()).toBe(503);
+    expect(denied.headers()['content-type']).toMatch(/^application\/json/);
+    expect(denied.headers()['content-disposition']).toBeUndefined();
     await expect(page.getByRole('alert').filter({ hasText: 'You can print the report instead.' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Print report card' })).toBeVisible();
     await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);

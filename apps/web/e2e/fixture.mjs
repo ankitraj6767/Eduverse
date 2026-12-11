@@ -2015,7 +2015,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, { requests: reportPdfRequests });
     if (request.method !== 'POST') return json(405, {});
     const { mode } = JSON.parse(await read(request));
-    if (!['ok', 'busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked'].includes(mode)) return json(400, {});
+    if (!['ok', 'busy', 'bad-magic', 'oversize', 'wrong-type', 'legacy-unmarked', 'public-cache'].includes(mode)) return json(400, {});
     reportPdfMode = mode;
     return json(200, { updated: true });
   }
@@ -2340,7 +2340,7 @@ const requestHandler = async (request, response) => {
       reportPdfMode === 'oversize' ? Buffer.alloc(3_000_001) : exampleReportPdf();
     response.writeHead(200, {
       'Content-Type': reportPdfMode === 'wrong-type' ? 'text/html' : 'application/pdf',
-      'Content-Length': blob.length, 'Cache-Control': 'no-store',
+      'Content-Length': blob.length, 'Cache-Control': reportPdfMode === 'public-cache' ? 'public, no-store' : 'no-store',
       ...(exact && reportPdfMode !== 'legacy-unmarked' ? {'X-Eduverse-Report-Selection': 'exact-v1'} : {}),
     });
     response.end(blob);

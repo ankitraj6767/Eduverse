@@ -50,6 +50,7 @@ function fixture(input: Input = {}) {
     return new Response(pdf, { headers: {
       'Content-Type': 'application/pdf',
       'X-Eduverse-Report-Selection': 'exact-v1',
+      'Cache-Control': 'no-store',
       ...input.upstreamHeaders,
     } });
   };
@@ -139,6 +140,41 @@ test('a version-only upstream acknowledgment never returns PDF bytes or triggers
   const { get, reads } = fixture({ upstreamHeaders: { 'X-Eduverse-Report-Selection': 'version-only' } });
   await assertNeutral(await get(), 503);
   assert.equal(reads.length, 1);
+});
+
+test('exact guardian PDF refuses upstream that cannot prove private no-store before reading any bytes', async () => {
+  for (const cacheControl of [
+    undefined, '', 'private', 'public, no-store', 's-maxage=600, no-store',
+    'no-store, max-age=600', 'no-store=true', 'no-store, NO-STORE',
+  ]) {
+    let readsFromBody = 0, cancelled = 0;
+    const { get, reads } = fixture({
+      response: async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) { readsFromBody++; controller.enqueue(pdf); controller.close(); },
+        cancel() { cancelled++; },
+      }, { highWaterMark: 0 }), { headers: {
+        'Content-Type': 'application/pdf',
+        'X-Eduverse-Report-Selection': 'exact-v1',
+        ...(cacheControl === undefined ? {} : { 'Cache-Control': cacheControl }),
+      } }),
+    });
+    await assertNeutral(await get(), 503);
+    assert.equal(reads.length, 1);
+    assert.equal(readsFromBody, 0);
+    assert.equal(cancelled, 1);
+  }
+});
+
+test('native exact guardian no-store matching is case-insensitive and permits private restrictive directives', async () => {
+  for (const cacheControl of ['nO-sToRe', 'Private, NO-STORE, max-age=0']) {
+    const { get, reads } = fixture({ upstreamHeaders: { 'Cache-Control': cacheControl } });
+    const reply = await get();
+    assert.equal(reply.status, 200);
+    assert.deepEqual(new Uint8Array(await reply.arrayBuffer()), pdf);
+    assert.equal(reply.headers.get('Cache-Control'), 'private, no-store');
+    assert.equal(reply.headers.get('X-Eduverse-Report-Selection'), null);
+    assert.equal(reads.length, 1);
+  }
 });
 
 test('request cancellation propagates to the exact fetch without a repeat', { timeout: 3_000 }, async () => {

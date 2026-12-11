@@ -106,7 +106,7 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(path===childPdfApi||path===ownPdfApi){
       assert.deepEqual([...url.searchParams],[['version','1']]);
       return pdfReply??new Response(fixturePdf,{headers:{'Content-Type':'application/pdf',
-        ...(path===childPdfApi?{'X-Eduverse-Report-Selection':'exact-v1'}:{})}});
+        ...(path===childPdfApi?{'X-Eduverse-Report-Selection':'exact-v1','Cache-Control':'no-store'}:{})}});
     }
     if(path===ownDetailApi||path===childDetailApi){
       if(detail instanceof Error)throw detail;
@@ -760,7 +760,7 @@ test('guardian PDF returns a complete exact-version stream but never relabels a 
     {status:200,ranged:true,expected:503},
   ]){
     const headers=new Headers({'Content-Type':'application/pdf','Content-Length':String(bytes.byteLength),
-      'X-Eduverse-Report-Selection':'exact-v1'});
+      'X-Eduverse-Report-Selection':'exact-v1','Cache-Control':'no-store'});
     if(ranged)headers.set('Content-Range','bytes 0-'+(bytes.byteLength-1)+'/'+(bytes.byteLength+1));
     const payload=new ReadableStream<Uint8Array>({start(controller){
       controller.enqueue(bytes.slice(0,11));
@@ -793,7 +793,7 @@ test('guardian PDF refuses a version-only or ambiguously acknowledged response, 
       pull(controller){controller.enqueue(new TextEncoder().encode(fixturePdf));controller.close();},
       cancel(){cancelled++;},
     },{highWaterMark:0});
-    const headers=new Headers({'Content-Type':'application/pdf'});
+    const headers=new Headers({'Content-Type':'application/pdf','Cache-Control':'no-store'});
     if(marker!==undefined)headers.set('X-Eduverse-Report-Selection',marker);
     const f=fixture({rows:[subject],pdfReply:new Response(body,{headers})});
     const response=await f.download(childLink);
