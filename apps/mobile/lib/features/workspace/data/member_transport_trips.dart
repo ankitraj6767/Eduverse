@@ -231,8 +231,8 @@ extension MemberTransportTripsDirectory on SchoolDirectory {
     day,
     child: child,
     cancel: cancel,
-    revalidateExactAudience: child != null,
-    requireCompleteAudience: child != null,
+    revalidateExactAudience: true,
+    requireCompleteAudience: true,
   );
 
   Future<MemberRecordedTrips> _memberTransportTrips(

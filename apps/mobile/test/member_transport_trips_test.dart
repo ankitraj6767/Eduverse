@@ -173,13 +173,16 @@ void main() {
         _cap,
         _student,
         _ownTrips,
+        _cap,
+        _student,
       ]);
       expect(
         adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
         isTrue,
       );
-      expect(adapter.requests.last.headers['Cache-Control'], 'no-store');
-      expect(adapter.requests.last.queryParameters, {'day': _day});
+      final dated = adapter.requests.singleWhere((r) => r.path == _ownTrips);
+      expect(dated.headers['Cache-Control'], 'no-store');
+      expect(dated.queryParameters, {'day': _day});
     },
   );
 
@@ -528,6 +531,50 @@ void main() {
   }
 
   test(
+    'manual own date requires complete rows and fresh learner proof',
+    () async {
+      dio.httpClientAdapter = DirectoryAdapter(standard);
+      await signIn();
+      final access = await directory.transportAccess(school);
+      final window = await directory.transportTripWindow(school, access);
+      const steps = [_cap, _student, _ownTrips, _cap, _student];
+
+      for (final index in [2, 4]) {
+        for (final ranged in [false, true]) {
+          var count = 0;
+          final adapter = _TripAudienceEnvelopeAdapter((r) {
+            final position = count++;
+            final reply = r.path == _ownTrips ? (200, <Object?>[]) : standard(r);
+            return position == index && !ranged ? (206, reply.$2) : reply;
+          }, (_) => ranged && count == index + 1);
+          dio.httpClientAdapter = adapter;
+          await expectLater(
+            directory.memberTransportTrips(school, access, window, chosen),
+            failure(DirectoryFailureKind.invalidResponse),
+          );
+          expect(adapter.requests.map((r) => r.path), steps.take(index + 1));
+          expect(adapter.requests[2].queryParameters, {'day': _day});
+        }
+      }
+
+      final clean = DirectoryAdapter(
+        (r) => r.path == _ownTrips ? (200, <Object?>[]) : standard(r),
+      );
+      dio.httpClientAdapter = clean;
+      final result = await directory.memberTransportTrips(
+        school,
+        access,
+        window,
+        chosen,
+      );
+      expect(result.trips, isEmpty);
+      expect(result.verifiedChildName, isNull);
+      expect(clean.requests.map((r) => r.path), steps);
+      expect(clean.requests[2].queryParameters, {'day': _day});
+    },
+  );
+
+  test(
     'own today rejects incomplete window, own proof, or rows at the exact step',
     () async {
       dio.httpClientAdapter = DirectoryAdapter(standard);
@@ -656,12 +703,15 @@ void main() {
       expect(tester.widget<TextField>(find.byType(TextField)).controller?.text, _day);
       final beforeManual = adapter.requests.length;
       await tapList(tester, 'Show recorded trips');
-      expect(adapter.requests.skip(beforeManual).map((r) => r.path), [
+      final manualReads = adapter.requests.skip(beforeManual).toList();
+      expect(manualReads.map((r) => r.path), [
         _cap,
         _student,
         _ownTrips,
+        _cap,
+        _student,
       ]);
-      expect(adapter.requests.last.queryParameters, {'day': _day});
+      expect(manualReads[2].queryParameters, {'day': _day});
       expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
       expect(find.text('Recorded attendance: Boarded'), findsOneWidget);
       expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
@@ -677,6 +727,138 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'manual own trip date withholds received rows if the own link is removed',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      addTearDown(() {
+        if (!pending.isCompleted) pending.complete((404, null));
+      });
+      var linked = true;
+      final adapter = DirectoryAdapter((r) {
+        if (!linked && r.path == _student) return (404, null);
+        if (r.path == _ownTrips) return pending.future;
+        return standard(r);
+      });
+      await open(tester, adapter);
+      await fill(tester, _day);
+
+      final before = adapter.requests.length;
+      await tapList(tester, 'Show recorded trips', settle: false);
+      for (var i = 0; i < 10 && adapter.requests.length < before + 3; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _student,
+        _ownTrips,
+      ]);
+
+      linked = false;
+      pending.complete((200, [_trip]));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _student,
+        _ownTrips,
+        _cap,
+        _student,
+      ]);
+      expect(adapter.requests[before + 2].queryParameters, {'day': _day});
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(find.textContaining('No trips were recorded'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+    },
+  );
+
+  for (final timedOut in [true, false]) {
+    testWidgets(
+      timedOut
+          ? 'manual own trip final-proof timeout needs an explicit same-date retry'
+          : 'manual own trip final-proof 401 requires sign-in without history replay',
+      (tester) async {
+        var historyReads = 0;
+        var failFinalProof = true;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == _ownTrips) {
+            historyReads++;
+            return (
+              200,
+              [
+                {
+                  ..._trip,
+                  'routeLabel': failFinalProof
+                      ? 'Unconfirmed synthetic route'
+                      : 'Fresh synthetic route',
+                },
+              ],
+            );
+          }
+          if (r.path == _student && historyReads > 0 && failFinalProof) {
+            if (timedOut) {
+              throw DioException(
+                requestOptions: r,
+                type: DioExceptionType.receiveTimeout,
+              );
+            }
+            return (401, null);
+          }
+          return standard(r);
+        });
+        await open(tester, adapter);
+        await fill(tester, _day);
+
+        final before = adapter.requests.length;
+        await tapList(tester, 'Show recorded trips');
+        final first = adapter.requests.skip(before).toList();
+        expect(first.map((r) => r.path), [
+          _cap,
+          _student,
+          _ownTrips,
+          _cap,
+          _student,
+          if (!timedOut) _student,
+        ]);
+        expect(first[2].queryParameters, {'day': _day});
+        expect(historyReads, 1);
+        expect(find.textContaining('Unconfirmed synthetic route'), findsNothing);
+        expect(find.textContaining('No trips were recorded'), findsNothing);
+
+        if (!timedOut) {
+          expect(first[4].headers['Authorization'], 'Bearer access-initial');
+          expect(first[5].headers['Authorization'], 'Bearer access-refresh');
+          expect(find.text('Sign in again'), findsOneWidget);
+          expect(find.text('Try again'), findsNothing);
+          return;
+        }
+
+        expect(find.text('Recorded trips could not be loaded'), findsOneWidget);
+        failFinalProof = false;
+        await tester.pumpAndSettle();
+        expect(adapter.requests.length, before + first.length);
+        await tapList(tester, 'Try again');
+        final retry = adapter.requests.skip(before + first.length).toList();
+        expect(retry.map((r) => r.path), [
+          _cap,
+          _student,
+          _ownTrips,
+          _cap,
+          _student,
+        ]);
+        expect(retry[2].queryParameters, {'day': _day});
+        expect(historyReads, 2);
+        expect(find.text('Pickup · Fresh synthetic route'), findsOneWidget);
+        expect(find.textContaining('Unconfirmed synthetic route'), findsNothing);
+        expect(
+          adapter.requests.where((r) => r.path == _windowPath),
+          hasLength(1),
+        );
+        expect(adapter.requests.where((r) => r.path == childrenPath), isEmpty);
+      },
+    );
+  }
 
   testWidgets(
     'learner today withholds received rows after losing the current own link',
@@ -958,7 +1140,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
-      expect(adapter.requests.last.queryParameters, {'day': '2028-03-01'});
+      final fresh = adapter.requests.lastWhere((r) => r.path == _ownTrips);
+      expect(fresh.queryParameters, {'day': '2028-03-01'});
     },
   );
 
