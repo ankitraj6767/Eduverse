@@ -152,3 +152,27 @@ test('invalid date, duplicate parameters, another school and staff or guardian a
     expect(await trace(request)).toEqual([proof(404), proof(404), proof(404), proof(404)]);
   } finally { await mode(request, null); }
 });
+
+
+test('a verified homework due date opens the same private recorded timetable in one click', async ({page, context, request}) => {
+  await signIn(page, context, 'student');
+  await mode(request, 'homework-due');
+  try {
+    await page.goto(base);
+    const assignment = page.getByRole('listitem').filter({has: page.getByRole('heading', {
+      name: 'Fixture homework due on leap day', exact: true,
+    })});
+    await expect(assignment.getByText(date, {exact: true})).toBeVisible();
+    const link = assignment.getByRole('link', {name: 'Check regular periods on ' + date, exact: true});
+    await expect(link).toHaveAttribute('href', screen + '?on=' + date);
+    expect(await trace(request)).toEqual([proof(), call('my-student-homework', null, 200)]);
+    const navigation = page.waitForResponse(reply => reply.request().isNavigationRequest() &&
+      reply.url().endsWith(screen + '?on=' + date));
+    await link.click();
+    const opened = await navigation;
+    expect(opened.headers()['cache-control']).toContain('no-store');
+    await expect(page.getByLabel('School-local date', {exact: true})).toHaveValue(date);
+    await expect(page.getByText('Fixture algebra (MATH_2)', {exact: true})).toBeVisible();
+    expect(await trace(request)).toEqual([proof(), call('my-student-homework', null, 200), proof(), lookup(date), proof()]);
+  } finally { await mode(request, null); }
+});

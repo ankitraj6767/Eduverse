@@ -7,7 +7,7 @@ import { HOMEWORK_PAGE } from '../../../../lib/homework-contracts';
 import { studentAssignmentFingerprint } from '../../../../lib/student-feedback-api';
 import { isOrderedOwnHomeworkPage, ownHomework, ownHomeworkAnswer, ownStudent } from '../../../../lib/student-homework-api';
 import { ownHomeworkQuery } from '../../../../lib/student-homework-contracts';
-import { learnerDayPagePath } from '../../../../lib/learner-day-timetable';
+import { learnerDayDate, learnerDayPagePath } from '../../../../lib/learner-day-timetable';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import { StudentAnswerForm } from './form';
@@ -97,6 +97,9 @@ export default async function StudentWorkspace({ params, searchParams }: {
         <p>Due <time dateTime={row.dueOn}>{row.dueOn}</time> (school local date)</p>
         <p className={styles.status}>{row.submissionRevision === null ? 'Not submitted' : 'Submitted'}</p>
         <div><Link className="button secondary" prefetch={false} aria-label={'Open ' + row.title} href={open(row.id)}>Open assignment</Link></div>
+        {learnerDayDate(row.dueOn) && <p><a className="text-link" href={learnerDayPagePath(school.id, row.dueOn)}>
+          Check regular periods on {row.dueOn}
+        </a></p>}
         </li>)}</ul>
       </> : <p className="hint">No published homework is available for your classes on this page.</p>}
       <HomeworkPager first={after && base} next={records.length > HOMEWORK_PAGE && last ?

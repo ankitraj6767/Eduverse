@@ -2,7 +2,7 @@
 const controls = '/health/learner-day-timetable';
 const scopePath = /^\/api\/v1\/schools\/([0-9a-f-]+)\/(my-student|my-timetable\/day)$/;
 const ownHomeworkPath = /^\/api\/v1\/schools\/([0-9a-f-]+)\/my-student-homework$/;
-const modes = [null, 'whole', 'partial', 'ranged', 'wrong-date', 'no-private-cache', 'revoked', '404', 'homework-outage'];
+const modes = [null, 'whole', 'partial', 'ranged', 'wrong-date', 'no-private-cache', 'revoked', '404', 'homework-outage', 'homework-due'];
 const selected = '2028-02-29';
 const empty = '2028-03-04';
 export function createLearnerDayTimetableFixture() {
@@ -26,6 +26,12 @@ export function createLearnerDayTimetableFixture() {
         json(200, { mode }); return true;
       }
       const homework = ownHomeworkPath.exec(path.pathname);
+      if (mode === 'homework-due' && homework?.[1] === school && student && request.method === 'GET') {
+        trace.push({ schoolId: school, endpoint: 'my-student-homework', on: null, method: 'GET', status: 200 });
+        json(200, [{id: 'a7d7c3a1-686f-4212-a2c1-9c3669d242b5', classLabel: 'Fixture class',
+          section: 'A', subjectLabel: 'Fixture math', title: 'Fixture homework due on leap day',
+          instructions: 'Synthetic homework only.', dueOn: selected, submissionRevision: null}]); return true;
+      }
       if (mode === 'homework-outage' && homework?.[1] === school && student && request.method === 'GET') {
         trace.push({ schoolId: school, endpoint: 'my-student-homework', on: null, method: 'GET', status: 503 });
         json(503, {}); return true;

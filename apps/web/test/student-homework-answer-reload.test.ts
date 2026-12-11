@@ -16,6 +16,8 @@ const school = id(1), after = id(41), work = id(42);
 const member = '/api/v1/me/schools', api = '/api/v1/schools/' + school;
 const own = api + '/my-student', listing = api + '/my-student-homework';
 const exact = listing + '/' + work + '/submission';
+const day = api + '/my-timetable/day?on=2028-02-29';
+const dayHref = '/workspace/' + school + '/student/timetable?on=2028-02-29';
 const page = '/workspace/' + school + '/student';
 const anchor = page + '?after=' + after + '&work=' + work + '#written-answer';
 const origin = 'http://127.0.0.1:8080', token = 'synthetic-own-student-session';
@@ -31,6 +33,7 @@ function fixture() {
   const reads: string[] = [];
   let readAnswer: () => Response = () => Response.json(answer);
   let submitted = true;
+  let allowTimetable = true;
   let listed: (() => Response) | undefined;
   const fetchFixture: typeof fetch = async (url, init) => {
     assert.ok(url instanceof URL);
@@ -43,6 +46,12 @@ function fixture() {
     if (url.pathname === own) return Response.json({ displayName: 'Fictional learner' });
     if (url.pathname === listing)
       return listed ? listed() : Response.json([{ ...assignment, submissionRevision: submitted ? 3 : null }]);
+    if (url.pathname + url.search === day) {
+      if (!allowTimetable) return new Response(null, {status: 403});
+      return Response.json({schoolId: school, on: assignment.dueOn, yearId: id(81), classId: id(82), termId: id(83),
+        regularPeriods: [{id: id(84), subjectCode: 'MATH', subjectLabel: 'Fixture recorded period',
+          startsAt: '08:40', endsAt: '09:25'}]}, {headers: {'Cache-Control': 'no-store'}});
+    }
     assert.equal(url.pathname + url.search, exact);
     return readAnswer();
   };
@@ -76,9 +85,18 @@ function fixture() {
   const { default: Page } = load(resolve(web, 'app/workspace/[schoolId]/student/page.tsx')) as {
     default: (input: { params: Promise<{ schoolId: string }>; searchParams: Promise<Query> }) => Promise<ReactNode>;
   };
+  const timetable = load(resolve(web, 'app/workspace/[schoolId]/student/timetable/page.tsx')) as
+    typeof import('../app/workspace/[schoolId]/student/timetable/page.tsx');
   return { reads, change: (next: () => Response) => { readAnswer = next; },
     notSubmitted: () => { submitted = false; },
     changeList: (next?: () => Response) => { listed = next; },
+    denyTimetable: () => { allowTimetable = false; },
+    followTimetable: (destination: string) => {
+      const parsed = new URL(destination, origin);
+      assert.equal(parsed.pathname, page + '/timetable');
+      return timetable.default({params: Promise.resolve({schoolId: school}),
+        searchParams: Promise.resolve(Object.fromEntries(parsed.searchParams))}).then(renderToStaticMarkup);
+    },
     page: (query: Query) => Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve(query) })
       .then(renderToStaticMarkup) };
 }
@@ -220,4 +238,39 @@ test('an incomplete assignment response cannot imply a submitted or unsubmitted 
     assert.match(markup.replaceAll('&amp;', '&'), new RegExp('href="' + anchor.replace('?', '\\?') + '"'));
     assert.deepEqual(f.reads.splice(0), [member, own, listing + '?limit=31&after=' + after]);
   }
+});
+
+test('a learner checks recorded regular periods for the exact verified homework due date without retyping it', async () => {
+  const f = fixture();
+  f.changeList(() => Response.json([assignment,
+    {...assignment, id: id(43), title: 'Other verified assignment', dueOn: '2028-03-01'},
+    {...assignment, id: id(44), title: 'Archived date outside timetable window', dueOn: '1899-12-31'}]));
+  const list = await f.page({after});
+  const links = [...list.matchAll(/href="([^"]+)">Check regular periods on ([0-9-]+)<[/]a>/g)];
+  assert.deepEqual(links.map(([, href, date]) => [href, date]), [
+    [dayHref, '2028-02-29'],
+    [page + '/timetable?on=2028-03-01', '2028-03-01'],
+  ]);
+  assert.match(list, /Archived date outside timetable window/);
+  assert.match(list, /Check regular periods for a date/);
+  assert.deepEqual(f.reads.splice(0), [member, own, listing + '?limit=31&after=' + after],
+    'Rendering the assignment page must not request a timetable.');
+  const html = await f.followTimetable(links[0]![1]!);
+  assert.match(html, /datetime="2028-02-29">2028-02-29/i);
+  assert.match(html, /Fixture recorded period/);
+  assert.match(html, /08:40/);
+  assert.deepEqual(f.reads.splice(0), [member, own, day, own]);
+  f.denyTimetable();
+  await assert.rejects(f.followTimetable(links[0]![1]!), notFound);
+  assert.deepEqual(f.reads.splice(0), [member, own, day], 'A homework link does not grant timetable access.');
+
+  const editor = await f.page({after, work});
+  assert.doesNotMatch(editor, /Check regular periods on/);
+  assert.match(editor, /Fictional saved answer/);
+  assert.deepEqual(f.reads.splice(0), [member, own, listing + '?limit=31&after=' + after, exact]);
+
+  f.changeList(() => Response.json([assignment], {status: 206}));
+  const unavailable = await f.page({after});
+  assert.doesNotMatch(unavailable, /Check regular periods on|Fictional exact assignment/);
+  assert.deepEqual(f.reads.splice(0), [member, own, listing + '?limit=31&after=' + after]);
 });
