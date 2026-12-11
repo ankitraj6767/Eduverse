@@ -30,6 +30,18 @@ function optional<T>(request: Promise<T>) {
   });
 }
 
+async function currentOwnTripAudience(token: string, schoolId: string) {
+  try {
+    const enabled = await memberTransportEnabled(token, schoolId);
+    if (enabled) await ownStudent(token, schoolId);
+    return enabled;
+  } catch (cause) {
+    // A transient final check does not turn verified rows into an empty day.
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
+    return null;
+  }
+}
+
 export default async function RecordedTransportTrips({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -56,7 +68,12 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
   // An explicit school-local date is required; never infer today from the browser or host time zone.
   const window = canRead ? await academicView(readMemberTripWindow(token, school.id)) : null;
   const inWindow = window && date.success ? withinMemberTripWindow(window, date.data) : null;
-  const result = date.success && inWindow ? await academicView(readMemberTransportTrips(token, school.id, date.data, selected?.studentId)) : null;
+  let result = date.success && inWindow ? await academicView(readMemberTransportTrips(token, school.id, date.data, selected?.studentId)) : null;
+  if (view === 'self' && result?.kind === 'records') {
+    const current = await academicView(currentOwnTripAudience(token, school.id));
+    if (current === false) notFound();
+    if (current === null) result = { kind: 'unavailable' };
+  }
   const invalidDay = day !== undefined && (!date.success || inWindow === false || result?.kind === 'invalid-day');
   // This is a manual link to the date shown, not a moving "today" or a trip read.
   const latestDateLink = window && view && day !== window.schoolToday

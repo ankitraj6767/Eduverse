@@ -91,6 +91,32 @@ test('student explicitly chooses an authoritative school-local date, with histor
   }
 });
 
+test('an unverifiable final own-trip scope hides rows until one explicit retry of the same school-local date', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  expect((await request.post(trace, { data: { mode: 'own-proof-unavailable-once', reset: true } })).ok()).toBeTruthy();
+  try {
+    // Request the already selected school-local day, not a browser-derived date.
+    const exact = base + '?view=self&day=' + date;
+    await page.goto(exact);
+    await expect(page.getByRole('status')).toContainText('Trip history is unavailable right now.');
+    await expect(page.getByText('<b>Old recorded stop</b>', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('No recorded trips were found for this date.')).toHaveCount(0);
+    const picker = page.getByLabel('School-local service date');
+    await expect(picker).toHaveValue(date);
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, day: date }]);
+
+    // Submit the unchanged choice once; no automatic request, alternate school or child.
+    await page.getByRole('button', { name: 'Show recorded trips', exact: true }).click();
+    await expect(page).toHaveURL(exact);
+    await expect(page.getByText('<b>Old recorded stop</b>', { exact: true })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Trip history is unavailable right now.' })).toHaveCount(0);
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, day: date }, { child: null, day: date }]);
+  } finally {
+    await request.post(trace, { data: { mode: null } });
+  }
+});
+
 test('guardian must explicitly choose an exactly linked child and a date; replay and revocation fail closed', async ({ page, context, request, browser, baseURL }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await login(page);

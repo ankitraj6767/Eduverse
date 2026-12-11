@@ -1474,7 +1474,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, memberTransportTripCalls);
     if (request.method !== 'POST') return json(405, {});
     const { mode, reset } = JSON.parse(await read(request));
-    if (![null, 'normal', 'off', 'unavailable', 'window-unavailable', 'wrong-day', 'revoked'].includes(mode)) return json(400, {});
+    if (![null, 'normal', 'off', 'unavailable', 'window-unavailable', 'wrong-day', 'revoked', 'own-proof-unavailable-once'].includes(mode)) return json(400, {});
     memberTransportTripMode = mode;
     if (reset) memberTransportTripCalls.length = 0;
     return json(200, { mode });
@@ -1486,7 +1486,15 @@ const requestHandler = async (request, response) => {
     if (request.method !== 'GET') return json(405, {});
     if (tenant !== school || ![familyAccessToken, studentToken, accessToken].some((token) => bearer === 'Bearer ' + token))
       return json(403, {});
-    if (operation === 'capabilities') return json(200, { enabled: memberTransportTripMode !== 'off' });
+    if (operation === 'capabilities') {
+      if (memberTransportTripMode === 'own-proof-unavailable-once' && bearer === 'Bearer ' + studentToken &&
+          memberTransportTripCalls.length === 1 && memberTransportTripCalls[0].child === null) {
+        // The normal complete own-date read returned before this final scope check.
+        memberTransportTripMode = 'normal';
+        return json(503, {});
+      }
+      return json(200, { enabled: memberTransportTripMode !== 'off' });
+    }
     const timezone = 'Asia/Kolkata';
     if (memberTransportTripMode === 'off') return json(403, {});
     if (operation === 'trip-window') {
