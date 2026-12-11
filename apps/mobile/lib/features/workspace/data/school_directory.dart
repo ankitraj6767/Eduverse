@@ -689,6 +689,7 @@ class SchoolDirectory {
     DirectoryFailure? badRequest,
     bool retryUnauthorized = true,
     bool requireCompleteResponse = false,
+    bool requireJsonMediaType = false,
     bool exactPrivateJson = false,
     required T Function(Map<String, Object?>) parse,
   }) => _read(
@@ -699,6 +700,7 @@ class SchoolDirectory {
     retryUnauthorized: retryUnauthorized,
     requireCompleteResponse: requireCompleteResponse,
     requirePrivateNoStore: exactPrivateJson,
+    requireJsonMediaType: requireJsonMediaType,
     requireExactUtf8JsonMediaType: exactPrivateJson,
     parse: (data) {
       if (data is! List) throw _invalid;

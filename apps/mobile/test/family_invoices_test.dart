@@ -47,6 +47,8 @@ class _InvoiceProofAdapter extends DirectoryAdapter {
 
   bool rangedDetail = false;
   String detailMediaType = 'application/json';
+  bool rangedList = false;
+  String listMediaType = 'application/json';
 
   @override
   Future<ResponseBody> fetch(
@@ -61,9 +63,14 @@ class _InvoiceProofAdapter extends DirectoryAdapter {
       status,
       headers: {
         Headers.contentTypeHeader: [
-          options.path == _firstPath ? detailMediaType : 'application/json',
+          switch (options.path) {
+            _firstPath => detailMediaType,
+            _invoices => listMediaType,
+            _ => 'application/json',
+          },
         ],
-        if (options.path == _firstPath && rangedDetail)
+        if (options.path == _firstPath && rangedDetail ||
+            options.path == _invoices && rangedList)
           'content-range': ['bytes 0-40/100'],
       },
     );
@@ -388,6 +395,105 @@ void main() {
           invalid,
         );
       }
+    },
+  );
+
+  test('guardian invoice list requires a complete JSON response', () async {
+    var status = 206;
+    Object rows = [_first];
+    final adapter = _InvoiceProofAdapter(
+      (r) => r.path == childrenPath ? (200, [child(1)]) : (status, rows),
+    );
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final family = (await directory.myChildren(school)).familyAccess!;
+    for (final (code, ranged, media) in [
+      (206, false, 'application/json'),
+      (202, false, 'application/json'),
+      (200, true, 'application/json'),
+      (200, false, 'application/jsonp'),
+    ]) {
+      status = code;
+      adapter.rangedList = ranged;
+      adapter.listMediaType = media;
+      await expectLater(
+        directory.myFeeInvoices(school, family),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    }
+
+    status = 200;
+    adapter.rangedList = false;
+    adapter.listMediaType = 'application/json; charset=UTF-8';
+    expect(
+      (await directory.myFeeInvoices(school, family)).invoices.single.reference,
+      _firstRef,
+    );
+    rows = <Object>[];
+    final completeEmpty = await directory.myFeeInvoices(school, family);
+    expect(completeEmpty.invoices, isEmpty);
+    expect(completeEmpty.next, isNull);
+    expect(
+      adapter.requests
+          .where((r) => r.path == _invoices)
+          .every(
+            (r) =>
+                r.method == 'GET' && r.headers['Cache-Control'] == 'no-store',
+          ),
+      isTrue,
+    );
+    expect(adapter.requests.where((r) => r.path == _firstPath), isEmpty);
+  });
+
+  testWidgets(
+    'partial empty invoice page stays unknown and retries its exact cursor',
+    (tester) async {
+      final after = _invoice(50)['id'];
+      var incomplete = true;
+      final adapter = _InvoiceProofAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember]),
+          childrenPath => (200, [child(1)]),
+          _invoices when r.queryParameters['after'] == null => (
+            200,
+            List.generate(50, (i) => _invoice(i + 1)),
+          ),
+          _invoices when r.queryParameters['after'] == after => (
+            incomplete ? 206 : 200,
+            incomplete ? [] : [_invoice(51)],
+          ),
+          _ => (404, null),
+        },
+      );
+      await openInvoices(tester, adapter);
+      final next = find.text('Next page').hitTestable();
+      await tester.scrollUntilVisible(next, 450, maxScrolls: 100);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+
+      expect(find.text('No more issued invoices were found.'), findsNothing);
+      expect(
+        find.text('No issued invoices are shared with this account.'),
+        findsNothing,
+      );
+      expect(find.text('Family invoices could not be loaded'), findsOneWidget);
+      expect(find.text('Linked child for invoice 51'), findsNothing);
+      expect(find.text('Issued invoice'), findsNothing);
+      expect(find.text('View recorded receipts'), findsNothing);
+
+      final before = adapter.requests.length;
+      incomplete = false;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.path, _invoices);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 50,
+        'after': after,
+      });
+      expect(find.text('Linked child for invoice 51'), findsOneWidget);
+      expect(find.text('Linked child for invoice 1'), findsNothing);
+      expect(find.text('View recorded receipts'), findsNothing);
     },
   );
 

@@ -91,6 +91,9 @@ extension FamilyInvoicesDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-fee-invoices',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._lastId},
       cancel: cancel,
+      // A partial empty page proves neither absence nor access.
+      requireCompleteResponse: true,
+      requireJsonMediaType: true,
       parse: (data) => FamilyInvoice._parse(scope, data),
     );
     if (rows.length > SchoolDirectory.pageSize ||
