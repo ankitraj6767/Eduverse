@@ -90,3 +90,37 @@ test('manager creates canonical draft, publishes explicitly, refuses stale chang
   await expect(page.getByRole('link', {name:'Fictional shelf guide'})).toBeVisible();
   await expect(page.getByRole('link', {name:'Seeded reading title'})).toHaveCount(0);
 });
+
+test('ambiguous committed staff retirement requires an exact read-only reload and never repeats the PUT', async ({page, request}) => {
+  const accession = 'STAFF.AMBIGUOUS.RETIRE.01';
+  const fixtureAttempts = async () => {
+    const reply = await request.get('http://127.0.0.1:8024/health/staff-library-retirement');
+    expect(reply.ok()).toBeTruthy();
+    return (await reply.json()).attempts;
+  };
+  const bookUrl = manager + base + seeded;
+  await login(page);
+  await page.goto(bookUrl);
+  await page.getByLabel('Accession code').fill(accession);
+  await page.getByRole('button', {name:'Add physical copy'}).click();
+  const row = page.getByRole('region', {name:'Physical copies'}).getByRole('listitem')
+    .filter({has:page.getByRole('heading', {name:accession,exact:true})});
+  await expect(row.getByText('Active',{exact:true})).toBeVisible();
+  expect(await fixtureAttempts()).toBe(0);
+
+  await row.getByText('Retire this copy', {exact:true}).click();
+  const retire = row.getByRole('form', {name:'Retire copy '+accession});
+  await retire.getByLabel('I confirm permanent retirement of this exact copy.').check();
+  await retire.getByRole('button', {name:'Confirm retirement'}).click();
+  await expect(retire.getByRole('alert')).toContainText('The server did not confirm the change.');
+  await expect(retire.getByRole('status')).toHaveCount(0);
+  await expect(retire.getByRole('button', {name:'Confirm retirement'})).toBeDisabled();
+  expect(await fixtureAttempts()).toBe(1);
+
+  const reload = retire.getByRole('link',{name:'Reload current book'});
+  await expect(reload).toHaveAttribute('href',bookUrl);
+  await reload.click();
+  await expect(row.getByText('Retired permanently',{exact:true})).toBeVisible();
+  await expect(row.getByText('Retire this copy',{exact:true})).toHaveCount(0);
+  expect(await fixtureAttempts()).toBe(1);
+});

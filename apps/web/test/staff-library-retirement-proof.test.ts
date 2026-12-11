@@ -19,6 +19,8 @@ const list=endpoint+'/copies?'+new URLSearchParams({limit:'25',after});
 const mutation=endpoint+'/copies/'+copy+'/retire', membership='/api/v1/me/schools', capability=scope+'/my-library/capability';
 const selected={id:copy,accessionCode:'SYNTHETIC-12',status:'ACTIVE',revision:0};
 const complete=()=>Response.json([selected],{headers:{'Cache-Control':'no-store'}});
+const retired={...selected,status:'RETIRED',revision:1};
+const acknowledgement=()=>Response.json(retired,{headers:{'Cache-Control':'No-Store','Content-Type':'application/json; charset=UTF-8'}});
 const unrelated=[
   () => Response.json([selected],{status:206,headers:{'Cache-Control':'no-store'}}),
   () => Response.json([selected],{headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/2'}}),
@@ -26,7 +28,7 @@ const unrelated=[
   () => Response.json([selected,selected],{headers:{'Cache-Control':'no-store'}}),
   () => Response.json([selected,{...selected,id:after}],{headers:{'Cache-Control':'no-store'}}),
 ];
-function fixture(getPage:()=>Response,canManage=true){
+function fixture(getPage:()=>Response,canManage=true,acknowledge=acknowledgement){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[],writes:unknown[]=[],revalidated:string[]=[];
   const fake:typeof fetch=async(input,init)=>{
     assert.ok(input instanceof URL);assert.equal(input.origin,origin);
@@ -35,7 +37,7 @@ function fixture(getPage:()=>Response,canManage=true){
     const key=input.pathname+input.search;calls.push(key);
     if(key===mutation){
       assert.equal(init?.method,'PUT');writes.push(JSON.parse(String(init.body)));
-      return Response.json({...selected,status:'RETIRED',revision:1},{headers:{'Cache-Control':'no-store'}});
+      return acknowledge();
     }
     assert.equal(init?.method,'GET');assert.equal(init?.body,undefined);
     if(key===membership)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
@@ -125,4 +127,38 @@ test('reader, foreign scope, confirmation, stale revision and foreign copy never
   }
   assert.deepEqual(app.calls,[membership,capability,list,membership,capability,list]);
   assert.deepEqual(app.writes,[]);assert.deepEqual(app.revalidated,[]);
+});
+
+const badAcknowledgements: [string,() => Response][] = [
+  ['queued 202',()=>Response.json(retired,{status:202,headers:{'Cache-Control':'no-store'}})],
+  ['partial 206',()=>Response.json(retired,{status:206,headers:{'Cache-Control':'no-store'}})],
+  ['ranged 200',()=>Response.json(retired,{headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-10/100'}})],
+  ['wrong media',()=>Response.json(retired,{headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}})],
+  ['missing private cache policy',()=>Response.json(retired)],
+  ['contradictory cache policy',()=>Response.json(retired,{headers:{'Cache-Control':'public, no-store'}})],
+  ['different accession',()=>Response.json({...retired,accessionCode:'SYNTHETIC-OTHER'},{headers:{'Cache-Control':'no-store'}})],
+];
+for (const [message,acknowledge] of badAcknowledgements) {
+  test('retirement receipt with '+message+' stays unconfirmed without replay or cache invalidation',async()=>{
+    const app=fixture(complete,true,acknowledge);
+    const result=await app.retire();
+    assert.equal(result.kind,'conflict');
+    assert.match(result.message,/did not confirm/);
+    assert.deepEqual(app.calls,[membership,capability,list,mutation]);
+    assert.deepEqual(app.writes,[{expectedRevision:0}]);
+    assert.deepEqual(app.revalidated,[]);
+  });
+}
+test('uncertain retirement remains a read-only recheck when the exact copy was already retired',async()=>{
+  let committed=false;
+  const app=fixture(()=>committed?Response.json([retired],{headers:{'Cache-Control':'no-store'}}):complete(),true,()=>{
+    committed=true;
+    return Response.json(retired,{status:202,headers:{'Cache-Control':'no-store'}});
+  });
+  assert.equal((await app.retire()).kind,'conflict');
+  assert.match(await app.render(),/Retired/);
+  assert.doesNotMatch(await app.render(),/Retire this copy/);
+  assert.equal((await app.retire()).kind,'conflict');
+  assert.deepEqual(app.writes,[{expectedRevision:0}]);
+  assert.deepEqual(app.revalidated,[]);
 });

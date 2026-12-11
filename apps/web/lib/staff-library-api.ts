@@ -56,10 +56,20 @@ export async function addStaffLibraryCopy(token: string, school: string, book: s
     throw new Error('Copy creation not confirmed');
   return value;
 }
-export async function retireStaffLibraryCopy(token: string, school: string, book: string, copy: string, expectedRevision: number) {
-  const value = staffLibraryCopy.parse(await (await response(copyPath(school, book) + '/' +
-    z.uuid().parse(copy) + '/retire', token, {expectedRevision}, 'PUT')).json());
-  if (value.id !== copy || value.status !== 'RETIRED' || value.revision !== expectedRevision + 1)
+export async function retireStaffLibraryCopy(token: string, school: string, book: string,
+    reviewed: Pick<z.output<typeof staffLibraryCopy>, 'id' | 'accessionCode' | 'revision'>) {
+  const result = await response(copyPath(school, book) + '/' + z.uuid().parse(reviewed.id) + '/retire',
+    token, {expectedRevision:reviewed.revision}, 'PUT');
+  const mime = result.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const cache = result.headers.get('cache-control')?.trim().toLowerCase();
+  // The native retirement endpoint returns a complete 200 with a plain no-store policy.
+  if (result.status !== 200 || result.headers.has('content-range') || mime !== 'application/json' || cache !== 'no-store') {
+    void result.body?.cancel().catch(() => {});
+    throw new Error('Copy retirement not confirmed');
+  }
+  const value = staffLibraryCopy.parse(await result.json());
+  if (value.id !== reviewed.id || value.accessionCode !== reviewed.accessionCode ||
+      value.status !== 'RETIRED' || value.revision !== reviewed.revision + 1)
     throw new Error('Copy retirement not confirmed');
   return value;
 }

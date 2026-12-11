@@ -375,6 +375,8 @@ const libraryManageSchool = '836fe27e-a88d-4222-9ecf-fa8e8f5a450d';
 const libraryReadSchool = '19d46c90-bb7c-44d2-b15d-af6353df77e1';
 const libraryDisabledSchool = 'bcf4eb4e-923c-41d5-a8ce-aab3a09e4dbe';
 const libraryStaffTenants = [libraryManageSchool, libraryReadSchool];
+const ambiguousRetirementAccession = 'STAFF.AMBIGUOUS.RETIRE.01';
+let ambiguousRetirementWrites = 0;
 const fixtureLibraryBook = 'f4201db5-1766-4504-8348-93dfd8349f56';
 const fixtureLibraryCopy = '67535cbf-1883-4b7d-b298-0a4a7286624b';
 const staffLibraryFixture = new Map(libraryStaffTenants.map((tenant) => [tenant, new Map([[fixtureLibraryBook,
@@ -1180,6 +1182,7 @@ const requestHandler = async (request, response) => {
     broadInstructorReads:instructorCalls.filter((entry)=>/\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(entry)),
   });
   if (path.pathname === '/health/staff-circulation') return json(200, circulationFixtureLog);
+  if (path.pathname === '/health/staff-library-retirement') return json(200, { attempts: ambiguousRetirementWrites });
   if (path.pathname === '/health/school-audit') return json(200, schoolAuditCalls);
   if (path.pathname === '/health/student-homework-feedback') {
     if (request.method === 'POST') {
@@ -3221,10 +3224,16 @@ const requestHandler = async (request, response) => {
       const copy = selected.copies.get(copyId);
       if (!copy) return json(404, {});
       const {expectedRevision} = JSON.parse(await read(request));
+      const ambiguous = tenant === libraryManageSchool && bookId === fixtureLibraryBook &&
+        copy.accessionCode === ambiguousRetirementAccession;
+      if (ambiguous) ambiguousRetirementWrites++;
       if (copy.revision !== expectedRevision || copy.status !== 'ACTIVE') return json(409, {});
       copy.status = 'RETIRED';
       copy.revision++;
-      return json(200, copy);
+      response.setHeader('Cache-Control','no-store');
+      // Only this synthetic copy commits with an ambiguous reply. Count all attempts,
+      // including any repeat rejected by the revision guard, without exporting data.
+      return json(ambiguous ? 202 : 200, copy);
     }
     return json(405, {});
   }

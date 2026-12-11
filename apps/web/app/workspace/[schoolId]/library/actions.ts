@@ -84,7 +84,7 @@ export async function retireLibraryCopy(rawSchool: string, rawBook: string, rawC
     if (!page.verified) return {kind:'conflict', message:'This exact copy page could not be verified. Reload before trying again. Nothing was submitted.'};
     const selected = page.rows.slice(0, LIBRARY_BATCH).find((row) => row.id === copy.data);
     if (!selected || selected.status !== 'ACTIVE' || selected.revision !== input.data.expectedRevision) return stale;
-    await retireStaffLibraryCopy(access.token, access.school.id, book.data, copy.data, input.data.expectedRevision);
+    await retireStaffLibraryCopy(access.token, access.school.id, book.data, selected);
     revalidatePath(access.base);
     revalidatePath(access.base + '/' + book.data);
     return {kind:'success', message:'Physical copy retired permanently. Its accession record remains in the staff inventory.'};
