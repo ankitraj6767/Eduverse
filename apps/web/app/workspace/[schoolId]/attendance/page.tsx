@@ -49,12 +49,19 @@ export default async function ClassAttendance({ params, searchParams }: {
   const year = matchingYears.find((item) => item.id === yearId.data);
   const classRecord = matchingClasses.find((item) => item.id === classId.data && item.yearId === yearId.data);
   if (!year || !classRecord) notFound();
+  const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
+  const placement = rawReturn.success && canOpenAcademicPlacement(school.permissions)
+    ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
+    : null;
+  const usingPlacement = placement && rawReturn.success ? rawReturn.data : null;
   const parsed = attendanceDateSchema.safeParse(query.date);
   if (matchingYears.length !== 1 || matchingClasses.length !== 1 || year.startsOn > year.endsOn) {
-    // The caller's validated selection is navigation only until unambiguous metadata returns.
+    // A session-bound return ticket preserves navigation only. Prove the selected scope
+    // and roster afresh on retry before showing a learner or any attendance controls.
     const retry = '/workspace/' + school.id + '/attendance?' + new URLSearchParams({
       year: yearId.data, class: classId.data, ...(parsed.success ? { date: parsed.data } : {}),
       ...(cursor.data ? { after: cursor.data } : {}),
+      ...(usingPlacement ? { fromPlacement: usingPlacement } : {}),
     });
     return <div className="page-shell"><main id="content" className="workspace-main">
       <section className="panel" aria-labelledby="unverified-attendance-scope">
@@ -66,10 +73,6 @@ export default async function ClassAttendance({ params, searchParams }: {
   }
   const inYear = parsed.success && parsed.data >= year.startsOn && parsed.data <= year.endsOn;
   const date = inYear ? parsed.data : null;
-  const rawReturn = attendancePlacementReturnToken.safeParse(query.fromPlacement);
-  const placement = rawReturn.success && canOpenAcademicPlacement(school.permissions)
-    ? await openAttendancePlacementReturn(key(), token, {school:school.id, year:year.id, classId:classRecord.id}, rawReturn.data)
-    : null;
   const roster = date ? await checked(attendanceRoster(token, school.id, year.id, classRecord.id, date, cursor.data)).catch((error: unknown) => {
     if (error instanceof AttendanceRosterResponseError) return null;
     // Recover the verified admissions handoff without changing the ordinary
@@ -100,7 +103,6 @@ export default async function ClassAttendance({ params, searchParams }: {
   const pageRows = (roster ?? []).slice(0, DIRECTORY_LIMIT);
   const classQuery = { year: year.id, class: classRecord.id };
   const workspace = '/workspace/' + school.id;
-  const usingPlacement = placement && rawReturn.success ? rawReturn.data : null;
   const placementRow = placement ? pageRows.find((row) => row.studentId === placement.studentId) : undefined;
   const placementAnchor = 'student-from-placement';
   const classPath = workspace + '/academics?' + new URLSearchParams({ ...classQuery, ...(placement ? { placement:placement.selection } : {}) });

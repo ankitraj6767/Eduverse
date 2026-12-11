@@ -13,7 +13,7 @@ export const labels = Object.freeze({ name: 'Synthetic Enrolled Placement Learne
 
 const memberships = [
   { id: ids.school, slug: 'fixture-enrolled-placement', displayName: 'Fictional Enrolled Placement School',
-    permissions: ['admissions.read', 'academics.read', 'academics.manage', 'students.read'] },
+    permissions: ['admissions.read', 'academics.read', 'academics.manage', 'students.read', 'attendance.read'] },
   { id: ids.foreign, slug: 'fixture-other-placement', displayName: 'Fictional Other Placement School',
     permissions: ['academics.read', 'academics.manage', 'students.read'] },
 ];
@@ -27,10 +27,18 @@ const classes = [
 const student = { id: ids.student, displayName: labels.name, studentNumber: labels.number, revision: 0 };
 const receipt = { caseId: ids.caseId, studentId: ids.student, studentNumber: labels.number, enrolledAt: '2026-11-27T09:02:00Z' };
 const placement = { yearId: ids.year, classId: ids.original, classLabel: labels.original, section: 'A' };
-const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0 });
+export const attendanceDate = '2026-11-27';
+export const attendanceCursor = 'AT-024';
+const attendanceRows = Array.from({ length: 24 }, (_, index) => ({
+  studentId: id(100 + index), displayName: 'Synthetic other attendance learner ' + (index + 1),
+  studentNumber: 'AT-' + String(index + 1).padStart(3, '0'), status: null, revision: null,
+})).concat([{ studentId: student.id, displayName: student.displayName, studentNumber: student.studentNumber,
+  status: 'PRESENT', revision: 1 }]);
+const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0,
+  attendanceReads: [] });
 
 export function createAdmissionPlacementFixture() {
-  let token, active = false, member = false, counts = initial();
+  let token, active = false, member = false, ambiguousScope = false, counts = initial();
   return {
     selected(request) {
       const candidates = (request.headers.cookie ?? '').split(';').map((entry) => entry.trim()).filter((entry) =>
@@ -58,14 +66,16 @@ export function createAdmissionPlacementFixture() {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'revoke', 'restore', 'finish'].includes(change.action)) { json(400, {}); return true; }
+            !['start', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'finish'].includes(change.action)) { json(400, {}); return true; }
         if (change.action === 'start') {
           if (active) { json(409, {}); return true; }
-          token = randomUUID(); counts = initial(); active = true; member = true;
+          token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
         } else {
           if (!active) { json(404, {}); return true; }
           if (change.action === 'revoke') member = false;
           if (change.action === 'restore') member = true;
+          if (change.action === 'ambiguous') ambiguousScope = true;
+          if (change.action === 'clear-scope') ambiguousScope = false;
           if (change.action === 'finish') { active = false; member = false; }
         }
         json(200, {});
@@ -92,7 +102,16 @@ export function createAdmissionPlacementFixture() {
       else if (target === studentRoute) { counts.student++; json(200, student); }
       else if (target === studentRoute + '/placements') { counts.placement++; json(200, [placement]); }
       else if (target === academics) json(200, [{ id: ids.year, label: labels.year, startsOn: '2026-06-01', endsOn: '2027-05-31' }]);
-      else if (target === academics + '/' + ids.year + '/classes') json(200, classes);
+      else if (target === academics + '/' + ids.year + '/classes') json(200, ambiguousScope
+        ? [...classes, { ...classes[0], id: ids.original.toUpperCase(), label: 'Synthetic conflicting attendance scope' }]
+        : classes);
+      else if (target === academics + '/' + ids.year + '/classes/' + ids.original + '/attendance/' + attendanceDate + '/roster') {
+        const after = path.searchParams.get('after') ?? '';
+        const limit = path.searchParams.get('limit');
+        counts.attendanceReads.push({ date: attendanceDate, after, limit });
+        if (limit !== '25' || (after !== '' && after !== attendanceCursor)) json(400, {});
+        else json(200, attendanceRows.filter((row) => row.studentNumber > after));
+      }
       else if ([ids.original, ids.other].some((cls) => target === academics + '/' + ids.year + '/classes/' + cls + '/students')) {
         counts.roster++;
         json(200, target.endsWith('/' + ids.original + '/students') &&
