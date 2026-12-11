@@ -18,6 +18,7 @@ export default async function StaffInvoicesPage({ params, searchParams }: {
   const { after } = await searchParams;
   if (after !== undefined && !schoolIdSchema.safeParse(after).success) notFound();
   const invoices = await academicView(staffInvoices(token, school.id, after));
+  const continuation = after ? '?' + new URLSearchParams({ after }) : '';
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="School invoices" detail>
     <p className="lead">Drafts are private to authorized staff. Issued invoices are visible to linked guardians in the family portal. No notices are sent, and no payments are charged.</p>
     {canIssue && <nav className="workspace-tools" aria-label="Invoice tools"><Link className="button" href={base + '/new'}>Generate invoice draft</Link></nav>}
@@ -25,7 +26,7 @@ export default async function StaffInvoicesPage({ params, searchParams }: {
     <section className="panel" aria-labelledby="staff-invoice-list"><h2 id="staff-invoice-list">Invoices</h2>
       {invoices.length ? <ul className="academic-list">{invoices.slice(0, INVOICE_PAGE_SIZE).map((row) => <li key={row.id}>
         <div><strong>{row.reference}</strong><p className="hint">{row.state === 'DRAFT' ? 'Staff draft' : 'Issued to linked families'} · {row.currency}</p></div>
-        <Link className="button secondary" href={base + '/' + row.id} aria-label={'View invoice ' + row.reference}>View invoice</Link>
+        <Link className="button secondary" href={base + '/' + row.id + continuation} aria-label={'View invoice ' + row.reference}>View invoice</Link>
       </li>)}</ul> : <p className="hint">No invoices are listed on this page.</p>}
       {(after || invoices.length > INVOICE_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Invoice pages">
         {after && <Link className="button secondary" href={base}>First page</Link>}

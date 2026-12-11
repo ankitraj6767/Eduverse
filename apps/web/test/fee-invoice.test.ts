@@ -35,9 +35,13 @@ const school={id:id(1),displayName:'Synthetic school',slug:'synthetic-school'};
 const draft:InvoiceSummary={id:id(2),planId:id(4),studentId:id(5),reference:'INV-FIXTURE',currency:'KWD',currencyMinorDigits:3,
   state:'DRAFT',revision:0,createdAt:'2026-11-26T08:00:00Z',issuedAt:null};
 const issued:InvoiceSummary={...draft,state:'ISSUED',revision:1,issuedAt:'2026-11-26T10:00:00Z'};
-const invoicePath='/api/v1/schools/'+school.id+'/fee-invoices/'+draft.id;
+const listPath='/api/v1/schools/'+school.id+'/fee-invoices';
+const invoicePath=listPath+'/'+draft.id;
 const planPath='/api/v1/schools/'+school.id+'/fee-plans/'+draft.planId;
 const planUrl='/workspace/'+school.id+'/fees/'+draft.planId;
+const listUrl='/workspace/'+school.id+'/fees/invoices';
+const detailUrl=listUrl+'/'+draft.id;
+type Query = Record<string,string|string[]|undefined>;
 const syntheticLines=[{label:'School fee',dueOn:'2026-11-30',amountMinor:1234}];
 const member='/api/v1/me/schools',denied=new Error('Synthetic not found');
 
@@ -46,7 +50,7 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
   let currentPermissions=permissions, invoiceOutput:Response|undefined, planOverride:Response|undefined;
   let state:InvoiceState={kind:'idle'};
   let reduce:((before:InvoiceState,form:FormData)=>Promise<InvoiceState>)|undefined;
-  const calls:string[]=[],actions:unknown[][]=[];
+  const calls:string[]=[],actions:unknown[][]=[],listQueries:Query[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const transport:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -56,6 +60,10 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-invoice-actor');
     calls.push(url.pathname);
     if(url.pathname===member)return Response.json([{...school,permissions:currentPermissions}]);
+    if(url.pathname===listPath){
+      listQueries.push(Object.fromEntries(url.searchParams));
+      return Response.json([issued]);
+    }
     if(url.pathname===planPath)return planOverride??Response.json({
       plan:{id:draft.planId,yearId:id(6),classId:null,label:'Configured source fee plan',currency:'KWD',
         currencyMinorDigits:3,published:true,revision:1},lines:syntheticLines,totalMinor:1234});
@@ -83,6 +91,9 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=> 'synthetic-invoice-actor'};
+      if(path===resolve(web,'app/workspace/[schoolId]/fees/invoices/issued-reference-form'))return {
+        IssuedReferenceForm:()=>createElement('p',null,'Exact invoice reference form'),
+      };
       if(path===resolve(web,'app/workspace/[schoolId]/fees/invoices/actions'))return {
         issueDraft:async(schoolId:string,invoiceId:string,fields:FormData)=>{
           actions.push([schoolId,invoiceId,fields.get('expectedRevision')]);
@@ -96,9 +107,9 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
     return module.exports;
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/fees/invoices/[invoiceId]/page.tsx')) as {
-    default:(input:{params:Promise<{schoolId:string;invoiceId:string}>})=>Promise<ReactNode>;
+    default:(input:{params:Promise<{schoolId:string;invoiceId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,actions,
+  return {calls,actions,listQueries,
     access(values:string[]){currentPermissions=values;},
     invoiceResponse(raw:Response){invoiceOutput=raw;},
     planResponse(raw:Response){planOverride=raw;},
@@ -113,9 +124,19 @@ function issuance({permissions=['fees.read','fees.issue'],saved=issued}:{permiss
         params:Promise.resolve({schoolId:selectedSchool,planId:target.pathname.split('/').at(-1)!}),
       }));
     },
-    async render(invoice:InvoiceSummary=draft){
+    async render(invoice:InvoiceSummary=draft, query:Query={}){
       summary=invoice;
-      return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id})}));
+      return renderToStaticMarkup(await route.default({
+        params:Promise.resolve({schoolId:school.id,invoiceId:invoice.id}),searchParams:Promise.resolve(query),
+      }));
+    },
+    async renderList(query:Query={}){
+      const list=load(resolve(web,'app/workspace/[schoolId]/fees/invoices/page.tsx')) as {
+        default:(input:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+      };
+      return renderToStaticMarkup(await list.default({
+        params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(query),
+      }));
     },
     async confirm(){
       assert.ok(reduce,'must have an existing mounted action');
@@ -206,4 +227,56 @@ test('an incomplete staff invoice cannot offer its draft controls, amount, recei
     assert.doesNotMatch(html,/INV-FIXTURE|KWD 1\.234|View source fee plan|Ledger integrity check|Recorded payments|Issue invoice/);
     assert.deepEqual(f.calls,[member,invoicePath]);
   }
+});
+
+
+function renderedLink(html:string,label:string){
+  const href=Array.from(html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)).find((row)=>row[2]===label)?.[1];
+  assert.ok(href,label);
+  return href.replaceAll('&amp;','&');
+}
+
+test('an authorized staff reader opens one exact issued invoice and returns to the originating continuation',async()=>{
+  const f=issuance({permissions:['fees.read']});
+  const after=id(1), query={after};
+  const list=await f.renderList(query);
+  assert.match(list,/Issued to linked families/);
+  assert.doesNotMatch(list,/Generate invoice draft|Exact invoice reference form/);
+  const selected=renderedLink(list,'View invoice');
+  assert.equal(selected,detailUrl+'?after='+after);
+  const target=new URL(selected,'https://fixture.example');
+  const exact=await f.render(issued,Object.fromEntries(target.searchParams));
+  assert.match(exact,/INV-FIXTURE|Issued to linked families/);
+  assert.doesNotMatch(exact,/Issue invoice|Paid in full|Payment settled/);
+  assert.equal(renderedLink(exact,'Back to invoices'),listUrl+'?after='+after);
+  assert.equal(renderedLink(exact,'View source fee plan'),planUrl);
+  assert.equal(renderedLink(exact,'Recorded payments'),detailUrl+'/recorded-payments');
+  await f.renderList(query);
+  assert.deepEqual(f.calls,[member,listPath,member,invoicePath,member,listPath]);
+  assert.deepEqual(f.listQueries,[{limit:'25',after},{limit:'25',after}]);
+  assert.deepEqual(f.actions,[]);
+});
+
+test('an incomplete exact-issued read keeps only the same retry and the validated list return',async()=>{
+  const after=id(1);
+  const f=issuance({permissions:['fees.read']});
+  f.invoiceResponse(Response.json({invoice:issued,lines:syntheticLines,totalMinor:1234},{status:206}));
+  const hidden=await f.render(issued,{after});
+  assert.equal(renderedLink(hidden,'Reload this invoice'),detailUrl+'?after='+after);
+  assert.equal(renderedLink(hidden,'Back to invoices'),listUrl+'?after='+after);
+  assert.doesNotMatch(hidden,/INV-FIXTURE|KWD 1\.234|View source fee plan|Ledger integrity check|Issue invoice/);
+  assert.deepEqual(f.calls,[member,invoicePath]);
+});
+
+test('invalid or repeated origin cannot alter the exact authorized invoice or be relayed',async()=>{
+  for(const after of [undefined,'https://foreign.invalid/',[id(1),id(1)]]){
+    const f=issuance({permissions:['fees.read']});
+    const html=await f.render(issued,{after});
+    assert.equal(renderedLink(html,'Back to invoices'),listUrl);
+    assert.doesNotMatch(html,/foreign\.invalid|after=/);
+    assert.deepEqual(f.calls,[member,invoicePath]);
+  }
+  const deniedReader=issuance({permissions:['fees.issue']});
+  await assert.rejects(deniedReader.render(issued,{after:id(1)}),denied);
+  assert.deepEqual(deniedReader.calls,[member]);
 });

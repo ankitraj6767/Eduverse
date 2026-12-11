@@ -526,6 +526,11 @@ const batchFixtureTeacherRow = { studentId: 'b8f28e18-bb65-43f6-90e2-7b58b073b4d
 const fixtureInvoiceRecords = new Map();
 const offlineFeeInvoiceId = '67267979-9a9d-4362-b4c1-57851f3078ad';
 const offlineDraftInvoiceId = '547c408c-1f24-415d-8b0d-cc8ecc2f9bb8';
+let staffInvoiceReturnFixture = null;
+const staffInvoiceReturnPredecessors = Array.from({ length: 24 }, (_, i) => ({
+  id: '10000000-0000-4000-a111-' + String(i + 1).padStart(12, '0'),
+  reference: 'SYNTHETIC-EARLIER-' + (i + 1),
+}));
 const offlineRecorderSchool = '49efa843-4d15-469f-9706-ebccc9aaf2c4';
 const offlineReverserSchool = '8c40a1ba-c080-4b98-956d-ab474389934c';
 const offlineFixtureTenants = new Set([school, feesReader, offlineRecorderSchool, offlineReverserSchool]);
@@ -1111,6 +1116,21 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/curriculum-objective') return curriculumObjectiveFixture.health(json);
   if (path.pathname === '/health/invoice-integrity') return invoiceIntegrityFixture.health(json);
   if (path.pathname === '/health/fee-issued-reference') return invoiceIntegrityFixture.referenceHealth(request,read,json);
+  if (path.pathname === '/health/staff-invoice-continuation') {
+    if (request.method === 'GET') return json(200, staffInvoiceReturnFixture ?? {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'start' && !staffInvoiceReturnFixture) {
+      staffInvoiceReturnFixture = { partial: false, listCursors: [], details: 0, ledgerProbes: 0, writes: 0 };
+    } else if (mode === 'partial' && staffInvoiceReturnFixture) {
+      staffInvoiceReturnFixture.partial = true;
+    } else if (mode === 'restore' && staffInvoiceReturnFixture) {
+      staffInvoiceReturnFixture.partial = false;
+    } else if (mode === 'off') {
+      staffInvoiceReturnFixture = null;
+    } else return json(400, {});
+    return json(200, {});
+  }
   if (path.pathname === '/health/staff-terminology') return staffTerminologyFixture.health(json);
   if (path.pathname === '/health/subject-group') return subjectGroupFixture.health(json);
   if (campusDirectoryFixture.health(path.pathname, request.method, json)) return;
@@ -3799,6 +3819,13 @@ const requestHandler = async (request, response) => {
   const offlineFeeRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)\/recorded-payments(?:\/([0-9a-f-]+)\/reverse)?$/);
   if (offlineFeeRoute) {
     const [, tenant, id, paymentId] = offlineFeeRoute;
+    if (staffInvoiceReturnFixture && tenant === feesReader && id === offlineFeeInvoiceId) {
+      if (request.method !== 'GET') {
+        staffInvoiceReturnFixture.writes++;
+        return json(405, {});
+      }
+      staffInvoiceReturnFixture.ledgerProbes++;
+    }
     if (!offlineFixtureTenants.has(tenant)) return json(403, {});
     if (id !== offlineFeeInvoiceId) return json(404, {});
     const rows = offlineFixturePayments.get(tenant) ?? new Map();
@@ -3848,6 +3875,25 @@ const requestHandler = async (request, response) => {
   const staffInvoicesRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices(?:\/([0-9a-f-]+)(\/issue)?)?$/);
   if (staffInvoicesRoute) {
     const [, tenant, id, issuance] = staffInvoicesRoute;
+    if (staffInvoiceReturnFixture && tenant === feesReader && (!id || id === offlineFeeInvoiceId)) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      if (request.method !== 'GET' || issuance) {
+        staffInvoiceReturnFixture.writes++;
+        return json(405, {});
+      }
+      response.setHeader('Cache-Control', 'no-store');
+      const exact = makeOfflineFixtureInvoice(offlineFeeInvoiceId);
+      if (!id) {
+        const after = path.searchParams.get('after') || '';
+        const limit = Number(path.searchParams.get('limit') || '25');
+        staffInvoiceReturnFixture.listCursors.push(after);
+        return json(200, [...staffInvoiceReturnPredecessors.map((row) => ({ ...exact.invoice, ...row })), exact.invoice]
+          .filter((row) => row.id > after).slice(0, limit));
+      }
+      staffInvoiceReturnFixture.details++;
+      if (staffInvoiceReturnFixture.partial) response.setHeader('Content-Range', 'bytes 0-43/220');
+      return json(staffInvoiceReturnFixture.partial ? 206 : 200, exact);
+    }
     if (!offlineFixtureTenants.has(tenant)) return json(403, {});
     if (request.method === 'GET' && !issuance && [offlineFeeInvoiceId, offlineDraftInvoiceId].includes(id))
       return json(200, makeOfflineFixtureInvoice(id));
