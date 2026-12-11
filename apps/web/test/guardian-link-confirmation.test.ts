@@ -96,7 +96,8 @@ test('an incomplete guardian checkpoint does not claim a link or an empty list a
       const latest = await f.render(request.pathname.split('/')[2]!,request.searchParams.get('after')??undefined);
       assert.match(latest,/Fictional learner/);
       assert.doesNotMatch(latest,/Reload linked students|View conferences|View transport stop/);
-      assert.deepEqual(f.calls,[[memberships,''],[childrenPath(cedar),'?limit=25&after='+after],[transportCapability(cedar),''],['optional reservations',''],['optional recognition',''],[conferenceCapability(cedar),'']]);
+      assert.deepEqual(f.calls,[[memberships,''],[childrenPath(cedar),'?limit=25&after='+after],[transportCapability(cedar),''],['optional reservations',''],['optional recognition',''],[conferenceCapability(cedar),''],[childrenPath(cedar),'?limit=25&after='+after]],
+        'the manual reload must reprove the same page without another school request');
     }
   }
 });

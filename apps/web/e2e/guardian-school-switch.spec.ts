@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {CHILD_PAGE_SIZE} from '../lib/guardian-contracts.ts';
 import {expect,test,type Page} from '@playwright/test';
 
 const chooser='/workspace';
@@ -77,4 +79,56 @@ test('one guardian session switches between two schools without carrying child o
     expect(observed.announcementChecks[i]).toBeGreaterThan(baseline.announcementChecks[i]);
   }
   expect(observed.unknownChildren).toBe(0);
+});
+
+test('current child reproof retains a sibling and restores actions only on exact manual reload',async({page,context,request})=>{
+  const anchor='1fb157e0-5fcb-4000-8000-'+randomUUID().slice(-12);
+  const exactPage=schoolPath(schools[0].id)+'/my-children?after='+anchor;
+  const removed='Fictional Former Alder Learner';
+  const sibling='Fictional Retained Alder Sibling';
+  const readTrace=async()=>{
+    const response=await request.get(health);
+    expect(response.ok()).toBeTruthy();
+    const payload=await response.json();
+    return payload.refreshCases[anchor];
+  };
+  await context.addCookies([{name:'fixture-guardian-switch',value:'enabled',domain:'127.0.0.1',path:'/authorize'}]);
+  await page.goto(chooser);
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+  await expect(schoolChoice(page,schools[0].name)).toBeVisible();
+  await expect(schoolChoice(page,schools[1].name)).toBeVisible();
+
+  const secondProof=await page.goto(exactPage);
+  expect(secondProof?.status()).toBe(200);
+  expect(secondProof?.headers()['cache-control']).toContain('no-store');
+  expect(await secondProof?.text()).not.toContain(removed);
+  const pupils=page.getByRole('region',{name:'Linked students',exact:true});
+  const reload=pupils.getByRole('link',{name:'Reload available actions',exact:true});
+  const currentAction=pupils.getByRole('link',{name:'View positive recognition for '+sibling,exact:true});
+  const limit=String(CHILD_PAGE_SIZE+1);
+  await expect(pupils.getByText(sibling,{exact:true})).toBeVisible();
+  await expect(pupils.getByText(removed,{exact:true})).toHaveCount(0);
+  await expect(pupils.getByRole('link',{name:/View positive recognition/})).toHaveCount(0);
+  await expect(pupils.locator('a[href*="selection="]')).toHaveCount(0);
+  await expect(reload).toHaveAttribute('href',exactPage);
+  expect(await readTrace()).toEqual({limits:[limit,limit],recognitionChecks:1});
+
+  const refreshed=page.waitForResponse((reply)=>reply.request().isNavigationRequest()&&new URL(reply.url()).pathname+new URL(reply.url()).search===exactPage);
+  await reload.click();
+  const response=await refreshed;
+  expect(response.status()).toBe(200);
+  expect(response.request().method()).toBe('GET');
+  await expect(page).toHaveURL((url)=>url.pathname+url.search===exactPage);
+  await expect(pupils.getByText(sibling,{exact:true})).toBeVisible();
+  await expect(pupils.getByText(removed,{exact:true})).toHaveCount(0);
+  await expect(currentAction).toHaveAttribute('href',new RegExp('^'+schoolPath(schools[0].id)+'/my-recognition\\?selection='));
+  await expect(pupils.getByRole('link',{name:/View positive recognition/})).toHaveCount(1);
+  await expect(reload).toHaveCount(0);
+  expect(await readTrace()).toEqual({limits:[limit,limit,limit,limit],recognitionChecks:2});
+
+  await page.goto(schoolPath(schools[1].id)+'/my-children');
+  await expect(pupils.getByText(schools[1].child,{exact:true})).toBeVisible();
+  await expect(pupils.getByText(sibling,{exact:true})).toHaveCount(0);
+  expect(await readTrace()).toEqual({limits:[limit,limit,limit,limit],recognitionChecks:2});
 });

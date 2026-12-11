@@ -36,28 +36,34 @@ export default async function ChildrenPage({ params, searchParams }: {
   if (!id.success || (after !== undefined && !schoolIdSchema.safeParse(after).success)) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
-  const { school, children } = await (async () => {
+  const readRoster = async () => {
     try {
-      const school = (await memberships(token)).find((item) => item.id === id.data);
-      if (!school) notFound();
-      try {
-        return { school, children: await linkedChildren(token, id.data, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true }) };
-      } catch (error) {
-        if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
-            (error instanceof DOMException && error.name === 'TimeoutError')) return { school, children: null };
-        throw error;
-      }
+      return await linkedChildren(token, id.data, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) redirect('/workspace');
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
+      if ((error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }
+  };
+  const school = await (async () => {
+    try {
+      const current = (await memberships(token)).find((item) => item.id === id.data);
+      if (!current) notFound();
+      return current;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) redirect('/workspace');
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
       throw error;
     }
   })();
-  const rows = children ?? [];
-  const visibleChildren = rows.slice(0, CHILD_PAGE_SIZE);
+  const initialChildren = await readRoster();
+  const rows = initialChildren ?? [];
+  const initialVisible = rows.slice(0, CHILD_PAGE_SIZE);
   // The optional transport capability is independent of the other links; start
   // it alongside those reads, and never before a complete populated roster.
-  const transportEnabled = visibleChildren.length ? memberTransportEnabled(token, school.id).catch(() => false) : false;
+  const transportEnabled = initialVisible.length ? memberTransportEnabled(token, school.id).catch(() => false) : false;
   const reservationCapability = rows.length ? await getMemberLibraryReservationCapability(token, school.id).catch(() => null) : null;
   const childReservations = reservationCapability?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({ studentId }) =>
     libraryReservationUrl(school.id, await sealLibraryReservation(key(), token, school.id,
@@ -66,13 +72,20 @@ export default async function ChildrenPage({ params, searchParams }: {
   const childRecognition = recognitionCaps?.canReadLinkedChildren ? await Promise.all(rows.slice(0, CHILD_PAGE_SIZE).map(async ({studentId}) =>
     memberRecognitionUrl(school.id, await sealMemberRecognition(key(), token, school.id,
       {kind:'list', owner:{kind:'child',child:studentId,childAfter:after}})))) : [];
-  const conferencesEnabled = visibleChildren.length ? await memberConferencesEnabled(token, school.id).catch(() => false) : false;
-  const childConferences = conferencesEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+  const conferencesEnabled = initialVisible.length ? await memberConferencesEnabled(token, school.id).catch(() => false) : false;
+  const childConferences = conferencesEnabled ? await Promise.all(initialVisible.map(async ({ studentId }) =>
     memberConferenceUrl(school.id, await sealMemberConference(key(), token, school.id,
       { kind: 'child', child: studentId, childAfter: after?.toLowerCase() })))) : [];
-  const childStops = await transportEnabled ? await Promise.all(visibleChildren.map(async ({ studentId }) =>
+  const childStops = await transportEnabled ? await Promise.all(initialVisible.map(async ({ studentId }) =>
     memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
       { kind: 'child', studentId, after: after?.toLowerCase() })))) : [];
+  // Optional capability reads can wait after the first roster snapshot.
+  // Re-read the same private page before sending any child names or actions.
+  const children = initialVisible.length ? await readRoster() : initialChildren;
+  const visibleChildren = (children ?? []).slice(0, CHILD_PAGE_SIZE);
+  const sameRoster = children !== null && children.length === rows.length &&
+    children.every(({studentId, displayName}, index) =>
+      studentId === rows[index]?.studentId && displayName === rows[index]?.displayName);
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {
@@ -80,6 +93,7 @@ export default async function ChildrenPage({ params, searchParams }: {
     nameCounts.set(comparable, (nameCounts.get(comparable) ?? 0) + 1);
   }
   const base = '/workspace/' + school.id + '/my-children';
+  const reload = base + (after ? '?' + new URLSearchParams({ after }) : '');
   return <div className="page-shell">
     <header className="masthead"><a className="wordmark" href="/"><EduverseMark />Eduverse</a>
       <form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form></header>
@@ -94,23 +108,24 @@ export default async function ChildrenPage({ params, searchParams }: {
         {children === null ? <>
           <p id="linked-children-unavailable" role="alert">We couldn’t check your linked students. Reload this page to check again.</p>
           <a className="button secondary" aria-describedby="linked-children-unavailable"
-            href={base + (after ? '?' + new URLSearchParams({ after }) : '')}>Reload linked students</a>
+            href={reload}>Reload linked students</a>
         </> : visibleChildren.length ? <ul className="academic-list" role="list">{visibleChildren.map((child,index) => {
           const name = spokenNames[index]!;
           const ordinal = 'linked student ' + (index + 1) + ' on this page';
           const label = !name ? ordinal : nameCounts.get(name.toLowerCase()) === 1 ? name : name + ', ' + ordinal;
           return <li key={child.studentId}><strong>{child.displayName}</strong>
-            {childRecognition[index] && <a className="button secondary" href={childRecognition[index]}
+            {sameRoster && childRecognition[index] && <a className="button secondary" href={childRecognition[index]}
               aria-label={recognitionAction + ' for ' + label}>{recognitionAction}</a>}
-            {childReservations[index] && <a className="button secondary" href={childReservations[index]}
+            {sameRoster && childReservations[index] && <a className="button secondary" href={childReservations[index]}
               aria-label={reservationAction + ' for ' + label}>{reservationAction}</a>}
-            {childConferences[index] && <a className="button secondary" href={childConferences[index]}
+            {sameRoster && childConferences[index] && <a className="button secondary" href={childConferences[index]}
               aria-label={conferenceAction + ' for ' + label}>{conferenceAction}</a>}
-            {childStops[index] && <a className="button secondary" href={childStops[index]}
+            {sameRoster && childStops[index] && <a className="button secondary" href={childStops[index]}
               aria-label={transportAction + ' for ' + label}>{transportAction}</a>}
           </li>;
         })}</ul> :
           <p className="hint">{after ? 'No additional students are linked on this page.' : 'No students are linked to your account in this school.'}</p>}
+        {visibleChildren.length > 0 && !sameRoster && <p role="status">The linked students changed. <a href={reload}>Reload available actions</a>.</p>}
         {children !== null && (after || children.length > CHILD_PAGE_SIZE) && <nav className="workspace-tools academic-pages" aria-label="Linked student pages">
           {after && <a className="button secondary" href={base}>First page</a>}
           {children.length > CHILD_PAGE_SIZE && <a className="button secondary" href={base + '?' + new URLSearchParams({ after: children[CHILD_PAGE_SIZE - 1].studentId })}>Next page</a>}

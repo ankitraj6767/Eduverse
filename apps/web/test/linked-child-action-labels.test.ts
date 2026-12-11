@@ -34,8 +34,10 @@ class ApiError extends Error {
   constructor(status:number) {super("Synthetic private upstream problem"); this.status=status;}
 }
 
-function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean; linkedFailure?:Error; membershipFailure?:Error; conferences?: boolean | Error} = {}) {
+function fixture(linked: Child[], config: {recognition?: boolean; reservations?: boolean; signedOut?: boolean; wrongSchool?: boolean; linkedFailure?:Error; membershipFailure?:Error; conferences?: boolean | Error; schoolId?: string; rechecked?: Child[] | Error} = {}) {
+  const selectedSchool = config.schoolId ?? school;
   const calls: unknown[][] = [];
+  const rosterReads: unknown[][] = [];
   const libraryTickets: unknown[][] = [];
   const recognitionTickets: unknown[][] = [];
   const handlers: Record<string, unknown> = {
@@ -51,16 +53,21 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
       async memberships(token: string) {
         calls.push(['memberships', token]);
         if(config.membershipFailure)throw config.membershipFailure;
-        return config.wrongSchool ? [] : [{id: school, displayName: 'Synthetic School'}];
+        return config.wrongSchool ? [] : [{id: selectedSchool, displayName: 'Synthetic School'}];
       },
     },
     '../../../../lib/auth': {key: () => 'synthetic-key', async sessionToken() {return config.signedOut ? null : syntheticToken;}},
     '../../../../lib/contracts': {schoolIdSchema},
     '../../../../lib/guardian-contracts': {CHILD_PAGE_SIZE},
     '../../../../lib/guardian-api': {
-      async linkedChildren(token: string, id: string, cursor?: string) {
+      async linkedChildren(token: string, id: string, cursor: string | undefined, size: number, options: unknown) {
         calls.push(['linked', token, id, cursor]);
+        rosterReads.push([token, id, cursor, size, options]);
         if(config.linkedFailure)throw config.linkedFailure;
+        if(rosterReads.length > 1 && config.rechecked !== undefined){
+          if(config.rechecked instanceof Error)throw config.rechecked;
+          return config.rechecked;
+        }
         return linked;
       },
     },
@@ -119,9 +126,9 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     (specifier: string) => handlers[specifier] ?? requireExternal(specifier), module, module.exports,
   );
   const page = module.exports as {default: (props: {params: Promise<{schoolId: string}>; searchParams: Promise<{after?: string}>}) => Promise<ReactNode>};
-  return {calls, libraryTickets, recognitionTickets,
+  return {calls, rosterReads, libraryTickets, recognitionTickets,
     async render(cursor?: string) {
-      return renderToStaticMarkup(await page.default({params: Promise.resolve({schoolId: school}), searchParams: Promise.resolve({after: cursor})}));
+      return renderToStaticMarkup(await page.default({params: Promise.resolve({schoolId: selectedSchool}), searchParams: Promise.resolve({after: cursor})}));
     },
   };
 }
@@ -135,12 +142,45 @@ test('the real linked-child page gives each existing action a visible-name-compa
   assert.match(html, /href="[^"]+\/my-recognition\?selection=recognition-selection-1" aria-label="View positive recognition for Asha/);
   assert.match(html, /href="[^"]+\/my-library\/reservations\?selection=library-selection-2" aria-label="View library reservations for Leo/);
   assert.match(html, /<ul class="academic-list" role="list">/);
-  assert.deepEqual(calls, [['memberships', syntheticToken], ['linked', syntheticToken, school, after], ['transport', syntheticToken, school], ['library', syntheticToken, school], ['recognition', syntheticToken, school]]);
+  assert.deepEqual(calls, [['memberships', syntheticToken], ['linked', syntheticToken, school, after], ['transport', syntheticToken, school], ['library', syntheticToken, school], ['recognition', syntheticToken, school], ['linked', syntheticToken, school, after]]);
   assert.deepEqual(libraryTickets, profiles.map(({studentId}) =>
     ['synthetic-key', syntheticToken, school, {kind: 'child', child: studentId, childAfter: after}]));
   assert.deepEqual(recognitionTickets, profiles.map(({studentId}) =>
     ['synthetic-key', syntheticToken, school, {kind: 'list', owner: {kind: 'child', child: studentId, childAfter: after}}]));
   assert(!profiles.some(({studentId}) => html.includes(studentId)));
+});
+
+test('second exact private roster proof drops stale child actions and preserves a sibling and another school', async()=>{
+  const removed=child(1,'Former first learner'),sibling=child(2,'Retained sibling');
+  const cursor=child(0,'Page anchor').studentId;
+  const a=fixture([removed,sibling],{rechecked:[sibling],conferences:true});
+  const rendered=await a.render(cursor);
+  assert.doesNotMatch(rendered,/Former first learner|View library reservations|View positive recognition|View conferences|selection=/);
+  assert.match(rendered,/<strong>Retained sibling<\/strong>/);
+  assert.match(rendered,/Reload available actions/);
+  assert.deepEqual(a.rosterReads,Array.from({length:2},()=>[syntheticToken,school,cursor,CHILD_PAGE_SIZE+1,{requireCompleteResponse:true}]));
+  assert.equal(a.calls.at(-1)?.[0],'linked');
+  const willow='dceced01-7689-4f18-bdda-a90a12815333';
+  const b=fixture([child(3,'Own Willow learner')],{schoolId:willow});
+  const willowHtml=await b.render();
+  assert.match(willowHtml,/View positive recognition for Own Willow learner/);
+  assert.doesNotMatch(willowHtml,/Former first learner|Retained sibling/);
+  assert.deepEqual(b.rosterReads,Array.from({length:2},()=>[syntheticToken,willow,undefined,CHILD_PAGE_SIZE+1,{requireCompleteResponse:true}]));
+});
+
+test('unavailable final link proof never renders retained rows, links or paging as current', async()=>{
+  for(const failure of [new ApiError(502),new DOMException('Synthetic timeout','TimeoutError')]){
+    const f=fixture([child(1,'Private old learner')],{rechecked:failure});
+    const rendered=await f.render(after);
+    assert.match(rendered,/Reload linked students/);
+    assert.doesNotMatch(rendered,/Private old learner|View positive recognition|View library reservations|selection=|No additional students|Next page|First page/);
+    assert.deepEqual(f.rosterReads,Array.from({length:2},()=>[syntheticToken,school,after,CHILD_PAGE_SIZE+1,{requireCompleteResponse:true}]));
+  }
+  for(const status of [401,403,404]){
+    const f=fixture([child(1,'Private old learner')],{rechecked:new ApiError(status)});
+    await assert.rejects(f.render(after),status===401?/fixture-redirect-\/workspace/:/fixture-not-found/);
+    assert.equal(f.rosterReads.length,2);
+  }
 });
 
 test('a page-local ordinal distinguishes duplicate spoken names without using an identifier', async () => {

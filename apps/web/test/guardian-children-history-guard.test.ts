@@ -112,7 +112,9 @@ test('the linked-children page conceals private school content before a retained
   assert.equal(f.listeners.size,2);
   assert.notEqual(f.listeners.get('pageshow'),former);
   assert.match(fresh,/<p[^>]*id="checking-linked-children-access"[^>]*role="status"[^>]*hidden="">Checking current school access/);
-  assert.deepEqual(f.calls.filter(call=>call.path===path(amber.id)).map(call=>call.query),[{limit:'25',after:id(55)}]);
+  assert.deepEqual(f.calls.filter(call=>call.path===path(amber.id)).map(call=>call.query),[
+    {limit:'25',after:id(55)},{limit:'25',after:id(55)},
+  ],'both server reads must use the original exact school and cursor');
   assert.equal(f.calls.some(call=>call.path===path(blue.id)),false);
 
   f.event('pageshow',false);
@@ -128,7 +130,7 @@ test('the linked-children page conceals private school content before a retained
   f.event('pageshow',true);
   f.event('pageshow',true);
   assert.deepEqual(f.order,['fresh document requested']);
-  assert.equal(f.calls.filter(call=>call.path===path(amber.id)).length,1,'the event must reload the exact document rather than fetch a guessed school');
+  assert.equal(f.calls.filter(call=>call.path===path(amber.id)).length,2,'browser restore must reload the exact document without adding an API read');
   f.dispose();
   assert.equal(f.listeners.size,0);
 });
