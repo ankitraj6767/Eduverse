@@ -70,6 +70,7 @@ part 'family_homework.dart';
 part 'family_invoices.dart';
 part 'family_recorded_fees.dart';
 part 'event_registration.dart';
+part 'staff_event_capacity.dart';
 part 'facility_maintenance.dart';
 part 'staff_facility_triage.dart';
 part 'hostel_attendance.dart';

@@ -54,6 +54,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffLeaveReview,
     required this.staffSurveys,
     required this.staffSurveyDrafts,
+    required this.staffEventCapacity,
     required this.staffTime,
     required this.staffFollowups,
     required this.operationalChecklists,
@@ -110,6 +111,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffLeaveReview;
   final VoidCallback staffSurveys;
   final VoidCallback staffSurveyDrafts;
+  final VoidCallback staffEventCapacity;
   final VoidCallback staffTime;
   final VoidCallback staffFollowups;
   final VoidCallback operationalChecklists;
@@ -417,6 +419,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read current enabled and disabled categories.',
           allowed: true,
           open: staffHelpdeskCategories,
+        ),
+      if (school.canConfigureStaffEventCapacity)
+        _tool(
+          icon: Icons.event_note_outlined,
+          label: 'Configure event seats',
+          description: 'Review seats and intake dates for a known published event.',
+          allowed: true,
+          open: staffEventCapacity,
         ),
       if (school.canEditStaffSurveyDrafts)
         _tool(

@@ -45,6 +45,7 @@ part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
 part 'family_recorded_fees_view.dart';
 part 'event_registration_view.dart';
+part 'staff_event_capacity_view.dart';
 part 'facility_maintenance_view.dart';
 part 'staff_facility_triage_view.dart';
 part 'fee_plans_view.dart';
@@ -170,6 +171,7 @@ enum _WorkspaceArea {
   staffLeaveReview,
   staffSurveys,
   staffSurveyDrafts,
+  staffEventCapacity,
   staffTime,
   staffFollowups,
   operationalChecklists,
@@ -852,6 +854,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.staffEventCapacity => _StaffEventCapacityView(
+                  key: ValueKey(school.id),
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffSurveyDrafts => _StaffSurveyDraftEditorView(
                   key: ValueKey(('staff-survey-drafts', school.id)),
                   school: school,
@@ -985,6 +992,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   },
                   staffCirculation: () =>
                       setState(() => _area = _WorkspaceArea.staffCirculation),
+                  staffEventCapacity: () =>
+                      setState(() => _area = _WorkspaceArea.staffEventCapacity),
                   staffSurveyDrafts: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveyDrafts),
                   staffSurveys: () =>
