@@ -70,6 +70,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
   resultFailure?:Error; resultEnvelope?:ResponseInit; route?:Record<string,string>; payload?:unknown;
   childProofFailure?:Error; calendarProofFailure?:Error;
+  childRows?:{studentId:string;displayName:string}[];
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -94,7 +95,7 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
       calls.push(['children',key,school,cursor,...(limit===undefined?[]:[limit])]);
       if(options.childProofFailure)throw options.childProofFailure;
       if(cursor ? options.laterEmpty : options.firstEmpty)return [];
-      return [{studentId:child,displayName:learnerName}];
+      return options.childRows??[{studentId:child,displayName:learnerName}];
     }},
     [lib+'guardian-contracts']:guardianContracts,
     [lib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor:string)=>{
@@ -145,6 +146,42 @@ test('available selected guardian results and the exact chooser and own-result v
     assert.ok(own.html.includes(expected));
   assert.match(own.html,/Open print view for my result/);
   assert.deepEqual(own.calls,[['student',token,id],['calendar',token,id,after],['result',resultBase+'/result',token]]);
+});
+
+test('the exact guardian exam chooser gives same-name linked children distinct visible link names', async()=>{
+  const first='f887b719-fc1c-40d7-a14d-6ccb16d3c8bf';
+  const second='f987b719-fc1c-40d7-a14d-6ccb16d3c8bf';
+  const unique='fa1485a0-eb41-4d3b-bc41-346c03ab9f26';
+  const childRows=[
+    {studentId:first,displayName:'Synthetic Sam'},
+    {studentId:second,displayName:'Synthetic   Sam'},
+    {studentId:unique,displayName:'Synthetic Alex'},
+  ];
+  const picks=(html:string)=>[...html.matchAll(/<a class="text-link" href="([^"]+)">(View result for [^<]+)<[/]a>/g)]
+    .map(([, href, label])=>({label, url:new URL(href!.replaceAll('&amp;','&'),'https://eduverse.test')}));
+  const offered=await renderResult('family',false,false,{childRows});
+  const links=picks(offered.html);
+  assert.deepEqual(links.map(({label})=>label),[
+    'View result for Synthetic Sam, linked student 1 on this page',
+    'View result for Synthetic Sam, linked student 2 on this page',
+    'View result for Synthetic Alex',
+  ]);
+  assert.deepEqual(picks((await renderResult('family',false,false,{childRows})).html),links);
+  assert.deepEqual(offered.calls,[['children',token,id,childAfter],['calendar',token,id,after]]);
+  for(const [i,{url}] of links.entries()){
+    const boundChild=childRows[i]!.studentId;
+    assert.equal(url.pathname,'/workspace/'+id+'/my-exams/'+id+'/result');
+    const route=Object.fromEntries(url.searchParams);
+    assert.deepEqual(route,{view:'family',after,child:boundChild,childAfter});
+    const selected=await renderResult('family',true,true,{childRows,route});
+    assert.match(selected.html,/Fixture grade/);
+    assert.deepEqual(selected.calls,[['children',token,id,childAfter],['calendar',token,id,after],
+      ['result',resultBase+'/children/'+boundChild+'/result',token]]);
+  }
+  const calls:unknown[][]=[];
+  const route=Object.fromEntries(links[1]!.url.searchParams);
+  await assert.rejects(renderResult('family',true,true,{childRows:[childRows[0]!,childRows[2]!],route,calls}),missingPage);
+  assert.deepEqual(calls,[['children',token,id,childAfter]]);
 });
 
 test('an unavailable exact learner result does not reuse the earlier own profile or calendar data', async () => {

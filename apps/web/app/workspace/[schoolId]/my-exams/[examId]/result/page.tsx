@@ -87,6 +87,14 @@ export default async function LinkedExamResult({ params, searchParams }: {
   // Earlier profile and calendar reads do not reprove this exact result's scope.
   const selectedResultUnavailable = student !== undefined && result === null;
   const lastChild = visibleChildren.at(-1);
+  const chooserNames = query.view === 'family' && !student
+    ? visibleChildren.map(({ displayName }) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '))
+    : [];
+  const equalChooserNames = new Map<string, number>();
+  for (const name of chooserNames) {
+    const spoken = name.toLowerCase();
+    equalChooserNames.set(spoken, (equalChooserNames.get(spoken) ?? 0) + 1);
+  }
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">
     <p><a className="text-link" href={back}>Back to exam calendar</a></p>
@@ -118,9 +126,15 @@ export default async function LinkedExamResult({ params, searchParams }: {
         {child && <a className="text-link" href={choice(undefined, query.childAfter)}>Choose a different child</a>}
       </> : <>
         <p className="hint">Choose a linked child to view their released result.</p>
-        <ul className={styles.items}>{visibleChildren.map(({ studentId, displayName }) => <li className={styles.item} key={studentId}>
-          <a className="text-link" href={choice(studentId, query.childAfter)}>View result for {displayName}</a>
-        </li>)}</ul>
+        <ul className={styles.items}>{visibleChildren.map(({ studentId, displayName }, index) => {
+          const name = chooserNames[index]!;
+          const needsOrdinal = !name || (equalChooserNames.get(name.toLowerCase()) ?? 0) > 1;
+          const pagePosition = 'linked student ' + (index + 1) + ' on this page';
+          const label = !name ? pagePosition : needsOrdinal ? name + ', ' + pagePosition : displayName;
+          return <li className={styles.item} key={studentId}>
+            <a className="text-link" href={choice(studentId, query.childAfter)}>View result for {label}</a>
+          </li>;
+        })}</ul>
         {(query.childAfter || (children && children.length > CHILD_PAGE_SIZE && lastChild)) &&
           <nav className="pagination" aria-label="Linked child pages">
             {query.childAfter && <a className="button secondary" href={choice()}>First page</a>}
