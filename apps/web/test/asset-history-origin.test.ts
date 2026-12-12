@@ -285,3 +285,52 @@ test('legacy, malformed and unrelated history origins cannot add a catalogue sho
     assert.deepEqual(f.paths().slice(-3),[member,base+'/capabilities',exact]);
   }
 });
+
+test('exact asset history with a different resulting state at the same revision is withheld',async()=>{
+  const f=fixture({rows:[opening],state:'AVAILABLE',revision:3});
+  const catalogueReturn={category,categoryAfter:categoryCursor,after:assetCursor};
+  const selection=await sealAssetRegister(key,token,school.id,{kind:'history',asset,category,after:2,
+    categoryAfter:categoryCursor,catalogueReturn});
+  const html=await f.renderSelection(selection);
+  assert.doesNotMatch(html,/Available to Out of service/,'Equal revision disagreement cannot be displayed as verified asset history');
+  assert.match(html,/Could not verify this exact asset history page/);
+  assert.doesNotMatch(html,/No state changes are listed|First page|Next page/);
+  assert.deepEqual(f.paths(),[member,base+'/capabilities',exact,history]);
+  assert.deepEqual(f.calls.at(-1),{path:history,query:{limit:'25',after:'2'}});
+  const retry=fromLink(html,'Recheck this exact history page');
+  assert.equal(retry,selection);
+  const back=fromLink(html,'Back to asset details');
+  assert.notEqual(back,selection);
+
+  f.setExactReply(()=>Response.json({id:asset,categoryId:category,tag:'TAG-1',categoryLabel:'Synthetic category',
+    label:'Synthetic asset',state:'OUT_OF_SERVICE',registeredOn:'2026-11-20',revision:3}));
+  const recovered=await f.renderSelection(retry);
+  assert.match(recovered,/Available to Out of service.*Revision 3/);
+  assert.doesNotMatch(recovered,/Could not verify this exact asset history page/);
+  assert.deepEqual(f.paths().slice(-4),[member,base+'/capabilities',exact,history]);
+  const detail=await f.renderSelection(back);
+  assert.match(detail,/Asset details/);
+  assert.ok(fromLink(detail,'Back to this asset catalogue page'));
+  f.revokeRead();
+  await assert.rejects(f.renderSelection(retry),denied);
+  assert.deepEqual(f.paths().slice(-2),[member,base+'/capabilities']);
+});
+
+test('history checks the lookahead without leaking transitions or coordinates on identical-revision disagreement',async()=>{
+  const rows=Array.from({length:25},(_,i)=>i%2===0?event(i+1,'AVAILABLE','OUT_OF_SERVICE'):event(i+1,'OUT_OF_SERVICE','AVAILABLE'));
+  const f=fixture({rows,state:'AVAILABLE',revision:25});
+  const html=await f.render();
+  assert.match(html,/Could not verify this exact asset history page/);
+  assert.doesNotMatch(html,/Available to Out of service|Out of service to Available|Next page|No state changes are listed/);
+  assert.deepEqual(f.paths(),[member,base+'/capabilities',exact,history]);
+});
+
+test('a renaming revision gap and a valid later history read after the asset snapshot are not contradictions',async()=>{
+  for(const [state,revision] of [['OUT_OF_SERVICE',4],['AVAILABLE',2]] as const){
+    const f=fixture({rows:[opening],state,revision});
+    const html=await f.render();
+    assert.match(html,/Available to Out of service.*Revision 3/);
+    assert.doesNotMatch(html,/Could not verify this exact asset history page/);
+    assert.deepEqual(f.paths(),[member,base+'/capabilities',exact,history]);
+  }
+});
