@@ -312,7 +312,12 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
   }) async {
     final scope = _reportScope(school);
     if (after != null && after._scope != scope) throw _forbidden;
-    final page = await myChildren(school, after: after?._after, cancel: cancel);
+    final page = await _readLinkedChildren(
+      school,
+      after: after?._after,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
     if (scope != _reportScope(school)) throw _forbidden;
     return ReportCardChildrenPage._(
       List.unmodifiable(
@@ -358,10 +363,11 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       );
       if (student?._scope != _studentHomeworkScope(school)) throw _forbidden;
     } else {
-      final linked = await myChildren(
+      final linked = await _readLinkedChildren(
         school,
         after: child._after,
         cancel: cancel,
+        requireCompleteResponse: true,
       );
       verifiedChildName = verifiedLinkedReportChildName(
         verifiedFamilyScope:
