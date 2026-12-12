@@ -8,13 +8,31 @@ const exact=(school:string,event:string)=>base(school)+'/my-calendar/events/'+z.
 export async function getMemberEventCaps(token:string,school:string) {
   return memberEventCaps.parse(await (await response(base(school)+'/calendar-event-registration/capabilities',token)).json());
 }
+export class IncompleteOwnEventSeat extends Error {
+  constructor(){super('Incomplete own event seat');}
+}
 export class IncompleteLinkedEventSeat extends Error {
   constructor(){super('Incomplete linked event seat');}
 }
 export async function readMemberEventRegistration(token:string,school:string,event:string,child?:string) {
   const path=exact(school,event)+(child?'/children/'+z.uuid().parse(child):'');
   const result=await response(path,token);
-  if(!child)return memberEventStatus.parse(await result.json());
+  if(!child){
+    const type=result.headers.get('Content-Type');
+    if(result.status!==200||result.headers.has('Content-Range')||!type||type.includes(',')||
+        type.split(';',1)[0]?.trim().toLowerCase()!=='application/json'||
+        result.headers.get('Cache-Control')?.trim().toLowerCase()!=='no-store'){
+      void result.body?.cancel().catch(()=>{});
+      throw new IncompleteOwnEventSeat();
+    }
+    const raw:unknown=await result.json().catch((cause:unknown)=>{
+      if(cause instanceof SyntaxError)throw new IncompleteOwnEventSeat();
+      throw cause;
+    });
+    const parsed=memberEventStatus.safeParse(raw);
+    if(!parsed.success)throw new IncompleteOwnEventSeat();
+    return parsed.data;
+  }
   const media=result.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase();
   if(result.status!==200||result.headers.has('Content-Range')||media!=='application/json'){
     await result.body?.cancel().catch(()=>{});

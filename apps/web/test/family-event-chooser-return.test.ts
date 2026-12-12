@@ -66,7 +66,7 @@ function fixture({self = false}: {self?:boolean} = {}) {
     if(exactReply instanceof Error)throw exactReply;
     if(typeof exactReply==='function')return exactReply();
     if(exactReply!==200)return new Response('Fictional internal status failure',{status:exactReply});
-    return Response.json(registered);
+    return Response.json(registered,{headers:{'Cache-Control':'no-store'}});
   };
   function load(file: string): Record<string, unknown> {
     const prior = cache.get(file);
@@ -88,7 +88,10 @@ function fixture({self = false}: {self?:boolean} = {}) {
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
       if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => current, key: () => key };
-      if (target.endsWith('/registration/confirmation')) return { EventSeatConfirmation: () => assert.fail('linked seat is read-only') };
+      if (target.endsWith('/registration/confirmation')) return { EventSeatConfirmation: ({selection,cancel}:{selection:string;cancel:boolean}) => {
+        assert.ok(self,'linked seat is read-only');
+        return createElement('button',{'data-synthetic-review':selection},cancel?'Confirm cancellation':'Confirm registration');
+      }};
       return load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
     };
     compileFunction(outputText, ['require', 'module', 'exports', 'fetch', 'process'], { filename: file })(
@@ -292,6 +295,49 @@ test('a partial child chooser and a non-advancing calendar cannot qualify a link
   f.reads.length=0;
   await assert.rejects(f.registration(selected),selectorDenied);
   assert.deepEqual(f.reads,[member,caps,picked,calendarRequest]);
+});
+
+test('neither own seat review arms confirmation from incomplete data, and its exact GET can be retried manually',async()=>{
+  for(const kind of ['register','cancel'] as const){
+    const f=fixture({self:true});
+    const registeredNow=kind==='cancel';
+    const state={...registered,accepting:true,seatAvailable:true,canRegister:!registeredNow,canCancel:registeredNow,
+      registration:registeredNow?registered.registration:null};
+    const privateJson={'Cache-Control':'no-store'};
+    const selection=new URL(path+'/registration?'+new URLSearchParams({
+      selection:await sealMemberEvent(key,token,school,{kind,event,range}),
+    }),'https://fixture.example.test');
+    const unavailable=[
+      ()=>Response.json(state,{status:206,headers:privateJson}),
+      ()=>Response.json(state,{headers:{...privateJson,'Content-Range':'bytes 0-19/120'}}),
+      ()=>new Response(JSON.stringify(state),{headers:{...privateJson,'Content-Type':'text/plain'}}),
+      ()=>Response.json(state),
+      ()=>Response.json(state,{headers:{'Cache-Control':'public, max-age=600'}}),
+      ()=>new Response('{',{headers:{...privateJson,'Content-Type':'application/json'}}),
+    ];
+    for(const reply of unavailable){
+      f.setSeatReply(reply);
+      f.reads.length=0;
+      const recovering=await f.registration(selection);
+      assert.match(recovering,/Your seat could not be verified for this review/);
+      assert.doesNotMatch(recovering,/Fictional leap-day event|data-synthetic-review|Confirm (registration|cancellation)|<dt>Seat status/);
+      assert.deepEqual(f.reads,[member,caps,calendarRequest,selfSeat]);
+      const retry=link(recovering,'Check this same seat review');
+      assert.equal(retry.href,selection.href);
+      assert.deepEqual(Object.fromEntries(link(recovering,'Back to school calendar').searchParams),range);
+      f.reads.length=0;
+      f.setSeatReply(()=>Response.json(state,{headers:privateJson}));
+      const ready=await f.registration(retry);
+      assert.match(ready,RegExp(registeredNow?'Confirm cancellation':'Confirm registration'));
+      const sealed=ready.match(/data-synthetic-review="([^"]+)"/)?.[1];
+      assert.ok(sealed);
+      const proved=await openMemberEvent(key,token,school,sealed);
+      assert.deepEqual(proved&&{kind:proved.kind,event:proved.event,range:proved.range},{kind:'submit-'+kind,event,range});
+      assert.deepEqual(f.reads,[member,caps,calendarRequest,selfSeat]);
+    }
+    f.setSeatReply(403);
+    await assert.rejects(f.registration(selection),selectorDenied);
+  }
 });
 
 test('a disputed mutation review does not get a read-only status retry',async()=>{

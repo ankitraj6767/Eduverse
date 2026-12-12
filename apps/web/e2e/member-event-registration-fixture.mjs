@@ -11,12 +11,12 @@ export function createMemberEventRegistrationFixture({school,studentToken,family
     if(request.method==='GET')return json(200,calls);
     if(request.method!=='POST')return json(405,{});
     const input=JSON.parse(await read(request));
-    if(![null,'ambiguous','intake-off','guardian','revoked','off'].includes(input.mode))return json(400,{});
+    if(![null,'ambiguous','intake-off','guardian','revoked','off','own-ready','own-partial'].includes(input.mode))return json(400,{});
     mode=input.mode;
     if(input.reset){calls.length=0;operations=new Map();current=mode==='guardian'?{...registered}:null;}
     return json(200,{mode});
   }
-  async function api(path,request,read,json){
+  async function api(path,request,read,json,response){
     if(mode===null)return false;
     const cap=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/calendar-event-registration\/capabilities$/);
     const exact=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar\/events\/([0-9a-f-]+)\/registration(?:\/children\/([0-9a-f-]+)|\/([0-9a-f-]+)\/(cancellation))?$/);
@@ -34,9 +34,14 @@ export function createMemberEventRegistrationFixture({school,studentToken,family
       calls.push({action:'read',linked:!!linkedChild});
       const enabled=mode!=='intake-off';
       const active=current?.state==='REGISTERED';
-      return respond(200,{enabled,accepting:enabled,seatAvailable:enabled,canRegister:!linkedChild&&enabled&&!active,
+      const status={enabled,accepting:enabled,seatAvailable:enabled,canRegister:!linkedChild&&enabled&&!active,
         canCancel:!linkedChild&&active,opensOn,closesOn,schoolToday,registration:current,
-        attendee:'fixture-seat-private-attendee',reserved:11});
+        attendee:'fixture-seat-private-attendee',reserved:11};
+      if(linkedChild)return respond(200,status);
+      response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store',
+        ...(mode==='own-partial'?{'Content-Range':'bytes 0-19/120'}:{})});
+      response.end(JSON.stringify(status));
+      return true;
     }
     if(!self)return respond(404);
     const input=JSON.parse(await read(request));

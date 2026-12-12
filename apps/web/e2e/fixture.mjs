@@ -1998,7 +1998,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === myFacilityMaintenanceFixture.tracePath) return myFacilityMaintenanceFixture.health(request, read, json);
   if (await myFacilityMaintenanceFixture.api(path, request, read, json)) return;
   if (path.pathname === memberEventRegistrationFixture.tracePath) return memberEventRegistrationFixture.health(request, read, json);
-  if (await memberEventRegistrationFixture.api(path, request, read, json)) return;
+  if (await memberEventRegistrationFixture.api(path, request, read, json, response)) return;
   if (path.pathname === myStaffSurveyFixture.tracePath) return myStaffSurveyFixture.health(request, read, json);
   if (await myStaffSurveyFixture.api(path, request, read, json)) return;
   if (path.pathname === memberRecognitionFixture.tracePath) return memberRecognitionFixture.health(request, read, json);

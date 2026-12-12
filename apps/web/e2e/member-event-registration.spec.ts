@@ -93,3 +93,42 @@ test('guardian can choose and read only an exactly linked child and loses access
     expect((await (await request.get(trace)).json())).toEqual([{action:'read',linked:true}]);
   }finally{await other.close();await request.post(trace,{data:{mode:null}});}
 });
+
+test('an incomplete own seat review remains read-only until the same review is explicitly checked',async({page,context,request})=>{
+  const localOrigins=new Set(['http://127.0.0.1:3024','http://127.0.0.1:8024']);
+  const otherOrigins:string[]=[];
+  await page.route(/^https?:/,(route)=>{
+    const origin=new URL(route.request().url()).origin;
+    if(localOrigins.has(origin))return route.continue();
+    otherOrigins.push(origin);
+    return route.abort();
+  });
+  await login(page,context,'student');
+  const mode=(value:string|null,reset=false)=>request.post(trace,{data:{mode:value,reset}});
+  const calls=async()=>(await request.get(trace)).json();
+  expect((await mode('own-ready',true)).ok()).toBeTruthy();
+  try{
+    await (await eventLink(page)).click();
+    await page.getByRole('link',{name:'View my seat'}).click();
+    const href=await page.getByRole('link',{name:'Review registration'}).getAttribute('href');
+    expect(href).toBeTruthy();
+    expect(href).not.toContain(event);
+    expect((await mode('own-partial',true)).ok()).toBeTruthy();
+    await page.goto(href!);
+    // On stock the fully formed but partial wire payload made this control visible.
+    const submit=page.getByRole('button',{name:'Confirm registration'});
+    await expect(submit).toHaveCount(0,{timeout:3_000});
+    await expect(page.getByRole('heading',{name:'Your seat could not be verified for this review'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'School safety day'})).toHaveCount(0);
+    const retry=page.getByRole('link',{name:'Check this same seat review'});
+    await expect(retry).toHaveAttribute('href',href!);
+    await expect(page.getByRole('link',{name:'Back to school calendar'})).toHaveAttribute('href',calendar+'?from=2025-09-01&to=2025-09-07');
+    expect(await calls()).toEqual([{action:'read',linked:false}]);
+    expect((await mode('own-ready')).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page.getByRole('heading',{name:'School safety day'})).toBeVisible();
+    await expect(submit).toBeDisabled();
+    expect(await calls()).toEqual([{action:'read',linked:false},{action:'read',linked:false}]);
+    expect(otherOrigins).toEqual([]);
+  }finally{await mode(null);}
+});

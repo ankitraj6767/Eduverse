@@ -8,7 +8,7 @@ import { linkedChildren } from '../../../../../lib/guardian-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { IncompleteMyCalendarPage,NonAdvancingMyCalendarPage,myCalendarEvents } from '../../../../../lib/my-calendar-api';
 import { MY_CALENDAR_PAGE,personalCalendarUrl } from '../../../../../lib/my-calendar-contracts';
-import { getMemberEventCaps,IncompleteLinkedEventSeat,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
+import { getMemberEventCaps,IncompleteLinkedEventSeat,IncompleteOwnEventSeat,readMemberEventRegistration } from '../../../../../lib/member-event-registration-api';
 import { memberEventQuery,memberEventUrl,type MemberEventChoice,type MemberEventStatus } from '../../../../../lib/member-event-registration-contracts';
 import { openMemberEvent,sealMemberEvent } from '../../../../../lib/member-event-registration-ticket';
 import { HomeworkFrame } from '../../homework/frame';
@@ -95,19 +95,20 @@ export default async function MemberEventRegistration({params,searchParams}:{
     choice.kind==='child'?choice.child:undefined)).catch((cause:unknown)=>{
       const interrupted=(cause instanceof ApiError&&[502,503,504].includes(cause.status))||
         (cause instanceof DOMException&&cause.name==='TimeoutError');
+      if(self&&cause instanceof IncompleteOwnEventSeat)return null;
       if(choice.kind==='self'&&interrupted)return null;
       if(choice.kind==='child'&&(interrupted||cause instanceof IncompleteLinkedEventSeat||
           (cause instanceof ApiError&&cause.status===429)))return null;
       throw cause;
     }):null;
-  if(choice.kind==='self'&&!status)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+  if(self&&!status)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private school portal" title="Event seat registration">
     <RevalidatePrivatePage/>
     <section className="panel" aria-labelledby="own-seat-status-unavailable">
-      <h2 id="own-seat-status-unavailable">Your seat status is temporarily unavailable</h2>
-      <p role="status">Try the same seat check again. This will not register or cancel a seat.</p>
+      <h2 id="own-seat-status-unavailable">{choice.kind==='self'?'Your seat status is temporarily unavailable':'Your seat could not be verified for this review'}</h2>
+      <p role="status">{choice.kind==='self'?'Try the same seat check again.':'Check the same review again before confirming.'} This will not register or cancel a seat.</p>
       <p className={styles.actions}>
-        <a className="button secondary" href={memberEventUrl(school.id,query.data.selection)}>Retry my seat status</a>
+        <a className="button secondary" href={memberEventUrl(school.id,query.data.selection)}>{choice.kind==='self'?'Retry my seat status':'Check this same seat review'}</a>
         <a href={personalCalendarUrl(school.id,choice.range)}>Back to school calendar</a>
       </p>
     </section>
