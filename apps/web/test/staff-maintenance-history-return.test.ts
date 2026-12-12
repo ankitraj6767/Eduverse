@@ -25,13 +25,14 @@ const queue=[...Array.from({length:20},(_,i)=>({...historical,id:id(i+11),summar
 
 function fixture(mixed=false){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
-  let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200,triaged=false;
+  let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200;
+  let current=active,reviewed=active;
   const writes:unknown[]=[],revalidations:string[]=[];
   let writeHeaders:HeadersInit={'Cache-Control':'no-store'};
   let listHeaders:HeadersInit={'Cache-Control':'no-store'};
   let detailHeaders:HeadersInit={'Cache-Control':'no-store'};
   let detailFailure:Error|undefined;
-  const row=()=>terminal?historical:triaged?{...active,state:'TRIAGED',revision:1}:active;
+  const row=()=>terminal?historical:current;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -40,9 +41,11 @@ function fixture(mixed=false){
     calls.push(url.pathname+url.search);
     if(url.pathname===put){
       assert.equal(options?.method,'PUT');assert.equal(url.search,'');assert.equal(typeof options?.body,'string');
-      writes.push(JSON.parse(options!.body as string));
-      if(writeStatus===200)triaged=true;
-      return Response.json({id:request,state:'TRIAGED',revision:1},{status:writeStatus,headers:writeHeaders});
+      const attempted=JSON.parse(options!.body as string) as {state:string;expectedRevision:number};
+      writes.push(attempted);
+      const changes={state:attempted.state,revision:attempted.expectedRevision+1};
+      if(writeStatus===200)current={...current,...changes};
+      return Response.json({id:request,...changes},{status:writeStatus,headers:writeHeaders});
     }
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
@@ -93,14 +96,15 @@ function fixture(mixed=false){
     setDetailHeaders(headers:HeadersInit){detailHeaders=headers;},setDetailFailure(error?:Error){detailFailure=error;},
     setManageOnly(){knownOnly=true;canRead=false;terminal=false;},
     setWriteEnvelope(status:number,headers:HeadersInit){writeStatus=status;writeHeaders=headers;},
-    async submit(){
+    setInProgress(){reviewed={...active,state:'IN_PROGRESS',revision:2};current=reviewed;},
+    async submit(target='TRIAGED'){
       calls.length=0;
       const action=load(resolve(web,'app/workspace/[schoolId]/facility-maintenance/actions.ts')).changeReviewedMaintenance as
         (scope:unknown,review:unknown,form:FormData)=>Promise<{kind:string;receipt?:unknown;message:string}>;
       const form=new FormData();
-      form.set('confirmed','yes');form.set('state','TRIAGED');
-      if(knownOnly){form.set('requestId',request);form.set('knownState','OPEN');form.set('expectedRevision','0');}
-      return action({school,category:categoryId,facility:facilityId},knownOnly?null:active,form);
+      form.set('confirmed','yes');form.set('state',target);
+      if(knownOnly){form.set('requestId',request);form.set('knownState',reviewed.state);form.set('expectedRevision',String(reviewed.revision));}
+      return action({school,category:categoryId,facility:facilityId},knownOnly?null:reviewed,form);
     },
     async render(mode:'list'|'detail',search:Query={}){
       calls.length=0;
@@ -376,4 +380,39 @@ test('a guided active maintenance review preserves the exact queue page across a
   await assert.rejects(f.render('detail',query(reload)),err=>err===denied);
   assert.deepEqual(f.calls,authorised);
   assert.deepEqual(f.writes,[{state:'TRIAGED',expectedRevision:0}]);
+});
+
+test('a conflicting wire envelope cannot report the same physical request as resolved', async()=>{
+  for(const knownOnly of [false,true]){
+    for(const headers of [
+      {'Cache-Control':'no-store','Content-Type':'application/json; charset=UTF-8, text/html'},
+      {'Cache-Control':'Public, No-Store','Content-Type':'application/json'},
+    ]){
+      const f=fixture();if(knownOnly)f.setManageOnly();else f.asGuided();
+      f.setInProgress();
+      f.setWriteEnvelope(200,headers);
+      const result=await f.submit('RESOLVED');
+      assert.equal(result.kind,'uncertain','A matching revision cannot confirm resolution from a contradictory native envelope');
+      assert.equal(result.receipt,undefined);
+      assert.match(result.message,/The change was not confirmed/);
+      assert.deepEqual(f.calls,[...authorised,...(knownOnly?[]:[review+'/'+request]),put]);
+      assert.deepEqual(f.writes,[{state:'RESOLVED',expectedRevision:2}]);
+      assert.deepEqual(f.revalidations,[]);
+    }
+  }
+});
+
+test('a single mixed-case parameterized JSON and private no-store confirms only the exact reviewed resolution', async()=>{
+  for(const knownOnly of [false,true]){
+    const f=fixture();if(knownOnly)f.setManageOnly();else f.asGuided();
+    f.setInProgress();
+    f.setWriteEnvelope(200,{'Cache-Control':'Private, No-Store','Content-Type':'Application/JSON; Charset=UTF-8'});
+    assert.deepEqual(await f.submit('RESOLVED'),{
+      kind:'saved',receipt:{id:request,state:'RESOLVED',revision:3},
+      message:'Maintenance status recorded. No room or booking was changed and no notice was sent.',
+    });
+    assert.deepEqual(f.calls,[...authorised,...(knownOnly?[]:[review+'/'+request]),put]);
+    assert.deepEqual(f.writes,[{state:'RESOLVED',expectedRevision:2}]);
+    assert.deepEqual(f.revalidations,knownOnly?[]:[root,detail]);
+  }
 });

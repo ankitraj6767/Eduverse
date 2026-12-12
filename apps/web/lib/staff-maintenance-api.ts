@@ -53,6 +53,14 @@ export async function advanceExactStaffMaintenance(token:string,scope:StaffMaint
   const input=staffMaintenanceInput.parse({state,expectedRevision});
   const res=await response(exact(scope,id)+'/state',token,input,'PUT');
   requireCompleteMaintenance(res);
+  // A shape-valid state receipt must not confirm this action if the wire
+  // describes more than one media type or is also declared publicly cacheable.
+  const media=res.headers.get('Content-Type');
+  const cache=res.headers.get('Cache-Control')?.toLowerCase().split(',');
+  if(media?.includes(',')||cache?.some(value=>/^public(?:\s*=|$)/.test(value.trim()))){
+    void res.body?.cancel().catch(()=>{});
+    throw new IncompleteMaintenanceHistory();
+  }
   const row=staffMaintenanceReceipt.parse(await res.json());
   if(row.id!==id||row.state!==state||row.revision!==expectedRevision+1)throw new Error('Exact maintenance status not confirmed');
   return row;
