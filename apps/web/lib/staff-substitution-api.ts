@@ -1,6 +1,7 @@
 import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
+import {hasBareNoStore} from './private-response-cache';
 import {SUBSTITUTION_PAGE,substitutionActions,substitutionCandidate,substitutionContext,substitutionDraft,substitutionLocation,
   substitutionReceipt,substitutionRecord,substitutionTransition,type SubstitutionLocation,type SubstitutionTransition} from './staff-substitution-contracts';
 import {substitutionId} from './teacher-substitution-capability-contracts';
@@ -36,6 +37,32 @@ export async function getSubstitutionRecord(token:string,scope:SubstitutionLocat
 }
 export async function getSubstitutionActions(token:string,scope:SubstitutionLocation,id:string){
   return substitutionActions.parse(await(await response(exact(scope)+'/'+substitutionId.parse(id)+'/actions',token)).json());
+}
+export class UnverifiedSubstitutionDetail extends Error {
+  constructor(){super('Current exact substitution could not be verified');}
+}
+async function verifiedDetailReply<S extends z.ZodType>(token:string,path:string,schema:S):Promise<z.output<S>>{
+  const reply=await response(path,token);
+  const media=reply.headers.get('content-type');
+  if(reply.status!==200||reply.headers.has('content-range')||!media||media.includes(',')||
+      media.split(';',1)[0]?.trim().toLowerCase()!=='application/json'||
+      !hasBareNoStore(reply.headers.get('cache-control'))){
+    void reply.body?.cancel().catch(()=>{});
+    throw new UnverifiedSubstitutionDetail();
+  }
+  const payload:unknown=await reply.json().catch(()=>{throw new UnverifiedSubstitutionDetail();});
+  const parsed=schema.safeParse(payload);
+  if(!parsed.success)throw new UnverifiedSubstitutionDetail();
+  return parsed.data;
+}
+export async function readCurrentSubstitutionDetail(token:string,scope:SubstitutionLocation,id:string,withActions:boolean){
+  const occurrence=exact(scope), target=occurrence+'/'+substitutionId.parse(id);
+  const record=await verifiedDetailReply(token,target,substitutionRecord);
+  if(record.id!==id||record.coverOn!==scope.date)throw new UnverifiedSubstitutionDetail();
+  const context=await verifiedDetailReply(token,occurrence+'/context',substitutionContext);
+  if(context.coverOn!==scope.date)throw new UnverifiedSubstitutionDetail();
+  const flags=withActions?await verifiedDetailReply(token,target+'/actions',substitutionActions):null;
+  return {context,record,flags};
 }
 export async function createSubstitution(token:string,scope:SubstitutionLocation,candidateId:string){
   const input=substitutionDraft.parse({candidateId});

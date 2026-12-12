@@ -46,7 +46,8 @@ export function ProposeTeacherCover({scope,context,candidates,after,canRead}:{sc
     {locked(result)&&!result.receipt&&<p><a href={staffSubstitutionPath(scope.school,scope)}>Recheck this dated occurrence</a></p>}
   </form>;
 }
-export function ChangeTeacherCover({scope,context,record,target}:{scope:SubstitutionLocation;context:SubstitutionContext;record:SubstitutionRecord;target:SubstitutionTarget}){
+export function ChangeTeacherCover({scope,context,record,target,checkHref}:{scope:SubstitutionLocation;context:SubstitutionContext;
+  record:SubstitutionRecord;target:SubstitutionTarget;checkHref:string}){
   const ready=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [checked,setChecked]=useState(false);
   const [result,submit,busy]=useActionState<SubstitutionSave,FormData>(async(_prior,form)=>{
@@ -68,6 +69,6 @@ export function ChangeTeacherCover({scope,context,record,target}:{scope:Substitu
       <button type="submit" className="button primary" disabled={!checked}>{busy?'Checking…':label}</button>
     </fieldset>
     {outcome(result)}
-    {locked(result)&&<p><a href={staffSubstitutionPath(scope.school,scope,record.id)}>Reload this exact substitution</a></p>}
+    {locked(result)&&<p><a href={checkHref}>Reload this exact substitution</a></p>}
   </form>;
 }

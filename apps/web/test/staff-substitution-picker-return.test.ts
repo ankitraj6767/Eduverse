@@ -25,9 +25,16 @@ const directory='app/workspace/[schoolId]/staff-timetable-substitutions';
 const origin='http://127.0.0.1:8080',token='synthetic-scheduling-session';
 const denied=new Error('Synthetic not found');
 const recordId=id(66);
+const privateJson={'Cache-Control':'no-store'};
 
-function fixture({role='read',date=selection.date,replyDate=date,savedTimezone}:{
+function coverRecord(state:'DRAFT'|'ASSIGNED'|'CANCELLED'='DRAFT'){
+  return {id:recordId,candidateId:id(67),candidateLabel:'Synthetic teacher',coverOn:selection.date,
+    timezone:'Asia/Kolkata',state,revision:state==='DRAFT'?0:1};
+}
+
+function fixture({role='read',date=selection.date,replyDate=date,savedTimezone,recordReply,contextReply}:{
   role?:'read'|'draft'|'publish'|'none'|'cancel';date?:string;replyDate?:string;savedTimezone?:string;
+  recordReply?:()=>Response;contextReply?:()=>Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -45,11 +52,11 @@ function fixture({role='read',date=selection.date,replyDate=date,savedTimezone}:
       ['timetable_substitutions.read','timetable_substitutions.draft']:['timetable_substitutions.'+role]}]);
     if(path===caps)return Response.json({canRead:role==='read'||role==='cancel',canDraft:role==='draft'||role==='cancel',canPublish:role==='publish',canCover:false,
       schoolToday:today,timezone:'Asia/Kolkata'});
-    if(path===day+'/context')return Response.json({coverOn:replyDate,startsAt:'10:00',endsAt:'11:00',timezone:'Asia/Kolkata',
-      classLabel:'Synthetic class',subjectLabel:'Synthetic subject',canDraftHere:role==='draft'});
-    if(savedTimezone&&path===day+'/'+recordId)return Response.json({id:recordId,candidateId:id(67),candidateLabel:'Synthetic teacher',
-      coverOn:replyDate,timezone:savedTimezone,state:'DRAFT',revision:0});
-    if(savedTimezone&&path===day+'/'+recordId+'/actions')return Response.json({canAssign:false,canCancel:true});
+    if(path===day+'/context')return contextReply?.()??Response.json({coverOn:replyDate,startsAt:'10:00',endsAt:'11:00',timezone:'Asia/Kolkata',
+      classLabel:'Synthetic class',subjectLabel:'Synthetic subject',canDraftHere:role==='draft'}, {headers:privateJson});
+    if(path===day+'/'+recordId && (savedTimezone||recordReply))return recordReply?.()??Response.json({...coverRecord(),
+      coverOn:replyDate,timezone:savedTimezone}, {headers:privateJson});
+    if((savedTimezone||recordReply)&&path===day+'/'+recordId+'/actions')return Response.json({canAssign:false,canCancel:true}, {headers:privateJson});
     if(role==='draft')assert.equal(path,day+'/candidates','Draft-only view cannot read records');
     else assert.equal(path,day,'Read-only view cannot request candidates');
     return Response.json([]);
@@ -73,7 +80,7 @@ function fixture({role='read',date=selection.date,replyDate=date,savedTimezone}:
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token};
-      if(!savedTimezone&&path===resolve(web,directory,'forms'))return {ProposeTeacherCover:()=>assert.fail('No candidate records returned')};
+      if(!savedTimezone&&!recordReply&&path===resolve(web,directory,'forms'))return {ProposeTeacherCover:()=>assert.fail('No candidate records returned')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -158,7 +165,7 @@ test('current timetable hours never borrow the historical substitution timezone 
   assert.doesNotMatch(html,/aria-label="Assign reviewed teacher cover"/);
   assert.match(html,/Draft · Revision 0/);
   const day=datedApi(selection.date);
-  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,day+'/context',day+'/'+recordId,day+'/'+recordId+'/actions']);
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,day+'/'+recordId,day+'/context',day+'/'+recordId+'/actions']);
   assert.deepEqual(Object.fromEntries(link(html,'Back to this dated occurrence').searchParams),selection);
 });
 
@@ -168,4 +175,52 @@ test('unchanged timezone keeps current hours and exact cancellation without an u
   assert.equal(html.match(/10:00 to 11:00 \(Asia\/Kolkata\)/g)?.length,2);
   assert.doesNotMatch(html,/Recorded proposal timezone/);
   assert.match(html,/aria-label="Cancel reviewed teacher cover"/);
+});
+
+test('an incomplete exact substitution readback shows no stale record or action and offers same dated GET',async()=>{
+  const day=datedApi(selection.date), keep=id(3);
+  for(const reply of [
+    ()=>Response.json(coverRecord('ASSIGNED'),{status:206,headers:privateJson}),
+    ()=>Response.json(coverRecord('CANCELLED'),{headers:{...privateJson,'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json(coverRecord('CANCELLED')),
+    ()=>Response.json({...coverRecord('ASSIGNED'),id:id(71)},{headers:privateJson}),
+    ()=>new Response(null,{status:503}),
+  ]){
+    let current=reply;
+    const f=fixture({role:'cancel',recordReply:()=>current()});
+    const output=await f.detail({...selection,coverAfter:keep,candidateAfter:id(4)});
+    assert.match(output,/Current substitution not verified/);
+    assert.doesNotMatch(output,/Synthetic teacher|Synthetic subject|Assigned · Revision|Cancelled · Revision|Cancel reviewed teacher cover|Assign reviewed teacher cover/);
+    assert.deepEqual(f.calls,[{path:member,query:{}},{path:caps,query:{}},{path:day+'/'+recordId,query:{}}]);
+    const retry=link(output,'Check this exact substitution again');
+    assert.equal(retry.pathname,exactPath+'/'+recordId);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),{...selection,coverAfter:keep});
+    const back=link(output,'Back to this dated occurrence');
+    assert.equal(back.pathname,exactPath);
+    assert.deepEqual(Object.fromEntries(back.searchParams),{...selection,coverAfter:keep});
+
+    current=()=>Response.json(coverRecord('CANCELLED'),{headers:privateJson});
+    const restored=await f.detail(Object.fromEntries(retry.searchParams));
+    assert.match(restored,/Synthetic teacher/);
+    assert.match(restored,/Cancelled · Revision 1/);
+    assert.doesNotMatch(restored,/not verified|Cancel reviewed teacher cover|Assign reviewed teacher cover/);
+    assert.deepEqual(f.calls.slice(3).map(({path})=>path),[member,caps,day+'/'+recordId,day+'/context',day+'/'+recordId+'/actions']);
+    assert.ok(f.calls.every(({query})=>Object.keys(query).length===0));
+  }
+});
+
+test('an exact record denial or unavailable context does not load action options',async()=>{
+  const day=datedApi(selection.date);
+  for(const status of [401,403,404]){
+    const f=fixture({role:'cancel',recordReply:()=>new Response(null,{status})});
+    await assert.rejects(f.detail(),denied);
+    assert.deepEqual(f.calls.map(({path})=>path),[member,caps,day+'/'+recordId]);
+  }
+  const f=fixture({role:'cancel',recordReply:()=>Response.json(coverRecord(),{headers:privateJson}),
+    contextReply:()=>new Response(null,{status:503})});
+  const view=await f.detail({...selection,coverAfter:id(80)});
+  assert.match(view,/Current substitution not verified/);
+  assert.doesNotMatch(view,/Synthetic teacher|Cancel reviewed teacher cover/);
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,day+'/'+recordId,day+'/context']);
+  assert.deepEqual(Object.fromEntries(link(view,'Check this exact substitution again').searchParams),selection);
 });

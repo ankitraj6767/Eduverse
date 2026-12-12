@@ -74,14 +74,14 @@ function fixture(canRead = true, canDraft = true) {
         assert.equal(method,undefined);
         calls.push(request);
         if (request === api + '/context') return Response.json({coverOn:occurrence.date,startsAt:'12:00',endsAt:'13:00',
-          timezone:'Asia/Kolkata',classLabel:'Synthetic class',subjectLabel:'Synthetic algebra',canDraftHere:true});
+          timezone:'Asia/Kolkata',classLabel:'Synthetic class',subjectLabel:'Synthetic algebra',canDraftHere:true},{headers:{'Cache-Control':'no-store'}});
         if(request===api+'/'+recordRows[20].id){
           assert.ok(canRead);
-          return Response.json(recordRows[20]);
+          return Response.json(recordRows[20],{headers:{'Cache-Control':'no-store'}});
         }
         if(request===api+'/'+recordRows[20].id+'/actions'){
           assert.ok(canDraft);
-          return Response.json({canAssign:false,canCancel:false});
+          return Response.json({canAssign:false,canCancel:false},{headers:{'Cache-Control':'no-store'}});
         }
         const url = new URL(request,'http://127.0.0.1');
         assert.ok(url.pathname === api || url.pathname === api + '/candidates');
@@ -167,7 +167,7 @@ test('opening one exact record and going Back keeps both authorized occurrence p
   assert.deepEqual(Object.fromEntries(detail.searchParams),{...occurrence,coverAfter,candidateAfter});
   const read=await f.detail(Object.fromEntries(detail.searchParams));
   assert.match(read,/<h2 id="exact-cover-heading">Record 21<\/h2>/);
-  assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id,api+'/'+recordRows[20].id+'/actions']);
+  assert.deepEqual(f.calls,[api+'/'+recordRows[20].id,api+'/context',api+'/'+recordRows[20].id+'/actions']);
   const back=urlFor(read,'Back to this dated occurrence');
   assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,coverAfter,candidateAfter});
   const restored=await f.render(Object.fromEntries(back.searchParams));
@@ -181,7 +181,7 @@ test('a read-only return never carries a candidate cursor or uses hints for the 
   const read=await f.detail({...occurrence,coverAfter,candidateAfter});
   const back=urlFor(read,'Back to this dated occurrence');
   assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,coverAfter});
-  assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id]);
+  assert.deepEqual(f.calls,[api+'/'+recordRows[20].id,api+'/context']);
   const denied=fixture(false,true);
   await assert.rejects(denied.detail({...occurrence,coverAfter,candidateAfter}),/Unexpected notFound/);
   assert.deepEqual(denied.calls,[]);
@@ -193,7 +193,7 @@ test('direct detail and malformed, repeated or nonpreceding return cursors leave
     const read=await f.detail({...occurrence,...(hint===undefined?{}:{coverAfter:hint})});
     const back=urlFor(read,'Back to this dated occurrence');
     assert.deepEqual(Object.fromEntries(back.searchParams),occurrence);
-    assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id]);
+    assert.deepEqual(f.calls,[api+'/'+recordRows[20].id,api+'/context']);
   }
 });
 
@@ -207,6 +207,6 @@ test('malformed navigation hints fall back independently for staff with both cur
     const read=await f.detail({...occurrence,...hints});
     const back=urlFor(read,'Back to this dated occurrence');
     assert.deepEqual(Object.fromEntries(back.searchParams),{...occurrence,...expected});
-    assert.deepEqual(f.calls,[api+'/context',api+'/'+recordRows[20].id,api+'/'+recordRows[20].id+'/actions']);
+    assert.deepEqual(f.calls,[api+'/'+recordRows[20].id,api+'/context',api+'/'+recordRows[20].id+'/actions']);
   }
 });
