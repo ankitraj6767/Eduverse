@@ -53,6 +53,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffLeave,
     required this.staffLeaveReview,
     required this.staffSurveys,
+    required this.staffSurveyDrafts,
     required this.staffTime,
     required this.staffFollowups,
     required this.operationalChecklists,
@@ -108,6 +109,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffLeave;
   final VoidCallback staffLeaveReview;
   final VoidCallback staffSurveys;
+  final VoidCallback staffSurveyDrafts;
   final VoidCallback staffTime;
   final VoidCallback staffFollowups;
   final VoidCallback operationalChecklists;
@@ -415,6 +417,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read current enabled and disabled categories.',
           allowed: true,
           open: staffHelpdeskCategories,
+        ),
+      if (school.canEditStaffSurveyDrafts)
+        _tool(
+          icon: Icons.poll_outlined,
+          label: 'Edit staff survey drafts',
+          description:
+              'Revise an existing unpublished confidential staff survey.',
+          allowed: true,
+          open: staffSurveyDrafts,
         ),
       if (school.canRespondStaffSurveys)
         _tool(
