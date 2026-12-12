@@ -26,6 +26,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   final _resolutionDraft = TextEditingController();
   StaffHelpdeskResolutionTarget? _resolutionTarget;
   StaffHelpdeskResolutionReview? _resolutionReview, _resolutionCheck;
+  bool _notesOpen = false;
+  StaffClaimNotesPage? _notesPage;
+  StaffClaimNoteCursor? _notesCursor;
   CancelToken? _operation;
   String? _status;
 
@@ -50,7 +53,14 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
       _runtime.session.generation == _generation &&
       _runtime.session.protectedReadEpoch == _epoch;
 
+  void _clearNotes() {
+    _notesOpen = false;
+    _notesPage = null;
+    _notesCursor = null;
+  }
+
   void _forgetResolution() {
+    _clearNotes();
     _resolutionTarget = null;
     _resolutionReview = null;
     _resolutionCheck = null;
@@ -91,6 +101,14 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
 
   bool _back() {
     if (_selection == null || !_current) return false;
+    if (_notesOpen) {
+      _operation?.cancel();
+      setState(() {
+        _operation = null;
+        _clearNotes();
+      });
+      return true;
+    }
     if (_operation != null) return true;
     _load(_cursor);
     return true;
@@ -356,6 +374,88 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     });
   }
 
+  Future<void> _loadNotes(
+    StaffHelpdeskResolutionTarget target,
+    StaffClaimNoteCursor? cursor,
+  ) async {
+    if (!_current ||
+        _operation != null ||
+        !identical(_resolutionTarget, target)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _operation = request;
+      _notesOpen = true;
+      _notesPage = null;
+      _notesCursor = cursor;
+    });
+    StaffClaimNotesPage? verified;
+    try {
+      verified = await _runtime.directory.readClaimedStaffHelpdeskNotes(
+        _school,
+        target,
+        after: cursor,
+        cancel: request,
+      );
+    } catch (_) {
+      // An unverified current assignment cannot reveal stale note content.
+    }
+    if (!_accept(request)) return;
+    setState(() {
+      _operation = null;
+      _notesPage = verified;
+    });
+  }
+
+  Widget _viewNotes(StaffHelpdeskResolutionTarget target) {
+    final page = _notesPage;
+    final reading = _operation != null;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const _Heading('Private follow-up notes', 'Read only'),
+        if (reading)
+          const LinearProgressIndicator(semanticsLabel: 'Checking notes')
+        else if (page == null) ...[
+          const Text('Could not verify the notes for this assigned ticket.'),
+          OutlinedButton(
+            onPressed: () => _loadNotes(target, _notesCursor),
+            child: const Text('Retry this note page'),
+          ),
+        ] else ...[
+          if (page.notes.isEmpty)
+            const Text('No notes were returned on this page.'),
+          for (final note in page.notes)
+            Card(
+              child: ListTile(
+                title: Text(
+                  note.author == HelpdeskNoteAuthor.support
+                      ? 'School support'
+                      : 'Ticket creator',
+                ),
+                subtitle: Text(note.body),
+              ),
+            ),
+          if (_notesCursor != null)
+            OutlinedButton(
+              onPressed: () => _loadNotes(target, null),
+              child: const Text('First note page'),
+            ),
+          if (page.next case final next?)
+            OutlinedButton(
+              onPressed: () => _loadNotes(target, next),
+              child: const Text('Next note page'),
+            ),
+        ],
+        OutlinedButton(
+          onPressed: _back,
+          child: const Text('Back to this claimed request'),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
@@ -365,6 +465,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     final target = _resolutionTarget;
     final resolutionReview = _resolutionReview;
     final resolutionCheck = _resolutionCheck;
+    if (_notesOpen && target != null) return _viewNotes(target);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -432,6 +533,10 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
         if (target != null &&
             resolutionReview == null &&
             _operation == null) ...[
+          OutlinedButton(
+            onPressed: () => _loadNotes(target, null),
+            child: const Text('Read private follow-up notes'),
+          ),
           TextField(
             controller: _resolutionDraft,
             decoration: const InputDecoration(labelText: 'Resolution note'),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable, TextField;
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Offset, Scrollable, TextField;
 
 import 'my_children_test.dart' show membershipPath, otherMember;
 import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
@@ -20,6 +22,7 @@ const _ticket = '1a0a1000-1200-4000-8000-000000000001';
 const _otherTicket = '1a0a1000-1200-4000-8000-000000000002';
 const _category = '1a0a1000-1200-4000-8000-000000000004';
 const _request = '$_queue/$_ticket';
+const _notes = '$_request/messages';
 const _title = 'Synthetic printer request';
 const _neverDraw = 'Private fixture body: must not be displayed';
 const _read = 'helpdesk.queue.read';
@@ -43,6 +46,19 @@ class _HelpdeskWire implements HttpClientAdapter {
   bool duplicate = false, noCacheProof = false, foreign = false;
   bool wrongReceipt = false, disagreeAtReadback = false, capRange = false;
   int revision = 3;
+  bool pagedNotes = false, repeatNote = false, notesRange = false;
+  bool notesCombinedMedia = false, reassignAfterNotes = false;
+  bool reviseAfterNotes = false;
+  Completer<void>? delayedNotes;
+  RequestOptions? noteRequest;
+
+  Map<String, Object?> _note(int n) => {
+    'id': '33e3ae16-ee9e-4095-812d-${n.toString().padLeft(12, '0')}',
+    'sequence': n,
+    'authorKind': n.isOdd ? 'MEMBER' : 'SUPPORT',
+    'body': 'Synthetic follow-up $n',
+    'createdAt': '2026-01-01T06:30:00+05:30',
+  };
   String? resolvedNote;
   bool loseResolutionReply = false, rangeResolutionReply = false;
   bool wrongResolutionReadback = false, revokeOnResolutionReadback = false;
@@ -120,6 +136,35 @@ class _HelpdeskWire implements HttpClientAdapter {
         noStore: !noCacheProof,
         duplicate: duplicate,
       );
+    }
+    if (path == _notes && request.method == 'GET') {
+      expect(claimed, isTrue);
+      expect(request.data, isNull);
+      expect(request.queryParameters['limit'], 21);
+      final after = request.queryParameters['after'];
+      expect(after, anyOf(0, 20));
+      final notes = [
+        if (!pagedNotes)
+          _note(1)
+        else if (after == 0)
+          for (var i = 1; i <= 21; i++) _note(i)
+        else ...[_note(repeatNote ? 20 : 21), _note(22)],
+      ];
+      noteRequest = request;
+      if (delayedNotes case final response?) await response.future;
+      if (reassignAfterNotes) disagreeAtReadback = true;
+      if (reviseAfterNotes) revision++;
+      if (notesCombinedMedia) {
+        return ResponseBody.fromString(
+          jsonEncode(notes),
+          200,
+          headers: {
+            'content-type': ['application/json; charset=utf-8, text/plain'],
+            'cache-control': ['no-store'],
+          },
+        );
+      }
+      return _respond(notes, ranged: notesRange);
     }
     if (path == _request && request.method == 'GET') {
       final row = _row(foreign ? _otherTicket : _ticket, assigned: claimed);
@@ -743,6 +788,190 @@ void main() {
       );
       expect(adapter.resolutions, hasLength(1));
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'the verified exact own claim reads only a bounded current note page',
+    () async {
+      await signIn();
+      adapter.pagedNotes = true;
+      final target = await claimTarget();
+      final writeCount = adapter.writes.length;
+      adapter.requests.clear();
+      final first = await directory.readClaimedStaffHelpdeskNotes(
+        school,
+        target,
+        cancel: CancelToken(),
+      );
+      expect(first.notes, hasLength(20));
+      expect(first.notes.last.sequence, 20);
+      expect(first.notes.first.body, 'Synthetic follow-up 1');
+      expect(first.notes.first.createdAt.toUtc(), DateTime.utc(2026, 1, 1, 1));
+      expect(adapter.requests.map((request) => request.path), [
+        membershipPath,
+        '$_root/capabilities',
+        _request,
+        membershipPath,
+        '$_root/capabilities',
+        _notes,
+        membershipPath,
+        '$_root/capabilities',
+        _request,
+        membershipPath,
+        '$_root/capabilities',
+      ]);
+      final cursor = first.next!;
+      final second = await directory.readClaimedStaffHelpdeskNotes(
+        school,
+        target,
+        after: cursor,
+        cancel: CancelToken(),
+      );
+      expect(second.notes.map((note) => note.sequence), [21, 22]);
+      expect(second.next, isNull);
+      adapter.repeatNote = true;
+      await expectLater(
+        directory.readClaimedStaffHelpdeskNotes(
+          school,
+          target,
+          after: cursor,
+          cancel: CancelToken(),
+        ),
+        throwsA(isA<DirectoryFailure>()),
+      );
+      expect(writeCount, 1);
+      expect(adapter.writes, isEmpty);
+    },
+  );
+
+  test(
+    'incomplete private notes and a late reassignment never return bodies',
+    () async {
+      await signIn();
+      final target = await claimTarget();
+      Future<StaffClaimNotesPage> read() => directory
+          .readClaimedStaffHelpdeskNotes(school, target, cancel: CancelToken());
+      adapter.requests.clear();
+      adapter.notesRange = true;
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      expect(adapter.noteRequest!.path, _notes);
+      adapter.notesRange = false;
+      adapter.notesCombinedMedia = true;
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      adapter.notesCombinedMedia = false;
+      adapter.reassignAfterNotes = true;
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.last.path, '$_root/capabilities');
+      expect(
+        adapter.requests.where((request) => request.path == _notes),
+        hasLength(3),
+      );
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      expect(
+        adapter.requests.where((request) => request.path == _notes),
+        hasLength(3),
+      );
+      expect(adapter.writes, isEmpty);
+    },
+  );
+
+  test(
+    'a lost revision while reading cannot reopen notes for the old claim',
+    () async {
+      await signIn();
+      final target = await claimTarget();
+      adapter.requests.clear();
+      adapter.reviseAfterNotes = true;
+      Future<StaffClaimNotesPage> read() => directory
+          .readClaimedStaffHelpdeskNotes(school, target, cancel: CancelToken());
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.where((row) => row.path == _notes), hasLength(1));
+      adapter.reviseAfterNotes = false;
+      await expectLater(read(), throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.where((row) => row.path == _notes), hasLength(1));
+      expect(adapter.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'the claimed request opens notes only by tap and relock drops a late page',
+    (tester) async {
+      await signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String text) async {
+        final target = find.text(text).hitTestable();
+        for (var i = 0; i < 12 && target.evaluate().isEmpty; i++) {
+          await tester.drag(
+            find.byType(Scrollable).first,
+            const Offset(0, -140),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(target, findsOneWidget);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Oak Grove');
+      await tap('Staff helpdesk queue');
+      await tap('Review claim');
+      await tap('Confirm exact claim');
+      expect(adapter.noteRequest, isNull);
+      await tap('Read private follow-up notes');
+      expect(find.text('Synthetic follow-up 1'), findsOneWidget);
+      expect(find.text(_neverDraw), findsNothing);
+      expect(find.text('Review resolution'), findsNothing);
+      await tap('Back to this claimed request');
+
+      Future<RequestOptions> startDelayedPage() async {
+        adapter.delayedNotes = Completer<void>();
+        adapter.noteRequest = null;
+        await tester.tap(
+          find.text('Read private follow-up notes').hitTestable(),
+        );
+        for (var i = 0; i < 40 && adapter.noteRequest == null; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        return adapter.noteRequest!;
+      }
+
+      final leaving = await startDelayedPage();
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(leaving.cancelToken?.isCancelled, isTrue);
+      adapter.delayedNotes!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic follow-up 1'), findsNothing);
+      expect(find.text('Read private follow-up notes'), findsOneWidget);
+      expect(adapter.requests.where((row) => row.path == _notes), hasLength(2));
+
+      final pending = await startDelayedPage();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(pending.cancelToken?.isCancelled, isTrue);
+      adapter.delayedNotes!.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic follow-up 1'), findsNothing);
+      expect(find.text(_neverDraw), findsNothing);
+      expect(
+        adapter.requests.where((request) => request.path == _notes),
+        hasLength(3),
+      );
+      expect(adapter.writes.single.path, '$_request/claim');
+      expect(adapter.resolutions, isEmpty);
     },
   );
 }
