@@ -31,6 +31,10 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
   bool _busy = false;
   bool _sentToController = false;
   bool _leaveWarning = false;
+  bool _acknowledgedInventoryOnly = false;
+  bool get _isSettled =>
+      _result?.outcome == AssetOutOfServiceOutcome.recorded ||
+      _result?.outcome == AssetOutOfServiceOutcome.observed;
   AssetOutOfServiceResult? _result;
 
   bool get _current =>
@@ -51,9 +55,7 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
   }
 
   bool _warnBeforeLeaving() {
-    if (!_sentToController ||
-        _result?.outcome == AssetOutOfServiceOutcome.recorded ||
-        (!_busy && !_review.mayHaveSent)) {
+    if (!_sentToController || _isSettled || (!_busy && !_review.mayHaveSent)) {
       return false;
     }
     setState(() => _leaveWarning = true);
@@ -65,7 +67,10 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
     if (check) {
       if (!_review.canCheckRecordedEvent) return;
     } else {
-      if (_sentToController) return;
+      if (_sentToController ||
+          (_review.restoresAvailability && !_acknowledgedInventoryOnly)) {
+        return;
+      }
       // Fence before any async work, so leaving cannot start another review
       // for this same asset while a submission could still be settling.
       widget.rememberAttempt(_review.fence);
@@ -75,23 +80,34 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
       _busy = true;
     });
     final directory = _runtime.directory;
-    final result = check
-        ? await directory.checkRecordedAssetOutOfService(
-            _school,
-            _review,
-            cancel: _lifetime,
-          )
-        : await directory.recordAssetOutOfService(
-            _school,
-            _review,
-            cancel: _lifetime,
-          );
+    final restore = _review.restoresAvailability;
+    final result = await (switch ((restore, check)) {
+      (false, false) => directory.recordAssetOutOfService(
+        _school,
+        _review,
+        cancel: _lifetime,
+      ),
+      (false, true) => directory.checkRecordedAssetOutOfService(
+        _school,
+        _review,
+        cancel: _lifetime,
+      ),
+      (true, false) => directory.recordAssetReturnToService(
+        _school,
+        _review,
+        cancel: _lifetime,
+      ),
+      (true, true) => directory.checkRecordedAssetReturnToService(
+        _school,
+        _review,
+        cancel: _lifetime,
+      ),
+    });
     if (!_current) return;
     setState(() {
       _busy = false;
       _result = result;
-      if (result.outcome == AssetOutOfServiceOutcome.recorded ||
-          !_review.mayHaveSent) {
+      if (_isSettled || !_review.mayHaveSent) {
         _leaveWarning = false;
       }
     });
@@ -120,19 +136,42 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
     if (result != null) return _outcome(context, result);
 
     final asset = _review.asset;
+    final restore = _review.restoresAvailability;
     return _List(
-      count: 4,
+      count: restore ? 5 : 4,
       item: (_, index) => switch (index) {
-        0 => _Heading('Review taking this asset out of service', asset.label),
+        0 => _Heading(
+          restore
+              ? 'Review restoring availability'
+              : 'Review taking this asset out of service',
+          asset.label,
+        ),
         1 => Text('Asset tag: ${asset.tag}'),
-        2 => const Text(
-          'Record this exact asset as out of service. This does not schedule a repair or retire the asset.',
+        2 => Text(
+          restore
+              ? 'Record this exact asset as available in the school register. This does not certify safety, confirm repair, or close a maintenance request.'
+              : 'Record this exact asset as out of service. This does not schedule a repair or retire the asset.',
+        ),
+        3 when restore => CheckboxListTile(
+          value: _acknowledgedInventoryOnly,
+          title: const Text(
+            'I understand that only the inventory status will change',
+          ),
+          onChanged: (value) =>
+              setState(() => _acknowledgedInventoryOnly = value == true),
         ),
         _ => Align(
           alignment: AlignmentDirectional.centerStart,
           child: FilledButton(
-            onPressed: _sentToController ? null : () => _submit(check: false),
-            child: const Text('Confirm out of service'),
+            onPressed:
+                _sentToController || (restore && !_acknowledgedInventoryOnly)
+                ? null
+                : () => _submit(check: false),
+            child: Text(
+              restore
+                  ? 'Confirm available in register'
+                  : 'Confirm out of service',
+            ),
           ),
         ),
       },
@@ -141,10 +180,18 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
 
   Widget _outcome(BuildContext context, AssetOutOfServiceResult result) {
     final day = result.schoolDay;
+    final restore = _review.restoresAvailability;
     return switch (result.outcome) {
       AssetOutOfServiceOutcome.recorded when day != null => _Notice(
-        'Out-of-service change recorded',
-        'The school recorded this change on ${MaterialLocalizations.of(context).formatFullDate(day)}. This does not establish the asset’s current state.',
+        restore
+            ? 'Availability change recorded'
+            : 'Out-of-service change recorded',
+        'The school recorded this change on ${MaterialLocalizations.of(context).formatFullDate(day)}. This does not establish the asset’s current state${restore ? ' or physical condition' : ''}.',
+        actions: [('Back to asset details', widget.leave)],
+      ),
+      AssetOutOfServiceOutcome.observed when day != null => _Notice(
+        'A recorded availability change was found',
+        'The same asset’s history shows this change on ${MaterialLocalizations.of(context).formatFullDate(day)}. It does not confirm which request recorded it, the asset’s current status, or its physical condition.',
         actions: [('Back to asset details', widget.leave)],
       ),
       AssetOutOfServiceOutcome.notSent => _Notice(
@@ -160,7 +207,9 @@ class _AssetOutOfServiceConfirmState extends State<_AssetOutOfServiceConfirm> {
         actions: [('Back to asset details', widget.leave)],
       ),
       _ => _Notice(
-        'Could not confirm the out-of-service change',
+        restore
+            ? 'Could not confirm the availability change'
+            : 'Could not confirm the out-of-service change',
         'It may already have been recorded. Do not submit it again from this review.',
         actions: [
           if (_review.canCheckRecordedEvent)

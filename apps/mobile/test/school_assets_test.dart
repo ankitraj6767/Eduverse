@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, FilledButton, Scrollable, Size;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -122,6 +122,9 @@ const _reviewService = 'Review taking this asset out of service';
 const _confirmService = 'Confirm out of service';
 const _recordedService = 'Out-of-service change recorded';
 const _uncertainService = 'Could not confirm the out-of-service change';
+const _reviewRestore = 'Review restoring availability';
+const _confirmRestore = 'Confirm available in register';
+const _ackRestore = 'I understand that only the inventory status will change';
 final _assetManager = {
   ..._member,
   'permissions': [_permission, 'inventory.assets.manage'],
@@ -134,6 +137,7 @@ class _AssetServiceFixture {
   bool ledgerRead = false;
   bool revokeAfterLedger = false;
   bool changed = false;
+  bool restores = false, retired = false, wrongExact = false;
   String writeCase = 'accepted';
   String ledgerCase = 'exact';
   Completer<(int, Object?)>? pendingMembership;
@@ -164,20 +168,30 @@ class _AssetServiceFixture {
     if (r.path == _cap) return (200, {'canRead': true, 'canManage': manager});
     final asset = _asset(
       1,
-      state: changed ? 'OUT_OF_SERVICE' : 'AVAILABLE',
+      state: retired
+          ? 'RETIRED'
+          : (changed == restores ? 'AVAILABLE' : 'OUT_OF_SERVICE'),
       revision: revision,
     );
     if (r.path == _items) return (200, [asset]);
-    if (r.path == _exact) return (200, asset);
+    if (r.path == _exact) {
+      return (
+        200,
+        wrongExact
+            ? _asset(2, state: 'OUT_OF_SERVICE', revision: revision)
+            : asset,
+      );
+    }
     if (r.path == _history && r.method == 'POST') {
       posts++;
       if (pendingWrite case final pending?) return pending.future;
       if (writeCase == 'unavailable') return (503, null);
       if (writeCase == 'conflict') return (409, null);
-      if (writeCase == 'accepted') {
+      if (writeCase == 'accepted' || writeCase == 'lost-committed') {
         changed = true;
         revision = 5;
       }
+      if (writeCase == 'lost-committed') return (503, null);
       return (201, {'id': _eventId(91), 'assetRevision': 5});
     }
     if (r.path == _history) {
@@ -189,10 +203,10 @@ class _AssetServiceFixture {
           {
             'id': _eventId(ledgerCase == 'different-event' ? 92 : 91),
             'assetRevision': 5,
-            'beforeState': ledgerCase == 'different-state'
+            'beforeState': (ledgerCase == 'different-state') != restores
                 ? 'OUT_OF_SERVICE'
                 : 'AVAILABLE',
-            'afterState': ledgerCase == 'different-state'
+            'afterState': (ledgerCase == 'different-state') != restores
                 ? 'AVAILABLE'
                 : 'OUT_OF_SERVICE',
             'changedOn': '2028-02-29',
@@ -725,6 +739,229 @@ void main() {
       expect(find.text('Oak Grove'), findsOneWidget);
       expect(find.text('Asset state history'), findsNothing);
       expect(find.text('Available → Out of service'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'exact out-of-service asset can be reviewed and restored in the register',
+    (tester) async {
+      final state = _AssetServiceFixture()..restores = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      expect(
+        find.textContaining('State at last check: Out of service'),
+        findsOneWidget,
+      );
+      expect(find.text(_reviewRestore), findsOneWidget);
+      expect(find.text(_reviewService), findsNothing);
+      await tap(tester, _reviewRestore);
+      expect(state.posts, 0);
+      expect(find.textContaining('does not certify safety'), findsOneWidget);
+      final button = find.widgetWithText(FilledButton, _confirmRestore);
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      await tap(tester, _ackRestore);
+      expect(state.posts, 0);
+      await tap(tester, _confirmRestore);
+      expect(state.posts, 1);
+      expect(find.text('Availability change recorded'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'does not establish the asset’s current state or physical condition',
+        ),
+        findsOneWidget,
+      );
+      final post = state.adapter.requests
+          .where((r) => r.method == 'POST')
+          .single;
+      expect(post.path, _history);
+      expect((post.data as Map).keys.toSet(), {
+        'state',
+        'expectedRevision',
+        'operationId',
+      });
+      expect(post.data['state'], 'AVAILABLE');
+      expect(post.data['expectedRevision'], 4);
+      final history = state.adapter.requests
+          .where((r) => r.method == 'GET' && r.path == _history)
+          .single;
+      expect(history.queryParameters, {'limit': 1, 'after': 4});
+    },
+  );
+
+  testWidgets(
+    'unknown return only checks the recorded exact event, without attributing the request',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..writeCase = 'lost-committed';
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRestore);
+      await tap(tester, _ackRestore);
+      await tap(tester, _confirmRestore);
+      expect(
+        find.text('Could not confirm the availability change'),
+        findsOneWidget,
+      );
+      expect(find.text(_confirmRestore), findsNothing);
+      state.ledgerCase = 'different-state';
+      await tap(tester, 'Check recorded change');
+      expect(
+        find.text('Could not confirm the availability change'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('A recorded availability change was found'),
+        findsNothing,
+      );
+      state.ledgerCase = 'exact';
+      await tap(tester, 'Check recorded change');
+      expect(
+        find.text('A recorded availability change was found'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('does not confirm which request'),
+        findsOneWidget,
+      );
+      expect(state.posts, 1);
+    },
+  );
+
+  for (final stop in ['permission', 'revision', 'target', 'retired']) {
+    testWidgets('return confirmation does not send after changed $stop', (
+      tester,
+    ) async {
+      final state = _AssetServiceFixture()..restores = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRestore);
+      await tap(tester, _ackRestore);
+      if (stop == 'permission') state.manager = false;
+      if (stop == 'revision') state.revision++;
+      if (stop == 'target') state.wrongExact = true;
+      if (stop == 'retired') state.retired = true;
+      await tap(tester, _confirmRestore);
+      expect(
+        find.text(
+          stop == 'permission'
+              ? 'Access could not be verified'
+              : 'No change was sent',
+        ),
+        findsOneWidget,
+      );
+      expect(state.posts, 0);
+    });
+  }
+
+  test(
+    'same exact restoration revision cannot dispatch from two reviewed handles',
+    () async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..writeCase = 'unavailable';
+      final manager = SchoolMembership.fromJson(_assetManager);
+      await signIn(state.adapter);
+      final category = (await directory.schoolAssetCategories(manager))
+          .rows
+          .singleWhere((entry) => entry.label == _category);
+      final asset = (await directory.schoolAssets(
+        manager,
+        category,
+      )).rows.single;
+      final cancel = CancelToken();
+      final first = await directory.reviewAssetReturnToService(
+        manager,
+        asset,
+        cancel: cancel,
+      );
+      final second = await directory.reviewAssetReturnToService(
+        manager,
+        asset,
+        cancel: cancel,
+      );
+      final results = await Future.wait([
+        directory.recordAssetReturnToService(manager, first, cancel: cancel),
+        directory.recordAssetReturnToService(manager, second, cancel: cancel),
+      ]);
+      expect(state.posts, 1);
+      expect(
+        results.map((r) => r.outcome),
+        unorderedEquals([
+          AssetOutOfServiceOutcome.notSent,
+          AssetOutOfServiceOutcome.uncertain,
+        ]),
+      );
+    },
+  );
+
+  testWidgets(
+    'late permission loss during event reproof shows no availability confirmation',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..revokeAfterLedger = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRestore);
+      await tap(tester, _ackRestore);
+      await tap(tester, _confirmRestore);
+      expect(find.text('Access could not be verified'), findsOneWidget);
+      expect(find.text('Availability change recorded'), findsNothing);
+      expect(
+        find.text('A recorded availability change was found'),
+        findsNothing,
+      );
+      expect(state.posts, 1);
+    },
+  );
+
+  for (final retired in [false, true]) {
+    testWidgets(
+      '${retired ? 'retired' : 'read-only'} assets never offer return to service',
+      (tester) async {
+        final state = _AssetServiceFixture()
+          ..restores = true
+          ..retired = retired
+          ..manager = retired;
+        await open(tester, state.adapter);
+        await detail(tester);
+        expect(find.text(_reviewRestore), findsNothing);
+        expect(find.text(_reviewService), findsNothing);
+        expect(state.posts, 0);
+      },
+    );
+  }
+
+  testWidgets(
+    'lock cancels the pending restoration without showing late status',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..pendingWrite = pending;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRestore);
+      await tap(tester, _ackRestore);
+      await tap(tester, _confirmRestore, settle: false);
+      for (var i = 0; i < 25 && state.posts == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = state.adapter.requests
+          .where((r) => r.method == 'POST')
+          .single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((201, {'id': _eventId(91), 'assetRevision': 5}));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Availability change recorded'), findsNothing);
+      expect(find.text(_confirmRestore), findsNothing);
+      expect(state.ledgerRead, isFalse);
+      expect(state.posts, 1);
     },
   );
 

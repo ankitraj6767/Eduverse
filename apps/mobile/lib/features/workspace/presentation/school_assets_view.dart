@@ -170,7 +170,7 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
     content: (asset, page, first, _) {
       final canReview =
           widget.school.canReviewAssetOutOfService &&
-          asset.state == SchoolAssetState.available &&
+          asset.state != SchoolAssetState.retired &&
           !_attempts.any((fence) => fence.matches(asset));
       return _List(
         count: canReview ? 5 : 4,
@@ -204,7 +204,11 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
                 _selected = asset;
                 _screen = _AssetScreen.outOfService;
               }),
-              child: const Text('Review taking this asset out of service'),
+              child: Text(
+                asset.state == SchoolAssetState.outOfService
+                    ? 'Review restoring availability'
+                    : 'Review taking this asset out of service',
+              ),
             ),
           ),
         },
@@ -214,11 +218,17 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
 
   Widget _reviewOutOfService(SchoolAssetRecord asset) =>
       _WorkspacePager<AssetOutOfServiceReview, Never>(
-        load: (_, cancel) => widget.runtime.directory.reviewAssetOutOfService(
-          widget.school,
-          asset,
-          cancel: cancel,
-        ),
+        load: (_, cancel) => asset.state == SchoolAssetState.outOfService
+            ? widget.runtime.directory.reviewAssetReturnToService(
+                widget.school,
+                asset,
+                cancel: cancel,
+              )
+            : widget.runtime.directory.reviewAssetOutOfService(
+                widget.school,
+                asset,
+                cancel: cancel,
+              ),
         signOut: widget.runtime.session.signOut,
         errorTitle: 'This asset could not be verified for a state change',
         content: (review, _, _, _) => _AssetOutOfServiceConfirm(

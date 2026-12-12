@@ -1,6 +1,6 @@
 part of 'school_directory.dart';
 
-enum AssetOutOfServiceOutcome { notSent, denied, uncertain, recorded }
+enum AssetOutOfServiceOutcome { notSent, denied, uncertain, recorded, observed }
 
 final class AssetOutOfServiceResult {
   const AssetOutOfServiceResult._(this.outcome, [this.schoolDay]);
@@ -21,7 +21,12 @@ final class AssetOutOfServiceReview {
   String? _receiptId;
 
   bool get mayHaveSent => _mayHaveSent;
-  bool get canCheckRecordedEvent => _receiptId != null;
+  bool get restoresAvailability => asset.state == SchoolAssetState.outOfService;
+  bool get canCheckRecordedEvent =>
+      _receiptId != null || (restoresAvailability && _mayHaveSent);
+  SchoolAssetState get _target => restoresAvailability
+      ? SchoolAssetState.available
+      : SchoolAssetState.outOfService;
   AssetOutOfServiceFence get fence =>
       AssetOutOfServiceFence._(asset._scope, asset._exact);
 }
@@ -45,6 +50,16 @@ const _assetServiceDenied = AssetOutOfServiceResult._(
 const _assetServiceUncertain = AssetOutOfServiceResult._(
   AssetOutOfServiceOutcome.uncertain,
 );
+
+// Prevent a reopened review of the same potentially applied return from
+// dispatching again during the same authenticated account generation.
+final class _AssetRestoreAttempts {
+  _AssetRestoreAttempts(this.generation);
+  final int generation;
+  final targets = <(String, _AssetIdentity, int)>{};
+}
+
+final _assetRestoreAttempts = Expando<_AssetRestoreAttempts>();
 
 extension AssetOutOfServiceDirectory on SchoolDirectory {
   void _assertAssetServiceScope(
@@ -120,11 +135,15 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
   Future<SchoolAssetRecord> _currentServiceableAsset(
     SchoolMembership school,
     SchoolAssetRecord selected,
-    CancelToken request,
-  ) async {
+    CancelToken request, {
+    required bool restore,
+  }) async {
     final scope = _assetScope(school);
     if (selected._scope != scope ||
-        selected.state != SchoolAssetState.available ||
+        selected.state !=
+            (restore
+                ? SchoolAssetState.outOfService
+                : SchoolAssetState.available) ||
         selected._revision >= _assetMaxRevision) {
       throw _forbidden;
     }
@@ -170,7 +189,26 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
     SchoolAssetRecord selected, {
     required CancelToken cancel,
   }) => _withStaffFollowupTransport(cancel, (request) async {
-    final fresh = await _currentServiceableAsset(school, selected, request);
+    final fresh = await _currentServiceableAsset(
+      school,
+      selected,
+      request,
+      restore: false,
+    );
+    return AssetOutOfServiceReview._(fresh);
+  });
+
+  Future<AssetOutOfServiceReview> reviewAssetReturnToService(
+    SchoolMembership school,
+    SchoolAssetRecord selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final fresh = await _currentServiceableAsset(
+      school,
+      selected,
+      request,
+      restore: true,
+    );
     return AssetOutOfServiceReview._(fresh);
   });
 
@@ -178,7 +216,21 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
     SchoolMembership school,
     AssetOutOfServiceReview review, {
     required CancelToken cancel,
+  }) => _recordAssetState(school, review, cancel: cancel, restore: false);
+
+  Future<AssetOutOfServiceResult> recordAssetReturnToService(
+    SchoolMembership school,
+    AssetOutOfServiceReview review, {
+    required CancelToken cancel,
+  }) => _recordAssetState(school, review, cancel: cancel, restore: true);
+
+  Future<AssetOutOfServiceResult> _recordAssetState(
+    SchoolMembership school,
+    AssetOutOfServiceReview review, {
+    required CancelToken cancel,
+    required bool restore,
   }) async {
+    if (restore != review.restoresAvailability) return _assetServiceNotSent;
     if (review._started) {
       return review._mayHaveSent
           ? _assetServiceUncertain
@@ -189,7 +241,12 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
       return await _withStaffFollowupTransport(cancel, (request) async {
         final selected = review.asset;
         final scope = selected._scope;
-        await _currentServiceableAsset(school, selected, request);
+        await _currentServiceableAsset(
+          school,
+          selected,
+          request,
+          restore: restore,
+        );
         final AccessLease lease;
         try {
           lease = await _session.access();
@@ -205,11 +262,25 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
 
         try {
           current();
+          if (restore) {
+            var history = _assetRestoreAttempts[this];
+            if (history == null || history.generation != _session.generation) {
+              history = _AssetRestoreAttempts(_session.generation);
+              _assetRestoreAttempts[this] = history;
+            }
+            if (!history.targets.add((
+              school.id,
+              selected._exact,
+              selected._revision,
+            ))) {
+              return _assetServiceNotSent;
+            }
+          }
           review._mayHaveSent = true;
           final result = await _dio.post<ResponseBody>(
             '${_exactAssetPath(school, selected._exact)}/state-events',
             data: {
-              'state': 'OUT_OF_SERVICE',
+              'state': restore ? 'AVAILABLE' : 'OUT_OF_SERVICE',
               'expectedRevision': selected._revision,
               'operationId': review._operation,
             },
@@ -288,7 +359,39 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
     AssetOutOfServiceReview review, {
     required CancelToken cancel,
   }) async {
-    if (review._receiptId == null) return _assetServiceUncertain;
+    if (review.restoresAvailability || review._receiptId == null) {
+      return _assetServiceUncertain;
+    }
+    return _checkAssetState(
+      school,
+      review,
+      cancel: cancel,
+      allowObservation: false,
+    );
+  }
+
+  Future<AssetOutOfServiceResult> checkRecordedAssetReturnToService(
+    SchoolMembership school,
+    AssetOutOfServiceReview review, {
+    required CancelToken cancel,
+  }) async {
+    if (!review.restoresAvailability || !review.canCheckRecordedEvent) {
+      return _assetServiceUncertain;
+    }
+    return _checkAssetState(
+      school,
+      review,
+      cancel: cancel,
+      allowObservation: true,
+    );
+  }
+
+  Future<AssetOutOfServiceResult> _checkAssetState(
+    SchoolMembership school,
+    AssetOutOfServiceReview review, {
+    required CancelToken cancel,
+    required bool allowObservation,
+  }) async {
     try {
       return await _withStaffFollowupTransport(cancel, (request) async {
         await _proveAssetServicePermission(
@@ -296,7 +399,12 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
           review.asset._scope,
           request,
         );
-        return _readRecordedAssetServiceEvent(school, review, request);
+        return _readRecordedAssetServiceEvent(
+          school,
+          review,
+          request,
+          allowObservation: allowObservation,
+        );
       });
     } on DirectoryFailure catch (error) {
       if (error.kind == DirectoryFailureKind.forbidden ||
@@ -311,12 +419,13 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
   Future<AssetOutOfServiceResult> _readRecordedAssetServiceEvent(
     SchoolMembership school,
     AssetOutOfServiceReview review,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    bool allowObservation = false,
+  }) async {
     final selected = review.asset;
     final scope = selected._scope;
     final id = review._receiptId;
-    if (id == null) throw _invalid;
+    if (id == null && !allowObservation) throw _invalid;
     _assertAssetServiceScope(school, scope, cancel);
     final recorded = await _readAssetServiceWire(
       '${_exactAssetPath(school, selected._exact)}/state-events',
@@ -342,16 +451,18 @@ extension AssetOutOfServiceDirectory on SchoolDirectory {
         return event;
       },
     );
-    if (recorded._event != id ||
+    if ((id != null && recorded._event != id) ||
         recorded._revision != selected._revision + 1 ||
-        recorded.before != SchoolAssetState.available ||
-        recorded.after != SchoolAssetState.outOfService) {
+        recorded.before != selected.state ||
+        recorded.after != review._target) {
       throw _invalid;
     }
     await _proveAssetServicePermission(school, scope, cancel);
     review._receiptId = null;
     return AssetOutOfServiceResult._(
-      AssetOutOfServiceOutcome.recorded,
+      id == null
+          ? AssetOutOfServiceOutcome.observed
+          : AssetOutOfServiceOutcome.recorded,
       recorded.schoolDay,
     );
   }
