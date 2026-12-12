@@ -24,7 +24,9 @@ const draftPath='/workspace/'+school.id+'/fees/invoices/new';
 const forbidden=new Error('Synthetic not found'),renew=new Error('Synthetic renew');
 const defaultGrants=['fees.read','fees.manage','fees.issue','academics.read','students.read'];
 
-function fixture(initial:()=>Response,permissions=defaultGrants){
+const healthyAcademicYear=()=>Response.json([{id:yearId,label:'Synthetic year',startsOn:'2090-01-01',endsOn:'2090-12-31'}]);
+const healthyAcademicClass=()=>Response.json([{id:classId,yearId,label:'Synthetic class',section:'A'}]);
+function fixture(initial:()=>Response,permissions=defaultGrants,academic:{year?:()=>Response;classes?:()=>Response}={}){
   let reply=initial;
   const calls:string[]=[],modCache=new Map<string,Record<string,unknown>>();
   const http:typeof fetch=async(url,options)=>{
@@ -38,8 +40,8 @@ function fixture(initial:()=>Response,permissions=defaultGrants){
     calls.push(path);
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===planApi)return reply();
-    if(path===year)return Response.json([{id:yearId,label:'Synthetic year',startsOn:'2090-01-01',endsOn:'2090-12-31'}]);
-    if(path===classes)return Response.json([{id:classId,yearId,label:'Synthetic class',section:'A'}]);
+    if(path===year)return (academic.year??healthyAcademicYear)();
+    if(path===classes)return (academic.classes??healthyAcademicClass)();
     if(path===roster)return Response.json([{id:id(5),studentNumber:'Q37.Z',displayName:'Synthetic student'}]);
     return assert.fail('Unexpected path '+path);
   };
@@ -154,4 +156,53 @@ test('fee-plan readback preserves access boundaries on both exact routes',async(
   assert.match(read,/Synthetic installment/);
   assert.doesNotMatch(read,/Publication revision|Generate invoice draft/);
   assert.deepEqual(limited.calls,[member,planApi]);
+});
+
+test('temporary optional academic year outage preserves already verified same-plan installments read-only', async()=>{
+  let fault = true;
+  const f = fixture(()=>Response.json(plan),defaultGrants,{
+    year:()=>fault?new Response(null,{status:503}):healthyAcademicYear(),
+  });
+  const read = await f.detail();
+  assert.match(read,/Synthetic private fee plan/);
+  assert.match(read,/Synthetic installment.*2090-05-01.*INR 72\.50/);
+  assert.match(read,/Academic labels temporarily unavailable/);
+  assert.doesNotMatch(read,/Synthetic year|Synthetic class|Current fee plan not verified|Publication revision|Generate invoice draft/);
+  assert.ok(read.includes('href="'+detailPath+'">Check academic labels again'));
+  assert.deepEqual(f.calls,[member,planApi,year]);
+  fault = false;
+  f.calls.length = 0;
+  const recovered = await f.detail();
+  assert.match(recovered,/Synthetic year/);
+  assert.match(recovered,/Synthetic class · A/);
+  assert.match(recovered,/Publication revision 7|Generate invoice draft/);
+  assert.doesNotMatch(recovered,/Academic labels temporarily unavailable/);
+  assert.deepEqual(f.calls,[member,planApi,year,classes]);
+});
+
+test('temporary class label failure preserves only the exact verified year and schedule, never a scope action', async()=>{
+  for(const classReply of [
+    ()=>new Response(null,{status:502}),
+    ()=>new Response(null,{status:504}),
+    ()=>{throw new DOMException('Synthetic optional class timeout','TimeoutError');},
+  ]){
+    const f=fixture(()=>Response.json(plan),defaultGrants,{classes:classReply});
+    const read=await f.detail();
+    assert.match(read,/Synthetic year/);
+    assert.match(read,/Synthetic installment.*2090-05-01.*INR 72\.50/);
+    assert.match(read,/Academic labels temporarily unavailable/);
+    assert.doesNotMatch(read,/Synthetic class|Publication revision|Generate invoice draft/);
+    assert.deepEqual(f.calls,[member,planApi,year,classes]);
+  }
+});
+
+test('fee schedule keeps hard academic refusal, unrecognized status and schema failure distinguishable', async()=>{
+  for(const [status,error] of [[401,renew],[403,forbidden],[404,forbidden],[429,{status:429}]] as const){
+    const f=fixture(()=>Response.json(plan),defaultGrants,{year:()=>new Response(null,{status})});
+    await assert.rejects(f.detail(),error);
+    assert.deepEqual(f.calls,[member,planApi,year]);
+  }
+  const incoherent=fixture(()=>Response.json(plan),defaultGrants,{classes:()=>Response.json([{label:'Invalid synthetic class'}])});
+  await assert.rejects(incoherent.detail(),{name:'ZodError'});
+  assert.deepEqual(incoherent.calls,[member,planApi,year,classes]);
 });
