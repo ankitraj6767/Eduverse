@@ -1828,7 +1828,7 @@ const requestHandler = async (request, response) => {
     if (request.method === 'GET') return json(200, ownStaffLeaveCalls);
     if (request.method !== 'POST') return json(405, {});
     const { mode, reset } = JSON.parse(await read(request));
-    if (![null, 'off', 'on', 'ambiguous-request', 'stale-withdraw'].includes(mode)) return json(400, {});
+    if (![null, 'off', 'on', 'ambiguous-request', 'stale-withdraw', 'ambiguous-withdraw', 'withdraw-read-unavailable'].includes(mode)) return json(400, {});
     ownStaffLeaveMode = mode;
     if (reset) {
       ownStaffLeaveCalls.length = 0;
@@ -1887,6 +1887,10 @@ const requestHandler = async (request, response) => {
     if (!item) return json(404, {});
     if (!withdrawal && request.method === 'GET') {
       ownStaffLeaveCalls.push({ action: 'detail' });
+      if (ownStaffLeaveMode === 'withdraw-read-unavailable' && item.id === ownStaffLeaveSeed[0].id) {
+        ownStaffLeaveCalls.push({ action: 'withdrawal-detail-unavailable', status: 503 });
+        return json(503, {});
+      }
       return receipt(200, item);
     }
     if (withdrawal && request.method === 'PUT') {
@@ -1898,6 +1902,10 @@ const requestHandler = async (request, response) => {
       }
       if (item.state !== 'PENDING' || item.revision !== input.expectedRevision) return json(409, {});
       Object.assign(item, { state: 'WITHDRAWN', revision: item.revision + 1 });
+      if (ownStaffLeaveMode === 'ambiguous-withdraw' && item.id === ownStaffLeaveSeed[0].id) {
+        ownStaffLeaveMode = 'withdraw-read-unavailable';
+        return json(503, {});
+      }
       return receipt(200, item);
     }
     return json(405, {});

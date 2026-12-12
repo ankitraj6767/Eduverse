@@ -31,21 +31,31 @@ export async function listMyStaffLeave(token: string, school: string, after?: st
   if (!orderedStaffLeavePage(rows, after)) throw new Error('Unexpected private leave page');
   return rows;
 }
+class IncompletePrivateLeave extends Error {}
 async function completePrivateLeave(result: Response, statuses: readonly number[]) {
   const media = result.headers.get('content-type');
   if (!statuses.includes(result.status) || result.headers.has('content-range') || !media || media.includes(',') ||
       media.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
       !hasBareNoStore(result.headers.get('cache-control'))) {
     void result.body?.cancel().catch(() => {});
-    throw new Error('Incomplete private leave request');
+    throw new IncompletePrivateLeave('Incomplete private leave request');
   }
   return myStaffLeaveRecord.parse(await result.json());
 }
 export async function readMyStaffLeave(token: string, school: string, leave: string) {
   const result = await response(exact(school, leave), token);
   const item = await completePrivateLeave(result, [200]);
-  if (item.id !== leave) throw new Error('Unexpected private leave request');
+  if (item.id !== leave) throw new IncompletePrivateLeave('Unexpected private leave request');
   return item;
+}
+export async function checkMyStaffLeaveDetail(token: string, school: string, leave: string) {
+  try { return await readMyStaffLeave(token, school, leave); }
+  catch (cause) {
+    if (cause instanceof IncompletePrivateLeave || cause instanceof SyntaxError || cause instanceof z.ZodError ||
+      cause instanceof TypeError || (cause instanceof DOMException && cause.name === 'TimeoutError') ||
+      (cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status))) return null;
+    throw cause;
+  }
 }
 export async function readKnownOwnLeave(token:string,school:string,leave:string) {
   try {
@@ -82,8 +92,14 @@ export async function submitMyStaffLeaveReview(token: string, school: string, re
   } catch (cause) {
     if (cause instanceof ApiError && [400, 401, 403, 404].includes(cause.status)) throw cause;
     // The exact authorized current record can reconcile a lost withdrawal confirmation; never resubmit against a newer revision.
-    const item = await readMyStaffLeave(token, school, review.leave);
-    if (matchesMyStaffLeaveReview(item, review)) return item;
+    try {
+      const item = await readMyStaffLeave(token, school, review.leave);
+      if (matchesMyStaffLeaveReview(item, review)) return item;
+    } catch (readFailure) {
+      // An unavailable recheck cannot turn an explicit stale write rejection into an unknown write.
+      if (!(cause instanceof ApiError && cause.status === 409) ||
+        (readFailure instanceof ApiError && [401, 403, 404].includes(readFailure.status))) throw readFailure;
+    }
     throw cause;
   }
 }

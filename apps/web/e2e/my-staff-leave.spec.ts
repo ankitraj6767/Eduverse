@@ -114,3 +114,54 @@ test('an ungranted member cannot open leave; only the exact own pending revision
     expect(writes.map(({ input }: { input: unknown }) => input)).toEqual([{ expectedRevision: 0 }, { expectedRevision: 3 }]);
   } finally { await request.post(trace, { data: { mode: null } }); await other.close(); }
 });
+
+test('an unverified withdrawal can only check the same recorded leave without sending again', async ({ page, request }) => {
+  await login(page);
+  const control = async (mode: string | null, reset = false) => {
+    expect((await request.post(trace, { data: { mode, reset } })).ok()).toBe(true);
+  };
+  const calls = async () => await (await request.get(trace)).json() as Array<{ action: string; input?: unknown }>;
+  const assertOneWithdrawal = async () => expect((await calls()).filter(row => row.action === 'withdraw' || row.action === 'request'))
+    .toEqual([{ action: 'withdraw', input: { expectedRevision: 0 } }]);
+  const unavailableReads = async () => (await calls()).filter(row => row.action === 'withdrawal-detail-unavailable').length;
+  await control('ambiguous-withdraw', true);
+  try {
+    await page.goto(base);
+    await page.getByRole('link', { name: 'View my requests' }).click();
+    await page.getByRole('link', { name: 'Synthetic leave category 1: 2027-02-01' }).click();
+    await page.getByRole('link', { name: 'Review withdrawal' }).click();
+    const review = page.getByRole('region', { name: 'Review withdrawal' });
+    const originalDetail = await review.getByRole('link', { name: 'Back to current request' }).getAttribute('href');
+    expect(originalDetail).not.toContain(firstLeave);
+    await review.getByRole('checkbox').check();
+    await review.getByRole('button', { name: 'Confirm withdrawal' }).click();
+    await expect(review.getByRole('alert')).toContainText('We could not verify the withdrawal.');
+    await expect(review.getByRole('button', { name: 'Retry same review' })).toHaveCount(0);
+    await expect(review.getByRole('checkbox')).toHaveCount(0);
+    await expect(review.getByRole('link', { name: 'View leave request' })).toHaveCount(0);
+    await assertOneWithdrawal();
+    expect(await unavailableReads()).toBe(1);
+
+    const recovery = review.getByRole('link', { name: 'Check this exact request without resending' });
+    await expect(recovery).toHaveAttribute('href', originalDetail!);
+    await recovery.click();
+    const waiting = page.getByRole('region', { name: 'Current leave status not verified' });
+    await expect(waiting).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Leave request details' })).toHaveCount(0);
+    await expect(page.getByText('Pending review', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Withdrawn', { exact: true })).toHaveCount(0);
+    await assertOneWithdrawal();
+    // Framework data refresh can add an exact GET, but can never send another PUT.
+    expect(await unavailableReads()).toBeGreaterThanOrEqual(2);
+
+    await control('on');
+    const repeat = waiting.getByRole('link', { name: 'Check this exact request again' });
+    await expect(repeat).toHaveAttribute('href', originalDetail!);
+    await repeat.click();
+    const exact = page.getByRole('region', { name: 'Leave request details' });
+    await expect(exact.getByText(firstLeave, { exact: true })).toBeVisible();
+    await expect(exact.getByText('Withdrawn', { exact: true })).toBeVisible();
+    await expect(exact.getByRole('link', { name: 'Review withdrawal' })).toHaveCount(0);
+    await assertOneWithdrawal();
+  } finally { await control(null); }
+});

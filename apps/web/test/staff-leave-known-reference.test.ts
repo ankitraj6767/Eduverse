@@ -168,14 +168,43 @@ test('self-service shows exact portable reference only inside a current authoriz
   assert.ok(exact.includes('<code>'+ref+'</code>'));
   assert.doesNotMatch(exact,/Synthetic colleague|Open a known request|Private reviewer workspace/);
   assert.equal(f.calls.at(-1)?.path,ownApi);
-  const retired=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead:()=>new Response(null,{status:404})});
-  await assert.rejects(retired.ownPage(await retired.ownSelection()),denied);
-  for(const ownRead of [()=>Response.json(own,{status:202}),()=>Response.json(own,{status:206}),
-    ()=>Response.json(own,{headers:{'Content-Range':'records 0-0/2'}})]){
-    const incomplete=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead});
-    await assert.rejects(incomplete.ownPage(await incomplete.ownSelection()));
+  for(const status of [403,404]){
+    const retired=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead:()=>new Response(null,{status})});
+    await assert.rejects(retired.ownPage(await retired.ownSelection()),denied);
+    assert.equal(retired.calls.at(-1)?.path,ownApi);
   }
+  const expired=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead:()=>new Response(null,{status:401})});
+  await assert.rejects(expired.ownPage(await expired.ownSelection()),error=>error instanceof Navigation && error.destination==='/workspace');
   const reviewer=fixture({permissions:['leave.review'],canRequest:false});
   await assert.rejects(reviewer.ownPage(await reviewer.ownSelection()),denied);
   assert.equal(reviewer.calls.some(x=>x.path===ownApi),false);
+});
+
+test('unverified own detail returns only a same-selection read and no retained record, then checks the exact current state',async()=>{
+  const cache={'Cache-Control':'no-store'};
+  for(const ownRead of [
+    ()=>Response.json(own,{status:202,headers:cache}),
+    ()=>Response.json(own,{status:206,headers:cache}),
+    ()=>Response.json(own,{headers:{...cache,'Content-Range':'records 0-0/2'}}),
+    ()=>Response.json(own),
+    ()=>Response.json({...own,id:id(999)},{headers:cache}),
+    ()=>new Response(null,{status:503}),
+  ]){
+    let reading=ownRead;
+    const f=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead:()=>reading()});
+    const selection=await f.ownSelection(), html=await f.ownPage(selection);
+    assert.match(html,/Current leave status not verified/);
+    assert.doesNotMatch(html,/Request reference|Synthetic leave category|2027-01-25|Approved|Review withdrawal/);
+    assert.ok(!html.includes(ref));
+    const href='/workspace/'+school.id+'/my-staff-leave?selection='+selection;
+    assert.ok(html.includes('href="'+href+'">Check this exact request again</a>'));
+    const exactGet={path:ownApi,query:{},method:'GET'};
+    assert.deepEqual(f.calls.filter(call=>call.path===ownApi),[exactGet]);
+    reading=()=>Response.json({...own,state:'WITHDRAWN',revision:2},{headers:cache});
+    const current=await f.ownPage(new URL(href,origin).searchParams.get('selection')!);
+    assert.match(current,/Withdrawn/);
+    assert.ok(current.includes('<code>'+ref+'</code>'));
+    assert.doesNotMatch(current,/Current leave status not verified|Review withdrawal/);
+    assert.deepEqual(f.calls.filter(call=>call.path===ownApi),[exactGet,exactGet]);
+  }
 });

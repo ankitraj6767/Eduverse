@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
-import { getMyStaffLeaveCapability, listMyStaffLeave, listMyStaffLeaveCategories, readKnownOwnLeave, readMyStaffLeave } from '../../../../lib/my-staff-leave-api';
+import { checkMyStaffLeaveDetail, getMyStaffLeaveCapability, listMyStaffLeave, listMyStaffLeaveCategories, readKnownOwnLeave, readMyStaffLeave } from '../../../../lib/my-staff-leave-api';
 import {
   canWithdrawMyStaffLeave, MY_STAFF_LEAVE_PAGE, myStaffLeaveQuery, myStaffLeaveStates, myStaffLeaveUrl,
   staffLeaveDayCount, type MyStaffLeaveRecord, type MyStaffLeaveSelection,
@@ -53,8 +53,8 @@ export default async function MyStaffLeave({ params, searchParams }: {
     ? await academicView(listMyStaffLeaveCategories(token, school.id, view.after)) : [];
   const records = view?.kind === 'records' ? await academicView(listMyStaffLeave(token, school.id, view.after)) : [];
   const item = view?.kind === 'known-detail' ? await academicView(readKnownOwnLeave(token, school.id, view.leave))
-    : view?.kind === 'detail' || view?.kind === 'withdraw'
-      ? await academicView(readMyStaffLeave(token, school.id, view.leave)) : null;
+    : view?.kind === 'detail' ? await academicView(checkMyStaffLeaveDetail(token, school.id, view.leave))
+    : view?.kind === 'withdraw' ? await academicView(readMyStaffLeave(token, school.id, view.leave)) : null;
   const pageCategories = categories.slice(0, MY_STAFF_LEAVE_PAGE);
   const pageRecords = records.slice(0, MY_STAFF_LEAVE_PAGE);
   const chosen = view?.kind === 'category' ? pageCategories.find(({ id }) => id === view.category) : null;
@@ -102,6 +102,11 @@ export default async function MyStaffLeave({ params, searchParams }: {
         <p role="status">This reference could not be verified in your current workspace. No leave request was changed.</p>
         <p><a className="button secondary" href={myStaffLeaveUrl(school.id,selection)}>Check this reference again</a></p>
       </section>}
+      {view?.kind === 'detail' && !item && <section className="panel" aria-labelledby="own-leave-detail-unavailable">
+        <h2 id="own-leave-detail-unavailable">Current leave status not verified</h2>
+        <p role="alert">We could not verify the current recorded status. This check does not change any request.</p>
+        <p><a className="button secondary" href={myStaffLeaveUrl(school.id,selection)}>Check this exact request again</a></p>
+      </section>}
       {view?.kind === 'categories' && <section className="panel" aria-labelledby="staff-leave-categories">
         <h2 id="staff-leave-categories">Choose a leave category</h2>
         {categoryLinks.length ? <ul className="academic-list">{categoryLinks.map(({ label, url }) =>
@@ -136,7 +141,7 @@ export default async function MyStaffLeave({ params, searchParams }: {
         {view?.kind === 'known-detail' && <p><a href={knownUrl}>Check another reference</a></p>}
         {withdrawUrl && <a className="button secondary" href={withdrawUrl}>Review withdrawal</a>}
         {detailUrl && <p><a href={detailUrl}>Back to current request</a></p>}
-        {view?.kind === 'withdraw' && (review ? <StaffLeaveWithdrawalForm school={school.id} selection={review} />
+        {view?.kind === 'withdraw' && (review && detailUrl ? <StaffLeaveWithdrawalForm school={school.id} selection={review} readbackUrl={detailUrl} />
           : <p>This request can no longer be withdrawn.</p>)}
       </section>}
     </div>

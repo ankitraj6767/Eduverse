@@ -10,21 +10,33 @@ const client = () => true;
 const server = () => false;
 const unverified = { kind: 'error', message: 'We could not verify the result. Retry this same review or check your leave requests. Do not submit a duplicate.' } as const;
 
-function Confirmation({ school, selection, withdrawal, onEdit }: {
-  school: string; selection: string; withdrawal: boolean; onEdit?: () => void;
+const withdrawalUnverified = {
+  kind: 'uncertain', message: 'We could not verify the withdrawal. Check the current request without resending.',
+} as const;
+
+function Confirmation({ school, selection, readbackUrl, onEdit }: {
+  school: string; selection: string; readbackUrl?: string; onEdit?: () => void;
 }) {
+  const withdrawal = readbackUrl !== undefined;
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [confirmed, setConfirmed] = useState(false);
   const [outcome, setOutcome] = useState<StaffLeaveOutcome>();
   const [pending, start] = useTransition();
   const inFlight = useRef(false);
+  const withdrawalTerminal = useRef(false);
   return <form onSubmit={(event) => {
     event.preventDefault();
-    if (!hydrated || !confirmed || inFlight.current || (outcome && outcome.kind !== 'error')) return;
+    if (!hydrated || !confirmed || inFlight.current || withdrawalTerminal.current || (outcome && outcome.kind !== 'error')) return;
     inFlight.current = true;
     start(async () => {
-      try { setOutcome(await confirmMyStaffLeave({ school, selection, confirmed: true })); }
-      catch { setOutcome(unverified); }
+      try {
+        const result = await confirmMyStaffLeave({ school, selection, confirmed: true });
+        if (withdrawal && result.kind !== 'error') withdrawalTerminal.current = true;
+        setOutcome(result);
+      } catch {
+        if (withdrawal) withdrawalTerminal.current = true;
+        setOutcome(withdrawal ? withdrawalUnverified : unverified);
+      }
       finally { inFlight.current = false; }
     });
   }}>
@@ -40,10 +52,11 @@ function Confirmation({ school, selection, withdrawal, onEdit }: {
     {outcome && <p role={outcome.kind === 'success' ? 'status' : 'alert'} className={outcome.kind === 'success' ? 'success' : 'alert'}>
       {outcome.message}{outcome.kind === 'success' && <> <a href={outcome.url}>View leave request</a></>}
     </p>}
+    {outcome?.kind === 'uncertain' && readbackUrl && <p><a className="button secondary" href={readbackUrl}>Check this exact request without resending</a></p>}
   </form>;
 }
-export function StaffLeaveWithdrawalForm(props: { school: string; selection: string }) {
-  return <Confirmation {...props} withdrawal />;
+export function StaffLeaveWithdrawalForm(props: { school: string; selection: string; readbackUrl: string }) {
+  return <Confirmation {...props} />;
 }
 export function StaffLeaveDraftForm({ school, selection, category, schoolToday }: {
   school: string; selection: string; category: string; schoolToday: string;
@@ -63,7 +76,7 @@ export function StaffLeaveDraftForm({ school, selection, category, schoolToday }
       <dt>End date</dt><dd><time dateTime={result.endsOn}>{result.endsOn}</time></dd>
       <dt>Calendar days (inclusive)</dt><dd>{staffLeaveDayCount(result.startsOn, result.endsOn)}</dd></dl>
     <p>This records a request for school review. It does not approve leave, change a calendar or payroll, or send a notification.</p>
-    <Confirmation school={school} selection={result.selection} withdrawal={false} onEdit={() => setResult(undefined)} />
+    <Confirmation school={school} selection={result.selection} onEdit={() => setResult(undefined)} />
   </section>;
   return <form aria-label="Prepare a leave request" onSubmit={(event) => {
     event.preventDefault();

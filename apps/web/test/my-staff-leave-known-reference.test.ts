@@ -231,7 +231,9 @@ test('ambiguous withdrawal reads at most the exact request once and never claims
     ()=>Response.json({...withdrawn,revision:3},{headers:jsonHeader}),
   ]){
     const f=fixture({mutation:()=>Response.json(withdrawn,{headers:{...jsonHeader,'Content-Type':'text/plain'}}),byReference});
-    assert.deepEqual(await f.confirm(await f.seal(withdrawReview)),confirmUncertain);
+    assert.deepEqual(await f.confirm(await f.seal(withdrawReview)),{
+      kind:'uncertain',message:'We could not verify the withdrawal. Check the current request without resending.',
+    });
     assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',exact+ref]);
     assert.deepEqual(f.writes,[{expectedRevision:1}]);
   }
@@ -247,4 +249,18 @@ test('withdrawal retains canonical direct success and distinguishes exact readba
   const f=fixture({mutation:()=>new Response(null,{status:403})});
   assert.equal((await f.confirm(await f.seal(withdrawReview))).kind,'denied');
   assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal']);
+});
+
+test('a definitive stale withdrawal is not reclassified by a temporary readback failure',async()=>{
+  const f=fixture({mutation:()=>new Response(null,{status:409}),byReference:()=>new Response(null,{status:503})});
+  assert.deepEqual(await f.confirm(await f.seal(withdrawReview)),{
+    kind:'denied',message:'The leave request changed before withdrawal. Reopen it to check its latest status.',
+  });
+  assert.deepEqual(f.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',exact+ref]);
+  assert.deepEqual(f.writes,[{expectedRevision:1}]);
+  const deniedRead=fixture({mutation:()=>new Response(null,{status:409}),byReference:()=>new Response(null,{status:403})});
+  assert.deepEqual(await deniedRead.confirm(await deniedRead.seal(withdrawReview)),{
+    kind:'denied',message:'This request or category is not available in your school workspace.',
+  });
+  assert.deepEqual(deniedRead.calls,[member,caps,'PUT '+exact+ref+'/withdrawal',exact+ref]);
 });

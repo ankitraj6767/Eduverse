@@ -12,7 +12,7 @@ import { openMyStaffLeave, sealMyStaffLeave } from '../../../../lib/my-staff-lea
 
 type Failure = { kind: 'error' | 'denied'; message: string };
 export type StaffLeavePrepared = Failure | { kind: 'ready'; selection: string; category: string; startsOn: string; endsOn: string };
-export type StaffLeaveOutcome = Failure | { kind: 'success'; message: string; url: string };
+export type StaffLeaveOutcome = Failure | { kind: 'uncertain'; message: string } | { kind: 'success'; message: string; url: string };
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
 const expired = () => denied('This review is no longer available. Check your leave requests before starting another.');
@@ -59,9 +59,11 @@ export async function confirmMyStaffLeave(untrusted: unknown): Promise<StaffLeav
   if (!token) return denied('Sign in again before continuing.');
   const review = await openMyStaffLeave(key(), selection, token, school);
   if (!(review?.kind === 'submit-review' || review?.kind === 'withdraw-review')) return expired();
+  let mayHaveAttempted = false;
   try {
     if (!await verifiedCapability(token, school)) return denied('Staff leave requests are unavailable in this school workspace.');
     // Do not pre-filter by today's date or category on replay; the API checks the same operation before its current date gate.
+    mayHaveAttempted = true;
     const item = await submitMyStaffLeaveReview(token, school, review);
     const url = myStaffLeaveUrl(school, await sealMyStaffLeave(key(), token, school, { kind: 'detail', leave: item.id }));
     return { kind: 'success', url, message: review.kind === 'submit-review' ? 'Leave request recorded. Check its current status.' : 'Leave request withdrawn.' };
@@ -74,6 +76,9 @@ export async function confirmMyStaffLeave(untrusted: unknown): Promise<StaffLeav
         : 'The school could not accept these dates. Check for overlapping pending or approved requests before trying again.');
       if (cause.status === 400) return denied('The school rejected the reviewed dates or state. Reopen staff leave to see current options.');
     }
+    if (review.kind === 'withdraw-review' && mayHaveAttempted) return {
+      kind: 'uncertain', message: 'We could not verify the withdrawal. Check the current request without resending.',
+    };
     return failure('We could not verify the result. Retry this same review or check your leave requests. Do not submit a duplicate.');
   }
 }
