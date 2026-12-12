@@ -94,6 +94,13 @@ class _StudentPlacementsView extends StatelessWidget {
                     onPressed: () => open(placement),
                     child: const Text('View placement transition context'),
                   ),
+                if (school.canReviewPrivateGraduationDraft)
+                  _PrivateGraduationDraftAction(
+                    key: ObjectKey(placement),
+                    school: school,
+                    placement: placement,
+                    runtime: runtime,
+                  ),
               ],
             ),
           ),
@@ -101,4 +108,211 @@ class _StudentPlacementsView extends StatelessWidget {
       },
     ),
   );
+}
+
+class _PrivateGraduationDraftAction extends StatefulWidget {
+  const _PrivateGraduationDraftAction({
+    required this.school,
+    required this.placement,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final StudentPlacement placement;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_PrivateGraduationDraftAction> createState() =>
+      _PrivateGraduationDraftActionState();
+}
+
+class _PrivateGraduationDraftActionState
+    extends State<_PrivateGraduationDraftAction> {
+  late final _session = widget.runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _request;
+  PrivateGraduationDraftReview? _review, _readback;
+  String? _status;
+  bool _finished = false;
+
+  bool get _current =>
+      mounted &&
+      identical(_session, widget.runtime.session) &&
+      widget.school.canReviewPrivateGraduationDraft &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_sessionChanged);
+  }
+
+  void _clear() {
+    _request?.cancel();
+    _request = null;
+    _review = null;
+    _readback = null;
+    _status = null;
+    _finished = false;
+  }
+
+  void _sessionChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PrivateGraduationDraftAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current ||
+        !identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.placement, widget.placement) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_sessionChanged);
+    _clear();
+    super.dispose();
+  }
+
+  bool _accept(CancelToken request) => _current && identical(request, _request);
+
+  Future<void> _prepare() async {
+    if (!_current || _request != null || _finished || _readback != null) return;
+    final request = CancelToken();
+    setState(() {
+      _status = null;
+      _request = request;
+    });
+    PrivateGraduationDraftReview? review;
+    try {
+      review = await widget.runtime.directory.reviewPrivateGraduationDraft(
+        widget.school,
+        widget.placement,
+        cancel: request,
+      );
+    } catch (_) {
+      // Neither access nor local date can be inferred if proof failed.
+    }
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _review = review;
+      if (review == null) {
+        _status =
+            'This placement could not be verified for a new private draft. No draft was sent.';
+      }
+    });
+  }
+
+  Future<void> _submit(PrivateGraduationDraftReview review) async {
+    if (!_current || _request != null || !identical(_review, review)) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _review = null;
+      _status = null;
+    });
+    final result = await widget.runtime.directory.savePrivateGraduationDraft(
+      widget.school,
+      review,
+      cancel: request,
+    );
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _finished = result == PrivateGraduationDraftOutcome.recorded;
+      _readback = result == PrivateGraduationDraftOutcome.uncertain
+          ? review
+          : null;
+      _status = switch (result) {
+        PrivateGraduationDraftOutcome.recorded =>
+          'Private graduation draft verified for the reviewed placement and school date. It is not released.',
+        PrivateGraduationDraftOutcome.uncertain =>
+          'The draft could not be confirmed. Check the current record without resending.',
+        _ =>
+          'No draft was sent from this review. Check the placement again before starting a new review.',
+      };
+    });
+  }
+
+  Future<void> _check(PrivateGraduationDraftReview review) async {
+    if (!_current || _request != null || !identical(_readback, review)) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _status = null;
+    });
+    final result = await widget.runtime.directory.checkPrivateGraduationDraft(
+      widget.school,
+      review,
+      cancel: request,
+    );
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _finished = result == PrivateGraduationDraftOutcome.observed;
+      if (_finished) _readback = null;
+      _status = _finished
+          ? 'A matching private draft is recorded. This check cannot tell which request created it.'
+          : 'The matching draft could not be verified. No draft was resent.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final review = _review;
+    final readback = _readback;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_status case final status?)
+          Semantics(liveRegion: true, child: Text(status)),
+        if (_request != null)
+          const LinearProgressIndicator(
+            semanticsLabel: 'Checking private draft',
+          )
+        else if (readback != null)
+          OutlinedButton(
+            onPressed: () => _check(readback),
+            child: const Text('Check current draft'),
+          )
+        else if (review != null) ...[
+          Text(review.yearLabel),
+          Text(
+            review.section.isEmpty
+                ? review.classLabel
+                : '${review.classLabel} · Section ${review.section}',
+          ),
+          Text(
+            'School date: ${MaterialLocalizations.of(context).formatFullDate(review.schoolDay)} · ${review.timezone}',
+          ),
+          const Text(
+            'Creates only a private draft. It does not change enrollment, placement, attendance, or alumni status, and it does not issue a credential.',
+          ),
+          FilledButton(
+            onPressed: () => _submit(review),
+            child: const Text('Confirm private graduation draft'),
+          ),
+          TextButton(
+            onPressed: () => setState(() => _review = null),
+            child: const Text('Leave review'),
+          ),
+        ] else if (!_finished)
+          OutlinedButton(
+            onPressed: _prepare,
+            child: const Text('Review private graduation draft'),
+          ),
+      ],
+    );
+  }
 }

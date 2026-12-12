@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -64,6 +66,109 @@ Map<String, Object?> _record({bool released = true}) => {
   _ => (404, null),
 };
 
+const _draftGrant = 'graduation.draft';
+final _draftMember = {
+  ..._member,
+  'permissions': [..._grants, _draftGrant],
+};
+final _draftSchool = SchoolMembership.fromJson(_draftMember);
+final _context = '$_graduation/context';
+final _knownDraft = '$_graduation/$_id';
+
+class _PrivateDraftWire extends DirectoryAdapter {
+  _PrivateDraftWire() : super(_standard);
+
+  bool wrote = false, grant = true;
+  bool loseReceipt = false, rangeReceipt = false, rangeReadback = false;
+  bool dropBeforeRecording = false;
+  bool recordDrift = false, denyAfterRecord = false;
+  bool contextRange = false, contextNoCache = false, alreadyRecorded = false;
+  String day = '2028-03-01', zone = 'Asia/Kolkata';
+  String? contextClass;
+  List<RequestOptions> get posts =>
+      requests.where((request) => request.method == 'POST').toList();
+
+  ResponseBody answer(
+    Object? body, {
+    int code = 200,
+    bool ranged = false,
+    bool cacheable = false,
+  }) => ResponseBody.fromString(
+    jsonEncode(body),
+    code,
+    headers: {
+      Headers.contentTypeHeader: ['application/json'],
+      if (!cacheable) 'cache-control': ['no-store'],
+      if (ranged) 'content-range': ['bytes 0-16/64'],
+    },
+  );
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    if (path == membershipPath) {
+      return answer([grant ? _draftMember : _member]);
+    }
+    if (path == _cap) {
+      return answer({..._capability(), 'canDraft': grant, 'schoolToday': day});
+    }
+    if (path == _context) {
+      return answer(
+        {
+          'academicYearId': firstId,
+          'classId': contextClass ?? firstClassId,
+          'academicYearLabel': _place['yearLabel'],
+          'classLabel': _place['classLabel'],
+          'section': _place['section'],
+          'schoolToday': day,
+          'timezone': zone,
+        },
+        ranged: contextRange,
+        cacheable: contextNoCache,
+      );
+    }
+    if (path == _graduation && options.method == 'POST') {
+      if (wrote || alreadyRecorded) return answer({}, code: 409);
+      if (dropBeforeRecording) {
+        throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'Synthetic send with no observation',
+        );
+      }
+      wrote = true;
+      if (loseReceipt) {
+        throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'Synthetic lost reply',
+        );
+      }
+      return answer(
+        {'id': _id, 'state': 'DRAFT', 'revision': 1},
+        code: 201,
+        ranged: rangeReceipt,
+      );
+    }
+    if (path == _graduation || path == _knownDraft) {
+      if (!wrote && !alreadyRecorded) return answer({}, code: 404);
+      if (denyAfterRecord) grant = false;
+      return answer({
+        ..._record(released: false),
+        'academicYearLabel': _place['yearLabel'],
+        'classLabel': _place['classLabel'],
+        'section': _place['section'],
+        'draftedOn': recordDrift ? '2028-02-29' : day,
+      }, ranged: rangeReadback);
+    }
+    final (code, body) = _standard(options);
+    return answer(body, code: code);
+  }
+}
+
 void main() {
   late FakeAuth auth;
   late WorkspaceSession session;
@@ -127,6 +232,260 @@ void main() {
     await tap(tester, 'Student directory');
     await tap(tester, _first['displayName']!);
   }
+
+  Future<StudentPlacement> draftPlacement(_PrivateDraftWire adapter) async {
+    await signIn(adapter);
+    final learner = (await directory.students(_draftSchool)).students.first;
+    return (await directory.studentPlacements(
+      _draftSchool,
+      learner.placement!,
+    )).single;
+  }
+
+  test(
+    'reviewed exact school day and placement dispatch one private draft with exact readback',
+    () async {
+      final adapter = _PrivateDraftWire();
+      final placement = await draftPlacement(adapter);
+      final review = await directory.reviewPrivateGraduationDraft(
+        _draftSchool,
+        placement,
+        cancel: CancelToken(),
+      );
+      expect(review.schoolDay, DateTime.utc(2028, 3, 1));
+      expect(review.timezone, 'Asia/Kolkata');
+      expect(review.classLabel, _place['classLabel']);
+      expect(adapter.posts, isEmpty);
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          review,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.recorded,
+      );
+      expect(adapter.posts.single.path, _graduation);
+      expect(adapter.posts.single.data, {
+        'academicYearId': firstId,
+        'classId': firstClassId,
+        'expectedSchoolDay': '2028-03-01',
+        'expectedTimezone': 'Asia/Kolkata',
+      });
+      expect(adapter.posts.single.followRedirects, isFalse);
+      expect(
+        adapter.requests.where((r) => r.path == _knownDraft).single.method,
+        'GET',
+      );
+      expect(
+        adapter.requests
+            .where((r) => r.path == _context)
+            .every(
+              (r) =>
+                  r.queryParameters['academicYearId'] == firstId &&
+                  r.queryParameters['classId'] == firstClassId,
+            ),
+        isTrue,
+      );
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          review,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.uncertain,
+      );
+      expect(adapter.posts, hasLength(1));
+    },
+  );
+
+  test(
+    'a second explicit review after ambiguous dispatch must not send another POST',
+    () async {
+      final adapter = _PrivateDraftWire()..dropBeforeRecording = true;
+      final selected = await draftPlacement(adapter);
+      final first = await directory.reviewPrivateGraduationDraft(
+        _draftSchool,
+        selected,
+        cancel: CancelToken(),
+      );
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          first,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.uncertain,
+      );
+      expect(
+        await directory.checkPrivateGraduationDraft(
+          _draftSchool,
+          first,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.uncertain,
+      );
+      final second = await directory.reviewPrivateGraduationDraft(
+        _draftSchool,
+        selected,
+        cancel: CancelToken(),
+      );
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          second,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.notSent,
+      );
+      expect(adapter.posts, hasLength(1));
+    },
+  );
+
+  test(
+    'only locally permitted and freshly proved draft staff can preview',
+    () async {
+      final adapter = _PrivateDraftWire();
+      final selected = await draftPlacement(adapter);
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.reviewPrivateGraduationDraft(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests, hasLength(before));
+      adapter.grant = false;
+      await expectLater(
+        directory.reviewPrivateGraduationDraft(
+          _draftSchool,
+          selected,
+          cancel: CancelToken(),
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.where((r) => r.path == _context), isEmpty);
+      expect(adapter.posts, isEmpty);
+    },
+  );
+
+  for (final change in [
+    'day',
+    'timezone',
+    'scope',
+    'range',
+    'public cache',
+    'existing',
+    'relock',
+  ]) {
+    test('$change after initial review never dispatches a draft', () async {
+      final adapter = _PrivateDraftWire();
+      final placement = await draftPlacement(adapter);
+      final review = await directory.reviewPrivateGraduationDraft(
+        _draftSchool,
+        placement,
+        cancel: CancelToken(),
+      );
+      if (change == 'day') adapter.day = '2028-03-02';
+      if (change == 'timezone') adapter.zone = 'Asia/Colombo';
+      if (change == 'scope') {
+        adapter.contextClass = 'bf68ea46-38ad-4cbd-8318-4d864a11baff';
+      }
+      if (change == 'range') adapter.contextRange = true;
+      if (change == 'public cache') adapter.contextNoCache = true;
+      if (change == 'existing') adapter.alreadyRecorded = true;
+      if (change == 'relock') session.suspendProtectedReads();
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          review,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.notSent,
+      );
+      expect(adapter.posts, isEmpty);
+    });
+  }
+
+  for (final failure in [
+    'lost',
+    'ranged receipt',
+    'ranged readback',
+    'stored date',
+    'late denial',
+  ]) {
+    test('$failure is uncertain with only neutral private readback', () async {
+      final adapter = _PrivateDraftWire();
+      final placement = await draftPlacement(adapter);
+      final review = await directory.reviewPrivateGraduationDraft(
+        _draftSchool,
+        placement,
+        cancel: CancelToken(),
+      );
+      adapter.loseReceipt = failure == 'lost';
+      adapter.rangeReceipt = failure == 'ranged receipt';
+      adapter.rangeReadback = failure == 'ranged readback';
+      adapter.recordDrift = failure == 'stored date';
+      adapter.denyAfterRecord = failure == 'late denial';
+      expect(
+        await directory.savePrivateGraduationDraft(
+          _draftSchool,
+          review,
+          cancel: CancelToken(),
+        ),
+        PrivateGraduationDraftOutcome.uncertain,
+      );
+      final start = adapter.requests.length;
+      final valid = failure == 'lost' || failure == 'ranged receipt';
+      expect(
+        await directory.checkPrivateGraduationDraft(
+          _draftSchool,
+          review,
+          cancel: CancelToken(),
+        ),
+        valid
+            ? PrivateGraduationDraftOutcome.observed
+            : PrivateGraduationDraftOutcome.uncertain,
+      );
+      expect(
+        adapter.requests.skip(start).every((r) => r.method == 'GET'),
+        isTrue,
+      );
+      if (valid) {
+        expect(
+          adapter.requests.skip(start).where((r) => r.path == _graduation),
+          hasLength(1),
+        );
+        expect(adapter.requests.where((r) => r.path == _knownDraft), isEmpty);
+      }
+      expect(adapter.posts, hasLength(1));
+    });
+  }
+
+  testWidgets(
+    'known draft-author can review private graduation draft from selected placement',
+    (tester) async {
+      final adapter = _PrivateDraftWire()..loseReceipt = true;
+      await open(tester, adapter);
+      expect(find.text('Current placement'), findsOneWidget);
+      expect(find.text('Review private graduation draft'), findsOneWidget);
+      await tap(tester, 'Review private graduation draft');
+      expect(find.textContaining('Asia/Kolkata'), findsOneWidget);
+      expect(adapter.posts, isEmpty);
+      await tap(tester, 'Confirm private graduation draft');
+      expect(adapter.posts, hasLength(1));
+      expect(find.text('Confirm private graduation draft'), findsNothing);
+      await tap(tester, 'Check current draft');
+      expect(
+        find.textContaining('cannot tell which request created it'),
+        findsOneWidget,
+      );
+      expect(adapter.posts, hasLength(1));
+      expect(find.textContaining(_id), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test(
     'only previously selected exact current school learner path; no roster or writes',

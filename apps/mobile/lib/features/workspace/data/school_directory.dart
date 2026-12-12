@@ -137,6 +137,7 @@ part 'staff_homework_draft_release.dart';
 part 'student_placements.dart';
 part 'placement_transition_context.dart';
 part 'student_graduation.dart';
+part 'private_graduation_draft.dart';
 part 'placement_provenance.dart';
 
 enum DirectoryFailureKind {
