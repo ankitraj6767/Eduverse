@@ -15,6 +15,7 @@ class _SchoolTools extends StatelessWidget {
     required this.examinations,
     required this.staffExamSchedule,
     required this.staffGradeScales,
+    required this.staffRecordedMarks,
     required this.staffReportTemplates,
     required this.reportCards,
     required this.linkedReportCards,
@@ -68,6 +69,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback examinations;
   final VoidCallback staffExamSchedule;
   final VoidCallback staffGradeScales;
+  final VoidCallback staffRecordedMarks;
   final VoidCallback staffReportTemplates;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
@@ -213,6 +215,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read scheduled dates, rooms and publication status.',
           allowed: true,
           open: staffExamSchedule,
+        ),
+      if (school.canReadStaffRecordedMarks)
+        _tool(
+          icon: Icons.fact_check_outlined,
+          label: 'Read recorded exam marks',
+          description:
+              'Review a private recorded mark for a student in the exam roster.',
+          allowed: true,
+          open: staffRecordedMarks,
         ),
       if (school.canReadStaffGradeScales)
         _tool(

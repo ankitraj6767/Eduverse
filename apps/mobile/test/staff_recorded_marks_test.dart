@@ -1,0 +1,464 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'my_children_test.dart' show activeMember, membershipPath;
+import 'workspace_directory_test.dart' show schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _entry = 'Read recorded exam marks';
+const _school = '/api/v1/schools/$schoolId';
+const _exams = '$_school/exam-mark-sessions';
+const _exam = 'af72a4ad-2d28-415f-8d2a-000000000002';
+const _pupil = 'bf72a4ad-2d28-415f-8d2a-000000000048';
+const _roster = '$_school/exam-sessions/$_exam/mark-roster';
+const _mark = '$_school/exam-sessions/$_exam/students/$_pupil/mark';
+const _title = 'Term Mathematics';
+const _name = 'Synthetic Pupil';
+const _sibling = 'Another Roster Entry';
+const _details = 'Recorded mark';
+const _score = '74.5 / 80 points';
+const _approved = 'Current version approved';
+const _released =
+    'Version 1 remains recorded as released; current version is private';
+const _error = 'This exact recorded mark could not be verified';
+
+Map<String, Object?> _sessionRow({String? id, Object? max = 80}) => {
+  'id': id ?? _exam,
+  'title': id == null ? _title : 'Other exam',
+  'examOn': '2031-03-20',
+  'classLabel': 'Year 7',
+  'section': 'A',
+  'subjectLabel': 'Mathematics',
+  'state': 'PUBLISHED',
+  'maximumPoints': max,
+};
+Map<String, Object?> _studentRow(String id, String name) => {
+  'studentId': id,
+  'studentName': name,
+};
+Map<String, Object?> _recorded() => {
+  'version': 2,
+  'revision': 4,
+  'approvedVersion': 2,
+  'releasedVersion': 1,
+  'status': 'SCORED',
+  'points': 74.50,
+  'maximumPoints': 80,
+  'gradeLabel': 'Private grade',
+};
+
+ResponseBody _wire(
+  Object? data, {
+  int code = 200,
+  bool private = true,
+  bool ranged = false,
+  String type = 'application/json',
+  String? raw,
+}) => ResponseBody.fromString(
+  raw ?? jsonEncode(data),
+  code,
+  headers: {
+    'content-type': [type],
+    if (private)
+      'cache-control': ['no-cache, no-store, max-age=0, must-revalidate'],
+    if (ranged) 'content-range': ['bytes 0-999/1000'],
+  },
+);
+
+class _MarksFake implements HttpClientAdapter {
+  _MarksFake({this.grants = const ['exams.marks.approve']});
+  List<String> grants;
+  final calls = <RequestOptions>[];
+  int exactCount = 0;
+  bool hiddenBefore = false;
+  bool hiddenAfter = false;
+  Object? maximum = 80;
+  int lateRosterStatus = 200;
+  bool revokeAfter = false;
+  FutureOr<ResponseBody> Function()? onMark;
+  Future<ResponseBody>? lateMembership;
+  List<Map<String, Object?>>? examPage;
+  List<Map<String, Object?>>? rosterFirst, rosterNext;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? bytes,
+    Future<void>? cancel,
+  ) async {
+    calls.add(request);
+    if (request.method != 'GET') return _wire(null, code: 405);
+    switch (request.path) {
+      case membershipPath:
+        if (exactCount > 0 && lateMembership != null) return lateMembership!;
+        return _wire([
+          {
+            ...activeMember,
+            'permissions': (revokeAfter && exactCount > 0)
+                ? ['exams.manage']
+                : grants,
+          },
+        ]);
+      case _exams:
+        return _wire(examPage ?? [_sessionRow(max: maximum)]);
+      case _roster:
+        if (exactCount > 0 && lateRosterStatus != 200) {
+          return _wire(null, code: lateRosterStatus);
+        }
+        if (request.queryParameters['after'] != null && rosterNext != null) {
+          return _wire(rosterNext);
+        }
+        if (rosterFirst != null) return _wire(rosterFirst);
+        return _wire([
+          if (!hiddenBefore && !(hiddenAfter && exactCount > 0))
+            _studentRow(_pupil, _name),
+          _studentRow('bf72a4ad-2d28-415f-8d2a-000000000049', _sibling),
+        ]);
+      case _mark:
+        exactCount++;
+        return onMark == null ? _wire(_recorded()) : await onMark!();
+      default:
+        return _wire(null, code: 404);
+    }
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  Future<void> tap(WidgetTester t, String text, {bool settle = true}) async {
+    final button = find.text(text).hitTestable();
+    if (button.evaluate().isEmpty) {
+      try {
+        await t.scrollUntilVisible(
+          button,
+          150,
+          scrollable: find.byType(Scrollable).first,
+          maxScrolls: 40,
+        );
+      } on StateError {
+        fail('Could not find "$text" through the visible workspace tools.');
+      }
+    }
+    await t.tap(button);
+    if (settle) await t.pumpAndSettle();
+  }
+
+  Future<void> mount(
+    WidgetTester t,
+    _MarksFake api, {
+    bool compact = false,
+  }) async {
+    if (compact) {
+      t.view.physicalSize = const Size(320, 680);
+      t.view.devicePixelRatio = 1;
+      t.platformDispatcher.textScaleFactorTestValue = 1.55;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    }
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = api;
+    final session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    addTearDown(() {
+      session.dispose();
+      dio.close(force: true);
+    });
+    await session.restore();
+    await session.signIn();
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, SchoolDirectory(dio, session)),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await t.pumpAndSettle();
+    await tap(t, activeMember['displayName']! as String);
+  }
+
+  Future<void> selectExam(WidgetTester t) async {
+    await tap(t, _entry);
+    await tap(t, _title);
+    expect(find.text(_name), findsOneWidget);
+    if (find.text(_sibling).evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        find.text(_sibling),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(find.text(_sibling), findsOneWidget);
+    if (find.text(_name).hitTestable().evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        find.text(_name).hitTestable(),
+        -100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+  }
+
+  testWidgets('ordinary staff exact mark is read only at phone width', (
+    t,
+  ) async {
+    final api = _MarksFake();
+    await mount(t, api, compact: true);
+    await selectExam(t);
+    api.calls.clear();
+    await tap(t, _name);
+    expect(find.text(_details), findsOneWidget);
+    expect(find.textContaining(_name), findsOneWidget);
+    expect(find.text(_score), findsOneWidget);
+    expect(find.text(_approved), findsOneWidget);
+    if (find.text(_released).evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        find.text(_released),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(find.text(_released), findsOneWidget);
+    expect(find.text(_sibling), findsNothing);
+    expect(find.textContaining(_pupil), findsNothing);
+    expect(find.text('Private grade'), findsNothing);
+    expect(find.text('Approve'), findsNothing);
+    expect(find.text('Release'), findsNothing);
+    expect(find.text('Record mark'), findsNothing);
+    expect(t.takeException(), isNull);
+    expect(api.calls.map((r) => r.path), [
+      membershipPath,
+      _exams,
+      _roster,
+      _mark,
+      _exams,
+      _roster,
+      membershipPath,
+    ]);
+    expect(
+      api.calls.every(
+        (r) =>
+            r.method == 'GET' &&
+            !r.followRedirects &&
+            r.headers['Cache-Control'] == 'no-store',
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'manage and schedule without distinct mark grant neither offer nor read',
+    (t) async {
+      final api = _MarksFake(grants: ['exams.manage', 'exams.read']);
+      await mount(t, api);
+      await t.drag(find.byType(Scrollable).first, const Offset(0, -2400));
+      await t.pumpAndSettle();
+      expect(find.text(_entry), findsNothing);
+      expect(
+        api.calls.where(
+          (r) => r.path == _exams || r.path == _roster || r.path == _mark,
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets('unset maximum is not a mark selector or request', (t) async {
+    final api = _MarksFake(grants: ['exams.marks.enter'])..maximum = null;
+    await mount(t, api);
+    await tap(t, _entry);
+    await tap(t, _title);
+    expect(
+      find.textContaining('No permanent mark maximum is set'),
+      findsOneWidget,
+    );
+    expect(
+      api.calls.where((r) => r.path == _roster || r.path == _mark),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'exact student must remain on the fresh private roster before asking for their mark',
+    (t) async {
+      final api = _MarksFake(grants: ['exams.marks.publish']);
+      await mount(t, api);
+      await selectExam(t);
+      api.hiddenBefore = true;
+      await tap(t, _name);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining(_name), findsNothing);
+      expect(api.exactCount, 0);
+    },
+  );
+
+  testWidgets(
+    'exact mark success remains invisible if the final roster loses the selected student',
+    (t) async {
+      final api = _MarksFake()..hiddenAfter = true;
+      await mount(t, api);
+      await selectExam(t);
+      await tap(t, _name);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_score), findsNothing);
+      expect(find.textContaining(_name), findsNothing);
+      expect(api.exactCount, 1);
+      expect(api.calls.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets('final roster refusal discards an otherwise valid private mark', (
+    t,
+  ) async {
+    final api = _MarksFake()..lateRosterStatus = 403;
+    await mount(t, api);
+    await selectExam(t);
+    await tap(t, _name);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(_score), findsNothing);
+    expect(find.textContaining(_name), findsNothing);
+    expect(api.exactCount, 1);
+    expect(api.calls.last.path, _roster);
+  });
+
+  testWidgets('late membership denial suppresses the exact mark and name', (
+    t,
+  ) async {
+    final api = _MarksFake()..revokeAfter = true;
+    await mount(t, api);
+    await selectExam(t);
+    await tap(t, _name);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(_score), findsNothing);
+    expect(find.textContaining(_name), findsNothing);
+    expect(api.exactCount, 1);
+    expect(api.calls.last.path, membershipPath);
+  });
+
+  testWidgets(
+    'incomplete and contradictory receipt never display; explicit exact recheck recovers',
+    (t) async {
+      final normal = jsonEncode(_recorded());
+      final samples = <ResponseBody>[
+        _wire(_recorded(), code: 206),
+        _wire(_recorded(), ranged: true),
+        _wire(_recorded(), private: false),
+        _wire(_recorded(), type: 'text/html'),
+        _wire({..._recorded(), 'maximumPoints': 81}),
+        _wire({..._recorded(), 'approvedVersion': null, 'releasedVersion': 2}),
+        _wire({..._recorded(), 'points': 80.01}),
+        _wire({..._recorded(), 'points': null}),
+        _wire(
+          null,
+          raw: normal.replaceFirst('"points":', r'"po\u0069nts":7,"points":'),
+        ),
+        _wire(null, raw: normal.padRight(4097)),
+        _wire(null, code: 404),
+      ];
+      var index = 0;
+      final api = _MarksFake()
+        ..onMark = () =>
+            index < samples.length ? samples[index++] : _wire(_recorded());
+      await mount(t, api);
+      await selectExam(t);
+      await tap(t, _name);
+      for (var i = 0; i < samples.length; i++) {
+        expect(find.text(_error), findsOneWidget, reason: 'envelope $i');
+        expect(find.text(_score), findsNothing);
+        expect(find.textContaining(_name), findsNothing);
+        await tap(t, 'Try again');
+      }
+      expect(find.text(_score), findsOneWidget);
+      expect(api.exactCount, samples.length + 1);
+      expect(
+        api.calls.where((r) => r.path == _mark).every((r) => r.method == 'GET'),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'relock while final permission check is pending suppresses late verified body',
+    (t) async {
+      final pending = Completer<ResponseBody>();
+      final api = _MarksFake()..lateMembership = pending.future;
+      await mount(t, api);
+      await selectExam(t);
+      await tap(t, _name, settle: false);
+      for (
+        var i = 0;
+        i < 30 &&
+            (api.exactCount == 0 || api.calls.last.path != membershipPath);
+        i++
+      ) {
+        await t.pump(const Duration(milliseconds: 30));
+      }
+      expect(api.exactCount, 1);
+      final last = api.calls.last;
+      expect(last.path, membershipPath);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await t.pump();
+      expect(last.cancelToken?.isCancelled, isTrue);
+      api.lateMembership = null;
+      pending.complete(
+        _wire([
+          {...activeMember, 'permissions': api.grants},
+        ]),
+      );
+      await t.pumpAndSettle();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text(_score), findsNothing);
+      expect(find.textContaining(_name), findsNothing);
+      expect(api.exactCount, 1);
+    },
+  );
+
+  testWidgets(
+    'visible second roster page stays exact through selection and Back',
+    (t) async {
+      String filler(int i) =>
+          'bf72a4ad-2d28-415f-8d2a-${i.toString().padLeft(12, '0')}';
+      final api = _MarksFake()
+        ..rosterFirst = [
+          ...List.generate(
+            15,
+            (i) => _studentRow(filler(i + 1), 'Filler student ${i + 1}'),
+          ),
+          _studentRow(_pupil, _name),
+        ]
+        ..rosterNext = [_studentRow(_pupil, _name)];
+      await mount(t, api);
+      await tap(t, _entry);
+      await tap(t, _title);
+      expect(find.text(_name), findsNothing);
+      await tap(t, 'Next page');
+      await tap(t, _name);
+      expect(find.text(_score), findsOneWidget);
+      await tap(t, 'Back to this exam roster');
+      expect(find.text(_name), findsOneWidget);
+      expect(find.text('Filler student 1'), findsNothing);
+      expect(
+        api.calls
+            .where((r) => r.path == _roster)
+            .skip(1)
+            .map((r) => r.queryParameters['after']),
+        everyElement(filler(15)),
+      );
+      expect(api.exactCount, 1);
+    },
+  );
+}

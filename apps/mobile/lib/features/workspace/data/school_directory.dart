@@ -106,6 +106,7 @@ part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'staff_exam_schedule.dart';
+part 'staff_recorded_marks.dart';
 part 'staff_grade_scales.dart';
 part 'staff_report_templates.dart';
 part 'released_report_cards.dart';
@@ -242,6 +243,10 @@ class SchoolMembership {
   bool get canReadPinnedStaffExamSchedule =>
       canReadStaffExamSchedule &&
       permissions.contains('workspace_quick_links.read');
+  bool get canReadStaffRecordedMarks =>
+      permissions.contains('exams.marks.enter') ||
+      permissions.contains('exams.marks.approve') ||
+      permissions.contains('exams.marks.publish');
   bool get canReadStaffGradeScales => permissions.contains('exams.manage');
   bool get canReadStaffReportTemplates =>
       permissions.contains('reports.cards.template') ||
@@ -508,6 +513,7 @@ class SchoolDirectory {
   final Object _ownHomeworkAuthority = Object();
   final Object _personalExamAuthority = Object();
   final Object _staffExamScheduleAuthority = Object();
+  final Object _staffRecordedMarkAuthority = Object();
   final Object _staffGradeScaleAuthority = Object();
   final Object _staffReportTemplatesAuthority = Object();
   final Object _reportsAuthority = Object();
