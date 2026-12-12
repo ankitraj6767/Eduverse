@@ -90,6 +90,67 @@ class _RawAvailabilityAdapter extends DirectoryAdapter {
   }
 }
 
+const _openMatched = 'Open this released report';
+const _privateRemark = 'Synthetic independently released remark';
+
+String _cursor(int n) =>
+    'a30bdee4-4b8c-4eae-980b-${n.toString().padLeft(12, '0')}';
+
+Map<String, Object?> _handoffRow(int n) => {
+  ..._signal(n),
+  'cursor': _cursor(n),
+  'termLabel': 'Historical term $n',
+  'templateLabel': 'Progress card',
+};
+
+String _exactFor(int n) =>
+    '${_linked('$_scope/academic-years/$_year/terms/${_term(n)}/my-report-card', 1)}/exact';
+
+Map<String, Object?> _reportBody(int n) => {
+  'version': 9,
+  'studentName': 'Synthetic learner',
+  'classLabel': 'Primary',
+  'section': 'C',
+  'termLabel': 'Historical term $n',
+  'templateLabel': 'Progress card',
+  'sections': [
+    {'kind': 'TEACHER_REMARKS', 'heading': 'Reflections'},
+  ],
+  'exams': [],
+  'attendance': [],
+  'teacherRemarks': _privateRemark,
+  'principalRemarks': null,
+};
+
+class _HandoffAdapter extends DirectoryAdapter {
+  _HandoffAdapter(super.reply);
+
+  String? signalCache = 'no-store';
+  String signalMedia = 'application/json';
+  bool signalRanged = false;
+  bool detailPrivate = true;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.path == _linked(_available, 1)) {
+      response.headers[Headers.contentTypeHeader] = [signalMedia];
+      if (signalCache != null) {
+        response.headers['cache-control'] = [signalCache!];
+      }
+      if (signalRanged) response.headers['content-range'] = ['bytes 0-90/180'];
+    }
+    if (detailPrivate && options.path.endsWith('/exact')) {
+      response.headers['cache-control'] = ['no-store'];
+    }
+    return response;
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -598,6 +659,241 @@ void main() {
       expect(wire.requests.where((r) => r.path == checkPath), hasLength(1));
       expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'guardian checks one signal then opens the independently reread exact page-two report',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.binding.setSurfaceSize(const Size(365, 705));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final last = SchoolDirectory.pageSize + 1;
+      final pageAfter = _cursor(last - 1);
+      final history = _linked(_list, 1);
+      final signal = _linked(_available, 1);
+      final exact = _exactFor(last);
+      final wire = _HandoffAdapter((r) {
+        if (r.path == history) {
+          return (
+            200,
+            r.queryParameters['after'] == pageAfter
+                ? [_handoffRow(last)]
+                : List.generate(last - 1, (i) => _handoffRow(i + 1)),
+          );
+        }
+        if (r.path == signal) return (200, [_signal(1), _signal(last)]);
+        if (r.path == exact) return (200, _reportBody(last));
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      await tap(tester, 'Next page');
+      expect(find.text('Historical term $last'), findsOneWidget);
+      expect(find.text('Historical term 1'), findsNothing);
+      final beforeCheck = wire.requests.length;
+      await tap(tester, _check);
+      expect(wire.requests.skip(beforeCheck).map((r) => r.path), [signal]);
+      // Named stock witness: the existing boolean is visible but cannot open
+      // its uniquely matched report on the currently selected source page.
+      expect(find.textContaining(_some), findsOneWidget);
+      // The narrow viewport lazily builds only the first notice rows. Scroll
+      // normally before checking the action, without assuming it exists.
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -280));
+      await tester.pumpAndSettle();
+      expect(find.text(_openMatched), findsOneWidget);
+      for (final hidden in [
+        _term(last),
+        pageAfter,
+        _privateRemark,
+        'Historical term $last',
+        'Synthetic learner',
+      ]) {
+        expect(find.text(hidden), findsNothing);
+      }
+
+      final beforeOpen = wire.requests.length;
+      await tap(tester, _openMatched);
+      expect(find.text(_privateRemark), findsOneWidget);
+      final reads = wire.requests.skip(beforeOpen).toList();
+      expect(reads.map((r) => r.path), [childrenPath, history, exact]);
+      expect(reads[1].queryParameters, {
+        'limit': SchoolDirectory.pageSize,
+        'after': pageAfter,
+      });
+      expect(reads.last.queryParameters, isEmpty);
+      expect(reads.last.headers['X-Eduverse-Report-Cursor'], _cursor(last));
+      expect(reads.last.headers['X-Eduverse-Report-Version'], '9');
+      expect(reads.last.followRedirects, isFalse);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Historical term $last'), findsOneWidget);
+      expect(find.text('Historical term 1'), findsNothing);
+      expect(find.text(_openMatched), findsNothing);
+      expect(wire.requests.last.queryParameters['after'], pageAfter);
+      expect(wire.requests.where((r) => r.path == exact), hasLength(1));
+      expect(
+        wire.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'no opening action for no version match, multiple matches or incomplete signal',
+    (tester) async {
+      final history = _linked(_list, 1);
+      final signal = _linked(_available, 1);
+      Object body = [
+        {..._signal(1), 'version': 8},
+      ];
+      var status = 200;
+      final wire = _HandoffAdapter((r) {
+        if (r.path == history) return (200, [_handoffRow(1), _handoffRow(2)]);
+        if (r.path == signal) return (status, body);
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+
+      Future<void> hasNoOpening() async {
+        final before = wire.requests.length;
+        await tap(tester, _check);
+        expect(wire.requests.skip(before).map((r) => r.path), [signal]);
+        expect(find.text(_openMatched), findsNothing);
+        expect(find.text(_privateRemark), findsNothing);
+        if (status == 200) {
+          expect(find.textContaining(_some), findsOneWidget);
+          await tap(tester, 'Return to report cards');
+        } else {
+          expect(find.textContaining(_some), findsNothing);
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await hasNoOpening();
+      body = [_signal(1), _signal(2)];
+      await hasNoOpening();
+      body = [_signal(1)];
+      wire.signalRanged = true;
+      await hasNoOpening();
+      wire.signalRanged = false;
+      wire.signalCache = null;
+      await hasNoOpening();
+      wire.signalCache = 'no-store';
+      wire.signalMedia = 'text/plain';
+      await hasNoOpening();
+      wire.signalMedia = 'application/json';
+      status = 206;
+      await hasNoOpening();
+      status = 404;
+      await hasNoOpening();
+      expect(wire.requests.any((r) => r.path.contains('/terms/')), isFalse);
+      expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'replacement after signal requires the old exact report and never opens the replacement',
+    (tester) async {
+      final history = _linked(_list, 1);
+      final signal = _linked(_available, 1);
+      bool changed = false;
+      final wire = _HandoffAdapter((r) {
+        if (r.path == history) {
+          return (
+            200,
+            [
+              changed ? {..._handoffRow(1), 'version': 10} : _handoffRow(1),
+            ],
+          );
+        }
+        if (r.path == signal) return (200, [_signal(1)]);
+        if (r.path == _exactFor(1)) return (200, _reportBody(1));
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      await tap(tester, _check);
+      expect(find.text(_openMatched), findsOneWidget);
+      changed = true;
+      final before = wire.requests.length;
+      await tap(tester, _openMatched);
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        childrenPath,
+        history,
+      ]);
+      expect(find.text('Released report card not available'), findsOneWidget);
+      expect(find.text(_privateRemark), findsNothing);
+      expect(wire.requests.any((r) => r.path.contains('/terms/')), isFalse);
+      await tap(tester, 'Back to report cards');
+      expect(find.text('Progress card · Released version 10'), findsOneWidget);
+      expect(find.text(_openMatched), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'guardian link revoked after the signal blocks open without consulting any report or sibling',
+    (tester) async {
+      final history = _linked(_list, 1);
+      final signal = _linked(_available, 1);
+      var linkRevoked = false;
+      final wire = _HandoffAdapter((r) {
+        if (r.path == childrenPath && linkRevoked) return (200, [child(2)]);
+        if (r.path == history) return (200, [_handoffRow(1)]);
+        if (r.path == signal) return (200, [_signal(1)]);
+        if (r.path == _exactFor(1)) return (200, _reportBody(1));
+        return _reply(r);
+      });
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      await tap(tester, _check);
+      expect(find.text(_openMatched), findsOneWidget);
+      linkRevoked = true;
+      final before = wire.requests.length;
+      await tap(tester, _openMatched);
+      expect(wire.requests.skip(before).map((r) => r.path), [childrenPath]);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_openMatched), findsNothing);
+      expect(find.text(_privateRemark), findsNothing);
+      expect(wire.requests.any((r) => r.path == _linked(_list, 2)), isFalse);
+    },
+  );
+
+  testWidgets(
+    'handoff does not display an exact report if its private envelope is missing',
+    (tester) async {
+      final history = _linked(_list, 1);
+      final signal = _linked(_available, 1);
+      final exact = _exactFor(1);
+      final wire = _HandoffAdapter((r) {
+        if (r.path == history) return (200, [_handoffRow(1)]);
+        if (r.path == signal) return (200, [_signal(1)]);
+        if (r.path == exact) return (200, _reportBody(1));
+        return _reply(r);
+      })..detailPrivate = false;
+      await mount(tester, wire);
+      await tap(tester, 'Linked report cards');
+      await tap(tester, 'Linked child 1');
+      await tap(tester, _check);
+      expect(find.text(_openMatched), findsOneWidget);
+      await tap(tester, _openMatched);
+      expect(find.text('Report card could not be verified'), findsOneWidget);
+      expect(find.text(_privateRemark), findsNothing);
+      expect(
+        wire.requests
+            .where((r) => r.path.contains('/terms/'))
+            .map((r) => r.path),
+        [exact],
+      );
     },
   );
 

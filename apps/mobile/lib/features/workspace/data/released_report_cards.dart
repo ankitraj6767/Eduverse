@@ -432,7 +432,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       rows.length == SchoolDirectory.pageSize
           ? ReportCardCursor._(scope, child?._id, rows.last._cursor)
           : null,
-      ReportAvailabilityAccess._(scope, child),
+      ReportAvailabilityAccess._(scope, child, child == null ? const [] : rows),
       verifiedChildName,
       after,
     );

@@ -3,12 +3,22 @@ part of 'school_directory.dart';
 /// Minted only after the existing report-list audience and list have passed.
 /// A supplied ID or a generic school membership cannot construct this proof.
 class ReportAvailabilityAccess {
-  const ReportAvailabilityAccess._(this._scope, this._child);
+  const ReportAvailabilityAccess._(
+    this._scope,
+    this._child,
+    this._originalPage,
+  );
   final _ReportScope _scope;
   final ReportCardChild? _child;
+  final List<ReportCardSelection> _originalPage;
 }
 
 enum ReportAvailability { none, recent }
+
+typedef ReportAvailabilityHandoff = ({
+  ReportAvailability status,
+  ReportCardSelection? exactSelection,
+});
 
 // Twenty canonical rows use a few KiB; leave room for valid JSON escaping
 // and whitespace, but cap bytes before UTF-8/JSON decoding or copying.
@@ -20,6 +30,32 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
     ReportAvailabilityAccess proof, {
     ReportCardChild? child,
     required CancelToken cancel,
+  }) async => (await _checkReportAvailability(
+    school,
+    proof,
+    child: child,
+    cancel: cancel,
+  )).status;
+
+  Future<ReportAvailabilityHandoff> checkLinkedReportAvailabilityHandoff(
+    SchoolMembership school,
+    ReportAvailabilityAccess proof, {
+    required ReportCardChild child,
+    required CancelToken cancel,
+  }) => _checkReportAvailability(
+    school,
+    proof,
+    child: child,
+    cancel: cancel,
+    allowHandoff: true,
+  );
+
+  Future<ReportAvailabilityHandoff> _checkReportAvailability(
+    SchoolMembership school,
+    ReportAvailabilityAccess proof, {
+    ReportCardChild? child,
+    required CancelToken cancel,
+    bool allowHandoff = false,
   }) async {
     bool current() =>
         !_session.protectedReadsSuspended &&
@@ -71,7 +107,30 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
         bytes.addAll(chunk);
       }
       if (!current() || !_session.isCurrent(lease)) throw _signedOut;
-      return _AvailabilityJson(utf8.decode(bytes)).parse();
+      final parser = _AvailabilityJson(utf8.decode(bytes));
+      if (!allowHandoff ||
+          child == null ||
+          !_canOfferAvailabilityHandoff(response.headers)) {
+        return (status: parser.parse(), exactSelection: null);
+      }
+      // Only a selection originally minted by the normal complete report list
+      // can leave this check. Signal tuples are neither returned nor turned
+      // into cursors. Opening still rereads that exact list and report.
+      var matches = 0;
+      ReportCardSelection? matched;
+      final status = parser.parse(
+        onRow: (year, term, version) {
+          for (final row in proof._originalPage) {
+            if (row._yearId == year &&
+                row._termId == term &&
+                row.version == version) {
+              matches++;
+              matched = row;
+            }
+          }
+        },
+      );
+      return (status: status, exactSelection: matches == 1 ? matched : null);
     } on DioException catch (failure) {
       if (!current() || !_session.isCurrent(lease)) throw _signedOut;
       throw switch (failure.response?.statusCode) {
@@ -90,6 +149,34 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
   }
 }
 
+bool _canOfferAvailabilityHandoff(Headers headers) {
+  final entries = headers.map.entries;
+  if (entries.any((header) => header.key.toLowerCase() == 'content-range')) {
+    return false;
+  }
+  final media = entries
+      .where((header) => header.key.toLowerCase() == 'content-type')
+      .expand((header) => header.value)
+      .toList();
+  if (media.length != 1 || !_exactUtf8JsonMedia.hasMatch(media.single.trim())) {
+    return false;
+  }
+  final cache = entries
+      .where((header) => header.key.toLowerCase() == 'cache-control')
+      .expand((header) => header.value)
+      .expand((value) => value.split(','))
+      .map((part) => part.trim().toLowerCase())
+      .toList();
+  const allowed = {
+    'no-store',
+    'private',
+    'no-cache',
+    'max-age=0',
+    'must-revalidate',
+  };
+  return cache.contains('no-store') && cache.every(allowed.contains);
+}
+
 // The projection has one nonrecursive grammar: an array of at most twenty
 // flat rows, with these exact keys once each. Decode individual string
 // tokens, never a map, so escaped equivalents are also duplicate keys.
@@ -98,27 +185,33 @@ class _AvailabilityJson {
   final String _text;
   int _at = 0;
 
-  ReportAvailability parse() {
+  ReportAvailability parse({
+    void Function(String year, String term, int version)? onRow,
+  }) {
     _require(0x5b); // [
     var count = 0;
     final seen = <(String, String)>{};
     if (!_take(0x5d)) {
       do {
-        if (++count > 20 || !seen.add(_row())) throw _invalid;
+        if (++count > 20) throw _invalid;
+        final (year, term, version) = _row();
+        if (!seen.add((year, term))) throw _invalid;
+        onRow?.call(year, term, version);
       } while (_take(0x2c)); // ,
       _require(0x5d); // ]
     }
     _skipWhitespace();
     if (_at != _text.length) throw _invalid;
-    // No identifiers, count, or version leave the parser.
+    // The returned indicator has no identifiers, count or version.
     return count == 0 ? ReportAvailability.none : ReportAvailability.recent;
   }
 
-  (String, String) _row() {
+  (String, String, int) _row() {
     _require(0x7b); // {
     final keys = <String>{};
     String? year;
     String? term;
+    int? version;
     for (var field = 0; field < 3; field++) {
       if (field != 0) _require(0x2c); // ,
       final key = _string(64);
@@ -130,16 +223,16 @@ class _AvailabilityJson {
         case 'termId':
           term = _uuidValue();
         case 'version':
-          _version();
+          version = _version();
         default:
           throw _invalid;
       }
     }
     _require(0x7d); // }
-    if (year == null || term == null || !keys.contains('version')) {
+    if (year == null || term == null || version == null) {
       throw _invalid;
     }
-    return (year, term);
+    return (year, term, version);
   }
 
   String _uuidValue() {
@@ -150,7 +243,7 @@ class _AvailabilityJson {
     return value;
   }
 
-  void _version() {
+  int _version() {
     _skipWhitespace();
     final start = _at;
     if (start >= _text.length || _text.codeUnitAt(start) == 0x30) {
@@ -163,6 +256,7 @@ class _AvailabilityJson {
     }
     final num = int.tryParse(_text.substring(start, _at));
     if (num == null || num < 1 || num > 9007199254740991) throw _invalid;
+    return num;
   }
 
   String _string(int maxLength) {

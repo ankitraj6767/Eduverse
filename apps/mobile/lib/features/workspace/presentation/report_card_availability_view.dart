@@ -7,6 +7,7 @@ class _ReportAvailabilityView extends StatelessWidget {
     required this.access,
     required this.runtime,
     required this.back,
+    required this.openReport,
     required this.forgetChildPage,
     super.key,
   });
@@ -15,25 +16,32 @@ class _ReportAvailabilityView extends StatelessWidget {
   final ReportAvailabilityAccess access;
   final WorkspaceRuntime runtime;
   final VoidCallback back;
+  final ValueChanged<ReportCardSelection> openReport;
   final VoidCallback forgetChildPage;
 
   @override
   Widget build(
     BuildContext context,
-  ) => _WorkspacePager<ReportAvailability, Never>(
+  ) => _WorkspacePager<ReportAvailabilityHandoff, Never>(
     load: (_, cancel) => _reportRead(
-      runtime.directory.checkReportAvailability(
-        school,
-        access,
-        child: child,
-        cancel: cancel,
-      ),
+      child == null
+          ? runtime.directory
+                .checkReportAvailability(school, access, cancel: cancel)
+                .then<ReportAvailabilityHandoff>(
+                  (status) => (status: status, exactSelection: null),
+                )
+          : runtime.directory.checkLinkedReportAvailabilityHandoff(
+              school,
+              access,
+              child: child!,
+              cancel: cancel,
+            ),
       forgetChildPage,
     ),
     signOut: runtime.session.signOut,
     errorTitle: 'Report availability could not be checked',
     content: (data, _, _, _) => _List(
-      count: 3,
+      count: data.exactSelection == null ? 3 : 4,
       item: (_, index) => switch (index) {
         0 => _Heading(
           'Report availability',
@@ -41,12 +49,18 @@ class _ReportAvailabilityView extends StatelessWidget {
         ),
         1 => Semantics(
           liveRegion: true,
-          child: Text(switch (data) {
-            ReportAvailability.recent =>
-              'Report availability was found for this selection. Return to report cards to check access to the report.',
-            ReportAvailability.none =>
-              'No availability was found for this selection. This does not mean there are no released report cards.',
+          child: Text(switch (data.status) {
+            ReportAvailability.recent when data.exactSelection != null => 'Report availability was found for this selection. Open the matched release to check access.',
+            ReportAvailability.recent => 'Report availability was found for this selection. Return to report cards to check access to the report.',
+            ReportAvailability.none => 'No availability was found for this selection. This does not mean there are no released report cards.',
           }),
+        ),
+        2 when data.exactSelection != null => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => openReport(data.exactSelection!),
+            child: const Text('Open this released report'),
+          ),
         ),
         _ => Align(
           alignment: AlignmentDirectional.centerStart,

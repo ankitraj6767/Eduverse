@@ -1362,6 +1362,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         access: availability,
         runtime: widget.runtime,
         back: () => setState(() => _reportAvailability = null),
+        openReport: (selected) {
+          if (!currentChooserScope()) return;
+          setState(() {
+            _reportAvailability = null;
+            _reportCard = selected;
+          });
+        },
         forgetChildPage: forgetChildPage,
       );
     }
