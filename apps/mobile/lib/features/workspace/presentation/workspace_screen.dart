@@ -33,6 +33,7 @@ part 'staff_class_announcements_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
+part 'staff_class_closure_draft_view.dart';
 part 'staff_terminology_view.dart';
 part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
@@ -239,6 +240,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
+  StaffClassClosureAccess? _classClosureDraft;
+  final _classClosureForm = GlobalKey<_StaffClassClosureDraftViewState>();
+  final _closureFences = <StaffClassClosureFence>[];
   final _agendaKey = GlobalKey<_StaffClassAgendaViewState>();
   AssignedClass? _assigned;
   bool _showTimetable = false;
@@ -551,6 +555,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showStaffHomeworkDraftRelease = false;
       } else if (_showTimetable) {
         _showTimetable = false;
+      } else if (_classClosureDraft != null) {
+        final form = _classClosureForm.currentState;
+        if (form == null) {
+          _classClosureDraft = null;
+        } else {
+          form._requestClose();
+        }
+        return;
       } else if (_classAgenda != null) {
         if (_agendaKey.currentState?._back() ?? false) return;
         _classAgenda = null;
@@ -1681,6 +1693,28 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final course = _course;
     final runtime = widget.runtime;
     if (course != null && year != null) {
+      if (_classClosureDraft case final access?) {
+        return _StaffClassClosureDraftView(
+          key: _classClosureForm,
+          access: access,
+          school: school,
+          runtime: runtime,
+          isFenced: (day) =>
+              _closureFences.any((fence) => fence.matches(access, day)),
+          onClose: (fence) {
+            if (!mounted ||
+                !identical(_classClosureDraft, access) ||
+                !identical(_school, school) ||
+                !identical(widget.runtime, runtime)) {
+              return;
+            }
+            setState(() {
+              if (fence != null) _closureFences.add(fence);
+              _classClosureDraft = null;
+            });
+          },
+        );
+      }
       final agenda = _classAgenda;
       if (agenda != null) {
         return _StaffClassAgendaView(
@@ -1738,6 +1772,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             rosterAvailable: school.canReadRosters,
             attendanceAvailable: school.canReadClassAttendance,
             open: _selectClassTool,
+            openClosureDraft: school.canDraftClassClosure
+                ? () => setState(() {
+                    _classClosureDraft = runtime.directory
+                        .staffClassClosureAccess(school, year, course);
+                  })
+                : null,
             openAgenda: school.canReadStaffClassAgenda
                 ? () => setState(() {
                     _classAgenda = runtime.directory.staffClassAgendaAccess(
@@ -1772,7 +1812,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         );
       }
       final canOpenTools =
-          school.canReadRosters || school.canReadStaffClassAgenda;
+          school.canReadRosters ||
+          school.canReadStaffClassAgenda ||
+          school.canDraftClassClosure;
       return _AcademicTerminologyView(
         key: ValueKey(('academic-terms-classes', school.id, year.id)),
         school: school,

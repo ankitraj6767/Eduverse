@@ -13,6 +13,7 @@ class _ClassTools extends StatelessWidget {
     this.openAgenda,
     this.openAnnouncements,
     this.openHomeworkDraftRelease,
+    this.openClosureDraft,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -26,6 +27,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openAgenda;
   final VoidCallback? openAnnouncements;
   final VoidCallback? openHomeworkDraftRelease;
+  final VoidCallback? openClosureDraft;
   final String sectionLabel;
 
   int get _announcementPosition =>
@@ -34,9 +36,12 @@ class _ClassTools extends StatelessWidget {
   int get _homeworkDraftPosition =>
       _announcementPosition + (openAnnouncements == null ? 0 : 1);
 
+  int get _closurePosition =>
+      _homeworkDraftPosition + (openHomeworkDraftRelease == null ? 0 : 1);
+
   @override
   Widget build(BuildContext context) => _List(
-    count: _homeworkDraftPosition + (openHomeworkDraftRelease == null ? 0 : 1),
+    count: _closurePosition + (openClosureDraft == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -86,6 +91,15 @@ class _ClassTools extends StatelessWidget {
             onTap: openHomeworkDraftRelease,
           ),
         ),
+      _ when openClosureDraft != null && i == _closurePosition => Card(
+        child: ListTile(
+          leading: const Icon(Icons.edit_calendar_outlined),
+          title: const Text('Draft class closure'),
+          subtitle: const Text('Prepare one private date for this class only.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openClosureDraft,
+        ),
+      ),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),

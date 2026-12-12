@@ -58,6 +58,7 @@ part 'assigned_timetable.dart';
 part 'learner_day_timetable.dart';
 part 'assigned_lesson_plan.dart';
 part 'staff_class_agenda.dart';
+part 'staff_class_closure_draft.dart';
 part 'staff_terminology.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
@@ -229,6 +230,8 @@ class SchoolMembership {
   bool get canReadStaffTransportAssignments =>
       canReadStudents && permissions.contains('transport.assignments.manage');
   bool get canReadAcademics => permissions.contains('academics.read');
+  bool get canDraftClassClosure =>
+      canReadAcademics && permissions.contains('calendar.manage');
   bool get _hasStaffCalendar =>
       permissions.contains('calendar.read') ||
       permissions.contains('calendar.manage');
