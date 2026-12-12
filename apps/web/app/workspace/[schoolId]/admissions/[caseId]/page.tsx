@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
-import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement } from '../../../../../lib/academic-placement-entry';
+import { academicPlacementPath, canOpenAcademicPlacement, sealAdmissionPlacement, sealAdmissionPlacementHistory } from '../../../../../lib/academic-placement-entry';
 import { ApiError } from '../../../../../lib/api';
 import {admissionGuardianHandoffPath,canUseAdmissionGuardianHandoff,sealAdmissionGuardianHandoff} from '../../../../../lib/admission-guardian-handoff';
 import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvoiceReview } from '../../../../../lib/admission-invoice-review';
@@ -13,6 +13,7 @@ import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseRec
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
+import { canReadRecordedPlacementHistory, recordedPlacementHistoryPath } from '../../../../../lib/recorded-placement-history';
 import { staffFormAnswers } from '../../../../../lib/managed-admission-forms';
 import { EduverseMark } from '../../../../mark';
 import { onAdmissionError, schoolForAdmissions } from '../access';
@@ -120,12 +121,18 @@ export default async function AdmissionCasePage({params, searchParams}: {
   // Do not turn a missing or inaccessible enrollment into that recovery state.
   if (answersRead.kind === 'unavailable' && !enrolled && enrollmentRead?.kind !== 'unavailable') throw answersRead.error;
   const answers = answersRead.kind === 'loaded' ? answersRead.answers : null;
+  const placementOrigin = {
+    caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
+    ...(after >= 0 ? {revisionAfter:after} : {}),
+  };
   const placementSelection = !historyUnavailable && !historyConflict && enrolled && canOpenAcademicPlacement(school.permissions)
-    ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
-      caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
-      ...(after >= 0 ? {revisionAfter:after} : {}),
-    }) : null;
+    ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, placementOrigin) : null;
   const placementLink = placementSelection ? academicPlacementPath(school.id, placementSelection) : null;
+  const placementHistoryLink = !historyUnavailable && !historyConflict && enrolled && !placementLink &&
+    canReadRecordedPlacementHistory(school.permissions)
+    ? recordedPlacementHistoryPath(school.id,enrolled.studentId) + '?' + new URLSearchParams({
+      admission:await sealAdmissionPlacementHistory(key(),token,school.id,enrolled.studentId,placementOrigin),
+    }) : null;
   const invoiceReview = !historyUnavailable && !historyConflict && enrolled && canReviewAdmissionInvoices(school.permissions)
     ? admissionInvoiceReviewPath(school.id,record.id,await sealAdmissionInvoiceReview(key(),token,{
       school:school.id,caseReturn:{caseId:record.id,caseListAfter:returnCursor.success ? returnCursor.data : undefined,
@@ -176,6 +183,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
           {guardianHandoff&&<p><a className="button secondary" href={guardianHandoff}>Set up guardian access for this enrolled student</a></p>}
           {invoiceReview && <p><a className="button secondary" href={invoiceReview}>Review this student's issued invoices</a></p>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
+          {placementHistoryLink && <p><a className="button secondary" href={placementHistoryLink} referrerPolicy="no-referrer">Review recorded class placements</a></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
           {moveStatus === 'read-only' && <p className="hint">You can review this case, but your role cannot move it to another stage.</p>}
           {moveStatus === 'decision-restricted' && <p className="hint">Only staff with decision permission can select a final outcome.</p>}

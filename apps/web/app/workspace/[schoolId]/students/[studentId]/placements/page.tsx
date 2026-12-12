@@ -1,5 +1,8 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
+import {admissionPlacementReturnPath,openAdmissionPlacementHistory} from '../../../../../../lib/academic-placement-entry';
+import {enrollmentForCaseStatus} from '../../../../../../lib/admissions';
+import {key} from '../../../../../../lib/auth';
 import {academicView,signedSchool} from '../../../../../../lib/academic-view';
 import {ApiError,response} from '../../../../../../lib/api';
 import {cursorSchema,schoolIdSchema} from '../../../../../../lib/contracts';
@@ -20,7 +23,7 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
   const studentKey=schoolIdSchema.safeParse(studentId);
   const query=await searchParams;
   const from=cursorSchema.safeParse(query.from??'');
-  if(!studentKey.success||!from.success||Object.keys(query).some(name=>name!=='from'))notFound();
+  if(!studentKey.success||!from.success||Object.keys(query).some(name=>name!=='from'&&name!=='admission'))notFound();
   const {school,token}=await signedSchool(schoolId);
   if(!canReadRecordedPlacementHistory(school.permissions))notFound();
   const record=await academicView(studentRecord(token,school.id,studentKey.data));
@@ -30,15 +33,24 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
         error instanceof TypeError||error instanceof DOMException&&['AbortError','TimeoutError'].includes(error.name))return null;
       throw error;
     });
+  // The sealed hint can't grant history or case access. Keep ordinary history
+  // independent if the optional currently authorized enrollment cannot match.
+  const origin=school.permissions.includes('admissions.read')&&typeof query.admission==='string'
+    ? await openAdmissionPlacementHistory(key(),query.admission,token,school.id,record.id) : undefined;
+  const enrolled=view&&origin ? await enrollmentForCaseStatus(token,school.id,origin.caseId).catch(()=>null) : null;
+  const caseBack=origin&&enrolled?.studentId===record.id&&enrolled.studentNumber===record.studentNumber
+    ? admissionPlacementReturnPath(school.id,origin) : null;
+  const retry=recordedPlacementHistoryPath(school.id,record.id,from.data);
   const back='/workspace/'+school.id+'/students/'+record.id+(from.data?'?'+new URLSearchParams({from:from.data}):'');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Recorded academic placements" caption="Private student record">
     <RevalidatePrivatePage/>
     <p><a className="text-link" href={back}>Back to this student record</a></p>
+    {caseBack&&<p><a className="text-link" href={caseBack} referrerPolicy="no-referrer">Back to this admission case</a></p>}
     <section className="panel" aria-labelledby="recorded-placements">
       <h2 id="recorded-placements">{view?record.displayName:'Could not verify recorded placements'}</h2>
       {!view?<><p role="status">No placement records are shown. Retry the same student’s history.</p>
-        <a className="button secondary" href={recordedPlacementHistoryPath(school.id,record.id,from.data)}>Retry this placement history</a></>:<>
+        <a className="button secondary" href={origin&&typeof query.admission==='string' ? retry+(from.data?'&':'?')+new URLSearchParams({admission:query.admission}) : retry}>Retry this placement history</a></>:<>
         <p>These are recorded class placements by academic year. They do not confirm current enrollment, transfers or promotions.</p>
         {view.items.length?<ol className="academic-list">{view.items.map(row=><li key={row.yearId}>
           <div><strong>{row.yearLabel}</strong>

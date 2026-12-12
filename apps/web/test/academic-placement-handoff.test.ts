@@ -47,6 +47,7 @@ const reportContextPath=years+'/'+year.id+'/terms/'+term+'/students/'+student.id
 
 const caseApi=root+'/admission-cases/'+admission.id,pipelineApi=root+'/admission-pipelines/'+admission.pipelineId;
 
+const unrelatedCaseApi=root+'/admission-cases/'+id(99);
 const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/students/'+student.id+'/placement';
 const provenanceApi=(learner:string)=>roster+'/'+learner+'/placement-provenance';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
@@ -94,6 +95,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     if(path===member)return Response.json([{...school,permissions},...(extraReportSchool?[{...school,id:extraReportSchool,permissions}]:[])]);
     if(path===caseApi)return caseReply?caseReply():caseStatus===200?Response.json({...admission,outcome:caseOutcome,revision:caseRevision,
       stageKey:caseOutcome==='ADMITTED'?'approved':'intake'}):new Response(null,{status:caseStatus});
+    if(path===unrelatedCaseApi+'/enrollment')return new Response(null,{status:404});
     if(path===caseApi+'/enrollment')return enrollmentStatus===200?Response.json({
       caseId:receiptCase,studentId:enrolledStudentId,studentNumber:student.studentNumber,enrolledAt:admissionTime,
     }):new Response(null,{status:enrollmentStatus});
@@ -223,6 +225,12 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:(query?:Query)=>page('students/[studentId]',query),academics:(query:Query)=>page('academics',query),
+    recordedPlacements:(query:Query)=>page('students/[studentId]/placements',query),
+    async historyOrigin(learner:string,caseId:string){
+      const {sealAdmissionPlacementHistory}=load(resolve(web,'lib/academic-placement-entry.ts')) as
+        typeof import('../lib/academic-placement-entry.ts');
+      return sealAdmissionPlacementHistory(secret,token,school.id,learner,{caseId});
+    },
     attendance:(query:Query)=>page('attendance',query),corrections:(query:Query)=>page('attendance/corrections',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
     reports:(query:Query,routeSchool?:string)=>page('report-cards',query,routeSchool),
     provenance:(query:Query)=>page('academics/placement-provenance',query),
@@ -1777,4 +1785,70 @@ test('a temporary initial report placement reproof offers only the same exact re
       assert.deepEqual(f.calls.slice(start).map(({path,method})=>[path,method]),[[member,'GET'],[placements,'GET']]);
     }
   }
+});
+
+
+test('admission readers can review the exact enrolled learner’s recorded placements and return to the same case context',async()=>{
+  const permissions=['admissions.read','academics.read','students.read'];
+  const context={caseListAfter:id(12),revisionAfter:'1'};
+  const recordedRow={...placed(),yearLabel:year.label,startsOn:year.startsOn,endsOn:year.endsOn};
+  const f=fixture({permissions,placementStatus:()=>Response.json([recordedRow])});
+  const admitted=await f.admission(context);
+  assert.doesNotMatch(admitted,/Continue to class placement|Confirm placement/);
+  const history=extract(admitted,'Review recorded class placements');
+  assert.equal(history.path,profile+'/placements');
+  assert.deepEqual(Object.keys(history.query),['admission']);
+  assert.ok(!history.query.admission.includes(admission.id));
+  assert.ok(!history.query.admission.includes(context.caseListAfter));
+
+  const before=f.calls.length;
+  const view=await f.recordedPlacements(history.query);
+  assert.match(view,/Academic year 2026/);
+  assert.doesNotMatch(view,/Confirm placement|Place a student/);
+  assert.deepEqual(extract(view,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:context});
+  assert.deepEqual(f.paths().slice(before),[member,detail,placements,caseApi+'/enrollment']);
+  const manager=fixture({permissions:admissionGrants});
+  await assert.rejects(manager.academics({placement:history.query.admission}),denied);
+  assert.deepEqual(manager.paths(),[member]);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+  assert.deepEqual(f.revalidated,[]);
+
+  const managed=await fixture({permissions:admissionGrants}).admission(context);
+  assert.match(managed,/Continue to class placement/);
+  assert.doesNotMatch(managed,/Review recorded class placements/);
+  const noAcademicRead=await fixture({permissions:['admissions.read','students.read']}).admission(context);
+  assert.doesNotMatch(noAcademicRead,/Review recorded class placements/);
+  const unverifiedEnrollment=await fixture({permissions,enrollmentStatus:206}).admission(context);
+  assert.doesNotMatch(unverifiedEnrollment,/Review recorded class placements/);
+});
+
+test('an invalid, denied or unrelated admission origin does not change the ordinary exact recorded placement read',async()=>{
+  const permissions=['admissions.read','academics.read','students.read'];
+  const row={...placed(),yearLabel:year.label,startsOn:year.startsOn,endsOn:year.endsOn};
+  const source=fixture({permissions,placementStatus:()=>Response.json([row])});
+  const selected=extract(await source.admission(),'Review recorded class placements').query;
+  const separated=[
+    {fixture:fixture({permissions,token:'another synthetic session',placementStatus:()=>Response.json([row])}),query:selected,reads:[]},
+    {fixture:fixture({permissions:['academics.read','students.read'],placementStatus:()=>Response.json([row])}),query:selected,reads:[]},
+    {fixture:fixture({permissions,placementStatus:()=>Response.json([row])}),query:{admission:await source.historyOrigin(other.id,admission.id)},reads:[]},
+    {fixture:fixture({permissions,placementStatus:()=>Response.json([row])}),query:{admission:await source.historyOrigin(student.id,id(99))},reads:[unrelatedCaseApi+'/enrollment']},
+    {fixture:fixture({permissions,enrollmentStatus:403,placementStatus:()=>Response.json([row])}),query:selected,reads:[caseApi+'/enrollment']},
+    {fixture:fixture({permissions,enrolledStudentId:other.id,placementStatus:()=>Response.json([row])}),query:selected,reads:[caseApi+'/enrollment']},
+  ];
+  for(const {fixture:f,query,reads} of separated){
+    const html=await f.recordedPlacements(query);
+    assert.match(html,/Academic year 2026/);
+    assert.doesNotMatch(html,/Back to this admission case|Confirm placement|Synthetic other learner/);
+    assert.deepEqual(f.paths(),[member,detail,placements,...reads]);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+  const deniedHistory=fixture({permissions,placementStatus:403});
+  await assert.rejects(deniedHistory.recordedPlacements(selected),denied);
+  assert.deepEqual(deniedHistory.paths(),[member,detail,placements]);
+
+  const partial=fixture({permissions,placementStatus:()=>Response.json([row],{status:206})});
+  const html=await partial.recordedPlacements(selected);
+  assert.doesNotMatch(html,/Back to this admission case|Academic year 2026|Confirm placement/);
+  assert.deepEqual(extract(html,'Retry this placement history'),{path:profile+'/placements',query:selected});
+  assert.deepEqual(partial.paths(),[member,detail,placements]);
 });
