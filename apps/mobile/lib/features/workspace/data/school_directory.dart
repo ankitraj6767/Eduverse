@@ -77,6 +77,7 @@ part 'staff_event_capacity.dart';
 part 'facility_maintenance.dart';
 part 'staff_facility_triage.dart';
 part 'hostel_attendance.dart';
+part 'active_hostel_inventory.dart';
 part 'fee_plans.dart';
 part 'issued_invoice_reference.dart';
 part 'guardian_conferences.dart';
@@ -219,8 +220,10 @@ class SchoolMembership {
   bool get canReadOwnStaffFollowups =>
       permissions.contains('staff_followups.own');
   bool get canReadOwnStaffTime => permissions.contains('staff_time.self');
+  bool get canReadActiveHostelInventory =>
+      permissions.contains('hostel.inventory.read');
   bool get canBrowseHostelAttendance =>
-      permissions.contains('hostel.inventory.read') &&
+      canReadActiveHostelInventory &&
       permissions.contains('hostel.attendance.read');
   bool get canReportFacilityMaintenance =>
       canReadFacilityCatalogue &&

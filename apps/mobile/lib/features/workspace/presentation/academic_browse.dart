@@ -52,6 +52,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assets,
     required this.facilities,
     required this.hostelAttendance,
+    required this.activeHostelInventory,
     required this.staffLeave,
     required this.staffLeaveReview,
     required this.staffSurveys,
@@ -112,6 +113,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assets;
   final VoidCallback facilities;
   final VoidCallback hostelAttendance;
+  final VoidCallback activeHostelInventory;
   final VoidCallback staffLeave;
   final VoidCallback staffLeaveReview;
   final VoidCallback staffSurveys;
@@ -392,6 +394,14 @@ class _SchoolTools extends StatelessWidget {
               'Read item balances and their recorded movement history.',
           allowed: true,
           open: stock,
+        ),
+      if (school.canReadActiveHostelInventory)
+        _tool(
+          icon: Icons.bed_outlined,
+          label: 'Hostel room inventory',
+          description: 'Read active rooms, configured capacity and bed codes.',
+          allowed: true,
+          open: activeHostelInventory,
         ),
       if (school.canBrowseHostelAttendance)
         _tool(

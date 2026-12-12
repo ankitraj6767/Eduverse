@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, Offset, Scrollable, Size;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -99,6 +101,81 @@ Map<String, Object?> _mark(int n, String day, {String status = 'PRESENT'}) => {
   _ => (404, null),
 };
 
+final _inventoryRoom = '$_rooms/${_roomId(51)}';
+final _inventoryBeds = '$_inventoryRoom/beds';
+
+class _ActiveRoomInventoryAdapter extends DirectoryAdapter {
+  _ActiveRoomInventoryAdapter() : super(_standard);
+  List<String> permissions = const ['hostel.inventory.read'];
+  String? bad;
+  int exactReads = 0;
+  bool observedBeds = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final (status, body) = switch (path) {
+      membershipPath => (
+        200,
+        [
+          {
+            ..._member,
+            'permissions': bad == 'access-lost' && observedBeds
+                ? const <String>[]
+                : permissions,
+          },
+        ],
+      ),
+      _inventory => (200, {'canRead': true, 'canManage': false}),
+      _buildings => (200, [_building(1)]),
+      _ when path == '$_buildings/${_buildingId(1)}' => (200, _building(1)),
+      _ when path == _rooms => (
+        200,
+        options.queryParameters['after'] == null
+            ? List.generate(50, (i) => _room(i + 1))
+            : [_room(51)],
+      ),
+      _ when path == _inventoryRoom => (
+        200,
+        {
+          ..._room(51),
+          'revision': ++exactReads > 1 && bad == 'changed-room' ? 1 : 0,
+        },
+      ),
+      _ when path == _inventoryBeds => (
+        bad == 'partial' ? 206 : 200,
+        [
+          {
+            'id': _allocationId(1),
+            'buildingId': _buildingId(1),
+            'roomId': _roomId(bad == 'other-room' ? 52 : 51),
+            'code': 'INV-BED-1',
+            'active': true,
+            'revision': 0,
+          },
+        ],
+      ),
+      _ => _standard(options),
+    };
+    if (path == _inventoryBeds) observedBeds = true;
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (path == _inventoryBeds && bad == 'ranged')
+          'content-range': ['items 0-0/2'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -168,6 +245,125 @@ void main() {
     await tap(tester, _main);
     await tap(tester, _roomName);
   }
+
+  Future<void> openInventorySchool(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'inventory-only staff can inspect exact active room and return to the same room page',
+    (tester) async {
+      final adapter = _ActiveRoomInventoryAdapter();
+      await openInventorySchool(tester, adapter);
+      expect(find.text('Hostel roll call'), findsNothing);
+      expect(adapter.requests.any((r) => r.path.startsWith(_root)), isFalse);
+      expect(find.text('School tools · Read only'), findsOneWidget);
+      // Scroll to a stable neighboring tool so the baseline fails specifically
+      // for the missing inventory affordance, not an off-screen or wrong route.
+      await tester.scrollUntilVisible(
+        find.text('Student recognition').hitTestable(),
+        110,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 170));
+      await tester.pumpAndSettle();
+      final inventory = find.text('Hostel room inventory').hitTestable();
+      expect(inventory, findsOneWidget);
+      await tester.tap(inventory);
+      await tester.pumpAndSettle();
+      await tap(tester, _main);
+      await tap(tester, 'Next page');
+      await tap(tester, 'Synthetic extra room 51');
+      expect(find.text('Configured room capacity: 30'), findsOneWidget);
+      expect(find.text('Bed code: INV-BED-1'), findsOneWidget);
+      expect(find.textContaining('does not show vacancies'), findsOneWidget);
+      expect(find.text(_roomId(51), skipOffstage: false), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == '$_rooms/${_roomId(51)}')
+            .length,
+        2,
+      );
+      expect(
+        adapter.requests
+            .singleWhere((r) => r.path.endsWith('/beds'))
+            .queryParameters,
+        {'limit': 31},
+      );
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic extra room 51'), findsOneWidget);
+      final returns = adapter.requests.where((r) => r.path == _rooms);
+      expect(returns.last.queryParameters, {'limit': 50, 'after': _roomId(50)});
+      expect(
+        returns.where((r) => r.queryParameters['after'] == _roomId(50)).length,
+        2,
+      );
+      expect(adapter.requests.where((r) => r.path.endsWith('/beds')).length, 1);
+      expect(
+        adapter.requests.every(
+          (r) => r.method == 'GET' && !r.path.contains('/attendance'),
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  for (final bad in [
+    'partial',
+    'ranged',
+    'other-room',
+    'access-lost',
+    'changed-room',
+  ]) {
+    testWidgets(
+      'unverified exact room inventory does not show capacity or beds: $bad',
+      (tester) async {
+        final adapter = _ActiveRoomInventoryAdapter()..bad = bad;
+        await openInventorySchool(tester, adapter);
+        await tap(tester, 'Hostel room inventory');
+        await tap(tester, _main);
+        await tap(tester, 'Next page');
+        await tap(tester, 'Synthetic extra room 51');
+        expect(find.text('Configured room capacity: 30'), findsNothing);
+        expect(find.text('Bed code: INV-BED-1'), findsNothing);
+        expect(
+          adapter.requests.where((r) => r.path.endsWith('/beds')).length,
+          1,
+        );
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
+
+  testWidgets('manage-only hostel membership does not open private inventory', (
+    tester,
+  ) async {
+    final adapter = _ActiveRoomInventoryAdapter()
+      ..permissions = const ['hostel.inventory.manage'];
+    await openInventorySchool(tester, adapter);
+    expect(
+      find.text('Hostel room inventory', skipOffstage: false),
+      findsNothing,
+    );
+    expect(adapter.requests.any((r) => r.path.startsWith(_root)), isFalse);
+  });
 
   test(
     'chooser requires both read permissions and denies manage-only exact window',
