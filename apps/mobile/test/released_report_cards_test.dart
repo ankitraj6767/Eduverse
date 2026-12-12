@@ -14,7 +14,13 @@ import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable;
 
 import 'my_children_test.dart'
-    show activeMember, otherMember, child, childrenPath;
+    show
+        activeMember,
+        anotherSchoolId,
+        otherMember,
+        child,
+        childrenPath,
+        otherChildrenPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -44,7 +50,9 @@ Map<String, Object?> _summary(int i) => {
 };
 
 class _ReportDirectoryAdapter extends DirectoryAdapter {
-  _ReportDirectoryAdapter(super.reply);
+  _ReportDirectoryAdapter(super.reply, {this.otherPrivateReportList});
+
+  final String? otherPrivateReportList;
 
   @override
   Future<ResponseBody> fetch(
@@ -55,6 +63,7 @@ class _ReportDirectoryAdapter extends DirectoryAdapter {
     final response = await super.fetch(options, data, cancel);
     final path = options.path;
     if (path.startsWith('$_cards/children/') ||
+        path == otherPrivateReportList ||
         (path.contains('/my-report-card/children/') &&
             path.endsWith('/exact'))) {
       response.headers['cache-control'] = ['no-store'];
@@ -1820,6 +1829,118 @@ void main() {
       expect(adapter.requests.last.queryParameters, {'limit': 50});
       expect(find.textContaining(classLabel), findsNothing);
       expect(find.text(_remarks), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'same guardian school switch suppresses a deferred exact report with colliding local identity',
+    (tester) async {
+      const oakChild = 'Oak synthetic linked learner';
+      const cedarChild = 'Cedar synthetic linked learner';
+      const oakRemarks = 'Oak private synthetic report remark';
+      const cedarRemarks = 'Cedar private synthetic report remark';
+      final sameChild = child(1);
+      final sharedRow = _summary(1);
+      final oakExact = Completer<(int, Object?)>();
+      final cedarExact = Completer<(int, Object?)>();
+      final cedarCards = _familyCards.replaceFirst(schoolId, anotherSchoolId);
+      final cedarDetail = _familyDetail.replaceFirst(schoolId, anotherSchoolId);
+      final adapter = _ReportDirectoryAdapter(
+        (r) => switch (r.path) {
+          _memberships => (200, [activeMember, otherMember]),
+          childrenPath => (
+            200,
+            [
+              {...sameChild, 'displayName': oakChild},
+            ],
+          ),
+          otherChildrenPath => (
+            200,
+            [
+              {...sameChild, 'displayName': cedarChild},
+            ],
+          ),
+          _ when r.path == _familyCards || r.path == cedarCards => (
+            200,
+            [sharedRow],
+          ),
+          _ when r.path == _familyDetail => oakExact.future,
+          _ when r.path == cedarDetail => cedarExact.future,
+          _ => (404, null),
+        },
+        otherPrivateReportList: cedarCards,
+      );
+
+      Future<RequestOptions> openPending(String path) async {
+        final entry = find.text('Synthetic term 1').hitTestable();
+        expect(entry, findsOneWidget);
+        await tester.tap(entry);
+        for (
+          var i = 0;
+          i < 40 && !adapter.requests.any((r) => r.path == path);
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final exact = adapter.requests.singleWhere((r) => r.path == path);
+        expect(exact.headers[_cursorHeader], sharedRow['cursor']);
+        expect(exact.headers[_versionHeader], sharedRow['version'].toString());
+        expect(exact.cancelToken?.isCancelled, isFalse);
+        return exact;
+      }
+
+      Future<void> back() async {
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+      }
+
+      await mount(tester, adapter);
+      final signedGeneration = session.generation;
+      final signedEpoch = session.protectedReadEpoch;
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, oakChild);
+      final former = await openPending(_familyDetail);
+      expect(find.text(oakRemarks), findsNothing);
+
+      await back(); // Exact report → linked child's report history.
+      expect(former.cancelToken?.isCancelled, isTrue);
+      expect(oakExact.isCompleted, isFalse);
+      await back(); // Report history → linked child chooser.
+      await back(); // Linked child chooser → school features.
+      await back(); // School features → school chooser.
+      expect(find.text('Your schools'), findsOneWidget);
+      await tapInList(tester, 'Cedar Creek');
+      await tapInList(tester, 'Linked report cards');
+      expect(find.text(oakChild), findsNothing);
+      await tapInList(tester, cedarChild);
+
+      final current = await openPending(cedarDetail);
+      expect(oakExact.isCompleted, isFalse);
+      expect(cedarExact.isCompleted, isFalse);
+      expect(find.text(oakRemarks), findsNothing);
+      expect(find.text(cedarRemarks), findsNothing);
+
+      cedarExact.complete((200, {..._card, 'teacherRemarks': cedarRemarks}));
+      await tester.pumpAndSettle();
+      expect(find.text(cedarRemarks), findsOneWidget);
+      expect(find.text(oakRemarks), findsNothing);
+      expect(current.cancelToken?.isCancelled, isFalse);
+      expect(session.generation, signedGeneration);
+      expect(session.protectedReadEpoch, signedEpoch);
+      final requestCount = adapter.requests.length;
+
+      oakExact.complete((200, {..._card, 'teacherRemarks': oakRemarks}));
+      await tester.pumpAndSettle();
+      expect(find.text(oakRemarks), findsNothing);
+      expect(find.text(cedarRemarks), findsOneWidget);
+      expect(adapter.requests, hasLength(requestCount));
+      expect(
+        adapter.requests
+            .where((r) => r.path.contains('/my-report-card/'))
+            .map((r) => r.path),
+        [_familyDetail, cedarDetail],
+      );
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
