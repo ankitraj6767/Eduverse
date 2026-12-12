@@ -212,6 +212,9 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
   CancelToken? _placementsRequest;
   List<AdmissionRecordedPlacement>? _placements;
   bool _placementsUnverified = false;
+  CancelToken? _detailsRequest;
+  AdmissionRecordedPlacement? _detailsRow;
+  PlacementProvenance? _details;
 
   bool get _current =>
       mounted &&
@@ -258,6 +261,14 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
     _placementsRequest = null;
     _placements = null;
     _placementsUnverified = false;
+    _clearDetails();
+  }
+
+  void _clearDetails() {
+    _detailsRequest?.cancel();
+    _detailsRequest = null;
+    _detailsRow = null;
+    _details = null;
   }
 
   @override
@@ -268,7 +279,12 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
   }
 
   Future<void> _check() async {
-    if (!_current || _operation != null || _placementsRequest != null) return;
+    if (!_current ||
+        _operation != null ||
+        _placementsRequest != null ||
+        _detailsRequest != null) {
+      return;
+    }
     final token = CancelToken();
     setState(() {
       _confirmed = null;
@@ -299,6 +315,7 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
         !identical(_enrollment, receipt) ||
         !receipt.canReadRecordedPlacements ||
         _placementsRequest != null ||
+        _detailsRequest != null ||
         _operation != null) {
       return;
     }
@@ -329,6 +346,105 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
     });
   }
 
+  Future<void> _checkPlacementDetails(
+    ConfirmedAdmissionEnrollment receipt,
+    AdmissionRecordedPlacement row,
+  ) async {
+    if (!_current ||
+        !identical(_enrollment, receipt) ||
+        !receipt.canReadRecordedPlacementDetails ||
+        _placements?.contains(row) != true ||
+        _operation != null ||
+        _placementsRequest != null ||
+        _detailsRequest != null) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _clearDetails();
+      _detailsRow = row;
+      _detailsRequest = request;
+    });
+    PlacementProvenance? proof;
+    try {
+      proof = await _runtime.directory.admissionRecordedPlacementDetails(
+        _school,
+        receipt,
+        row,
+        cancel: request,
+      );
+    } on DirectoryFailure {
+      // No detail or current placement can be inferred from an uncertain read.
+    }
+    if (!_current ||
+        request.isCancelled ||
+        !identical(_detailsRequest, request) ||
+        !identical(_enrollment, receipt) ||
+        !identical(_detailsRow, row)) {
+      return;
+    }
+    setState(() {
+      _detailsRequest = null;
+      _details = proof;
+    });
+  }
+
+  List<Widget> _placementDetails(
+    BuildContext context,
+    ConfirmedAdmissionEnrollment receipt,
+    AdmissionRecordedPlacement row,
+  ) {
+    final selected = identical(_detailsRow, row);
+    final proof = selected ? _details : null;
+    final pending = selected && _detailsRequest != null;
+    final schoolDay = proof == null
+        ? null
+        : MaterialLocalizations.of(context).formatFullDate(proof.schoolToday);
+    return [
+      OutlinedButton(
+        onPressed: _detailsRequest == null
+            ? () => _checkPlacementDetails(receipt, row)
+            : null,
+        child: Text(
+          selected
+              ? 'Check placement details again for ${row.yearLabel}'
+              : 'Check placement details for ${row.yearLabel}',
+        ),
+      ),
+      if (pending)
+        Semantics(
+          liveRegion: true,
+          child: const Text('Checking exact placement details…'),
+        )
+      else if (proof != null) ...[
+        Text(
+          'School date at lookup: $schoolDay · School zone: ${proof.timezone}',
+        ),
+        _PlanTextCard(
+          'Placement recorded at (timestamp with offset)',
+          proof.placementTimestamp,
+        ),
+        _PlanTextCard(
+          'Outgoing promotion record',
+          proof.outgoingPromotionTimestamp ??
+              'No outgoing promotion record was found for this placement.',
+        ),
+        const Text(
+          'These recorded details do not establish current enrollment, an effective enrollment date or attendance.',
+        ),
+      ] else if (selected)
+        Semantics(
+          liveRegion: true,
+          child: const Text('Exact placement details could not be verified.'),
+        ),
+      if (selected)
+        TextButton(
+          onPressed: () => setState(_clearDetails),
+          child: const Text('Hide placement details'),
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
@@ -345,7 +461,10 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         OutlinedButton(
-          onPressed: _operation == null && _placementsRequest == null
+          onPressed:
+              _operation == null &&
+                  _placementsRequest == null &&
+                  _detailsRequest == null
               ? _check
               : null,
           child: const Text('Check recorded enrollment'),
@@ -353,7 +472,10 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
         if (message != null) Semantics(liveRegion: true, child: Text(message)),
         if (enrollment != null && enrollment.canReadRecordedPlacements) ...[
           OutlinedButton(
-            onPressed: _placementsRequest == null && _operation == null
+            onPressed:
+                _placementsRequest == null &&
+                    _operation == null &&
+                    _detailsRequest == null
                 ? () => _checkPlacements(enrollment)
                 : null,
             child: Text(
@@ -401,6 +523,8 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
                       '${localizations.formatFullDate(row.startsOn)} to '
                       '${localizations.formatFullDate(row.endsOn)}',
                     ),
+                    if (enrollment.canReadRecordedPlacementDetails)
+                      ..._placementDetails(context, enrollment, row),
                   ],
                 ),
               ),

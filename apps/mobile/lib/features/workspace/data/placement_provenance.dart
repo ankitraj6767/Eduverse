@@ -17,7 +17,14 @@ class PlacementProvenance {
   final String placementTimestamp;
   final String? outgoingPromotionTimestamp;
 
-  static PlacementProvenance _parse(StudentPlacement selected, Object? raw) {
+  static PlacementProvenance _parse(StudentPlacement selected, Object? raw) =>
+      _parseForDates(selected.startsOn, selected.endsOn, raw);
+
+  static PlacementProvenance _parseForDates(
+    DateTime selectedStart,
+    DateTime selectedEnd,
+    Object? raw,
+  ) {
     if (raw is! Map<String, Object?> ||
         raw.length != 6 ||
         !raw.containsKey('outgoingPromotionRecordedAt')) {
@@ -25,7 +32,7 @@ class PlacementProvenance {
     }
     final starts = _date(raw, 'academicYearStartsOn');
     final ends = _date(raw, 'academicYearEndsOn');
-    if (starts != selected.startsOn || ends != selected.endsOn) {
+    if (starts != selectedStart || ends != selectedEnd) {
       throw _invalid;
     }
 

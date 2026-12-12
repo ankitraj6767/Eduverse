@@ -87,6 +87,30 @@ Map<String, Object?> _recordedPlacement(int i) => {
   'section': i == 2 ? 'West' : 'East',
 };
 
+String _placementDetailsPath(int i) {
+  final row = _recordedPlacement(i);
+  return '/api/v1/schools/$schoolId/academic-years/${row['yearId']}'
+      '/classes/${row['classId']}/students/$syntheticStudentId/placement-provenance';
+}
+
+const _secondPlacementInstant = '2030-08-17T19:17:00.123456789+05:45';
+const _firstPlacementInstant = '2029-08-18T19:17:00+05:45';
+const _outgoingPromotion = '2031-03-19T13:45:00+05:45';
+
+Map<String, Object?> _admissionPlacementDetails(int i) {
+  final row = _recordedPlacement(i);
+  return {
+    'schoolToday': '2031-04-15',
+    'timezone': 'Asia/Kathmandu',
+    'academicYearStartsOn': row['startsOn'],
+    'academicYearEndsOn': row['endsOn'],
+    'placementRecordedAt': i == 2
+        ? _secondPlacementInstant
+        : _firstPlacementInstant,
+    'outgoingPromotionRecordedAt': i == 2 ? null : _outgoingPromotion,
+  };
+}
+
 ResponseBody _placementResponse(
   Object? data, {
   int code = 200,
@@ -109,11 +133,15 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
     this.students = true,
     this.academics = false,
     this.certificates = false,
+    this.placementDetails = false,
   }) : super((_) => (404, null));
 
   final bool students;
   final bool academics;
   final bool certificates;
+  final bool placementDetails;
+  bool placementDetailsAvailable = true;
+  FutureOr<ResponseBody> Function(RequestOptions)? placementDetailsReply;
   bool academicsAvailable = true;
   bool certificatesAvailable = true;
   bool certificateCapability = true;
@@ -157,6 +185,15 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
           ? _placementResponse([_recordedPlacement(2), _recordedPlacement(1)])
           : await reply();
     }
+
+    for (final year in [1, 2]) {
+      if (r.path == _placementDetailsPath(year)) {
+        final reply = placementDetailsReply;
+        return reply == null
+            ? _placementResponse(_admissionPlacementDetails(year))
+            : await reply(r);
+      }
+    }
     final (code, body) = switch (r.path) {
       membershipPath => (
         200,
@@ -170,6 +207,10 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
               if (academics &&
                   (hasCurrentAcademics?.call() ?? academicsAvailable))
                 'academics.read',
+              if (placementDetails && placementDetailsAvailable) ...[
+                'academics.manage',
+                'placement_provenance.read',
+              ],
             ],
           },
         ],
@@ -995,6 +1036,245 @@ void main() {
       hasLength(1),
     );
   });
+
+  const secondDetails = 'Check placement details for Second school year';
+  const firstDetails = 'Check placement details for First school year';
+  const secondRetry = 'Check placement details again for Second school year';
+  const detailsUnknown = 'Exact placement details could not be verified.';
+
+  testWidgets(
+    'admitted learner opens only the selected exact placement provenance, then returns to the same case',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(
+        academics: true,
+        placementDetails: true,
+      );
+      await checkEnrollmentForPlacement(t, api);
+      await readPlacements(t);
+      expect(
+        api.requests.where((r) => r.path.endsWith('/placement-provenance')),
+        isEmpty,
+      );
+      expect(find.text('Second school year'), findsOneWidget);
+      expect(find.text('Grade Blue · West'), findsOneWidget);
+      expect(
+        find.text(secondDetails),
+        findsOneWidget,
+        reason:
+            'The verified exact placement should offer its existing detail.',
+      );
+      final start = api.requests.length;
+      await tapPlacementControl(t, find.text(secondDetails));
+      expect(find.text(_secondPlacementInstant), findsOneWidget);
+      expect(find.text(_firstPlacementInstant), findsNothing);
+      expect(find.textContaining('Asia/Kathmandu'), findsOneWidget);
+      expect(
+        find.textContaining('do not establish current enrollment'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(syntheticStudentId), findsNothing);
+      expect(
+        find.textContaining(_recordedPlacement(2)['classId']! as String),
+        findsNothing,
+      );
+      expect(api.requests.skip(start).map((r) => r.path), [
+        membershipPath,
+        firstCasePath,
+        enrollmentPath,
+        _placementDetailsPath(2),
+        enrollmentPath,
+        firstCasePath,
+        membershipPath,
+      ]);
+      expect(
+        api.requests
+            .skip(start)
+            .every(
+              (r) =>
+                  r.method == 'GET' &&
+                  r.data == null &&
+                  !r.followRedirects &&
+                  r.headers['Cache-Control'] == 'no-store',
+            ),
+        isTrue,
+      );
+      await tapPlacementControl(t, find.text(firstDetails));
+      expect(find.text(_secondPlacementInstant), findsNothing);
+      expect(find.text(_firstPlacementInstant), findsOneWidget);
+      expect(find.text(_outgoingPromotion), findsOneWidget);
+      expect(
+        api.requests
+            .where((r) => r.path.endsWith('/placement-provenance'))
+            .map((r) => r.path),
+        [_placementDetailsPath(2), _placementDetailsPath(1)],
+      );
+      await tapPlacementControl(t, find.text('Hide placement details'));
+      expect(find.text(_firstPlacementInstant), findsNothing);
+      await tapPlacementControl(t, find.text('Hide recorded placements'));
+      expect(find.text(confirmed), findsOneWidget);
+      expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets('placement history alone does not authorize provenance', (
+    t,
+  ) async {
+    final api = _EnrollmentWidgetAdapter(academics: true);
+    await checkEnrollmentForPlacement(t, api);
+    await readPlacements(t);
+    expect(find.text('Second school year'), findsOneWidget);
+    expect(find.text(secondDetails), findsNothing);
+    expect(
+      api.requests.where((r) => r.path.endsWith('/placement-provenance')),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'a partial or contradictory placement detail clears private output and permits exact read-only retry',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(
+        academics: true,
+        placementDetails: true,
+      );
+      await checkEnrollmentForPlacement(t, api);
+      await readPlacements(t);
+      await tapPlacementControl(t, find.text(secondDetails));
+      expect(find.text(_secondPlacementInstant), findsOneWidget);
+      final valid = _admissionPlacementDetails(2);
+      final controls = [
+        _placementResponse(valid, code: 206),
+        _placementResponse(valid, ranged: true),
+        _placementResponse(valid, private: false),
+        _placementResponse(
+          valid,
+          type: 'application/json; charset=utf-8, text/html',
+        ),
+        _placementResponse(_admissionPlacementDetails(1)),
+        _placementResponse(
+          null,
+          raw: jsonEncode(valid).replaceFirst(
+            '"timezone":',
+            r'"timez\u006fne":"Asia/Kolkata","timezone":',
+          ),
+        ),
+        _placementResponse(null, code: 404),
+      ];
+      for (final rejected in controls) {
+        api.placementDetailsReply = (_) => rejected;
+        await tapPlacementControl(t, find.text(secondRetry));
+        expect(find.text(detailsUnknown), findsOneWidget);
+        expect(find.text(_secondPlacementInstant), findsNothing);
+        expect(find.text(_firstPlacementInstant), findsNothing);
+        expect(find.textContaining('Asia/Kathmandu'), findsNothing);
+      }
+      api.placementDetailsReply = (_) =>
+          _placementResponse(valid, type: 'Application/JSON; charset=UTF-8');
+      await tapPlacementControl(t, find.text(secondRetry));
+      expect(find.text(detailsUnknown), findsNothing);
+      expect(find.text(_secondPlacementInstant), findsOneWidget);
+      expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(
+        api.requests
+            .where((r) => r.path.endsWith('/placement-provenance'))
+            .map((r) => r.path),
+        List.filled(controls.length + 2, _placementDetailsPath(2)),
+      );
+    },
+  );
+
+  testWidgets(
+    'fresh role before and after the native exact read governs what can be shown',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(
+        academics: true,
+        placementDetails: true,
+      );
+      await checkEnrollmentForPlacement(t, api);
+      await readPlacements(t);
+      api.placementDetailsAvailable = false;
+      final start = api.requests.length;
+      await tapPlacementControl(t, find.text(secondDetails));
+      expect(find.text(detailsUnknown), findsOneWidget);
+      expect(api.requests.skip(start).map((r) => r.path), [membershipPath]);
+
+      api.placementDetailsAvailable = true;
+      api.placementDetailsReply = (_) {
+        api.placementDetailsAvailable = false;
+        return _placementResponse(_admissionPlacementDetails(2));
+      };
+      await tapPlacementControl(t, find.text(secondRetry));
+      expect(find.text(detailsUnknown), findsOneWidget);
+      expect(find.text(_secondPlacementInstant), findsNothing);
+      expect(api.requests.last.path, membershipPath);
+      expect(
+        api.requests.where((r) => r.path == _placementDetailsPath(2)),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'later enrollment reproof rejects even valid placement metadata for the former selected case relationship',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(
+        academics: true,
+        placementDetails: true,
+      );
+      await checkEnrollmentForPlacement(t, api);
+      await readPlacements(t);
+      api.placementDetailsReply = (_) {
+        api.enrollmentReply = () => (
+          200,
+          {
+            ..._enrollmentReceipt,
+            'studentId': 'ee011fe8-75a3-4fd1-8ab1-000000000001',
+          },
+        );
+        return _placementResponse(_admissionPlacementDetails(2));
+      };
+      await tapPlacementControl(t, find.text(secondDetails));
+      expect(find.text(detailsUnknown), findsOneWidget);
+      expect(find.text(_secondPlacementInstant), findsNothing);
+      expect(api.requests.last.path, enrollmentPath);
+      expect(
+        api.requests.where((r) => r.path == _placementDetailsPath(2)),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'relock cancels selected placement provenance and drops a late reply',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(
+        academics: true,
+        placementDetails: true,
+      );
+      await checkEnrollmentForPlacement(t, api);
+      await readPlacements(t);
+      final delayed = Completer<ResponseBody>();
+      api.placementDetailsReply = (_) => delayed.future;
+      await tapPlacementControl(t, find.text(secondDetails));
+      final request = api.requests.last;
+      expect(request.path, _placementDetailsPath(2));
+      expect(find.text('Checking exact placement details…'), findsOneWidget);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await t.pump();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      delayed.complete(_placementResponse(_admissionPlacementDetails(2)));
+      await t.pumpAndSettle();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+      expect(find.text(_secondPlacementInstant), findsNothing);
+      expect(find.text(secondDetails), findsNothing);
+      expect(find.text(detailsUnknown), findsNothing);
+      expect(
+        api.requests.where((r) => r.path == _placementDetailsPath(2)),
+        hasLength(1),
+      );
+    },
+  );
 
   const openBonafide = 'Review Bonafide certificate records';
   const bonafideUnknown = 'Bonafide certificate records could not be verified.';
