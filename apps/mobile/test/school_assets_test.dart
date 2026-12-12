@@ -125,6 +125,10 @@ const _uncertainService = 'Could not confirm the out-of-service change';
 const _reviewRestore = 'Review restoring availability';
 const _confirmRestore = 'Confirm available in register';
 const _ackRestore = 'I understand that only the inventory status will change';
+const _reviewRetire = 'Review permanent retirement';
+const _confirmRetire = 'Confirm permanent retirement';
+const _ackRetire =
+    'I understand this register retirement is permanent and does not physically dispose of the asset';
 final _assetManager = {
   ..._member,
   'permissions': [_permission, 'inventory.assets.manage'],
@@ -137,7 +141,10 @@ class _AssetServiceFixture {
   bool ledgerRead = false;
   bool revokeAfterLedger = false;
   bool changed = false;
-  bool restores = false, retired = false, wrongExact = false;
+  bool restores = false,
+      retired = false,
+      wrongExact = false,
+      retirement = false;
   String writeCase = 'accepted';
   String ledgerCase = 'exact';
   Completer<(int, Object?)>? pendingMembership;
@@ -168,7 +175,7 @@ class _AssetServiceFixture {
     if (r.path == _cap) return (200, {'canRead': true, 'canManage': manager});
     final asset = _asset(
       1,
-      state: retired
+      state: retired || (retirement && changed)
           ? 'RETIRED'
           : (changed == restores ? 'AVAILABLE' : 'OUT_OF_SERVICE'),
       revision: revision,
@@ -203,10 +210,13 @@ class _AssetServiceFixture {
           {
             'id': _eventId(ledgerCase == 'different-event' ? 92 : 91),
             'assetRevision': 5,
-            'beforeState': (ledgerCase == 'different-state') != restores
+            'beforeState':
+                retirement || (ledgerCase == 'different-state') != restores
                 ? 'OUT_OF_SERVICE'
                 : 'AVAILABLE',
-            'afterState': (ledgerCase == 'different-state') != restores
+            'afterState': retirement
+                ? (ledgerCase == 'different-state' ? 'AVAILABLE' : 'RETIRED')
+                : (ledgerCase == 'different-state') != restores
                 ? 'AVAILABLE'
                 : 'OUT_OF_SERVICE',
             'changedOn': '2028-02-29',
@@ -785,6 +795,146 @@ void main() {
           .where((r) => r.method == 'GET' && r.path == _history)
           .single;
       expect(history.queryParameters, {'limit': 1, 'after': 4});
+    },
+  );
+
+  testWidgets(
+    'authorized out-of-service asset can be permanently retired only after exact review and acknowledgement',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..retirement = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      expect(find.text(_reviewRestore), findsOneWidget);
+      // Stock witness: the real authorised out-of-service detail and restore
+      // action are both visible, but permanent retirement did not exist.
+      expect(find.text(_reviewRetire), findsOneWidget);
+      await tap(tester, _reviewRetire);
+      expect(
+        find.textContaining('does not delete or physically dispose'),
+        findsOneWidget,
+      );
+      final button = find.widgetWithText(FilledButton, _confirmRetire);
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(state.posts, 0);
+      await tap(tester, _ackRetire);
+      expect(state.posts, 0);
+      await tap(tester, _confirmRetire);
+      expect(find.text('Register retirement recorded'), findsOneWidget);
+      final post = state.adapter.requests
+          .where((r) => r.method == 'POST')
+          .single;
+      expect(post.path, _history);
+      expect((post.data as Map).keys.toSet(), {
+        'state',
+        'expectedRevision',
+        'operationId',
+      });
+      expect(post.data['state'], 'RETIRED');
+      expect(post.data['expectedRevision'], 4);
+      final recorded = state.adapter.requests
+          .where((r) => r.method == 'GET' && r.path == _history)
+          .single;
+      expect(recorded.queryParameters, {'limit': 1, 'after': 4});
+      expect(
+        state.adapter.requests.every(
+          (r) => r.method == 'GET' || r.method == 'POST',
+        ),
+        isTrue,
+      );
+      await tap(tester, 'Back to asset details');
+      expect(find.textContaining('Retired'), findsOneWidget);
+      expect(find.text(_reviewRetire), findsNothing);
+      expect(find.text(_reviewRestore), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'unknown retirement observes only the same ledger event and never resends',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..retirement = true
+        ..writeCase = 'lost-committed';
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRetire);
+      await tap(tester, _ackRetire);
+      await tap(tester, _confirmRetire);
+      expect(find.text('Could not confirm retirement'), findsOneWidget);
+      expect(find.text(_confirmRetire), findsNothing);
+      expect(state.ledgerRead, isFalse);
+      state.ledgerCase = 'different-state';
+      await tap(tester, 'Check recorded change');
+      expect(find.text('Could not confirm retirement'), findsOneWidget);
+      expect(find.text('A recorded retirement was found'), findsNothing);
+      state.ledgerCase = 'exact';
+      await tap(tester, 'Check recorded change');
+      expect(find.text('A recorded retirement was found'), findsOneWidget);
+      expect(
+        find.textContaining('does not confirm which request'),
+        findsOneWidget,
+      );
+      expect(find.text('Register retirement recorded'), findsNothing);
+      expect(state.posts, 1);
+    },
+  );
+
+  testWidgets(
+    'unknown retirement cannot offer a second or opposite change in the same visit',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..retirement = true
+        ..writeCase = 'unavailable';
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRetire);
+      await tap(tester, _ackRetire);
+      await tap(tester, _confirmRetire);
+      expect(find.text('Could not confirm retirement'), findsOneWidget);
+      await tap(tester, 'Back to asset details');
+      expect(find.textContaining('Out of service'), findsOneWidget);
+      expect(find.text(_reviewRetire), findsNothing);
+      expect(find.text(_reviewRestore), findsNothing);
+      expect(state.posts, 1);
+    },
+  );
+
+  testWidgets('retirement refuses a changed revision before POST', (
+    tester,
+  ) async {
+    final state = _AssetServiceFixture()
+      ..restores = true
+      ..retirement = true;
+    await open(tester, state.adapter);
+    await detail(tester);
+    await tap(tester, _reviewRetire);
+    await tap(tester, _ackRetire);
+    state.revision = 6;
+    await tap(tester, _confirmRetire);
+    expect(find.text('No change was sent'), findsOneWidget);
+    expect(state.posts, 0);
+  });
+
+  testWidgets(
+    'retirement loses its read confirmation if access is revoked after the ledger read',
+    (tester) async {
+      final state = _AssetServiceFixture()
+        ..restores = true
+        ..retirement = true
+        ..revokeAfterLedger = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewRetire);
+      await tap(tester, _ackRetire);
+      await tap(tester, _confirmRetire);
+      expect(find.text('Access could not be verified'), findsOneWidget);
+      expect(find.text('Register retirement recorded'), findsNothing);
+      expect(find.text('A recorded retirement was found'), findsNothing);
+      expect(find.text(_confirmRetire), findsNothing);
+      expect(state.posts, 1);
     },
   );
 

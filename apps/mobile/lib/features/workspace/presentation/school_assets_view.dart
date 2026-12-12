@@ -1,6 +1,13 @@
 part of 'workspace_screen.dart';
 
-enum _AssetScreen { categories, items, detail, history, outOfService }
+enum _AssetScreen {
+  categories,
+  items,
+  detail,
+  history,
+  outOfService,
+  retirement,
+}
 
 class _SchoolAssetsView extends StatefulWidget {
   const _SchoolAssetsView({
@@ -24,7 +31,8 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
 
   bool _back() {
     if (_screen == _AssetScreen.categories) return false;
-    if (_screen == _AssetScreen.outOfService &&
+    if ((_screen == _AssetScreen.outOfService ||
+            _screen == _AssetScreen.retirement) &&
         (_outOfService.currentState?._warnBeforeLeaving() ?? false)) {
       return true;
     }
@@ -40,6 +48,7 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           _screen = _AssetScreen.items;
         case _AssetScreen.history:
         case _AssetScreen.outOfService:
+        case _AssetScreen.retirement:
           _screen = _AssetScreen.detail;
       }
     });
@@ -55,6 +64,7 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
       _AssetScreen.detail => _detail(_selected!),
       _AssetScreen.history => _history(_selected!),
       _AssetScreen.outOfService => _reviewOutOfService(_selected!),
+      _AssetScreen.retirement => _reviewOutOfService(_selected!, retire: true),
     },
   );
 
@@ -172,8 +182,14 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           widget.school.canReviewAssetOutOfService &&
           asset.state != SchoolAssetState.retired &&
           !_attempts.any((fence) => fence.matches(asset));
+      final canRetire =
+          canReview && asset.state == SchoolAssetState.outOfService;
       return _List(
-        count: canReview ? 5 : 4,
+        count: canRetire
+            ? 6
+            : canReview
+            ? 5
+            : 4,
         item: (context, index) => switch (index) {
           0 => _Heading(asset.label, widget.school.displayName),
           1 => Text(
@@ -197,6 +213,16 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
               child: const Text('View state history'),
             ),
           ),
+          5 => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = asset;
+                _screen = _AssetScreen.retirement;
+              }),
+              child: const Text('Review permanent retirement'),
+            ),
+          ),
           _ => Align(
             alignment: AlignmentDirectional.centerStart,
             child: OutlinedButton(
@@ -216,9 +242,15 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
     },
   );
 
-  Widget _reviewOutOfService(SchoolAssetRecord asset) =>
+  Widget _reviewOutOfService(SchoolAssetRecord asset, {bool retire = false}) =>
       _WorkspacePager<AssetOutOfServiceReview, Never>(
-        load: (_, cancel) => asset.state == SchoolAssetState.outOfService
+        load: (_, cancel) => retire
+            ? widget.runtime.directory.reviewAssetRetirement(
+                widget.school,
+                asset,
+                cancel: cancel,
+              )
+            : asset.state == SchoolAssetState.outOfService
             ? widget.runtime.directory.reviewAssetReturnToService(
                 widget.school,
                 asset,
