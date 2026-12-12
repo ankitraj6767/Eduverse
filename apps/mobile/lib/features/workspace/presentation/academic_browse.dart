@@ -11,6 +11,7 @@ class _SchoolTools extends StatelessWidget {
     required this.admissions,
     required this.staffAdmissionPipelines,
     required this.fees,
+    required this.issuedInvoiceReference,
     required this.studentHomework,
     required this.examinations,
     required this.staffExamSchedule,
@@ -65,6 +66,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback admissions;
   final VoidCallback staffAdmissionPipelines;
   final VoidCallback fees;
+  final VoidCallback issuedInvoiceReference;
   final VoidCallback studentHomework;
   final VoidCallback examinations;
   final VoidCallback staffExamSchedule;
@@ -168,6 +170,15 @@ class _SchoolTools extends StatelessWidget {
               'View draft and published plans and their dues schedules.',
           allowed: true,
           open: fees,
+        ),
+      if (school.canLookupIssuedInvoiceReference)
+        _tool(
+          icon: Icons.find_in_page_outlined,
+          label: 'Check an issued invoice reference',
+          description:
+              'Check one known reference without opening invoice details.',
+          allowed: true,
+          open: issuedInvoiceReference,
         ),
       _tool(
         icon: Icons.campaign_outlined,

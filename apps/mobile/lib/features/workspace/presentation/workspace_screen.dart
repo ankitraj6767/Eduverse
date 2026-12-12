@@ -48,6 +48,7 @@ part 'event_registration_view.dart';
 part 'facility_maintenance_view.dart';
 part 'staff_facility_triage_view.dart';
 part 'fee_plans_view.dart';
+part 'issued_invoice_reference_view.dart';
 part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
@@ -124,6 +125,7 @@ enum _WorkspaceArea {
   admissions,
   staffAdmissionPipelines,
   fees,
+  issuedInvoiceReference,
   studentHomework,
   personalExams,
   staffExamSchedule,
@@ -705,6 +707,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     runtime: widget.runtime,
                   ),
                 _WorkspaceArea.fees => _feesPage(school),
+                _WorkspaceArea.issuedInvoiceReference =>
+                  _IssuedInvoiceReferenceView(
+                    key: ValueKey(('issued-invoice-reference', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.studentHomework => _studentHomeworkPage(school),
                 _WorkspaceArea.personalExams => _personalExaminations(school),
                 _WorkspaceArea.staffExamSchedule => _StaffExamScheduleView(
@@ -930,6 +938,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     () => _area = _WorkspaceArea.staffAdmissionPipelines,
                   ),
                   fees: () => setState(() => _area = _WorkspaceArea.fees),
+                  issuedInvoiceReference: () => setState(
+                    () => _area = _WorkspaceArea.issuedInvoiceReference,
+                  ),
                   studentHomework: () => setState(() {
                     _learnerDayTimetable = null;
                     _studentHomeworkReturnPage = null;

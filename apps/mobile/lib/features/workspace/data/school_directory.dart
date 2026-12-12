@@ -74,6 +74,7 @@ part 'facility_maintenance.dart';
 part 'staff_facility_triage.dart';
 part 'hostel_attendance.dart';
 part 'fee_plans.dart';
+part 'issued_invoice_reference.dart';
 part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
@@ -228,6 +229,7 @@ class SchoolMembership {
       canReadAdmissions || permissions.contains('admissions.configure');
   bool get canReadFees =>
       permissions.contains('fees.read') || permissions.contains('fees.manage');
+  bool get canLookupIssuedInvoiceReference => permissions.contains('fees.read');
   bool get canReadStudents => permissions.contains('students.read');
   bool get canReadStaffTransportAssignments =>
       canReadStudents && permissions.contains('transport.assignments.manage');
