@@ -1,5 +1,23 @@
 part of 'workspace_screen.dart';
 
+List<Widget> _staffCirculationLoanDetails(
+  StaffCirculationLoan loan,
+  String Function(DateTime) date, {
+  String? status,
+}) => [
+  _Heading('Recorded library loan', loan.title),
+  Text('Borrower: ${loan.borrower}'),
+  Text('Accession code: ${loan.accessionCode}'),
+  if (status != null) Text('Status: $status'),
+  Text('Issued: ${date(loan.issuedOn)}'),
+  Text('Due: ${date(loan.dueOn)}'),
+  Text(
+    loan.returnedOn == null
+        ? 'No return is recorded.'
+        : 'Returned: ${date(loan.returnedOn!)}',
+  ),
+];
+
 class _StaffCirculationView extends StatefulWidget {
   const _StaffCirculationView({
     required this.school,
@@ -154,20 +172,15 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
           final returned = loan.returnedOn;
           final fenced = _returnFenced(loan);
           final mayReview = loan.canReviewReturn && !fenced;
+          final details = _staffCirculationLoanDetails(
+            loan,
+            date,
+            status: _status(loan, record.schoolToday),
+          );
           return _List(
             count: mayReview || (fenced && returned == null) ? 9 : 8,
             item: (_, index) => switch (index) {
-              0 => _Heading('Recorded library loan', loan.title),
-              1 => Text('Borrower: ${loan.borrower}'),
-              2 => Text('Accession code: ${loan.accessionCode}'),
-              3 => Text('Status: ${_status(loan, record.schoolToday)}'),
-              4 => Text('Issued: ${date(loan.issuedOn)}'),
-              5 => Text('Due: ${date(loan.dueOn)}'),
-              6 => Text(
-                returned == null
-                    ? 'No return is recorded.'
-                    : 'Returned: ${date(returned)}',
-              ),
+              < 7 => details[index],
               7 => Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(

@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' show Size;
+import 'dart:ui' show AppLifecycleState, Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -65,6 +65,64 @@ class _PartialCopies extends DirectoryAdapter {
       headers: {
         Headers.contentTypeHeader: ['application/json'],
         'content-range': ['bytes 0-30/512'],
+      },
+    );
+  }
+}
+
+const _loanRoot = '/api/v1/schools/$schoolId/library/loans';
+String _pointerFor(int book, int copy) => '${_copies(book)}/${_id(copy)}/current-loan';
+String _exactLoan(int loan) => '$_loanRoot/${_id(loan)}';
+final _dualStaff = {...activeMember, 'permissions': ['library.read', 'library.loans.read']};
+
+Map<String, Object?> _copyLoan(int loan, int book, int copy) => {
+  'id': _id(loan),
+  'bookId': _id(book),
+  'copyId': _id(copy),
+  'studentId': _id(7),
+  'title': 'Synthetic staff title $book',
+  'accessionCode': 'COPY-$copy',
+  'studentName': 'Synthetic exact borrower',
+  'issuedOn': '2026-11-01',
+  'dueOn': '2026-12-01',
+  'returnedOn': null,
+};
+
+class _PrivateCopyLoan extends DirectoryAdapter {
+  _PrivateCopyLoan(super.reply);
+  int pointerStatus = 200;
+  String? pointerBody;
+  bool ranged = false;
+  bool private = true;
+  Map<String, Object?>? detail;
+  void Function()? onPointer;
+  void Function()? onDetail;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (request.path != _pointerFor(1, 47) && request.path != _exactLoan(70)) {
+      return super.fetch(request, data, cancel);
+    }
+    requests.add(request);
+    expect(request.method, 'GET');
+    final pointer = request.path == _pointerFor(1, 47);
+    if (pointer) {
+      onPointer?.call();
+    } else {
+      onDetail?.call();
+    }
+    return ResponseBody.fromString(
+      pointer ? pointerBody ?? jsonEncode({'loanId': _id(70)}) :
+        jsonEncode(detail ?? _copyLoan(70, 1, 47)),
+      pointer ? pointerStatus : 200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        if (private) 'cache-control': ['no-store'],
+        if (pointer && ranged) 'content-range': ['bytes 0-19/200'],
       },
     );
   }
@@ -154,6 +212,85 @@ void main() {
     expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
   });
 
+  test('copy discovery and separately opened current loan are exact private read-only operations', () async {
+    var grants = _dualStaff;
+    final actor = SchoolMembership.fromJson(_dualStaff);
+    final adapter = _PrivateCopyLoan((request) => switch (request.path) {
+      membershipPath => (200, [grants, _other]),
+      _books => (200, [_book(1), _book(2)]),
+      _ when request.path == _detail(1) => (200, _book(1)),
+      _ when request.path == _copies(1) => (200, [_copy(46), _copy(47)]),
+      _ => (404, null),
+    });
+    await signIn(adapter);
+    final catalogue = await directory.staffLibraryBooks(actor, cancel: CancelToken());
+    final book = catalogue.rows.first;
+    final copies = await directory.staffLibraryCopyPage(actor, book, cancel: CancelToken());
+    final copy = copies.rows.last;
+    adapter.requests.clear();
+    await expectLater(
+      directory.checkStaffCatalogCopyLoan(actor, catalogue.rows.last, copy, cancel: CancelToken()),
+      forbidden,
+    );
+    expect(adapter.requests, isEmpty);
+
+    final pointer = await directory.checkStaffCatalogCopyLoan(actor, book, copy, cancel: CancelToken());
+    expect(adapter.requests.map((r) => r.path), [membershipPath, _pointerFor(1, 47), membershipPath]);
+    adapter.requests.clear();
+    final verified = await directory.openStaffCatalogCopyLoan(actor, pointer, cancel: CancelToken());
+    expect(verified.accessionCode, 'COPY-47');
+    expect(verified.borrower, 'Synthetic exact borrower');
+    expect(verified.canReviewReturn, isFalse);
+    expect(adapter.requests.map((r) => r.path), [membershipPath, _exactLoan(70), membershipPath]);
+
+    for (final caseValue in <Map<String, Object?>>[
+      _copyLoan(71, 1, 47),
+      _copyLoan(70, 2, 47),
+      _copyLoan(70, 1, 46),
+      {..._copyLoan(70, 1, 47), 'returnedOn': '2026-11-07'},
+    ]) {
+      adapter.detail = caseValue;
+      await expectLater(directory.openStaffCatalogCopyLoan(actor, pointer, cancel: CancelToken()), invalid);
+    }
+    adapter.detail = null;
+
+    for (final problem in ['partial', 'range', 'duplicate', 'cache', 'absent']) {
+      adapter.pointerStatus = problem == 'partial' ? 206 : problem == 'absent' ? 404 : 200;
+      adapter.ranged = problem == 'range';
+      adapter.private = problem != 'cache';
+      adapter.pointerBody = problem == 'duplicate'
+          ? '{"loanId":"${_id(70)}","loanId":"${_id(71)}"}'
+          : null;
+      adapter.requests.clear();
+      await expectLater(
+        directory.checkStaffCatalogCopyLoan(actor, book, copy, cancel: CancelToken()),
+        problem == 'absent' ? forbidden : throwsA(isA<DirectoryFailure>()),
+      );
+      expect(adapter.requests.where((r) => r.path.startsWith(_loanRoot)), isEmpty);
+    }
+    adapter.pointerStatus = 200;
+    adapter.ranged = false;
+    adapter.private = true;
+    adapter.pointerBody = null;
+    adapter.onPointer = () => grants = _staff;
+    await expectLater(
+      directory.checkStaffCatalogCopyLoan(actor, book, copy, cancel: CancelToken()), forbidden,
+    );
+    adapter.onPointer = null;
+    grants = _dualStaff;
+    adapter.onDetail = () => grants = _circulation;
+    await expectLater(directory.openStaffCatalogCopyLoan(actor, pointer, cancel: CancelToken()), forbidden);
+    adapter.onDetail = null;
+    grants = _dualStaff;
+
+    adapter.requests.clear();
+    session.suspendProtectedReads();
+    await expectLater(
+      directory.openStaffCatalogCopyLoan(actor, pointer, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()),
+    );
+    expect(adapter.requests, isEmpty);
+  });
+
   for (final failureMode in ['revoked', 'module-off', 'changed-book', 'wrong-book']) {
     test('$failureMode prevents exposing copied rows', () async {
       var copiesObserved = false;
@@ -202,6 +339,95 @@ void main() {
       expect(adapter.requests.last.path, _copies(1));
     });
   }
+
+  testWidgets('a staff copy checks then opens private loan details with no return action', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final adapter = _PrivateCopyLoan((request) => switch (request.path) {
+      membershipPath => (200, [_dualStaff]),
+      _member => (200, {'enabled': true}),
+      _books => (200, [_book(1)]),
+      _ when request.path == _detail(1) => (200, _book(1)),
+      _ when request.path == _copies(1) && request.queryParameters['after'] == _id(46) =>
+        (200, [_copy(47)]),
+      _ when request.path == _copies(1) =>
+        (200, List.generate(16, (index) => _copy(index + 31))),
+      _ => (404, null),
+    });
+    await signIn(adapter);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        workspaceProvider.overrideWithValue(
+          WorkspaceRuntime(
+            session,
+            directory,
+            libraryNavigation: LibraryNavigationCapabilityGateway(dio, session),
+          ),
+        ),
+      ],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await tester.pumpAndSettle();
+
+    Future<void> tap(String label) async {
+      final item = find.text(label).hitTestable();
+      if (item.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          item, 130, maxScrolls: 100, scrollable: find.byType(Scrollable).first,
+        );
+      }
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Oak Grove');
+    await tap('Library catalog');
+    await tap(_review);
+    await tap('Synthetic staff title 1');
+    await tap(_reviewCopies);
+    await tap('Next page');
+    expect(find.text('COPY-47').hitTestable(), findsOneWidget);
+    expect(adapter.requests.where((r) => r.path.endsWith('/current-loan')), isEmpty);
+    expect(adapter.requests.where((r) => r.path.startsWith(_loanRoot)), isEmpty);
+
+    adapter.pointerStatus = 404;
+    await tap('Check recorded loan for COPY-47');
+    expect(find.text('Recorded loan could not be checked'), findsOneWidget);
+    expect(find.text('Open this exact loan record'), findsNothing);
+    expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+    expect(adapter.requests.where((r) => r.path.startsWith(_loanRoot)), isEmpty);
+    adapter.pointerStatus = 200;
+    await tap('Check again');
+    expect(find.text('Recorded loan for this copy'), findsOneWidget);
+    expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+    expect(adapter.requests.where((r) => r.path.startsWith(_loanRoot)), isEmpty);
+
+    await tap('Open this exact loan record');
+    expect(find.text('Borrower: Synthetic exact borrower'), findsOneWidget);
+    expect(find.text('Accession code: COPY-47'), findsOneWidget);
+    expect(find.text('Read-only loan check. No loan was changed.'), findsOneWidget);
+    expect(find.text('Review physical return'), findsNothing);
+    expect(adapter.requests.where((r) => r.path.startsWith(_loanRoot)).map((r) => r.path), [_exactLoan(70)]);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+
+    await tap('Back to physical copies');
+    expect(find.text('COPY-47').hitTestable(), findsOneWidget);
+    expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+    expect(adapter.requests.where((r) => r.path.endsWith('/current-loan')), hasLength(2));
+    expect(adapter.requests.where((r) => r.path == _copies(1)).last.queryParameters,
+      {'limit': 16, 'after': _id(46)});
+    await tap('Check recorded loan for COPY-47');
+    await tap('Open this exact loan record');
+    expect(find.text('Borrower: Synthetic exact borrower'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+    expect(find.text('Review physical return'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final allowed in [false, true]) {
     testWidgets('small-screen Library keeps member entry and scrollable staff pages: $allowed', (tester) async {
@@ -282,6 +508,7 @@ void main() {
         expect(find.text('Next page').hitTestable(), findsNothing);
         await tap('Next page');
         expect(find.text('COPY-47').hitTestable(), findsOneWidget);
+        expect(find.text('Check recorded loan for COPY-47'), findsNothing);
         expect(find.text('COPY-31'), findsNothing);
         expect(
           adapter.requests.where((r) => r.path == _copies(17)).last.queryParameters,

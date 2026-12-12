@@ -103,6 +103,7 @@ part 'curriculum_objectives_view.dart';
 part 'subject_groups_view.dart';
 part 'student_recognition_view.dart';
 part 'staff_sport_achievement_release_view.dart';
+part 'staff_recorded_recognition_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'asset_out_of_service_view.dart';
@@ -284,6 +285,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _GuardianExamChooserReturn? _guardianExamChooserReturn;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  StaffRecognitionStudent? _recognitionStudent;
+  final _recordedRecognition = GlobalKey<_StaffRecordedRecognitionViewState>();
   StudentPlacement? _placementProvenance;
   StudentPlacement? _placementTransitionContext;
   bool _showStudentGraduation = false;
@@ -570,6 +573,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _placementProvenance = null;
       } else if (_showStudentGraduation) {
         _showStudentGraduation = false;
+      } else if (_recognitionStudent != null) {
+        if (_recordedRecognition.currentState?._back() ?? false) return;
+        _recognitionStudent = null;
       } else if (_studentPlacement != null) {
         _studentPlacement = null;
       } else if (_admission != null) {
@@ -1662,6 +1668,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _studentPage(SchoolMembership school) {
+    final recognition = _recognitionStudent;
+    if (recognition != null && school.canReadStaffRecognition) {
+      return _StaffRecordedRecognitionView(
+        key: _recordedRecognition,
+        school: school,
+        student: recognition,
+        runtime: widget.runtime,
+      );
+    }
     final placement = _studentPlacement;
     if (placement != null) {
       final transition = _placementTransitionContext;
@@ -1722,6 +1737,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       ),
       openPlacement: school.canReadPlacements
           ? (student) => setState(() => _studentPlacement = student)
+          : null,
+      openRecognition: school.canReadStaffRecognition
+          ? (student) => setState(() => _recognitionStudent = student)
           : null,
       loadTransport: school.canReadStaffTransportAssignments
           ? (learner, cancel) => widget.runtime.directory

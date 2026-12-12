@@ -91,6 +91,140 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   StaffCatalogBook? _book;
   bool _showCopies = false;
   ({StaffCatalogCursor after, int page})? _bookPosition;
+  ({StaffCatalogCursor after, int page})? _copyPosition;
+  StaffCatalogCopy? _checkedCopy;
+  StaffCatalogCopyLoan? _openPointer;
+  (int, int)? _checkEpoch;
+
+  void _forgetCopyLoan() {
+    _checkedCopy = null;
+    _openPointer = null;
+    _checkEpoch = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffLibraryCatalogView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _book = null;
+      _showCopies = false;
+      _bookPosition = null;
+      _copyPosition = null;
+      _forgetCopyLoan();
+    } else if (!widget.school.canReadStaffCirculation) {
+      _forgetCopyLoan();
+    }
+  }
+
+  Future<({T? value})> _copyLoanResult<T extends Object>(
+    Future<T> Function() read,
+  ) async {
+    try {
+      return (value: await read());
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+      return (value: null);
+    }
+  }
+
+  Widget _copyLoanNotice(String title, String message, VoidCallback retry) =>
+      _Notice(title, message, actions: [('Check again', retry)]);
+
+  Widget _copyLoanView(
+    SchoolMembership school,
+    WorkspaceRuntime runtime,
+    StaffCatalogBook book,
+    StaffCatalogCopy copy,
+  ) {
+    final session = runtime.session;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _back,
+          child: const Text('Back to physical copies'),
+        ),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: session,
+            builder: (context, _) {
+              if (session.phase != SessionPhase.signedIn ||
+                  session.protectedReadsSuspended ||
+                  _checkEpoch != (session.generation, session.protectedReadEpoch) ||
+                  !school.canReadStaffLibraryCatalog ||
+                  !school.canReadStaffCirculation) {
+                return const _Notice(
+                  'Recorded loan could not be checked',
+                  'Go back to the copy register to start a new check.',
+                );
+              }
+              if (_openPointer case final pointer?) {
+                return _WorkspacePager<({StaffCirculationLoan? value}), Never>(
+                  key: ValueKey(pointer),
+                  load: (_, cancel) => _copyLoanResult(() =>
+                      runtime.directory.openStaffCatalogCopyLoan(
+                        school, pointer, cancel: cancel,
+                      )),
+                  signOut: session.signOut,
+                  errorTitle: 'Recorded loan could not be checked',
+                  content: (record, _, refresh, _) {
+                    final loan = record.value;
+                    if (loan == null) {
+                      return _copyLoanNotice(
+                        'Recorded loan could not be checked',
+                        'No loan details are shown. This does not establish whether the copy is available.',
+                        refresh,
+                      );
+                    }
+                    return ListView(
+                      children: [
+                        ..._staffCirculationLoanDetails(
+                          loan,
+                          MaterialLocalizations.of(context).formatFullDate,
+                        ),
+                        const Text('Read-only loan check. No loan was changed.'),
+                        OutlinedButton(
+                          onPressed: refresh,
+                          child: const Text('Refresh this exact loan'),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              }
+              return _WorkspacePager<({StaffCatalogCopyLoan? value}), Never>(
+                key: ValueKey(copy),
+                load: (_, cancel) => _copyLoanResult(() =>
+                    runtime.directory.checkStaffCatalogCopyLoan(
+                      school, book, copy, cancel: cancel,
+                    )),
+                signOut: session.signOut,
+                errorTitle: 'Recorded loan could not be checked',
+                content: (record, _, refresh, _) {
+                  final pointer = record.value;
+                  if (pointer == null) {
+                    return _copyLoanNotice(
+                      'Recorded loan could not be checked',
+                      'No loan details are shown. This does not establish whether the copy is available.',
+                      refresh,
+                    );
+                  }
+                  return _Notice(
+                    'Recorded loan for this copy',
+                    'An unreturned loan was recorded when checked. Open the exact record to read its current details.',
+                    actions: [
+                      ('Open this exact loan record', () => setState(() => _openPointer = pointer)),
+                    ],
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 
   // Keep only an opaque navigation position, never a prior page's rows.
   Future<T> _readPage<T>(CancelToken cancel, Future<T> Function() read) async {
@@ -109,8 +243,13 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
 
 
   bool _back() {
-    if (_showCopies) {
-      setState(() => _showCopies = false);
+    if (_checkedCopy != null) {
+      setState(_forgetCopyLoan);
+    } else if (_showCopies) {
+      setState(() {
+        _copyPosition = null;
+        _showCopies = false;
+      });
     } else if (_book != null) {
       setState(() => _book = null);
     } else {
@@ -124,6 +263,10 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    final loanCopy = _checkedCopy;
+    if (selected != null && loanCopy != null) {
+      return _copyLoanView(school, runtime, selected, loanCopy);
+    }
     final Widget content;
     if (selected == null) {
       content = _WorkspacePager<StaffCatalogPage<StaffCatalogBook>, StaffCatalogCursor>(
@@ -202,6 +345,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       );
     } else {
       content = _WorkspacePager<StaffCatalogPage<StaffCatalogCopy>, StaffCatalogCursor>(
+        initialPosition: _copyPosition,
         load: (after, cancel) => _readPage(
           cancel,
           () => runtime.directory.staffLibraryCopyPage(
@@ -219,16 +363,40 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
             children: [
               const Text('Physical copy register'),
               const Text('Recorded accession status only.'),
-              for (final copy in page.rows)
+              for (final copy in page.rows) ...[
                 ListTile(
                   title: Text(copy.accession),
                   subtitle: Text(copy.retired ? 'Retired' : 'Active record'),
                 ),
-              _WorkspacePageStart(page: number, first: first, label: 'Refresh copy register'),
+                if (school.canReadStaffCirculation && !copy.retired)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: () => setState(() {
+                        final session = runtime.session;
+                        _checkEpoch = (session.generation, session.protectedReadEpoch);
+                        _checkedCopy = copy;
+                      }),
+                      child: Text('Check recorded loan for ${copy.accession}'),
+                    ),
+                  ),
+              ],
+              _WorkspacePageStart(
+                page: number,
+                first: () {
+                  _copyPosition = null;
+                  first();
+                },
+                label: 'Refresh copy register',
+              ),
               _WorkspacePageEnd(
                 page: number,
                 empty: page.rows.isEmpty ? 'No copies on this page.' : null,
-                onNext: page.next == null ? null : () => next(page.next!),
+                onNext: page.next == null ? null : () {
+                  final after = page.next!;
+                  _copyPosition = (after: after, page: number + 1);
+                  next(after);
+                },
               ),
             ],
           ),

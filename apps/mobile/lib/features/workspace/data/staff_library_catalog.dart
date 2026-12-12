@@ -58,8 +58,16 @@ final class StaffCatalogBook {
 }
 
 final class StaffCatalogCopy {
-  const StaffCatalogCopy._(this._id, this.accession, this.retired);
+  const StaffCatalogCopy._(
+    this._scope,
+    this._book,
+    this._id,
+    this.accession,
+    this.retired,
+  );
 
+  final _StaffCatalogScope _scope;
+  final String _book;
   final String _id;
   final String accession;
   final bool retired;
@@ -220,7 +228,7 @@ extension StaffLibraryCatalogDirectory on SchoolDirectory {
         'RETIRED' => true,
         _ => throw _invalid,
       };
-      return StaffCatalogCopy._(_id(row), accession, retired);
+      return StaffCatalogCopy._(scope, selected._id, _id(row), accession, retired);
     }).toList(growable: false);
     final page = _staffCatalogPage(rows, (row) => row._id, scope, selected._id, after);
     await _readExactStaffCatalogBook(school, selected, scope, cancel);
@@ -301,4 +309,95 @@ StaffCatalogBook _parseStaffCatalogBook(Object? value, _StaffCatalogScope scope)
   return StaffCatalogBook._(
     scope, _id(row), _staffCatalogInteger(row['revision']), title, author, isbn, state,
   );
+}
+
+/// Private discovery result from the selected accession, not a loan receipt.
+final class StaffCatalogCopyLoan {
+  const StaffCatalogCopyLoan._(this._copy, this._loan);
+
+  final StaffCatalogCopy _copy;
+  final String _loan;
+}
+
+extension StaffCatalogCopyLoanDirectory on SchoolDirectory {
+  Future<void> _proveStaffCatalogCopyLoanScope(
+    SchoolMembership school,
+    StaffCatalogCopy copy,
+    _StaffCirculationScope circulation,
+    CancelToken cancel,
+  ) async {
+    _assertStaffCatalogScope(school, copy._scope, cancel);
+    if (!_currentStaffCirculation(school, circulation, cancel)) throw _forbidden;
+    final rows = (await _readMemberships(
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+    )).where((row) => row.id == school.id);
+    _assertStaffCatalogScope(school, copy._scope, cancel);
+    if (!_currentStaffCirculation(school, circulation, cancel) ||
+        rows.length != 1 ||
+        !rows.single.canReadStaffLibraryCatalog ||
+        !rows.single.canReadStaffCirculation) {
+      throw _forbidden;
+    }
+  }
+
+  Future<StaffCatalogCopyLoan> checkStaffCatalogCopyLoan(
+    SchoolMembership school,
+    StaffCatalogBook book,
+    StaffCatalogCopy copy, {
+    required CancelToken cancel,
+  }) async {
+    if (book._scope != copy._scope || book._id != copy._book) throw _forbidden;
+    final circulation = _staffCirculationScope(school);
+    await _proveStaffCatalogCopyLoanScope(school, copy, circulation, cancel);
+    final loan = await _readStaffCirculationWire(
+      '${_staffBooksPath(school)}/${copy._book}/copies/${copy._id}/current-loan',
+      school,
+      circulation,
+      _StaffCirculationWire.copyPointer,
+      cancel: cancel,
+      exactPrivateEnvelope: true,
+      parse: (body) {
+        if (body is! Map<String, Object?> || body.length != 1) throw _invalid;
+        return _id(body, 'loanId');
+      },
+    );
+    await _proveStaffCatalogCopyLoanScope(school, copy, circulation, cancel);
+    return StaffCatalogCopyLoan._(copy, loan);
+  }
+
+  /// A second explicit GET, not permission to reveal a new or returned loan.
+  Future<StaffCirculationLoan> openStaffCatalogCopyLoan(
+    SchoolMembership school,
+    StaffCatalogCopyLoan pointer, {
+    required CancelToken cancel,
+  }) async {
+    final copy = pointer._copy;
+    final circulation = _staffCirculationScope(school);
+    await _proveStaffCatalogCopyLoanScope(school, copy, circulation, cancel);
+    final loan = await _readStaffCirculationWire(
+      '${_staffCirculationRoot(school)}/loans/${pointer._loan}',
+      school,
+      circulation,
+      _StaffCirculationWire.detail,
+      cancel: cancel,
+      exactPrivateEnvelope: true,
+      parse: (body) {
+        final result = StaffCirculationLoan._parse(circulation, body);
+        final (id, book, physicalCopy, _) = result._identity;
+        if (id != pointer._loan ||
+            book != copy._book ||
+            physicalCopy != copy._id ||
+            result.accessionCode != copy.accession ||
+            result.returnedOn != null) {
+          throw _invalid;
+        }
+        return result;
+      },
+    );
+    await _proveStaffCatalogCopyLoanScope(school, copy, circulation, cancel);
+    // The existing separate circulation view must qualify return independently.
+    return loan;
+  }
 }

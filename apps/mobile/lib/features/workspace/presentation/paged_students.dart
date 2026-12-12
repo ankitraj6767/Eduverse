@@ -11,6 +11,7 @@ class _PagedStudents extends StatefulWidget {
     required this.load,
     required this.unavailableTitle,
     this.openPlacement,
+    this.openRecognition,
     this.loadTransport,
     super.key,
   });
@@ -20,6 +21,7 @@ class _PagedStudents extends StatefulWidget {
   final String empty;
   final String unavailableTitle;
   final ValueChanged<StudentPlacementLink>? openPlacement;
+  final ValueChanged<StaffRecognitionStudent>? openRecognition;
   final Future<StaffTransportAssignment> Function(
     StaffTransportLearner learner,
     CancelToken cancel,
@@ -178,10 +180,12 @@ class _PagedStudentsState extends State<_PagedStudents> {
           );
           final learner = student.transportLearner;
           final loadTransport = widget.loadTransport;
-          if (learner == null || loadTransport == null) {
-            return Card(child: tile);
-          }
-          final selected = identical(_transportSelection, learner);
+          final recognition = student.recognitionStudent;
+          final openRecognition = widget.openRecognition;
+          final hasTransport = learner != null && loadTransport != null;
+          final hasRecognition = recognition != null && openRecognition != null;
+          if (!hasTransport && !hasRecognition) return Card(child: tile);
+          final selected = hasTransport && identical(_transportSelection, learner);
           return Card(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -192,17 +196,27 @@ class _PagedStudentsState extends State<_PagedStudents> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      OutlinedButton(
-                        onPressed: selected
-                            ? () => setState(_forgetTransport)
-                            : () => _readTransport(learner),
-                        child: Text(
-                          selected
-                              ? 'Close transport assignment'
-                              : 'View transport assignment',
+                      if (hasRecognition)
+                        Semantics(
+                          label: student.displayName,
+                          child: OutlinedButton(
+                            onPressed: () => openRecognition(recognition),
+                            child: const Text('View recorded recognition'),
+                          ),
                         ),
-                      ),
-                      if (selected) _transportPanel(context, learner),
+                      if (hasTransport)
+                        OutlinedButton(
+                          onPressed: selected
+                              ? () => setState(_forgetTransport)
+                              : () => _readTransport(learner),
+                          child: Text(
+                            selected
+                                ? 'Close transport assignment'
+                                : 'View transport assignment',
+                          ),
+                        ),
+                      if (hasTransport && selected)
+                        _transportPanel(context, learner),
                     ],
                   ),
                 ),

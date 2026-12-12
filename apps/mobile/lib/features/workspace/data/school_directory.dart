@@ -123,6 +123,7 @@ part 'staff_survey_draft_editor.dart';
 part 'teacher_cover.dart';
 part 'student_recognition.dart';
 part 'staff_sport_achievement_release.dart';
+part 'staff_recorded_recognition.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'operational_checklists.dart';
@@ -324,12 +325,14 @@ class StudentSummary {
     this.displayName,
     this.placement, [
     this.transportLearner,
+    this.recognitionStudent,
   ]);
   final String id;
   final String number;
   final String displayName;
   final StudentPlacementLink? placement;
   final StaffTransportLearner? transportLearner;
+  final StaffRecognitionStudent? recognitionStudent;
 
   factory StudentSummary.fromJson(Map<String, Object?> json) => _parse(json);
 
@@ -621,11 +624,18 @@ class SchoolDirectory {
         school.canReadStaffTransportAssignments &&
         before.canReadStaffTransportAssignments &&
         current.canReadStaffTransportAssignments;
+    final addRecognition =
+        school.canReadStaffRecognition &&
+        before.canReadStaffRecognition &&
+        current.canReadStaffRecognition;
     final keepPlacements = current.canReadPlacements;
-    if (!addTransport && (keepPlacements || placementScope == null)) {
+    if (!addTransport &&
+        !addRecognition &&
+        (keepPlacements || placementScope == null)) {
       return page;
     }
     final transportScope = _staffTransportAssignmentScope(school);
+    final recognitionScope = _staffHonourScope(school);
     return StudentPage(
       List<StudentSummary>.unmodifiable(
         page.students.map(
@@ -636,6 +646,9 @@ class SchoolDirectory {
             keepPlacements ? row.placement : null,
             addTransport
                 ? StaffTransportLearner._(transportScope, row.id)
+                : null,
+            addRecognition
+                ? StaffRecognitionStudent._(recognitionScope, row.id)
                 : null,
           ),
         ),

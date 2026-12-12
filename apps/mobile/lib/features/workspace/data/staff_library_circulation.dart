@@ -339,6 +339,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
 
 enum _StaffCirculationWire {
   capability(512),
+  copyPointer(512),
   detail(4096),
   list(96 * 1024);
 
@@ -366,35 +367,35 @@ final class _StaffCirculationJson {
       if (!_take(0x5d)) {
         do {
           if (list.length == _staffCirculationPageSize) throw _invalid;
-          list.add(_record(isCapability: false));
+          list.add(_record(_StaffCirculationWire.detail));
         } while (_take(0x2c));
         _require(0x5d);
       }
       value = list;
     } else {
-      value = _record(
-        isCapability: projection == _StaffCirculationWire.capability,
-      );
+      value = _record(projection);
     }
     _skipWhitespace();
     if (_at != _text.length) throw _invalid;
     return value;
   }
 
-  Map<String, Object?> _record({required bool isCapability}) {
+  Map<String, Object?> _record(_StaffCirculationWire projection) {
     final fields = <String, Object?>{};
     _require(0x7b);
     do {
       final key = _string();
       if (fields.containsKey(key)) throw _invalid;
       _require(0x3a);
-      fields[key] = isCapability
-          ? switch (key) {
+      fields[key] = switch (projection) {
+        _StaffCirculationWire.copyPointer when key == 'loanId' => _string(),
+        _StaffCirculationWire.copyPointer => throw _invalid,
+        _StaffCirculationWire.capability => switch (key) {
               'schoolToday' => _string(),
               'canIssue' || 'canRead' => _boolean(),
               _ => throw _invalid,
-            }
-          : switch (key) {
+            },
+        _ => switch (key) {
               'id' ||
               'bookId' ||
               'copyId' ||
@@ -406,7 +407,8 @@ final class _StaffCirculationJson {
               'dueOn' => _string(),
               'returnedOn' => _literal('null') ? null : _string(),
               _ => throw _invalid,
-            };
+            },
+      };
     } while (_take(0x2c));
     _require(0x7d);
     return fields;
