@@ -10,7 +10,14 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, FilledButton, OutlinedButton, Scrollable, Size;
+    show
+        AppLifecycleState,
+        FilledButton,
+        ListTile,
+        OutlinedButton,
+        Scrollable,
+        Size,
+        TextField;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -158,6 +165,86 @@ class _PhysicalReturnAdapter extends DirectoryAdapter {
         _record(1, returned: returned ? _returnedDay : null),
       ]),
       _ => throw StateError('Unexpected request: ${options.path}'),
+    };
+  }
+}
+
+const _startPhysicalIssue = 'Start physical library issue';
+const _issueCopyTitle = 'Synthetic issue copy';
+const _issueBorrowerName = 'Synthetic issue recipient';
+const _attestCopyBorrower =
+    'I matched the physical accession and borrower reference.';
+const _commitPhysicalIssue = 'Confirm physical library issue';
+final _issuePost = '$_base/books/${_id(202)}/copies/${_id(302)}/loans';
+final _issueExact = '$_list/${_id(2)}';
+
+class _IssueUiAdapter extends DirectoryAdapter {
+  _IssueUiAdapter({this.manage = true}) : super(_standard);
+  bool manage;
+  bool lateDeny = false;
+  int receiptStatus = 201;
+  int posts = 0;
+  int exactChecks = 0;
+  Completer<ResponseBody>? pendingExact;
+
+  Map<String, Object?> issueRecord() => {
+    ..._record(2),
+    'title': _issueCopyTitle,
+    'studentName': _issueBorrowerName,
+    'issuedOn': _returnedDay,
+    'dueOn': '2029-02-13',
+  };
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    expect(options.uri.origin, 'https://api.example.test');
+    expect(options.followRedirects, isFalse);
+    expect(options.headers['Authorization'], 'Bearer access-initial');
+    if (options.path == _issuePost) {
+      expect(options.method, 'POST');
+      final payload = options.data as Map<String, Object?>;
+      expect(payload['studentId'], _id(402));
+      expect(payload['dueOn'], '2029-02-13');
+      expect(payload['operationId'], isA<String>());
+      expect(options.queryParameters, isEmpty);
+      posts++;
+      return _PhysicalReturnAdapter.privateJson(receiptStatus, issueRecord());
+    }
+
+    expect(options.method, 'GET');
+    if (options.path == _issueExact) {
+      exactChecks++;
+      if (lateDeny) manage = false;
+      if (pendingExact case final pending?) return pending.future;
+      return _PhysicalReturnAdapter.privateJson(200, issueRecord());
+    }
+
+    return switch (options.path) {
+      membershipPath => _PhysicalReturnAdapter.privateJson(200, [
+        _member(manage ? _manageGrant : _readGrant),
+      ]),
+      _cap => _PhysicalReturnAdapter.privateJson(
+        200,
+        _capability(issue: manage),
+      ),
+      _list => _PhysicalReturnAdapter.privateJson(200, [_record(1)]),
+      '$_base/lendable-copies' => _PhysicalReturnAdapter.privateJson(200, [
+        {
+          'bookId': _id(202),
+          'copyId': _id(302),
+          'title': _issueCopyTitle,
+          'accessionCode': 'SYN-2',
+        },
+      ]),
+      '$_base/borrowers' => _PhysicalReturnAdapter.privateJson(200, [
+        {'studentId': _id(402), 'studentName': _issueBorrowerName},
+      ]),
+      _ => throw StateError('Unexpected synthetic issue request'),
     };
   }
 }
@@ -1137,4 +1224,178 @@ void main() {
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  Future<void> openIssueReview(
+    WidgetTester tester,
+    _IssueUiAdapter wire,
+  ) async {
+    await openSchool(tester, wire);
+    await tap(tester, _menu);
+    // Genuine stock witness: the ordinary circulation page renders, but
+    // does not offer a checkout workflow. No new types needed for stock.
+    expect(find.text(_title), findsOneWidget);
+    expect(find.text(_startPhysicalIssue), findsOneWidget);
+    await tap(tester, _startPhysicalIssue);
+    await tap(tester, _issueCopyTitle);
+    await tap(tester, _issueBorrowerName);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    await tap(tester, 'Review physical library issue');
+    expect(
+      find.text('Enter a school date in the shown range.'),
+      findsOneWidget,
+    );
+    await tester.scrollUntilVisible(
+      find.byType(TextField),
+      -120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(find.byType(TextField), '2029-02-13');
+    await tap(tester, 'Review physical library issue');
+    expect(find.text('Review the physical handover'), findsOneWidget);
+    expect(find.textContaining(_issueBorrowerName), findsOneWidget);
+    expect(find.textContaining(_id(402)), findsNothing);
+    expect(wire.posts, 0);
+  }
+
+  testWidgets(
+    'ordinary circulation reviews physical copy and recipient before one confirmed issue',
+    (tester) async {
+      final wire = _IssueUiAdapter();
+      await openIssueReview(tester, wire);
+      final confirm = find.widgetWithText(FilledButton, _commitPhysicalIssue);
+      await tester.scrollUntilVisible(
+        confirm,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      await tap(tester, _attestCopyBorrower);
+      await tap(tester, _commitPhysicalIssue);
+      expect(find.text('Physical library loan recorded'), findsOneWidget);
+      expect(wire.posts, 1);
+      expect(wire.exactChecks, 1);
+      expect(find.textContaining(_id(2)), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('a read-only circulation user cannot enter physical issue', (
+    tester,
+  ) async {
+    final wire = _IssueUiAdapter(manage: false);
+    await openSchool(tester, wire);
+    await tap(tester, _menu);
+    expect(find.text(_title), findsOneWidget);
+    expect(find.text(_startPhysicalIssue), findsNothing);
+    expect(wire.posts, 0);
+    expect(wire.requests.any((r) => r.path == '$_base/borrowers'), isFalse);
+  });
+
+  testWidgets(
+    'leaving review before confirming sends nothing at narrow large text',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(375, 812);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.55;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final wire = _IssueUiAdapter();
+      await openIssueReview(tester, wire);
+      await tap(tester, _attestCopyBorrower);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose the due date'), findsOneWidget);
+      expect(find.text('Leave this checkout review?'), findsNothing);
+      expect(wire.posts, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ambiguous checkout fences the same copy across the register visit',
+    (tester) async {
+      final wire = _IssueUiAdapter()..receiptStatus = 503;
+      await openIssueReview(tester, wire);
+      await tap(tester, _attestCopyBorrower);
+      await tap(tester, _commitPhysicalIssue);
+      expect(
+        find.text('Could not confirm this physical library loan'),
+        findsOneWidget,
+      );
+      expect(find.text('Check exact recorded loan'), findsNothing);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Leave this checkout review?'), findsOneWidget);
+      await tap(tester, 'Leave checkout review');
+      await tap(tester, _startPhysicalIssue);
+      final fenced = find.widgetWithText(ListTile, _issueCopyTitle);
+      expect(fenced, findsOneWidget);
+      expect(tester.widget<ListTile>(fenced).onTap, isNull);
+      expect(find.text('Choose the borrower'), findsNothing);
+      expect(
+        find.textContaining('Check the loan list before another issue'),
+        findsOneWidget,
+      );
+      expect(wire.posts, 1);
+      expect(wire.exactChecks, 0);
+    },
+  );
+
+  testWidgets(
+    'late permission loss hides recipient and never confirms checkout',
+    (tester) async {
+      final wire = _IssueUiAdapter()..lateDeny = true;
+      await openIssueReview(tester, wire);
+      await tap(tester, _attestCopyBorrower);
+      await tap(tester, _commitPhysicalIssue);
+      expect(
+        find.text('Checkout access could not be verified'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('A loan may already be recorded. No record is shown here.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_issueBorrowerName), findsNothing);
+      expect(find.text('Physical library loan recorded'), findsNothing);
+      expect(find.text('Check exact recorded loan'), findsNothing);
+      expect(wire.posts, 1);
+    },
+  );
+
+  testWidgets('verified checkout supersedes a stale leave warning', (
+    tester,
+  ) async {
+    final wire = _IssueUiAdapter();
+    await openIssueReview(tester, wire);
+    await tap(tester, _attestCopyBorrower);
+    wire.pendingExact = Completer<ResponseBody>();
+    await tap(tester, _commitPhysicalIssue, settle: false);
+    for (var i = 0; i < 30 && wire.exactChecks == 0; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(wire.exactChecks, 1);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave this checkout review?'), findsOneWidget);
+    final stale = tester
+        .widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Leave checkout review'),
+        )
+        .onPressed;
+    wire.pendingExact!.complete(
+      _PhysicalReturnAdapter.privateJson(200, wire.issueRecord()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Physical library loan recorded'), findsOneWidget);
+    stale?.call();
+    await tester.pumpAndSettle();
+    expect(find.text('Physical library loan recorded'), findsOneWidget);
+    expect(wire.posts, 1);
+  });
 }

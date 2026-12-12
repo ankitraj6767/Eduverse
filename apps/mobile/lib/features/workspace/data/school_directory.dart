@@ -100,6 +100,7 @@ part 'staff_library_catalog.dart';
 part 'member_library_loans.dart';
 part 'staff_library_circulation.dart';
 part 'staff_library_return.dart';
+part 'staff_library_issue.dart';
 part 'member_library_reservation_actions.dart';
 part 'member_library_reservations.dart';
 part 'member_transport.dart';

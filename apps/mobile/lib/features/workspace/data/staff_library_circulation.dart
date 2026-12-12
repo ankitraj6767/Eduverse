@@ -89,7 +89,13 @@ final class StaffCirculationLoan {
 }
 
 final class StaffCirculationPage {
-  const StaffCirculationPage._(this.loans, this.next, this.schoolToday);
+  const StaffCirculationPage._(
+    this.loans,
+    this.next,
+    this.schoolToday,
+    this.canReviewIssue,
+  );
+  final bool canReviewIssue;
   final List<StaffCirculationLoan> loans;
   final StaffCirculationCursor? next;
   final DateTime schoolToday;
@@ -176,7 +182,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
   }) async {
     final scope = _staffCirculationScope(school);
     if (after != null && after._scope != scope) throw _forbidden;
-    await _proveStaffCirculation(school, scope, cancel);
+    final before = await _proveStaffCirculation(school, scope, cancel);
     final rows = await _readStaffCirculationWire<List<StaffCirculationLoan>>(
       '${_staffCirculationRoot(school)}/loans',
       school,
@@ -207,6 +213,9 @@ extension StaffCirculationDirectory on SchoolDirectory {
           ? StaffCirculationCursor._(scope, rows.last._identity.$1)
           : null,
       day.schoolToday,
+      before.canManage &&
+          day.canManage &&
+          before.schoolToday == day.schoolToday,
     );
   }
 
