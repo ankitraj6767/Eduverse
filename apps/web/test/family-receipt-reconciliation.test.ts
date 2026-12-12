@@ -523,6 +523,32 @@ test('guardian exact receipt needs the same complete issued invoice on both side
   assert.deepEqual(f.calls,exactCalls);
 });
 
+test('guardian exact receipt rejects mixed media and retries the same selection without displaying a receipt',async()=>{
+  const row=receipt(11,500), query={reference:row.receiptReference,after:id(9),invoiceAfter:id(4)};
+  const route=receiptsPath+'/check';
+  const issue=(type:string)=>Response.json({
+    balance:{currency:'KWD',currencyMinorDigits:3,invoiceMinor:1234,recordedMinor:500,remainingMinor:734},
+    payments:[row],
+  },{headers:{'Content-Type':type,'Cache-Control':'no-store'}});
+  const f=fixture({recordedMinor:500,payments:[row],receiptReplies:[
+    issue('application/json; charset=utf-8, text/plain'),issue('Application/JSON; Charset=UTF-8'),
+  ]});
+  const exactCalls=[{path:memberApi,query:{}},{path:invoiceApi,query:{}},
+    {path:receiptApi,query:{limit:'1',after:id(10)}}];
+  const neutral=await f.renderTarget(route,query);
+  assert.match(neutral,/Receipt status unavailable/);
+  assert.ok(!neutral.replace(/href="[^"]*"/gu,'').includes(row.receiptReference));
+  assert.doesNotMatch(neutral,/KWD 0\.500|Open print view/);
+  expectNavigation(navigation(neutral,'Check again'),route,query);
+  assert.deepEqual(f.calls.splice(0),exactCalls);
+
+  const checked=await f.renderTarget(route,query);
+  assert.match(checked,new RegExp(row.receiptReference));
+  assert.match(checked,/KWD 0\.500/);
+  expectNavigation(navigation(checked,'Open print view for this receipt'),route+'/print',query);
+  assert.deepEqual(f.calls,[...exactCalls,{path:invoiceApi,query:{}}]);
+});
+
 test('guardian invoice denial after its exact receipt point read never renders the receipt',async()=>{
   const row=receipt(11,500);
   for (const status of [401,403,404]) {

@@ -34,7 +34,7 @@ export async function exactFamilyReceipt(
   if (!point) return null;
   const path = '/api/v1/schools/' + z.uuid().parse(schoolId) + '/my-fee-invoices/' + z.uuid().parse(invoice.id) + '/recorded-payments';
   const result = await response(path + '?' + point.query, token);
-  if (!completeFamilyReceiptPoint(result)) {
+  if (!completeFamilyReceiptPoint(result) || result.headers.get('content-type')?.includes(',')) {
     void result.body?.cancel().catch(() => {});
     throw new Error('Incomplete exact recorded receipt response');
   }
