@@ -4,7 +4,7 @@ import { academicView,signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
 import { getTeacherSubstitutionCapabilities } from '../../../../lib/teacher-substitution-capability-api';
-import { getExactOwnConfirmedCover,getOwnCoverPeriodSelections,getOwnCoverProfile } from '../../../../lib/my-timetable-cover-api';
+import { getExactOwnConfirmedCover,getOwnCoverPeriodSelections,getOwnCoverProfile,UnverifiedOwnCoverPage } from '../../../../lib/my-timetable-cover-api';
 import { MY_COVER_PAGE,coverAddress,coverBounds,coverDay,coverQuery,coverRange,coverRangeAllowed,myCoverUrl,type CoverChoice } from '../../../../lib/my-timetable-cover-contracts';
 import { openOwnCover,sealOwnCover } from '../../../../lib/my-timetable-cover-ticket';
 import { HomeworkFrame } from '../homework/frame';
@@ -15,6 +15,14 @@ import styles from './cover.module.css';
 export const metadata:Metadata={title:'My timetable cover',robots:{index:false,follow:false},referrer:'no-referrer',
   formatDetection:{telephone:false,address:false,email:false}};
 export const dynamic='force-dynamic';
+
+const unavailableCoverPage=Symbol('unavailable cover page');
+function temporaryCoverRead(cause:unknown){
+  return cause instanceof UnverifiedOwnCoverPage ||
+    (cause instanceof ApiError&&[429,502,503,504].includes(cause.status)) ||
+    (cause instanceof DOMException&&cause.name==='TimeoutError') ||
+    (cause instanceof TypeError&&cause.message==='fetch failed');
+}
 
 export default async function MyCover({params,searchParams}:{
   params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
@@ -58,25 +66,28 @@ export default async function MyCover({params,searchParams}:{
     single.success?{from:single.data.on,to:single.data.on}:null;
   const after=view?.kind==='overlay'?view.after:undefined;
   const valid=range&&coverRangeAllowed(range,caps.schoolToday);
-  const rows=profile.enabled&&valid&&range?await academicView(getOwnCoverPeriodSelections(token,school.id,range,after).catch((error:unknown)=>{
+  const overlay=profile.enabled&&valid&&range?await academicView(getOwnCoverPeriodSelections(token,school.id,range,after).catch((error:unknown):null|typeof unavailableCoverPage=>{
     if(error instanceof ApiError&&error.status===400)return null;
+    if(temporaryCoverRead(error))return unavailableCoverPage;
     throw error;
   })):[];
+  const rows=overlay===unavailableCoverPage?null:overlay;
   const sign=(choice:CoverChoice)=>sealOwnCover(key(),token,school.id,choice);
   const link=async(choice:CoverChoice)=>myCoverUrl(school.id,await sign(choice));
   const page=await Promise.all((rows?.slice(0,MY_COVER_PAGE)??[]).map(async({row,locator})=>({
     row,check:locator&&range?await link({kind:'point',locator,returnTo:{range,after}}):null,
   })));
-  const [preference,confirmation,first,next]=await Promise.all([
+  const [preference,confirmation,first,next,retry]=await Promise.all([
     link({kind:'preference',desired:!profile.enabled}),
     view?.kind==='preference'&&view.desired!==profile.enabled
       ?sign({kind:'confirm',expectedId:profile.id,expectedEnabled:profile.enabled,desired:view.desired}):null,
     range&&after?link({kind:'overlay',range}):null,
     range&&rows&&rows.length>page.length?link({kind:'overlay',range,after:page.at(-1)!.row.id}):null,
+    range&&overlay===unavailableCoverPage?link({kind:'overlay',range,after}):null,
   ]);
   const root=myCoverUrl(school.id);
   const bounds=coverBounds(caps.schoolToday);
-  const invalid=!query.success||(range!==null&&!valid)||rows===null;
+  const invalid=!query.success||(range!==null&&!valid)||overlay===null;
   const choosingOneDay=Object.hasOwn(raw,'on');
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="My timetable cover">
@@ -109,6 +120,11 @@ export default async function MyCover({params,searchParams}:{
         <p>Choose up to 31 school-local days between <time dateTime={bounds.min}>{bounds.min}</time> and <time dateTime={bounds.max}>{bounds.max}</time>.</p>
         {invalid&&<p id="cover-date-error" role="alert" className="alert">{choosingOneDay?'Choose one school date within the allowed window.':'Choose two in-range dates in order, no more than 31 days inclusive.'}</p>}
       </section>:<p>The confirmed cover overlay is not shown when your preference is off.</p>}
+      {retry&&<section className="panel" aria-labelledby="cover-overlay-retry">
+        <h2 id="cover-overlay-retry">Confirmed cover could not be checked</h2>
+        <p role="status">The selected dates and page have not changed. Checking again does not change your cover preference.</p>
+        <a href={retry}>Check these cover results again</a>
+      </section>}
       {profile.enabled&&valid&&range&&rows!==null&&<section className="panel" aria-labelledby="cover-overlay">
         <h2 id="cover-overlay">My confirmed cover</h2>
         <p>Only currently authorized assignments are shown. The dates and times are the original school-local occurrence.</p>

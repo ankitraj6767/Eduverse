@@ -169,3 +169,52 @@ test('staff reviews one school date and returns from exact verification to the s
     expect(after.filter(({action}:{action:string})=>action==='write')).toEqual([]);
   }finally{await request.post(trace,{data:{mode:null}});}
 });
+
+test('incomplete own cover keeps the approved date and page for deliberate read-only retry',async({page,request})=>{
+  await login(page);
+  await request.post(trace,{data:{mode:'on',enabled:true,reset:true,strict:true}});
+  try{
+    const day='2026-11-27';
+    const selected='/my-timetable-substitutions?selection=';
+    const allCalls=async()=>(await(await request.get(trace)).json()) as Array<{action:string;from?:string;to?:string;after?:string}>;
+    const overlays=async()=>(await allCalls()).filter(({action})=>action==='overlay');
+    const results=page.getByRole('region',{name:'My confirmed cover'});
+    const recovery=page.getByRole('region',{name:'Confirmed cover could not be checked'});
+    await page.goto(root+'?on='+day);
+    const next=results.getByRole('link',{name:'Next page'});
+    await expect(next).toBeVisible();
+    const pageTwo=(await next.getAttribute('href'))!;
+    expect(pageTwo).toContain(selected);
+    const expected={action:'overlay',from:day,to:day,after:'770d154f-abbc-4fd5-b908-000000000024'};
+    const firstPage=await overlays();
+    expect(firstPage).toEqual([{action:'overlay',from:day,to:day,after:''}]);
+    for(const nextOverlay of ['partial','ranged','unavailable']){
+      await request.post(trace,{data:{mode:'on',nextOverlay}});
+      const before=(await overlays()).length;
+      await page.goto(pageTwo);
+      await expect(recovery).toBeVisible();
+      await expect(page.getByLabel('School date',{exact:true})).toHaveValue(day);
+      await expect(results).toHaveCount(0);
+      await expect(page.getByRole('link',{name:'Verify this cover'})).toHaveCount(0);
+      expect((await overlays()).slice(before)).toEqual([expected]);
+      const retry=recovery.getByRole('link',{name:'Check these cover results again'});
+      const href=(await retry.getAttribute('href'))!;
+      expect(href).toContain(selected);
+      expect(href).not.toContain(day);
+      expect(href).not.toContain(expected.after);
+      await retry.click();
+      await expect(results.getByText('Synthetic mathematics 25',{exact:true})).toBeVisible();
+      await expect(recovery).toHaveCount(0);
+      expect((await overlays()).slice(before)).toEqual([expected,expected]);
+    }
+    await page.goto(root+'?on=2026-11-26');
+    await expect(results.getByText('No confirmed cover is available for this window.')).toBeVisible();
+    await expect(recovery).toHaveCount(0);
+    await request.post(trace,{data:{mode:'on',nextOverlay:'denied'}});
+    await page.goto(pageTwo);
+    await expect(recovery).toHaveCount(0);
+    await expect(results).toHaveCount(0);
+    await expect(page.getByText('Synthetic mathematics 25',{exact:true})).toHaveCount(0);
+    expect((await allCalls()).filter(({action})=>action==='write'||action==='point')).toEqual([]);
+  }finally{await request.post(trace,{data:{mode:null}});}
+});

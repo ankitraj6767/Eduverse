@@ -10,7 +10,7 @@ const rows=Array.from({length:25},(_,i)=>({
 export function createOwnTimetableCoverFixture({school,accessToken}){
   const tracePath='/health/my-timetable-cover';
   const calls=[];
-  let mode=null,enabled=false,exists=false,strict=false,pointMode='ok';
+  let mode=null,enabled=false,exists=false,strict=false,pointMode='ok',nextOverlay=null;
   const grants=()=>mode==='on'?['timetable_substitutions.cover']:mode==='staff-only'?['timetable_substitutions.read']:[];
   const profile=()=>({id:exists?id(101):null,label:exists?'fixture-cover-profile-person':null,enabled});
   async function health(request,read,json){
@@ -19,9 +19,10 @@ export function createOwnTimetableCoverFixture({school,accessToken}){
     const input=JSON.parse(await read(request));
     if(![null,'on','staff-only','off'].includes(input.mode))return json(400,{});
     mode=input.mode;
-    if(input.reset||mode===null){if(input.reset)calls.length=0;exists=false;enabled=false;strict=false;pointMode='ok';}
+    if(input.reset||mode===null){if(input.reset)calls.length=0;exists=false;enabled=false;strict=false;pointMode='ok';nextOverlay=null;}
     if(typeof input.strict==='boolean')strict=input.strict;
     if(['ok','range','partial','absent','mismatch','legacy'].includes(input.pointMode))pointMode=input.pointMode;
+    if(['partial','ranged','unavailable','denied'].includes(input.nextOverlay))nextOverlay=input.nextOverlay;
     if(typeof input.enabled==='boolean'){enabled=input.enabled;if(enabled)exists=true;}
     return json(200,{mode});
   }
@@ -63,6 +64,16 @@ export function createOwnTimetableCoverFixture({school,accessToken}){
     const limit=Number(path.searchParams.get('limit')??'30');
     calls.push({action:'overlay',from,to,after});
     if(!from||!to||from<'2026-10-28'||to>'2026-12-27'||from>to||Date.parse(to)-Date.parse(from)>30*86_400_000)return reply(400);
+    response?.setHeader('Cache-Control','no-store');
+    if(after&&nextOverlay){
+      const problem=nextOverlay;
+      nextOverlay=null;
+      if(problem==='partial')return reply(206,[]);
+      if(problem==='unavailable')return reply(503);
+      if(problem==='denied')return reply(403);
+      response?.setHeader('Content-Range','bytes 0-1/4');
+      return reply(200,[]);
+    }
     const matching=enabled?rows.filter((row)=>row.id>after&&row.coverOn>=from&&row.coverOn<=to).slice(0,limit):[];
     if(!strict||pointMode==='legacy')return reply(200,matching);
     return reply(200,matching.map(({leaveReason:_private,...projection})=>projection));
