@@ -75,6 +75,39 @@ production account, database, issuer, records, or credentials.
    command arguments, but authorized host/process administrators can still
    access runtime process environments. Review logging and rotation.
 
+## Check already-collected migration metadata without starting services
+
+Staging starts with Flyway disabled. After a separately approved migration
+rehearsal, an authorized operator can collect the same redacted metadata
+projection used in the isolated API/DB evidence: `version`, `script`, and
+`success::text` from `public.flyway_schema_history`, ordered by
+`installed_rank`. Use only the dedicated **synthetic** staging database and
+an independently verified collector. The resulting file must be unheaded
+ASCII TSV, one row per migration, with LF endings and no other columns.
+Do not include SQL text, credentials, database URLs, role/user names,
+learner records or a dump.
+
+From the repository root, compare that existing file to the exact reviewed
+local commit for the candidate image pair:
+
+```sh
+python3 -I infra/staging/check_migration_history.py \
+  --commit "${reviewed_sha:?set the reviewed full local commit SHA}" \
+  < "${history_tsv:?set the trusted, private metadata projection}"
+```
+
+The offline check refuses missing, failed, extra, duplicate, reordered or
+nonmatching rows and does not print row contents. Save the reviewed commit,
+reported count and source-inventory SHA-256 together. The digest fingerprints
+the committed migration blob inventory; the tool neither authenticates the
+metadata file nor validates migration contents or the database. It opens
+no connection, runs no SQL and is not Flyway validation. A passing comparison
+does not verify schema ownership, a real runtime role, applied checksums,
+synthetic network or release readiness. Keep separately verified Flyway
+validation, runtime grants and staging smoke evidence as required in the
+pre-start checklist; do not start or roll out on the strength of this tool
+alone.
+
 ## Decide whether an image rollback is safe
 
 Before a synthetic rollout, retain the previously tested **web/API digest
