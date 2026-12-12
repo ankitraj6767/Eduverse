@@ -32,7 +32,8 @@ export async function feePlan(token: string, school: string, id: string) {
   }
   const payload: unknown = await reply.json().catch(() => { throw new IncompleteFeePlanRead(); });
   const checked = feePlanSchema.safeParse(payload);
-  if (!checked.success || checked.data.plan.id !== id) throw new IncompleteFeePlanRead();
+  if (!checked.success) throw new IncompleteFeePlanRead();
+  if (checked.data.plan.id !== id) throw new Error('Unexpected fee plan');
   return checked.data;
 }
 export async function createFeePlan(token: string, school: string, fields: z.output<typeof newFeePlanInput>, precision: number) {

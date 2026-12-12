@@ -88,7 +88,8 @@ test('both exact fee-plan surfaces withhold schedule and student reads until the
     ()=>Response.json(plan,{status:202}),
     ()=>Response.json(plan,{headers:{'Content-Range':'rows 0-0/2'}}),
     ()=>new Response(JSON.stringify(plan),{headers:{'Content-Type':'text/plain'}}),
-    ()=>Response.json({...plan,plan:{...plan.plan,id:id(99)}}),
+    ()=>new Response('{',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json({...plan,totalMinor:plan.totalMinor+1}),
     ()=>new Response(null,{status:503}),
   ]){
     const f=fixture(bad);
@@ -112,6 +113,15 @@ test('both exact fee-plan surfaces withhold schedule and student reads until the
     assert.match(restored,/Synthetic private fee plan · 7 · Synthetic student/);
     assert.deepEqual(f.calls,[member,planApi,roster]);
   }
+});
+
+test('a complete different fee plan is a hard identity rejection before amounts, retry or student reads',async()=>{
+  const f=fixture(()=>Response.json({...plan,plan:{...plan.plan,id:id(99),label:'Synthetic wrong plan'}}));
+  await assert.rejects(f.detail(),{name:'Error',message:'Unexpected fee plan'});
+  assert.deepEqual(f.calls,[member,planApi]);
+  f.calls.length=0;
+  await assert.rejects(f.draft(),{name:'Error',message:'Unexpected fee plan'});
+  assert.deepEqual(f.calls,[member,planApi]);
 });
 
 test('verified plan detail and genuine unpublished plan retain the existing controls without a duplicate read',async()=>{
