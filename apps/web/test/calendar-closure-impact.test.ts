@@ -35,10 +35,10 @@ const rows:CalendarEvent[]=[
 type State=import('../app/workspace/[schoolId]/calendar-events/actions.ts').CalendarSaveState;
 type Submit=(previous:State,form:FormData)=>Promise<State>;
 const origin='https://eduverse.example';
-function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse,createResponse,loseClientResponse=false}:{
+function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse,createResponse,sourceRows=rows,loseClientResponse=false}:{
   permissions?:string[]; signedIn?:boolean; calendarStatus?:number;
   updateResponse?:(event:CalendarEvent)=>Response;
-  calendarResponse?:()=>Response;
+  calendarResponse?:()=>Response; sourceRows?:CalendarEvent[];
   createResponse?:(attempt:number)=>Response; loseClientResponse?:boolean;
 }={}){
   const modules = new Map<string, Record<string, unknown>>();
@@ -65,7 +65,7 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
       assert.equal(url.search,'');
       assert.equal(options.cache,'no-store');
       assert.equal(new Headers(options.headers).get('Authorization'),'Bearer synthetic-only');
-      const row=rows.find(event=>url.pathname===calendarApi+'/'+event.id+'/state');
+      const row=sourceRows.find(event=>url.pathname===calendarApi+'/'+event.id+'/state');
       assert.ok(row);
       assert.deepEqual(JSON.parse(String(options.body)),{expectedRevision:row.revision,state:chosen});
       writes.push(url.pathname);
@@ -80,7 +80,7 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
     if(createResponse&&url.pathname===yearPath) return Response.json([schoolYear]);
     if(createResponse&&url.pathname===yearPath+'/'+schoolYear.id+'/classes') return Response.json([]);
     assert.equal(url.pathname,calendarApi);
-    return calendarResponse?.() ?? (calendarStatus===200 ? Response.json(rows) : new Response(null,{status:calendarStatus}));
+    return calendarResponse?.() ?? (calendarStatus===200 ? Response.json(sourceRows) : new Response(null,{status:calendarStatus}));
   };
   function load(file:string):Record<string, unknown> {
     const cached=modules.get(file);
@@ -254,8 +254,8 @@ test('successful exact closure 200 and hard denial retain current transition sem
   assert.deepEqual(denied.writes,[]);
 });
 
-test('unrelated ordinary calendar event still follows original confirmation contract',async()=>{
-  const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:(r)=>Response.json(r)});
+test('ordinary calendar withdrawal retains the canonical native confirmation',async()=>{
+  const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:(r)=>Response.json(r,{headers:{'Cache-Control':'no-store'}})});
   f.form(ordinary,range);
   assert.equal((await f.submit('DRAFT',ordinary.revision)).kind,'success');
   assert.deepEqual(f.writes,[calendarApi+'/'+ordinary.id+'/state']);
@@ -383,4 +383,49 @@ test('definitive validation or permission refusal does not become a possible dup
   assert.equal((await denied.submitDraft()).kind,'error');
   assert.deepEqual(denied.createCalls,[]);
   assert.deepEqual(denied.calls.map(({path})=>path),[membershipsApi]);
+});
+
+test('a shape-valid partial reply cannot confirm ordinary event publication or repeat its queued change', async () => {
+  const event:CalendarEvent={...ordinary,state:'DRAFT'};
+  const view={...range,after:id(20)};
+  for (const updateResponse of [
+    (receipt:CalendarEvent)=>Response.json(receipt,{status:206,headers:{'Cache-Control':'no-store'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt,{status:202,headers:{'Cache-Control':'no-store'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt,{headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-10/200'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt,{headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt,{headers:{'Cache-Control':'no-store','Content-Type':'application/json; charset=UTF-8, text/html'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt,{headers:{'Cache-Control':'public, no-store'}}),
+    (receipt:CalendarEvent)=>Response.json(receipt),
+  ]) {
+    const f=fixture({permissions:[CALENDAR_MANAGE],sourceRows:[event],updateResponse});
+    f.form(event,view);
+    const result=await f.submit('PUBLISHED',event.revision);
+    assert.equal(result.kind,'uncertain','Only a confirmed exact native response may announce event publication');
+    assert.deepEqual(await f.submit('PUBLISHED',event.revision),result);
+    const html=f.form(event,view);
+    assert.doesNotMatch(html,/Event published\./);
+    assert.match(html,/<fieldset[^>]+disabled=""/);
+    assert.match(html,/Could not confirm the calendar event state/);
+    assert.ok(html.includes('href="'+workspace+'?from='+range.from+'&amp;to='+range.to+'&amp;after='+view.after+'">Reload calendar'));
+    assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:calendarApi,query:{...view,limit:'25'}}]);
+    assert.deepEqual(f.writes,[calendarApi+'/'+event.id+'/state']);
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+
+test('canonical ordinary event publication keeps the exact revision and definitive denial is not uncertainty', async()=>{
+  const event:CalendarEvent={...ordinary,state:'DRAFT'};
+  const good=fixture({permissions:[CALENDAR_MANAGE],sourceRows:[event],
+    updateResponse:(receipt)=>Response.json(receipt,{headers:{'Cache-Control':'no-store','Content-Type':'application/json; charset=UTF-8'}})});
+  good.form(event,range);
+  assert.deepEqual(await good.submit('PUBLISHED',event.revision),{kind:'success',message:'Event published.'});
+  assert.deepEqual(good.writes,[calendarApi+'/'+event.id+'/state']);
+  assert.deepEqual(good.invalidations,[workspace]);
+  for(const [status,kind] of [[401,'error'],[403,'error'],[404,'error'],[409,'conflict']] as const) {
+    const denied=fixture({permissions:[CALENDAR_MANAGE],sourceRows:[event],updateResponse:()=>new Response(null,{status})});
+    denied.form(event,range);
+    assert.equal((await denied.submit('PUBLISHED',event.revision)).kind,kind);
+    assert.deepEqual(denied.writes,[calendarApi+'/'+event.id+'/state']);
+    assert.deepEqual(denied.invalidations,[]);
+  }
 });

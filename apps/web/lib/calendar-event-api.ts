@@ -50,11 +50,26 @@ export async function createCalendarEvent(token: string, school: string, input: 
 export class IncompleteClosureConfirmation extends Error {
   constructor() { super('Incomplete closure confirmation'); }
 }
+export class IncompleteEventStateConfirmation extends Error {
+  constructor() { super('Incomplete calendar event confirmation'); }
+}
+function completeEventStateReply(reply: Response) {
+  const media = reply.headers.get('Content-Type');
+  const cache = reply.headers.get('Cache-Control')?.toLowerCase().split(',').map((value) => value.trim());
+  return reply.status === 200 && !reply.headers.has('Content-Range') && media !== null &&
+    !media.includes(',') && media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json' &&
+    !!cache?.includes('no-store') && !cache.some((value) => /^public(?:\s*=|$)/.test(value));
+}
 export async function changeCalendarEvent(token: string, school: string, previous: CalendarEvent, input: CalendarStateInput) {
   const reply = await response(path(school) + '/' + previous.id + '/state', token, input, 'PUT');
   if (previous.kind === 'CLOSURE' && (reply.status !== 200 || reply.headers.has('Content-Range'))) {
     void reply.body?.cancel().catch(() => {});
     throw new IncompleteClosureConfirmation();
+  }
+  // The ordinary-event acknowledgement is authoritative only when it is the complete native private response.
+  if (previous.kind === 'EVENT' && !completeEventStateReply(reply)) {
+    void reply.body?.cancel().catch(() => {});
+    throw new IncompleteEventStateConfirmation();
   }
   const result = calendarEventSchema.parse(await reply.json());
   if (result.id !== previous.id || result.state !== input.state || result.revision !== input.expectedRevision + 1 ||

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
-import { calendarEvents, changeCalendarEvent, createCalendarEvent, IncompleteClosureConfirmation } from '../../../../lib/calendar-event-api';
+import { calendarEvents, changeCalendarEvent, createCalendarEvent, IncompleteClosureConfirmation, IncompleteEventStateConfirmation } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, calendarDraftUnconfirmed, calendarEventUrl, calendarStateInput, calendarTransitions, calendarWindowSchema, newCalendarEventSchema } from '../../../../lib/calendar-event-contracts';
 import { calendarEventPicker } from '../../../../lib/calendar-event-picker';
 import { schoolIdSchema } from '../../../../lib/contracts';
@@ -81,6 +81,8 @@ export async function changeEvent(rawSchool: string, rawId: string, rawWindow: u
   } catch (error) {
     if (error instanceof IncompleteClosureConfirmation)
       return { kind: 'uncertain', message: 'Could not confirm the closure state. Reload this calendar page before trying again.' };
+    if (error instanceof IncompleteEventStateConfirmation)
+      return { kind: 'uncertain', message: 'Could not confirm the calendar event state. Reload this calendar page before trying again.' };
     return failure(error);
   }
 }
