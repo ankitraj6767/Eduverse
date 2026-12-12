@@ -14,6 +14,7 @@ import '../data/homework_feedback_read.dart';
 import '../data/library_navigation_capability.dart';
 import '../data/linked_children_shortcut.dart';
 import '../data/ordinary_attendance_refresh.dart';
+import '../data/own_course_exam_wire.dart' show OwnCourseExam;
 import '../data/released_report_sections.dart'
     show releasedReportSectionsForReading;
 import '../data/released_report_selection.dart' show releasedReportReturnPage;

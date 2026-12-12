@@ -25,6 +25,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   CancelToken? _save;
   bool _showQuizzes = false;
   bool _showOwnCourseExams = false;
+  OwnCourseExam? _ownCourseExamSelection;
   final _quizzes = GlobalKey<_CourseQuizzesViewState>();
 
   bool _closeQuizzes() {
@@ -39,6 +40,19 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   int? _focusedPublishedPosition;
   bool _findingNextLesson = false;
   LearningCompletionIssue? _error;
+
+  @override
+  void didUpdateWidget(covariant _LearningCourseDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.access, widget.access) ||
+        !identical(oldWidget.child, widget.child) ||
+        !identical(oldWidget.course, widget.course)) {
+      _ownCourseExamSelection = null;
+      _showOwnCourseExams = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -59,6 +73,10 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   bool _backInsideCourse() {
     if (_showOwnCourseExams) {
+      if (_ownCourseExamSelection != null) {
+        setState(() => _ownCourseExamSelection = null);
+        return true;
+      }
       setState(() {
         _showOwnCourseExams = false;
         _readCycle++;
@@ -98,7 +116,9 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   Widget _ownCourseExamReader() {
     final runtime = widget.runtime;
+    final selection = _ownCourseExamSelection;
     return _WorkspacePager<({OwnCourseExamSchedule? schedule}), Never>(
+      key: ValueKey((widget.school.id, widget.course, selection)),
       load: (_, cancel) async {
         try {
           return (
@@ -120,6 +140,50 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
       errorTitle: 'Published examinations could not be loaded',
       content: (data, _, retry, _) {
         final schedule = data.schedule;
+        if (selection != null) {
+          final exam = schedule?.currentMatchFor(selection);
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              _Heading(
+                'Selected exam schedule check',
+                widget.school.displayName,
+                announceTitle: true,
+              ),
+              if (exam != null) ...[
+                Text(exam.title),
+                Text('${exam.examOn} · ${exam.startsAt}–${exam.endsAt}'),
+                const Text(
+                  'This exam is shown in the current published schedule. '
+                  'Times are local to the school.',
+                ),
+              ] else
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    schedule == null
+                        ? 'The selected exam could not be verified. '
+                              'No exam details are shown.'
+                        : schedule.truncated
+                        ? 'This exam is not shown among the first 30 published '
+                              'examinations returned for this course. '
+                              'This does not confirm cancellation.'
+                        : 'This exam is not shown in the current published '
+                              'schedule for this course. '
+                              'This does not confirm cancellation.',
+                  ),
+                ),
+              OutlinedButton(
+                onPressed: retry,
+                child: const Text('Check this exact exam again'),
+              ),
+              OutlinedButton(
+                onPressed: _backInsideCourse,
+                child: const Text('Back to this course’s published exams'),
+              ),
+            ],
+          );
+        }
         if (schedule == null) {
           return Semantics(
             liveRegion: true,
@@ -184,8 +248,19 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
             return Card(
               child: ListTile(
                 title: Text(exam.title),
-                subtitle: Text(
-                  '${exam.examOn} · ${exam.startsAt}–${exam.endsAt}',
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${exam.examOn} · ${exam.startsAt}–${exam.endsAt}'),
+                    OutlinedButton(
+                      onPressed: () =>
+                          setState(() => _ownCourseExamSelection = exam),
+                      child: Text(
+                        'Check published exam ${index - 1}: ${exam.title}, '
+                        '${exam.examOn}, ${exam.startsAt}–${exam.endsAt}',
+                      ),
+                    ),
+                  ],
                 ),
               ),
             );

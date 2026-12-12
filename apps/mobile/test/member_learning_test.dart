@@ -386,6 +386,141 @@ void main() {
     },
   );
 
+  testWidgets(
+    'same-title course exams recheck only the deliberately selected exact examination',
+    (tester) async {
+      final first = _examRow();
+      final second = {..._examRow(2), 'startsAt': '12:00', 'endsAt': '12:40'};
+      var mode = 0;
+      final adapter = _ExactExamAdapter((r) {
+        if (r.path == _student && mode == 4) return (403, null);
+        if (r.path != _examRead) return _standard(r);
+        return switch (mode) {
+          1 => (200, _examWire(rows: [first])),
+          2 => (206, _examWire(rows: [first, second])),
+          3 => (
+            200,
+            _examWire(
+              rows: List.generate(30, (i) => _examRow(i + 3)),
+              truncated: true,
+            ),
+          ),
+          _ => (200, _examWire(rows: [first, second])),
+        };
+      });
+      const chooseSecond =
+          'Check published exam 2: $_exactExamTitle, $_schoolDay, 12:00–12:40';
+      const again = 'Check this exact exam again';
+      const neutral =
+          'The selected exam could not be verified. '
+          'No exam details are shown.';
+      const firstTime = '$_schoolDay · 11:00–11:40';
+      const secondTime = '$_schoolDay · 12:00–12:40';
+      List<String> since(int offset) =>
+          adapter.requests.skip(offset).map((r) => r.path).toList();
+
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      expect(adapter.requests.where((r) => r.path == _examRead), isEmpty);
+      await tapList(tester, _examAction);
+      expect(find.text(chooseSecond), findsOneWidget);
+      final selectAt = adapter.requests.length;
+      await tapList(tester, chooseSecond);
+      expect(find.text('Selected exam schedule check'), findsOneWidget);
+      expect(find.text(_exactExamTitle), findsOneWidget);
+      expect(find.text(firstTime), findsNothing);
+      expect(find.text(secondTime), findsOneWidget);
+      expect(since(selectAt), [_student, _examRead, _student]);
+
+      mode = 1;
+      final missingAt = adapter.requests.length;
+      await tapList(tester, again);
+      expect(find.text(_exactExamTitle), findsNothing);
+      expect(find.text(firstTime), findsNothing);
+      expect(find.text(secondTime), findsNothing);
+      expect(
+        find.textContaining('This does not confirm cancellation.'),
+        findsOneWidget,
+      );
+      expect(since(missingAt), [_student, _examRead, _student]);
+
+      mode = 2;
+      final rangedAt = adapter.requests.length;
+      await tapList(tester, again);
+      expect(find.text(neutral), findsOneWidget);
+      expect(find.text(_exactExamTitle), findsNothing);
+      expect(find.text(secondTime), findsNothing);
+      expect(since(rangedAt), [_student, _examRead]);
+
+      mode = 3;
+      await tapList(tester, again);
+      expect(find.textContaining('among the first 30'), findsOneWidget);
+      expect(
+        find.textContaining('This does not confirm cancellation.'),
+        findsOneWidget,
+      );
+      expect(find.text(_exactExamTitle), findsNothing);
+
+      mode = 4;
+      final denyAt = adapter.requests.length;
+      await tapList(tester, again);
+      expect(find.text(neutral), findsOneWidget);
+      expect(find.text(secondTime), findsNothing);
+      expect(since(denyAt), [_student]);
+
+      mode = 0;
+      final returnAt = adapter.requests.length;
+      await tapList(tester, again);
+      expect(find.text(secondTime), findsOneWidget);
+      expect(find.text(firstTime), findsNothing);
+      expect(since(returnAt), [_student, _examRead, _student]);
+      expect(find.textContaining(second['id']! as String), findsNothing);
+      await tapList(tester, 'Back to this course’s published exams');
+      expect(find.text(chooseSecond), findsOneWidget);
+      expect(find.text('Selected exam schedule check'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'late revoked learner does not see previously selected course examination',
+    (tester) async {
+      var activateLateDeny = false;
+      var denied = false;
+      final adapter = _ExactExamAdapter((r) {
+        if (r.path == _student && denied) return (403, null);
+        if (r.path != _examRead) return _standard(r);
+        if (activateLateDeny) denied = true;
+        return (200, _examWire());
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My learning courses');
+      await tapList(tester, 'Synthetic course 1');
+      await tapList(tester, _examAction);
+      activateLateDeny = true;
+      const choose =
+          'Check published exam 1: $_exactExamTitle, $_schoolDay, 11:00–11:40';
+      final before = adapter.requests.length;
+      await tapList(tester, choose);
+      expect(
+        find.text(
+          'The selected exam could not be verified. '
+          'No exam details are shown.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(_exactExamTitle), findsNothing);
+      expect(find.text('$_schoolDay · 11:00–11:40'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _student,
+        _examRead,
+        _student,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
   test(
     'exam wire accepts the closed projection and refuses invalid date, order, shape or scope',
     () {

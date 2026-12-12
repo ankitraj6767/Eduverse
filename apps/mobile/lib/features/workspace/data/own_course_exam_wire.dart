@@ -15,7 +15,16 @@ final _unsafeLine = RegExp(
 final _jsonString = RegExp(r'"(?:[^"\\]|\\[\s\S])*"');
 
 final class OwnCourseExam {
-  const OwnCourseExam._(this.title, this.examOn, this.startsAt, this.endsAt);
+  const OwnCourseExam._(
+    this._courseId,
+    this._id,
+    this.title,
+    this.examOn,
+    this.startsAt,
+    this.endsAt,
+  );
+  final String _courseId;
+  final String _id;
   final String title;
   final String examOn;
   final String startsAt;
@@ -23,10 +32,26 @@ final class OwnCourseExam {
 }
 
 final class OwnCourseExamSchedule {
-  const OwnCourseExamSchedule._(this.fromSchoolDay, this.exams, this.truncated);
+  const OwnCourseExamSchedule._(
+    this._courseId,
+    this.fromSchoolDay,
+    this.exams,
+    this.truncated,
+  );
+  final String _courseId;
   final String fromSchoolDay;
   final List<OwnCourseExam> exams;
   final bool truncated;
+
+  /// Only use a just-verified schedule for the current own course. An earlier
+  /// row's display fields never act as identity or as a fallback.
+  OwnCourseExam? currentMatchFor(OwnCourseExam selection) {
+    if (selection._courseId != _courseId) return null;
+    for (final exam in exams) {
+      if (exam._id == selection._id) return exam;
+    }
+    return null;
+  }
 }
 
 bool _matches(RegExp pattern, String value) =>
@@ -90,9 +115,14 @@ OwnCourseExamSchedule parseOwnCourseExamSchedule(
     final order = '$day $start $id';
     if (previous != null && previous.compareTo(order) >= 0) throw _invalid;
     previous = order;
-    exams.add(OwnCourseExam._(title, day, start, end));
+    exams.add(OwnCourseExam._(courseId, id, title, day, start, end));
   }
-  return OwnCourseExamSchedule._(from, List.unmodifiable(exams), truncated);
+  return OwnCourseExamSchedule._(
+    courseId,
+    from,
+    List.unmodifiable(exams),
+    truncated,
+  );
 }
 
 /// Only fixed-depth objects/arrays and known types are decoded. Reject
