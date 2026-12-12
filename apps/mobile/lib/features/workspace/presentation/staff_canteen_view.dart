@@ -347,7 +347,8 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
         errorTitle: 'That exact saved menu could not be verified',
         content: (detail, _, _, _) {
           final menu = detail.menu;
-          if (!school.canPublishStaffCanteen ||
+          if ((!school.canPublishStaffCanteen &&
+                  !school.canAbandonStaffCanteenDraft) ||
               menu.state != StaffCanteenMenuState.draft) {
             return _page([
               Text(menu.categoryLabel),
@@ -372,13 +373,22 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
                 const Text('Saved food names only. No allergy or dietary advice.'),
               ],
             ),
-            _StaffCanteenPublishAction(
-              key: ValueKey((school, category, menu)),
-              school: school,
-              category: category,
-              selected: menu,
-              runtime: runtime,
-            ),
+            if (school.canPublishStaffCanteen)
+              _StaffCanteenPublishAction(
+                key: ValueKey((school, category, menu)),
+                school: school,
+                category: category,
+                selected: menu,
+                runtime: runtime,
+              ),
+            if (school.canAbandonStaffCanteenDraft)
+              _StaffCanteenAbandonAction(
+                key: ValueKey((school, category, menu, 'abandon')),
+                school: school,
+                category: category,
+                selected: menu,
+                runtime: runtime,
+              ),
           ]);
         },
       );
@@ -387,7 +397,8 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Staff meal schedules'),
-        if (!school.canPublishStaffCanteen ||
+        if ((!school.canPublishStaffCanteen &&
+                !school.canAbandonStaffCanteenDraft) ||
             selected?.state != StaffCanteenMenuState.draft)
           const Text('Read-only saved menus. No changes are available here.'),
         if (category != null)

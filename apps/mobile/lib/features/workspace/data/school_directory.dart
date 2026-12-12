@@ -86,6 +86,7 @@ part 'member_canteen.dart';
 part 'staff_canteen.dart';
 part 'staff_canteen_archive.dart';
 part 'staff_canteen_publish.dart';
+part 'staff_canteen_abandon.dart';
 part 'member_certificates.dart';
 part 'member_helpdesk.dart';
 part 'staff_helpdesk_categories.dart';

@@ -58,6 +58,7 @@ part 'member_announcements_view.dart';
 part 'member_canteen_view.dart';
 part 'staff_canteen_view.dart';
 part 'staff_canteen_publish_action.dart';
+part 'staff_canteen_abandon_action.dart';
 part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
