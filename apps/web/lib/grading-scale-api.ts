@@ -9,9 +9,16 @@ export async function gradingScales(token: string, school: string, after?: strin
   return z.array(scaleSummarySchema).max(SCALE_PAGE + 1).parse(await (await response(root(school) + '?' + options, token)).json());
 }
 export async function gradingScale(token: string, school: string, id: string) {
-  const result = scaleDetailSchema.parse(await (await response(root(school) + '/' + z.uuid().parse(id), token)).json());
-  if (result.id !== id) throw new Error('Unexpected grading scale version');
-  return result;
+  return (await gradingScalePolicyReview(token, school, id)).scale;
+}
+export async function gradingScalePolicyReview(token: string, school: string, id: string) {
+  const wire = await response(root(school) + '/' + z.uuid().parse(id), token);
+  const contentType = wire.headers.get('content-type')?.trim() ?? '';
+  const completeExample = wire.status === 200 && !wire.headers.has('content-range') &&
+    /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentType);
+  const scale = scaleDetailSchema.parse(await wire.json());
+  if (scale.id !== id) throw new Error('Unexpected grading scale version');
+  return { scale, completeExample };
 }
 export async function createScaleVersion(token: string, school: string, draft: ScaleDraft, expectedVersion: number) {
   const responseValue = await response(root(school), token, { ...draft, expectedVersion }, 'POST');

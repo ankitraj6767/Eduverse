@@ -1,11 +1,12 @@
 import Link from 'next/link';
 import { academicView } from '../../../../lib/academic-view';
-import { gradingScale, gradingScales } from '../../../../lib/grading-scale-api';
+import { gradingScalePolicyReview, gradingScales } from '../../../../lib/grading-scale-api';
 import { SCALE_PAGE } from '../../../../lib/grading-scale-contracts';
 import { examMarksUrl, type MarkSession, type MarkViewQuery } from '../../../../lib/exam-mark-contracts';
 import { GradeBands } from '../grading-scales/bands';
 import { HomeworkPager } from '../homework/frame';
 import { PermanentMarkPolicy } from './forms';
+import { GradePolicyExample } from './example-grade';
 import styles from '../exams/exam.module.css';
 
 export async function MarkPolicySetup({ token, schoolId, exam, query }: {
@@ -35,12 +36,15 @@ export async function MarkPolicySetup({ token, schoolId, exam, query }: {
       </div>
     </div>;
   }
-  const scale = unset && query.scale ? await academicView(gradingScale(token, schoolId, query.scale)) : null;
+  const selected = unset && query.scale ? await academicView(gradingScalePolicyReview(token, schoolId, query.scale)) : null;
+  const scale = selected?.scale ?? null;
   return <div className={styles.form}>
     {unset && (scale ? <>
       <h3>Selected scale: {scale.label} · Version {scale.version}</h3>
       <p className="hint">Only these exact bands will apply. If you save this policy, later versions will not replace it.</p>
       <GradeBands bands={scale.bands} />
+      {selected?.completeExample && <GradePolicyExample
+        key={[schoolId, exam.id, scale.id, scale.version].join(':')} bands={scale.bands} />}
       <div className={styles.actions}>
         <Link className="button secondary" href={examMarksUrl(schoolId, picker)}>Choose another grading scale</Link>
         <Link className="text-link" href={examMarksUrl(schoolId, here)}>Remove selected scale</Link>
