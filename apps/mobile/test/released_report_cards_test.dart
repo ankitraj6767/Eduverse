@@ -54,7 +54,9 @@ class _ReportDirectoryAdapter extends DirectoryAdapter {
   ) async {
     final response = await super.fetch(options, data, cancel);
     final path = options.path;
-    if (path.contains('/my-report-card/children/') && path.endsWith('/exact')) {
+    if (path.startsWith('$_cards/children/') ||
+        (path.contains('/my-report-card/children/') &&
+            path.endsWith('/exact'))) {
       response.headers['cache-control'] = ['no-store'];
     }
     return response;
@@ -190,10 +192,17 @@ class _OwnReportProofEnvelopeAdapter extends _ReportDirectoryAdapter {
   }
 }
 
-class _GuardianListEnvelopeAdapter extends _ReportDirectoryAdapter {
-  _GuardianListEnvelopeAdapter(super.reply, {required this.ranged});
+enum _GuardianListEnvelope { partial, ranged, missingPrivacy, publicCache }
 
-  final bool ranged;
+class _GuardianListEnvelopeAdapter extends _ReportDirectoryAdapter {
+  _GuardianListEnvelopeAdapter(
+    super.reply, {
+    required this.problem,
+    this.incompleteRow = 51,
+  });
+
+  final _GuardianListEnvelope problem;
+  final int incompleteRow;
   bool incomplete = true;
 
   @override
@@ -208,12 +217,19 @@ class _GuardianListEnvelopeAdapter extends _ReportDirectoryAdapter {
     }
     requests.add(options);
     return ResponseBody.fromString(
-      jsonEncode([_summary(incomplete ? 51 : 52)]),
-      incomplete && !ranged ? 206 : 200,
+      jsonEncode([_summary(incomplete ? incompleteRow : 52)]),
+      incomplete && problem == _GuardianListEnvelope.partial ? 206 : 200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
-        'cache-control': ['no-store'],
-        if (incomplete && ranged) 'content-range': ['items 50-50/52'],
+        if (!incomplete || problem != _GuardianListEnvelope.missingPrivacy)
+          'cache-control': [
+            if (incomplete && problem == _GuardianListEnvelope.publicCache)
+              'public, max-age=90, no-store'
+            else
+              'private, No-Store',
+          ],
+        if (incomplete && problem == _GuardianListEnvelope.ranged)
+          'content-range': ['items 50-50/52'],
       },
     );
   }
@@ -1919,15 +1935,20 @@ void main() {
     },
   );
 
-  for (final ranged in [false, true]) {
+  for (final proof in const {
+    '206': _GuardianListEnvelope.partial,
+    'ranged 200': _GuardianListEnvelope.ranged,
+    'missing privacy policy': _GuardianListEnvelope.missingPrivacy,
+    'contradictory cache policy': _GuardianListEnvelope.publicCache,
+  }.entries) {
     testWidgets(
-      'linked report list retries the same child page after ${ranged ? 'ranged 200' : '206'}',
+      'linked report list retries the same child page after ${proof.key}',
       (tester) async {
         final adapter = _GuardianListEnvelopeAdapter(
           (r) => r.path == _familyCards
               ? (200, List.generate(50, (i) => _summary(i + 1)))
               : standard(r),
-          ranged: ranged,
+          problem: proof.value,
         );
         await mount(tester, adapter);
         await tapInList(tester, 'Linked report cards');
@@ -1943,7 +1964,10 @@ void main() {
           findsNothing,
         );
 
+        final beforeRetry = adapter.requests.length;
         adapter.incomplete = false;
+        await tester.pumpAndSettle();
+        expect(adapter.requests, hasLength(beforeRetry));
         await tester.tap(find.text('Try again'));
         await tester.pumpAndSettle();
 
@@ -1964,13 +1988,82 @@ void main() {
           {'limit': 50, 'after': _summary(50)['cursor']},
         ]);
         expect(
-          adapter.requests.any((r) => r.path.contains('/terms/')),
+          adapter.requests.any(
+            (r) =>
+                r.path.contains('/terms/') ||
+                r.path.contains('/my-report-card-availability'),
+          ),
           isFalse,
         );
         expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
       },
     );
   }
+
+  testWidgets(
+    'an already selected linked report needs a fresh private history proof before detail',
+    (tester) async {
+      final selected = _summary(52);
+      final label = selected['termLabel'] as String;
+      final exact = _familyDetail.replaceFirst(
+        '/terms/$_term/',
+        '/terms/${selected['termId']}/',
+      );
+      final wire = _GuardianListEnvelopeAdapter(
+        (r) => switch (r.path) {
+          _ when r.path == _familyCards => (
+            200,
+            List.generate(50, (i) => _summary(i + 1)),
+          ),
+          _ when r.path == exact => (200, {..._card, 'termLabel': label}),
+          _ => standard(r),
+        },
+        problem: _GuardianListEnvelope.missingPrivacy,
+        incompleteRow: 52,
+      )..incomplete = false;
+      await mount(tester, wire);
+      await tapInList(tester, 'Linked report cards');
+      await tapInList(tester, 'Linked child 1');
+      await tapInList(tester, 'Next page', 300);
+      expect(find.text(label), findsOneWidget);
+
+      wire.incomplete = true;
+      final beforeOpen = wire.requests.length;
+      await tapInList(tester, label);
+      expect(find.text('Report card could not be verified'), findsOneWidget);
+      expect(find.text('Released report card not available'), findsNothing);
+      expect(find.text('Learning reflections'), findsNothing);
+      expect(wire.requests.skip(beforeOpen).map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+      ]);
+
+      wire.incomplete = false;
+      await tester.pumpAndSettle();
+      expect(wire.requests.length, beforeOpen + 2);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Learning reflections'), findsOneWidget);
+      final actual = wire.requests.skip(beforeOpen).toList();
+      expect(actual.map((r) => r.path), [
+        childrenPath,
+        _familyCards,
+        childrenPath,
+        _familyCards,
+        exact,
+      ]);
+      for (final index in [1, 3]) {
+        expect(actual[index].queryParameters, {
+          'limit': 50,
+          'after': _summary(50)['cursor'],
+        });
+      }
+      expect(actual.last.headers[_cursorHeader], selected['cursor']);
+      expect(actual.last.headers[_versionHeader], '7');
+      expect(actual.last.queryParameters, isEmpty);
+      expect(actual.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   testWidgets('no guardian links means no discovery or detail request', (
     tester,

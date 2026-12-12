@@ -57,7 +57,24 @@ Map<String, Object?> _summary() => {
   _ => (404, null),
 };
 
-class _RawAvailabilityAdapter extends DirectoryAdapter {
+class _PrivateHistoryAdapter extends DirectoryAdapter {
+  _PrivateHistoryAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.path.startsWith('$_list/children/')) {
+      response.headers['cache-control'] = ['no-store'];
+    }
+    return response;
+  }
+}
+
+class _RawAvailabilityAdapter extends _PrivateHistoryAdapter {
   _RawAvailabilityAdapter() : super(_reply);
 
   List<Uint8List> chunks = [];
@@ -122,7 +139,7 @@ Map<String, Object?> _reportBody(int n) => {
   'principalRemarks': null,
 };
 
-class _HandoffAdapter extends DirectoryAdapter {
+class _HandoffAdapter extends _PrivateHistoryAdapter {
   _HandoffAdapter(super.reply);
 
   String? signalCache = 'no-store';
@@ -207,7 +224,7 @@ void main() {
   }
 
   test('only verified exact own list mints access; check hits only one private GET', () async {
-    final wire = DirectoryAdapter(_reply);
+    final wire = _PrivateHistoryAdapter(_reply);
     await signIn(wire);
     final page = await directory.releasedReportCards(school);
     expect(wire.requests.map((r) => r.path), [_student, _list]);
@@ -228,7 +245,7 @@ void main() {
   });
 
   test('proof refuses cross-child, own/guardian swaps, different directory and locked epoch', () async {
-    final wire = DirectoryAdapter(_reply);
+    final wire = _PrivateHistoryAdapter(_reply);
     await signIn(wire);
     final kids = (await directory.reportCardChildren(school)).children;
     final own = (await directory.releasedReportCards(school))
@@ -307,7 +324,7 @@ void main() {
   test('bounded projection validation discards IDs, rejects malformed and revoked distinctly, no fallback', () async {
     Object payload = [];
     var status = 200;
-    final wire = DirectoryAdapter(
+    final wire = _PrivateHistoryAdapter(
       (r) => r.path == _available ? (status, payload) : _reply(r),
     );
     await signIn(wire);
@@ -441,7 +458,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final wire = DirectoryAdapter(_reply);
+      final wire = _PrivateHistoryAdapter(_reply);
       await mount(tester, wire);
       expect(find.text(_check), findsNothing);
       await tap(tester, 'My report cards');
@@ -471,7 +488,7 @@ void main() {
   testWidgets(
     'selected child only; switching child removes old boolean and neutral absence is not no reports',
     (tester) async {
-      final wire = DirectoryAdapter(_reply);
+      final wire = _PrivateHistoryAdapter(_reply);
       await mount(tester, wire);
       await tap(tester, 'Linked report cards');
       expect(find.text(_check), findsNothing);
@@ -517,7 +534,7 @@ void main() {
       });
       final cursor = rows.last['cursor'];
       var available = false;
-      final wire = DirectoryAdapter((r) {
+      final wire = _PrivateHistoryAdapter((r) {
         if (r.path == reportPath) {
           return (200, r.queryParameters['after'] == cursor ? [] : rows);
         }
@@ -593,7 +610,7 @@ void main() {
       final opened = Completer<void>();
       final held = Completer<(int, Object?)>();
       var revoked = false;
-      final wire = DirectoryAdapter((r) {
+      final wire = _PrivateHistoryAdapter((r) {
         if (r.path == childrenPath && revoked) return (200, [child(2)]);
         if (r.path == history) {
           return (
@@ -900,7 +917,7 @@ void main() {
   testWidgets(
     'no exact learner proof means no availability action, no alternate query',
     (tester) async {
-      final wire = DirectoryAdapter(
+      final wire = _PrivateHistoryAdapter(
         (r) => r.path == _student ? (404, null) : _reply(r),
       );
       await mount(tester, wire);
@@ -919,7 +936,7 @@ void main() {
     'late result is cancelled on lock and no badge/result reappears on resume',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final wire = DirectoryAdapter(
+      final wire = _PrivateHistoryAdapter(
         (r) => r.path == _available ? pending.future : _reply(r),
       );
       await mount(tester, wire);

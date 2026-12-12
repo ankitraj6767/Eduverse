@@ -402,6 +402,9 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       // A partial list cannot prove a current selection or a missing report,
       // including when rechecking the exact page before opening a release.
       requireCompleteResponse: true,
+      // The linked history supplies private list rows and the exact selection
+      // handoff. Do not expose either from an unqualified response.
+      exactPrivateJson: child != null,
       parse: (json) => ReportCardSelection._(
         scope,
         child?._id,
