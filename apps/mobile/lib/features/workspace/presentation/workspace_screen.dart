@@ -315,6 +315,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _tripHistory = GlobalKey<_MemberTransportTripsViewState>();
   ({MemberAnnouncementsAccess access, bool guardian})? _noticeAudience;
   AnnouncementChild? _noticeChild;
+  final _linkedNotices = GlobalKey<_MemberAnnouncementsViewState>();
   ({MemberHostelAccess access, bool guardian})? _hostelAudience;
   HostelChild? _hostelChild;
   final _conferences = GlobalKey<_GuardianConferenceViewState>();
@@ -502,6 +503,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_hostelAudience != null) {
         _hostelAudience = null;
       } else if (_noticeChild != null) {
+        if (_linkedNotices.currentState?._returnToNotices() ?? false) return;
         _noticeChild = null;
       } else if (_noticeAudience != null) {
         _noticeAudience = null;
@@ -1199,6 +1201,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       );
     }
     return _MemberAnnouncementsView(
+      key: child == null ? null : _linkedNotices,
       school: school,
       runtime: runtime,
       access: audience.access,

@@ -109,10 +109,15 @@ class MemberAnnouncementsPage {
     this.verifiedChildName,
     this.notices,
     this.next,
+    this.linkedSourceCursor,
   );
   final String? verifiedChildName;
   final List<MemberAnnouncement> notices;
   final MemberAnnouncementCursor? next;
+
+  /// This is the opaque start of a completely read linked-child page, not
+  /// permission to navigate it again without current audience proof.
+  final MemberAnnouncementCursor? linkedSourceCursor;
 }
 
 extension MemberAnnouncementsDirectory on SchoolDirectory {
@@ -158,7 +163,12 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
     CancelToken? cancel,
   ) async {
     if (child._scope != _announcementScope(school)) throw _forbidden;
-    final links = await myChildren(school, after: child._previous, cancel: cancel);
+    final links = await _readLinkedChildren(
+      school,
+      after: child._previous,
+      cancel: cancel,
+      requireCompleteResponse: true,
+    );
     final row = links.children
         .where((entry) => entry._studentId == child._student)
         .firstOrNull;
@@ -225,6 +235,7 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
       path,
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
+      requireCompleteResponse: child != null,
       parse: (row) =>
           MemberAnnouncement._parse(row, child: child, ownScope: scope),
     );
@@ -258,6 +269,7 @@ extension MemberAnnouncementsDirectory on SchoolDirectory {
               notices.last._cursor,
             )
           : null,
+      child == null ? null : after,
     );
   }
 

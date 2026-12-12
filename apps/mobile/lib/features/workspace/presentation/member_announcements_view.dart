@@ -119,6 +119,7 @@ class _MemberAnnouncementsView extends StatefulWidget {
     required this.runtime,
     required this.access,
     required this.child,
+    super.key,
   });
 
   final SchoolMembership school;
@@ -133,44 +134,78 @@ class _MemberAnnouncementsView extends StatefulWidget {
 
 class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
   MemberAnnouncement? _selection;
+  ({MemberAnnouncementCursor after, int page})? _linkedOrigin;
+  Object _linkedListContext = Object();
+
+  bool _returnToNotices() {
+    if (_selection == null) return false;
+    setState(() => _selection = null);
+    return true;
+  }
 
   @override
   void didUpdateWidget(covariant _MemberAnnouncementsView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.school.id != widget.school.id ||
         !identical(oldWidget.access, widget.access) ||
-        !identical(oldWidget.child, widget.child)) {
+        !identical(oldWidget.child, widget.child) ||
+        (widget.child != null &&
+            (!identical(oldWidget.runtime, widget.runtime) ||
+                !identical(oldWidget.school, widget.school)))) {
       _selection = null;
+      _linkedOrigin = null;
+      _linkedListContext = Object();
     }
   }
 
-  Widget _selectedNotice(AnnouncementChild? child, MemberAnnouncement selected) {
+  Widget _selectedNotice(
+    AnnouncementChild? child,
+    MemberAnnouncement selected,
+  ) {
     final school = widget.school;
     final runtime = widget.runtime;
     final access = widget.access;
     return _AcademicBrowse<MemberAnnouncement>(
       key: ObjectKey(selected),
-      title: child == null ? 'Check notice for my account' : 'Check class notice',
+      title: child == null
+          ? 'Check notice for my account'
+          : 'Check class notice',
       subtitle: school.displayName,
       empty: child == null
           ? 'This notice could not be verified as visible to your account.'
           : 'This exact class notice could not be verified as currently visible.',
       load: (cancel) async {
-        final fresh = child == null
-            ? await runtime.directory.recheckOwnClassNotice(
-                school,
-                access,
-                selected,
-                cancel: cancel,
-              )
-            : await runtime.directory.recheckLinkedClassNotice(
-                school,
-                access,
-                child,
-                selected,
-                cancel: cancel,
-              );
-        return [?fresh];
+        try {
+          final fresh = child == null
+              ? await runtime.directory.recheckOwnClassNotice(
+                  school,
+                  access,
+                  selected,
+                  cancel: cancel,
+                )
+              : await runtime.directory.recheckLinkedClassNotice(
+                  school,
+                  access,
+                  child,
+                  selected,
+                  cancel: cancel,
+                );
+          return [?fresh];
+        } on DirectoryFailure catch (error) {
+          if (child != null &&
+              mounted &&
+              !cancel.isCancelled &&
+              identical(_selection, selected) &&
+              identical(widget.school, school) &&
+              identical(widget.runtime, runtime) &&
+              identical(widget.access, access) &&
+              identical(widget.child, child) &&
+              (error.kind == DirectoryFailureKind.forbidden ||
+                  error.kind == DirectoryFailureKind.signInRequired)) {
+            _linkedOrigin = null;
+          }
+          rethrow;
+        }
       },
       signOut: runtime.session.signOut,
       refreshLabel: child == null
@@ -179,15 +214,12 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
       headerAction: Align(
         alignment: AlignmentDirectional.centerStart,
         child: OutlinedButton(
-          onPressed: () => setState(() => _selection = null),
+          onPressed: _returnToNotices,
           child: const Text('Back to notices'),
         ),
       ),
       row: (_, fresh) => Card(
-        child: ListTile(
-          title: Text(fresh.title),
-          subtitle: Text(fresh.body),
-        ),
+        child: ListTile(title: Text(fresh.title), subtitle: Text(fresh.body)),
       ),
     );
   }
@@ -203,6 +235,8 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
     }
     final access = widget.access;
     return _WorkspacePager<MemberAnnouncementsPage, MemberAnnouncementCursor>(
+      key: child == null ? null : ObjectKey(_linkedListContext),
+      initialPosition: child == null ? null : _linkedOrigin,
       load: (after, cancel) => runtime.directory.memberAnnouncements(
         school,
         access,
@@ -219,7 +253,9 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
             final name = data.verifiedChildName;
             return _Heading(
               'Published notices',
-              name == null ? school.displayName : '${school.displayName} · $name',
+              name == null
+                  ? school.displayName
+                  : '${school.displayName} · $name',
             );
           }
           if (index == 1) {
@@ -241,9 +277,8 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
             );
           }
           final notice = data.notices[index - 2];
-          final date = MaterialLocalizations.of(
-            context,
-          ).formatFullDate(notice.publishedAt.toLocal());
+          final date = MaterialLocalizations.of(context)
+              .formatFullDate(notice.publishedAt.toLocal());
           return Card(
             child: ExpansionTile(
               title: Text(notice.title),
@@ -259,7 +294,13 @@ class _MemberAnnouncementsViewState extends State<_MemberAnnouncementsView> {
                 ),
                 if (notice.audience == NoticeAudience.schoolClass)
                   OutlinedButton(
-                    onPressed: () => setState(() => _selection = notice),
+                    onPressed: () => setState(() {
+                      final after = data.linkedSourceCursor;
+                      _linkedOrigin = child != null && page > 1 && after != null
+                          ? (after: after, page: page)
+                          : null;
+                      _selection = notice;
+                    }),
                     child: Text(
                       child == null
                           ? 'Check notice for my account'

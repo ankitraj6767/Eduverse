@@ -671,4 +671,190 @@ void main() {
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  const unavailableSelected = 'Originally listed older class notice';
+  const unavailableBody = 'Synthetic old notice body, not a recovery response';
+  const restoredTitle = 'Fresh notice on previously selected child page';
+  final firstNotices = List.generate(50, (i) => _notice(i + 1));
+  final after = firstNotices.last['cursor'];
+  final older = {
+    ..._notice(51, classOnly: true),
+    'title': unavailableSelected,
+    'body': unavailableBody,
+  };
+  final restoredNotice = {..._notice(52), 'title': restoredTitle};
+
+  Future<void> openLinkedSecondPage(
+    WidgetTester tester,
+    DirectoryAdapter adapter,
+  ) async {
+    await open(tester, adapter);
+    await tapList(tester, 'Notices for a linked child');
+    await tapList(tester, 'Linked child 1');
+    final next = find.text('Next page').hitTestable();
+    await tester.scrollUntilVisible(
+      next,
+      450,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'linked class notice unavailable returns to the same fresh history page',
+    (tester) async {
+      var checkedExact = false;
+      var destinationUnavailable = true;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _linked(1)) {
+          if (r.queryParameters['limit'] == 1) {
+            checkedExact = true;
+            return (200, <Object?>[]);
+          }
+          if (r.queryParameters['after'] == after) {
+            if (!checkedExact) return (200, [older]);
+            if (destinationUnavailable) return (503, null);
+            return (200, [restoredNotice]);
+          }
+          return (200, firstNotices);
+        }
+        return _standard(r);
+      });
+      await openLinkedSecondPage(tester, adapter);
+      await tapList(tester, unavailableSelected);
+      expect(find.text(unavailableBody), findsOneWidget);
+      await tapList(tester, 'Check this class notice');
+      expect(
+        find.text(
+          'This exact class notice could not be verified as currently visible.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(unavailableBody), findsNothing);
+
+      final beforeBack = adapter.requests.length;
+      await tapList(tester, 'Back to notices');
+      expect(find.text('School notices could not be loaded'), findsOneWidget);
+      expect(find.text(unavailableSelected), findsNothing);
+      expect(find.text(unavailableBody), findsNothing);
+      expect(find.text(restoredTitle), findsNothing);
+      final firstReturn = adapter.requests.skip(beforeBack).toList();
+      expect(firstReturn.map((r) => r.path), [_cap, childrenPath, _linked(1)]);
+      expect(firstReturn.last.queryParameters, {'limit': 50, 'after': after});
+
+      final beforeRetry = adapter.requests.length;
+      destinationUnavailable = false;
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(beforeRetry));
+      await tapList(tester, 'Try again');
+      expect(find.text(restoredTitle), findsOneWidget);
+      expect(find.text('Synthetic notice 1'), findsNothing);
+      expect(find.text(unavailableSelected), findsNothing);
+      expect(find.text(unavailableBody), findsNothing);
+      final retry = adapter.requests.skip(beforeRetry).toList();
+      expect(retry.map((r) => r.path), [_cap, childrenPath, _linked(1)]);
+      expect(retry.last.queryParameters, {'limit': 50, 'after': after});
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.any((r) => r.path == _root || r.path == _linked(2)),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'header Back from a verified old class notice refreshes only its linked source page',
+    (tester) async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _linked(1)) return _standard(r);
+        if (r.queryParameters['limit'] == 1) return (200, [older]);
+        return r.queryParameters['after'] == after
+            ? (200, [older])
+            : (200, firstNotices);
+      });
+      await openLinkedSecondPage(tester, adapter);
+      await tapList(tester, unavailableSelected);
+      final beforeProof = adapter.requests.length;
+      await tapList(tester, 'Check this class notice');
+      final proof = adapter.requests.skip(beforeProof).toList();
+      expect(proof.map((r) => r.path), [
+        _cap,
+        childrenPath,
+        _linked(1),
+        _cap,
+        childrenPath,
+      ]);
+      expect(proof[2].queryParameters['limit'], 1);
+      expect(find.text(unavailableBody), findsOneWidget);
+      final beforeBack = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text(unavailableSelected), findsOneWidget);
+      expect(find.text(unavailableBody), findsNothing);
+      expect(find.text('Choose a linked child'), findsNothing);
+      final read = adapter.requests.skip(beforeBack).toList();
+      expect(read.map((r) => r.path), [_cap, childrenPath, _linked(1)]);
+      expect(read.last.queryParameters, {'limit': 50, 'after': after});
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets('a denied linked notice discards its old page position', (
+    tester,
+  ) async {
+    var enabled = true;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _cap) return (200, {'enabled': enabled});
+      if (r.path != _linked(1)) return _standard(r);
+      return r.queryParameters['after'] == after
+          ? (200, [older])
+          : (200, firstNotices);
+    });
+    await openLinkedSecondPage(tester, adapter);
+    await tapList(tester, unavailableSelected);
+    enabled = false;
+    final beforeDeny = adapter.requests.length;
+    await tapList(tester, 'Check this class notice');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(unavailableBody), findsNothing);
+    expect(adapter.requests.skip(beforeDeny).map((r) => r.path), [_cap]);
+    final beforeBack = adapter.requests.length;
+    enabled = true;
+    await tester.pumpAndSettle();
+    expect(adapter.requests, hasLength(beforeBack));
+    // A definitive denial uses the existing header Back only: the browse
+    // error view deliberately does not render its ordinary content actions.
+    expect(find.text('Back to notices'), findsNothing);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    final read = adapter.requests.skip(beforeBack).toList();
+    expect(read.map((r) => r.path), [_cap, childrenPath, _linked(1)]);
+    expect(read.last.queryParameters, {'limit': 50});
+    expect(find.text(unavailableSelected), findsNothing);
+    expect(find.text(unavailableBody), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets(
+    'partial linked history cannot issue an origin or notice action',
+    (tester) async {
+      final adapter = DirectoryAdapter((r) {
+        if (r.path != _linked(1)) return _standard(r);
+        return r.queryParameters['after'] == after
+            ? (206, [older])
+            : (200, firstNotices);
+      });
+      await openLinkedSecondPage(tester, adapter);
+      expect(find.text('School notices could not be loaded'), findsOneWidget);
+      expect(find.text(unavailableSelected), findsNothing);
+      expect(find.text(unavailableBody), findsNothing);
+      expect(find.text('Check this class notice'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.any((r) => r.queryParameters['limit'] == 1),
+        isFalse,
+      );
+    },
+  );
 }
