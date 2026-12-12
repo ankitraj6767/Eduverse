@@ -5,7 +5,7 @@ import { academicView } from '../../../../../../lib/academic-view';
 import { classRoster, DIRECTORY_LIMIT, students } from '../../../../../../lib/api';
 import { ACADEMICS_READ, cursorSchema, schoolIdSchema } from '../../../../../../lib/contracts';
 import { FEE_PAGE_SIZE } from '../../../../../../lib/fee-plan-contracts';
-import { feePlan, feePlans } from '../../../../../../lib/fee-plans';
+import { feePlan, feePlans, feePlanReadUnavailable } from '../../../../../../lib/fee-plans';
 import { FeeFrame } from '../../frame';
 import { invoiceAccess } from '../access';
 import { GenerateDraftForm } from './form';
@@ -19,16 +19,30 @@ export default async function GenerateDraftPage({ params, searchParams }: { para
   const studentCursor = cursorSchema.safeParse(studentAfter ?? '');
   if ([plan, planAfter].some((value) => value !== undefined && !schoolIdSchema.safeParse(value).success) ||
       (!plan && studentAfter !== undefined) || (plan && planAfter !== undefined) || !studentCursor.success) notFound();
+  const url = base + '/new';
+  const chosen = (id: string, after?: string) => url + '?' + new URLSearchParams({ plan: id, ...(after ? { studentAfter: after } : {}) });
   const plans = plan ? [] : await academicView(feePlans(token, school.id, planAfter));
-  const selected = plan ? (await academicView(feePlan(token, school.id, plan))).plan : null;
+  const selected = plan ? await academicView(feePlan(token, school.id, plan)).then(detail => detail.plan).catch((cause: unknown) => {
+    if (feePlanReadUnavailable(cause)) return null;
+    throw cause;
+  }) : null;
+  if (plan && !selected) return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Generate invoice draft" detail>
+    <nav className="workspace-tools" aria-label="Draft navigation">
+      <Link className="button secondary" href={base}>Back to invoices</Link>
+      <Link className="button secondary" href={url}>Choose another plan</Link>
+    </nav>
+    <section className="panel" aria-labelledby="invoice-plan-unverified">
+      <h2 id="invoice-plan-unverified">Current fee plan not verified</h2>
+      <p role="alert">The selected plan could not be verified. No student selection or draft action is shown.</p>
+      <p><a className="button secondary" href={chosen(plan, studentCursor.data)}>Check this exact fee plan again</a></p>
+    </section>
+  </FeeFrame>;
   const canReadStudents = school.permissions.includes('students.read');
   const canReadAcademics = school.permissions.includes(ACADEMICS_READ);
   const candidates = selected?.published && canReadStudents ?
     await academicView(selected.classId && canReadAcademics ?
       classRoster(token, school.id, selected.yearId, selected.classId, studentCursor.data) :
       students(token, school.id, studentCursor.data)) : [];
-  const url = base + '/new';
-  const chosen = (id: string, after?: string) => url + '?' + new URLSearchParams({ plan: id, ...(after ? { studentAfter: after } : {}) });
 
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Generate invoice draft" detail>
     <p className="lead">A draft snapshots a published fee plan for one student. It is not visible to families until a staff member issues it separately.</p>

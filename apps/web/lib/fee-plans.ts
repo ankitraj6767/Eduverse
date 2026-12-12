@@ -13,10 +13,27 @@ export async function feePlans(token: string, school: string, after?: string) {
   const query = new URLSearchParams({ limit: String(FEE_PAGE_SIZE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   return z.array(feeSummarySchema).max(FEE_PAGE_SIZE + 1).parse(await (await response(base(school) + '?' + query, token)).json());
 }
+export class IncompleteFeePlanRead extends Error {
+  constructor() { super('Exact fee plan could not be verified'); }
+}
+export function feePlanReadUnavailable(cause: unknown) {
+  return cause instanceof IncompleteFeePlanRead ||
+    (cause instanceof ApiError && [429, 502, 503, 504].includes(cause.status)) ||
+    (cause instanceof DOMException && cause.name === 'TimeoutError') ||
+    (cause instanceof TypeError && cause.message === 'fetch failed');
+}
 export async function feePlan(token: string, school: string, id: string) {
-  const value = feePlanSchema.parse(await (await response(item(school, id), token)).json());
-  if (value.plan.id !== id) throw new Error('Unexpected fee plan');
-  return value;
+  const reply = await response(item(school, id), token);
+  const media = reply.headers.get('content-type');
+  if (reply.status !== 200 || reply.headers.has('content-range') || !media || media.includes(',') ||
+      media.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void reply.body?.cancel().catch(() => {});
+    throw new IncompleteFeePlanRead();
+  }
+  const payload: unknown = await reply.json().catch(() => { throw new IncompleteFeePlanRead(); });
+  const checked = feePlanSchema.safeParse(payload);
+  if (!checked.success || checked.data.plan.id !== id) throw new IncompleteFeePlanRead();
+  return checked.data;
 }
 export async function createFeePlan(token: string, school: string, fields: z.output<typeof newFeePlanInput>, precision: number) {
   const result = await response(base(school), token, fields, 'POST');

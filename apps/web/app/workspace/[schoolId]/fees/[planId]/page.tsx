@@ -6,7 +6,7 @@ import { academicView } from '../../../../../lib/academic-view';
 import { ACADEMICS_READ, schoolIdSchema } from '../../../../../lib/contracts';
 import { FEES_ISSUE } from '../../../../../lib/fee-invoice-contracts';
 import { FEES_READ, showMinorAmount } from '../../../../../lib/fee-plan-contracts';
-import { feePlan } from '../../../../../lib/fee-plans';
+import { feePlan, feePlanReadUnavailable } from '../../../../../lib/fee-plans';
 import { feeAccess } from '../access';
 import { FeeFrame } from '../frame';
 import { FeePublication } from './publication';
@@ -17,8 +17,18 @@ export default async function FeePlanDetail({ params }: { params: Promise<{ scho
   const route = await params;
   const id = schoolIdSchema.safeParse(route.planId);
   if (!id.success) notFound();
-  const { school, token, canManage } = await feeAccess(route.schoolId);
-  const detail = await academicView(feePlan(token, school.id, id.data));
+  const { school, token, canManage, url } = await feeAccess(route.schoolId);
+  const detail = await academicView(feePlan(token, school.id, id.data)).catch((cause: unknown) => {
+    if (feePlanReadUnavailable(cause)) return null;
+    throw cause;
+  });
+  if (!detail) return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Fee plan" detail>
+    <section className="panel" aria-labelledby="fee-plan-unverified">
+      <h2 id="fee-plan-unverified">Current fee plan not verified</h2>
+      <p role="alert">The current fee plan could not be verified. No amounts or publication actions are shown.</p>
+      <p><a className="button secondary" href={url + '/' + id.data}>Check this exact fee plan again</a></p>
+    </section>
+  </FeeFrame>;
   const { plan, lines, totalMinor } = detail;
   const academic = school.permissions.includes(ACADEMICS_READ);
   const year = academic ? (await academicView(academicYears(token, school.id))).find((item) => item.id === plan.yearId) : undefined;
