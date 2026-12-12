@@ -2,6 +2,7 @@ import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
 import {verifiedHostelOperationWire} from './staff-hostel-operation-wire';
+import {readPrivateHostelTransferJson} from './hostel-transfer-wire';
 import {HOSTEL_ATTENDANCE_PAGE,hostelAttendanceMark,hostelAttendanceReceipt,hostelMarkInstruction,hostelRollCallBed,rollCallCapability,
   rollCallDay,rollCallId,roomRollCallScope,type HostelMarkInstruction,type RoomRollCallScope} from './hostel-attendance-contracts';
 
@@ -17,6 +18,12 @@ function ordered<T extends {allocationId:string}>(rows:T[],after?:string){
 }
 export async function roomRollCallCapability(token:string,scope:RoomRollCallScope){
   return rollCallCapability.parse(await(await response(root(scope)+'/capabilities',token)).json());
+}
+// Only the transfer handoff needs optional strict scope proof. Leave the
+// existing roll-call reader and mutation behavior unchanged.
+export async function verifiedRoomRollCallCapability(token:string,scope:RoomRollCallScope){
+  const reply=await response(root(scope)+'/capabilities',token);
+  return rollCallCapability.parse(await readPrivateHostelTransferJson(reply,200,1024));
 }
 export async function exactRoomRollCall(token:string,scope:RoomRollCallScope,after?:string){
   const rows=z.array(hostelRollCallBed).max(HOSTEL_ATTENDANCE_PAGE+1)

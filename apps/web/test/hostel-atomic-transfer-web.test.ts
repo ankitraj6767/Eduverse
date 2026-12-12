@@ -31,6 +31,11 @@ const record={...bed,id:id(110),allocatedOn:'2026-12-03',releasedOn:null,active:
 const api='/api/v1/schools/'+school.id;
 const currentRoute=api+'/hostel/students/'+student.id+'/allocation';
 const writeRoute=currentRoute+'/'+source.id+'/transfer';
+const attendanceCapabilityRoute=api+'/hostel/buildings/'+buildingId+'/rooms/'+roomId+'/attendance/capabilities';
+const attendanceHref='/workspace/'+school.id+'/hostel-attendance/'+buildingId+'/'+roomId;
+const attendanceRole='hostel.attendance.read';
+const attendanceLabel='Open attendance for this recorded destination room';
+const attendancePacket={canRead:true,canManage:false,schoolToday:'2026-12-03',earliestDay:'2026-11-03',timezone:'Asia/Kolkata'};
 const query={source:source.id,buildingId,roomId,bedId};
 const checkHref=hostelTransferCheckPath(school.id,student.id,query);
 const notFound=new Error('Exact record not found');
@@ -41,9 +46,10 @@ const malformed=(data:unknown,status:number,headers:Record<string,string>={})=>
 
 function fixture({permissions=['students.read','hostel.allocations.manage'],capability=()=>true,studentId=student.id,
   eligible=()=>true,signed=()=>true,originHeader=origin,current=()=>json(source),hydrateForm=false,
-  beds=()=>json([oldRoomBed,bed]),write=()=>json(record,201)}:{
+  beds=()=>json([oldRoomBed,bed]),write=()=>json(record,201),attendance=()=>json(attendancePacket)}:{
   permissions?:string[];capability?:()=>boolean;studentId?:string;eligible?:()=>boolean;signed?:()=>boolean;
   originHeader?:string;current?:()=>Response;beds?:()=>Response;write?:()=>Response;hydrateForm?:boolean;
+  attendance?:()=>Response;
 }={}){
   const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[],modules=new Map<string,Record<string,unknown>>();
   let queued:((previous:RuntimeState,data:FormData)=>Promise<RuntimeState>)|undefined;
@@ -67,6 +73,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],capa
     if(path===api+'/hostel/allocation-capabilities')return json({canManage:capability()});
     if(path===api+'/students/'+student.id)return json({...student,id:studentId});
     if(path===currentRoute)return current();
+    if(path===attendanceCapabilityRoute){assert.equal(url.search,'');return attendance();}
     if(path===currentRoute+'-options')return json({eligible:eligible()});
     if(path===api+'/hostel/available-beds'){
       assert.equal(url.searchParams.get('limit'),'21');
@@ -256,4 +263,72 @@ test('manual status is exact and noncausal; no write even after foreign, absent 
   const invalid=fixture();
   await assert.rejects(invalid.recover({...query,bedId:[bedId,id(151)]}),notFound);
   assert.deepEqual(invalid.calls,[]);
+});
+
+
+test('observed transfer destination links only to that exact independently readable room',async()=>{
+  const f=fixture({permissions:['students.read','hostel.allocations.manage',attendanceRole],current:()=>json(record)});
+  const html=await f.recover();
+  assert.match(html,/currently assigned to the reviewed destination bed/);
+  const link=html.match(/<a [^>]*>Open attendance for this recorded destination room<\/a>/)?.[0];
+  assert(link,'The verified destination must offer its already-authorized room attendance');
+  assert(link.includes('href="'+attendanceHref+'"'));
+  assert(link.includes('referrerPolicy="no-referrer"')||link.includes('referrerpolicy="no-referrer"'));
+  for(const forbidden of [student.id,source.id,bedId,record.id,'?','2026-12-03'])assert(!link.includes(forbidden));
+  assert.deepEqual(f.calls.map(call=>call.path),[
+    '/api/v1/me/schools',api+'/hostel/allocation-capabilities',api+'/students/'+student.id,currentRoute,
+    attendanceCapabilityRoute,
+    '/api/v1/me/schools',api+'/hostel/allocation-capabilities',api+'/students/'+student.id,
+  ]);
+  assert.deepEqual(f.writes(),[]);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('a room handoff is attempted only after observing the reviewed active destination and separate read',async()=>{
+  const allocations=[
+    {body:()=>json(source),status:/original reviewed allocation is still active/},
+    {body:()=>json({...record,roomId:id(201),bedId:id(202)}),status:/different allocation is currently active/},
+    {body:()=>json(null,404),status:/current allocation could not be verified/},
+    {body:()=>malformed(record,206),status:/current allocation could not be verified/},
+  ];
+  for(const {body,status} of allocations){
+    const f=fixture({permissions:['students.read','hostel.allocations.manage',attendanceRole],current:body});
+    const html=await f.recover();
+    assert.match(html,status);
+    assert(!html.includes(attendanceLabel));
+    assert(!f.calls.some(call=>call.path===attendanceCapabilityRoute));
+    assert.deepEqual(f.writes(),[]);
+  }
+  const manageOnly=fixture({permissions:['students.read','hostel.allocations.manage','hostel.attendance.manage'],current:()=>json(record)});
+  assert(!(await manageOnly.recover()).includes(attendanceLabel));
+  assert(!manageOnly.calls.some(call=>call.path===attendanceCapabilityRoute));
+});
+
+test('a missing, ambiguous or revoked room read never produces a handoff or changes the transfer observation',async()=>{
+  for(const attendance of [
+    ()=>json({error:'temporary'},503),()=>json({error:'gone'},404),()=>json({error:'denied'},403),
+    ()=>json({...attendancePacket,canRead:false,canManage:true}),
+    ()=>malformed(attendancePacket,206),()=>malformed(attendancePacket,200,{'content-range':'bytes 0-15/50'}),
+    ()=>malformed(attendancePacket,200,{'cache-control':'public, no-store'}),
+    ()=>malformed(attendancePacket,200,{'content-type':'text/html'}),
+  ]){
+    const f=fixture({permissions:['students.read','hostel.allocations.manage',attendanceRole],current:()=>json(record),attendance});
+    const html=await f.recover();
+    assert.match(html,/currently assigned to the reviewed destination bed/);
+    assert(!html.includes(attendanceLabel));
+    assert.equal(f.calls.filter(call=>call.path===attendanceCapabilityRoute).length,1);
+    assert.deepEqual(f.writes(),[]);
+  }
+  const permissions=['students.read','hostel.allocations.manage',attendanceRole];
+  const revoked=fixture({permissions,current:()=>json(record),attendance:()=>{
+    permissions.pop();
+    return json(attendancePacket);
+  }});
+  assert(!(await revoked.recover()).includes(attendanceLabel));
+  assert.equal(revoked.calls.filter(call=>call.path===attendanceCapabilityRoute).length,1);
+  assert.deepEqual(revoked.writes(),[]);
+  const signedOutDuring=fixture({permissions:['students.read','hostel.allocations.manage',attendanceRole],
+    current:()=>json(record),attendance:()=>json(null,401)});
+  await assert.rejects(signedOutDuring.recover(),signedOut);
+  assert.deepEqual(signedOutDuring.writes(),[]);
 });

@@ -4,6 +4,8 @@ import {ApiError} from '../../../../../../../../lib/api';
 import {academicView} from '../../../../../../../../lib/academic-view';
 import {matchesReviewedStudent} from '../../../../../../../../lib/hostel-allocation-staff-contracts';
 import {transferCurrent} from '../../../../../../../../lib/hostel-transfer-api';
+import {verifiedRoomRollCallCapability} from '../../../../../../../../lib/hostel-attendance-api';
+import {HOSTEL_ATTENDANCE_READ,roomRollCallPath} from '../../../../../../../../lib/hostel-attendance-contracts';
 import {hostelTransferCheckPath,hostelTransferCheckQuery,observedHostelTransferSource} from '../../../../../../../../lib/hostel-transfer-contracts';
 import {HomeworkFrame} from '../../../../../homework/frame';
 import styles from '../../../../../homework/homework.module.css';
@@ -28,9 +30,19 @@ export default async function CheckHostelTransfer({params,searchParams}:{
     if(error instanceof ApiError&&[401,403].includes(error.status))throw error;
     return null;
   }));
+  const state=observedHostelTransferSource(selected.data,observed);
+  // This is the verified current room, never the requested destination alone.
+  const destinationRoom=state==='destination'&&observed?
+    {school:school.id,building:observed.buildingId,room:observed.roomId}:null;
+  const attendance=destinationRoom&&school.permissions.includes(HOSTEL_ATTENDANCE_READ)?
+    await academicView(verifiedRoomRollCallCapability(token,destinationRoom).catch((error:unknown)=>{
+      if(error instanceof ApiError&&error.status===401)throw error;
+      return null;
+    })):null;
   const fresh=await exactTransferAccess(schoolId,studentId);
   if(fresh.token!==token||!matchesReviewedStudent(student,fresh.student))notFound();
-  const state=observedHostelTransferSource(selected.data,observed);
+  const attendanceLink=destinationRoom&&attendance?.canRead&&fresh.school.permissions.includes(HOSTEL_ATTENDANCE_READ)?
+    roomRollCallPath(destinationRoom):null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Check current hostel allocation after transfer" caption="Private staff boarding">
     <p><a className="text-link" href={base}>Back to current allocation</a></p>
@@ -39,6 +51,9 @@ export default async function CheckHostelTransfer({params,searchParams}:{
       <p role="status">{descriptions[state]}</p>
       {observed&&<p>{observed.buildingLabel} · {observed.roomLabel} · {observed.bedCode}</p>}
       {state==='unknown'&&<a href={hostelTransferCheckPath(school.id,student.id,selected.data)}>Check the current allocation again</a>}
+      {attendanceLink&&<p><a className="button secondary" href={attendanceLink} referrerPolicy="no-referrer">
+        Open attendance for this recorded destination room
+      </a></p>}
       <p className="hint">This shows what is recorded now. It does not prove that an earlier request changed the assignment. No transfer was resent.</p>
     </section>
   </HomeworkFrame>;
