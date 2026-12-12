@@ -4,6 +4,7 @@ import {EncryptJWT,jwtDecrypt} from 'jose';
 import {z} from 'zod';
 import {admissionCaseSchema,admissionEnrollment,admissionReturnScope} from './admission-contracts';
 import {response} from './api';
+import {membershipSchema} from './contracts';
 import {GUARDIAN_MANAGE,GUARDIAN_PAGE_SIZE,guardianLinkSchema} from './guardian-contracts';
 import {STUDENT_READ,studentRecordSchema} from './student-record-contracts';
 
@@ -59,6 +60,13 @@ export async function currentAdmissionGuardianTarget(token:string,scope:Guardian
   if(enrolled.caseId!==caseId||enrolled.studentId!==verified.student||enrolled.enrolledAt!==verified.enrolledAt)return null;
   const student=studentRecordSchema.parse(await checkedJson(studentPath(verified),token));
   return student.id===enrolled.studentId&&student.studentNumber===enrolled.studentNumber?student:null;
+}
+
+export async function currentAdmissionGuardianAuthority(token:string,school:string){
+  const schoolId=uuid.parse(school);
+  const rows=z.array(membershipSchema).parse(await checkedJson('/api/v1/me/schools',token));
+  const exact=rows.filter(row=>row.id===schoolId);
+  return exact.length===1&&canUseAdmissionGuardianHandoff(exact[0].permissions);
 }
 
 export async function currentAdmissionGuardianLinks(token:string,scope:GuardianHandoff){

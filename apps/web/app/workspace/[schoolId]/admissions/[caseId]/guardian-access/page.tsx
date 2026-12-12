@@ -3,7 +3,7 @@ import {notFound} from 'next/navigation';
 import {z} from 'zod';
 import {admissionPlacementReturnPath} from '../../../../../../lib/academic-placement-entry';
 import {
-  admissionGuardianHandoffPath,admissionGuardianHandoffQuery,canUseAdmissionGuardianHandoff,currentAdmissionGuardianLinks,currentAdmissionGuardianTarget,
+  admissionGuardianHandoffPath,admissionGuardianHandoffQuery,canUseAdmissionGuardianHandoff,currentAdmissionGuardianAuthority,currentAdmissionGuardianLinks,currentAdmissionGuardianTarget,
   IncompleteAdmissionGuardianEvidence,openAdmissionGuardianHandoff,
 } from '../../../../../../lib/admission-guardian-handoff';
 import {ApiError} from '../../../../../../lib/api';
@@ -37,12 +37,17 @@ export default async function AdmissionGuardianAccess({params,searchParams}:{
   if(checked&&!checked.student)notFound();
   const student=checked?.student??null;
   const links=student?await currentAdmissionGuardianLinks(token,scope).catch(recover):null;
+  // The target, enrollment and guardian list use independent grants. A
+  // previously verified target cannot authorize display after the list read.
+  const authority=student&&links?await currentAdmissionGuardianAuthority(token,school.id)
+    .catch((error:unknown)=>error instanceof TypeError?null:recover(error)):null;
+  if(authority===false)notFound();
   const back=admissionPlacementReturnPath(school.id,scope.source);
   const retry=admissionGuardianHandoffPath(school.id,caseId.data,query.data.selection);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private admissions and guardian access" title="Set up guardian access after enrollment">
     <RevalidatePrivatePage/>
     <p><a className="text-link" href={back}>Back to this admission case</a></p>
-    {student&&links?<>
+    {student&&links&&authority?<>
       <section className="panel" aria-labelledby="admission-enrolled-student">
         <h2 id="admission-enrolled-student">Student from the approved admission</h2>
         <p><strong>{student.displayName}</strong> · Student number {student.studentNumber}</p>

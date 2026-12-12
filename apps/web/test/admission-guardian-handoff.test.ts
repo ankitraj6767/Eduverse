@@ -27,16 +27,29 @@ const paths:Record<string,unknown>={
   [casePath]:applicant,[enrollmentPath]:enrolled,[studentPath]:student,
   [guardianPath]:[{subject:'private-guardian-identity',verifiedAt:enrolledAt}],
 };
-function fixture({permissions=grants,payload={},session=token,headerOrigin=origin,unconfirmedForm=false}:{
+function fixture({permissions=grants,payload={},session=token,headerOrigin=origin,unconfirmedForm=false,
+  pauseGuardian=false,finalMembership}:{
+  pauseGuardian?:boolean;finalMembership?:()=>Response;
   permissions?:string[];payload?:Record<string,unknown>;session?:string;headerOrigin?:string;unconfirmedForm?:boolean;
 }={}){
   const trace:string[]=[], cache=new Map<string,Record<string,unknown>>();
+  let currentPermissions=permissions, membershipReads=0;
+  let requestedGuardian=()=>{}, releaseGuardian=()=>{};
+  const guardianRequested=new Promise<void>(resolve=>{requestedGuardian=resolve;});
+  const heldGuardian=new Promise<void>(resolve=>{releaseGuardian=resolve;});
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);
     assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+session);
     const path=url.pathname+url.search;trace.push(options?.method+' '+path);
-    if(path==='/api/v1/me/schools')return Response.json([{id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions}]);
+    if(path==='/api/v1/me/schools'){
+      if(++membershipReads>1&&finalMembership)return finalMembership();
+      return Response.json([{id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions:currentPermissions}]);
+    }
+    if(path===guardianPath&&pauseGuardian){
+      requestedGuardian();
+      await heldGuardian;
+    }
     if(path===invitePath){
       assert.equal(options?.method,'POST');
       assert.deepEqual(JSON.parse(String(options.body)),{email:'verified.guardian@example.test'});
@@ -89,7 +102,8 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
   const seal=(owner=token,student=studentId)=>sealAdmissionGuardianHandoff(rawJwtKey,owner,{
     school,student,source:returnContext,caseRevision:2,enrolledAt,
   });
-  return {trace,seal,renderRecoveryForm(admission?:{selection:string;retry:string}){
+  return {trace,seal,guardianRequested,releaseGuardian,setPermissions:(value:string[])=>{currentPermissions=value;},
+    renderRecoveryForm(admission?:{selection:string;retry:string}){
     actionIndex=0;
     return renderToStaticMarkup(createElement(GuardianInviteForm,{schoolId:school,studentId,...(admission?{admission}:{})}));
   },async render(selection?:string,requestedCase=caseId){
@@ -132,7 +146,7 @@ test('approved case offers a first-class guardian handoff without academic right
   assert.match(continued,/confirmEnrollment/);
   assert.ok(continued.includes('caseListAfter='+caseListAfter+'&amp;revisionAfter=0'));
   assert.doesNotMatch(continued,/private-guardian-identity|verified.guardian@example.test|Private invitation code/);
-  assert.deepEqual(f.trace,reads);
+  assert.deepEqual(f.trace,[...reads,reads[0]]);
 });
 
 test('view refuses untrusted, stale, expired-role, or wrong-context selections before showing any guardian control',async()=>{
@@ -164,6 +178,56 @@ test('an incomplete approved case or guardian list cannot imply no links or offe
     assert.match(html,/Check this guardian setup again/);
     assert.doesNotMatch(html,/Synthetic enrolled student|No active guardian accounts were returned|Issue guardian invitation|confirmEnrollment/);
   }
+});
+
+test('the ordinary handoff hides the previously verified student when a required role changes during the guardian read',async()=>{
+  for(const lost of grants){
+    const f=fixture({pauseGuardian:true});
+    const pending=f.render();
+    // Install the expected rejection before unblocking the response.
+    const discarded=assert.rejects(pending,denied);
+    await f.guardianRequested;
+    f.setPermissions(grants.filter(grant=>grant!==lost));
+    f.releaseGuardian();
+    await discarded;
+    assert.deepEqual(f.trace,[...reads,reads[0]]);
+    assert.ok(f.trace.every(call=>call.startsWith('GET ')));
+  }
+});
+
+test('a different school or contradictory matching membership cannot supply final authority',async()=>{
+  const membership={id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions:grants};
+  for(const rows of [
+    [{...membership,id:other,slug:'other-school'}],
+    [membership,{...membership,permissions:[]}],
+  ]){
+    const f=fixture({finalMembership:()=>Response.json(rows)});
+    await assert.rejects(f.render(),denied);
+    assert.deepEqual(f.trace,[...reads,reads[0]]);
+  }
+  const empty=fixture({payload:{[guardianPath]:[]}});
+  assert.match(await empty.render(),/No active guardian accounts were returned for this student/);
+  assert.deepEqual(empty.trace,[...reads,reads[0]]);
+});
+
+test('post-guardian authority uncertainty preserves only same-selection read-only recovery',async()=>{
+  for(const finalMembership of [
+    ()=>new Response(null,{status:503}),
+    ()=>Response.json([{id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions:grants}],{status:206}),
+    ()=>{throw new TypeError('Synthetic connection ended');},
+  ]){
+    const f=fixture({finalMembership});
+    const ticket=await f.seal();
+    const result=await f.render(ticket);
+    assert.match(result,/Could not verify the exact enrollment or current guardian access/);
+    assert.match(result,/Check this guardian setup again/);
+    assert.ok(result.includes('selection='+ticket));
+    assert.doesNotMatch(result,/Synthetic enrolled student|STUDENT-A|active guardian account was returned|Issue guardian invitation|confirmEnrollment|Open the full Guardian Access/);
+    assert.deepEqual(f.trace,[...reads,reads[0]]);
+  }
+  const signedOutDuringRead=fixture({finalMembership:()=>new Response(null,{status:401})});
+  await assert.rejects(signedOutDuringRead.render(),signedOut);
+  assert.deepEqual(signedOutDuringRead.trace,[...reads,reads[0]]);
 });
 
 test('exact action requires explicit current review and sends one native student-specific invitation only',async()=>{
