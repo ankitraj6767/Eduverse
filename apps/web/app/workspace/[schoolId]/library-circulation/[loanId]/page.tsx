@@ -52,8 +52,8 @@ export default async function CirculationLoan({params,searchParams}: {
       {canReadCatalogue && <p><Link prefetch={false} className="text-link" href={'/workspace/'+school.id+'/library/'+loan.bookId}>
         View book record and physical copies
       </Link></p>}
-      {canIssue && !loan.returnedOn && <ReturnLoanForm school={school.id} loan={loan.id}
-        accessionCode={loan.accessionCode} borrower={loan.studentName}/>}
+      {canIssue && !loan.returnedOn && <ReturnLoanForm key={loan.id} school={school.id} loan={loan.id}
+        accessionCode={loan.accessionCode} borrower={loan.studentName} checkHref={base+'/'+id.data+desk}/>}
     </section>
   </HomeworkFrame>;
 }

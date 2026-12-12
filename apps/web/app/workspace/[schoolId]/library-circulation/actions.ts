@@ -101,17 +101,33 @@ export async function issueLibraryLoan(rawSchool:string, rawTicket:unknown, conf
     }
   } catch { return notConfirmed; }
 }
-export type ReturnResult = {kind:'idle'|'error'|'success'; message?:string};
+export type ReturnResult = {kind:'idle'|'error'|'uncertain'|'success'; message?:string};
 export async function returnLibraryLoan(rawSchool:string, rawLoan:string, form:FormData): Promise<ReturnResult> {
   if (!await originOk() || form.get('confirmed') !== 'yes') return {...denied, message:'Confirm the exact physical copy was returned.'};
   const id = circulationId.safeParse(rawLoan);
   if (!id.success) return denied;
+  let access:Awaited<ReturnType<typeof circulationAccess>>;
+  let loan:Awaited<ReturnType<typeof schoolLibraryLoan>>;
   try {
-    const access = await circulationAccess(rawSchool, true);
-    const loan = await schoolLibraryLoan(access.token, access.school.id, id.data);
-    const verified = loan.returnedOn ? loan : await markLibraryReturn(access.token, access.school.id, loan);
-    revalidatePath(access.base);
-    revalidatePath(access.base + '/' + id.data);
-    return {kind:'success', message:'Return recorded for ' + verified.accessionCode + ' on ' + verified.returnedOn + ' (school local).'};
-  } catch { return {...denied, message:'Return could not be confirmed. Check the exact loan and retry; repeating a return does not create another record.'}; }
+    access = await circulationAccess(rawSchool, true);
+    loan = await schoolLibraryLoan(access.token, access.school.id, id.data);
+  } catch {
+    return {...denied, message:'No return request was sent. Check access and the exact loan before trying again.'};
+  }
+
+  let verified = loan;
+  if (!loan.returnedOn) {
+    try {
+      verified = await markLibraryReturn(access.token, access.school.id, loan);
+    } catch (error) {
+      if (error instanceof ApiError && [400,401,403,404,409,422].includes(error.status)) {
+        return {...denied, message:'The library did not accept this return request. Check access and the exact loan.'};
+      }
+      return {kind:'uncertain', message:'The return could not be confirmed. Check the exact loan status before trying again.'};
+    }
+  }
+  revalidatePath(access.base);
+  revalidatePath(access.base + '/' + id.data);
+  return {kind:'success', message:(loan.returnedOn ? 'Return already recorded for ' : 'Return recorded for ') +
+    verified.accessionCode + ' on ' + verified.returnedOn + ' (school local).'};
 }
