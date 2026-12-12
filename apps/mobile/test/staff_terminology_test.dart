@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -66,6 +68,85 @@ Map<String, Object?> _record({
   _ => (404, null),
 };
 
+const _configEntry = 'Configure staff academic labels';
+const _confirmLabels = 'Confirm staff labels';
+const _newProfile = {'classTerm': 'GRADE', 'sectionTerm': 'GROUP'};
+const _newLabels = {
+  'classSingular': 'Grade',
+  'classPlural': 'Grades',
+  'sectionSingular': 'Group',
+  'sectionPlural': 'Groups',
+};
+final _editorMember = _member([_academics, _roster, _configure]);
+
+class _TermConfigWire extends DirectoryAdapter {
+  _TermConfigWire() : super(_standard);
+  bool grant = true, moduleOn = true, updated = false;
+  bool lost = false, dropWithoutCommit = false, wrongReceipt = false;
+  bool lateDenied = false, range = false;
+  String locale = 'en-IN';
+  int revision = 4;
+  Completer<void>? pending;
+  List<RequestOptions> get writes =>
+      requests.where((r) => r.method != 'GET').toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final canSave = request.path == _path && request.method == 'PUT';
+    var status = 200;
+    Object? body;
+    final english = locale.startsWith('en');
+    if (request.path == membershipPath) {
+      body = [grant && !(updated && lateDenied) ? _editorMember : _member()];
+    } else if (request.path == _path) {
+      if (!moduleOn) {
+        status = 403;
+      } else {
+        if (canSave) {
+          await pending?.future;
+          if (!dropWithoutCommit) {
+            updated = true;
+            revision++;
+          }
+          status = lost || dropWithoutCommit ? 503 : 200;
+        }
+        if (status == 200) {
+          final useNew = updated && !(canSave && wrongReceipt);
+          body = _record(
+            locale: locale,
+            applies: english,
+            revision: revision,
+            labels: !english
+                ? _builtIn
+                : useNew
+                ? _newLabels
+                : _custom,
+            profile: useNew ? _newProfile : _profile,
+          );
+        }
+      }
+    } else {
+      final fallback = _standard(request);
+      status = fallback.$1;
+      body = fallback.$2;
+    }
+    return ResponseBody.fromString(
+      body == null ? '' : jsonEncode(body),
+      status,
+      headers: {
+        'content-type': ['application/json'],
+        'cache-control': ['no-store'],
+        if (canSave && range) 'content-range': ['bytes 0-10/100'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -88,7 +169,7 @@ void main() {
     await session.signIn();
   }
 
-  Future<void> tap(WidgetTester tester, String label) async {
+  Future<void> tap(WidgetTester tester, String label, {bool settle = true}) async {
     final target = find.text(label).hitTestable();
     await tester.scrollUntilVisible(
       target,
@@ -97,7 +178,7 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.tap(target);
-    await tester.pumpAndSettle();
+    if (settle) await tester.pumpAndSettle();
   }
 
   Future<void> classes(
@@ -125,6 +206,154 @@ void main() {
       await tap(tester, name);
     }
   }
+
+  Future<void> reviewTerms(WidgetTester tester, _TermConfigWire fixture) async {
+    await classes(tester, fixture, selectYear: false);
+    expect(find.text('Academic years'), findsOneWidget);
+    expect(find.text(_configEntry), findsOneWidget);
+    await tap(tester, _configEntry);
+    await tap(tester, 'Grade');
+    await tap(tester, 'Group');
+    await tap(tester, 'Review staff labels');
+    expect(find.text('Review staff display labels'), findsOneWidget);
+    expect(fixture.writes, isEmpty);
+  }
+
+  for (final locale in ['en-IN', 'hi-IN']) {
+    testWidgets(
+      'authorized exact settings can save both approved terms in $locale',
+      (tester) async {
+        final fixture = _TermConfigWire()..locale = locale;
+        await reviewTerms(tester, fixture);
+        await tap(tester, _confirmLabels);
+        expect(find.text('Staff academic labels saved'), findsOneWidget);
+        if (locale == 'hi-IN') {
+          expect(find.textContaining('will not be applied'), findsOneWidget);
+        }
+        expect(fixture.writes.single.path, _path);
+        expect(fixture.writes.single.method, 'PUT');
+        expect(fixture.writes.single.data, {
+          'expectedRevision': 4,
+          'expectedSchoolLocale': locale,
+          'classTerm': 'GRADE',
+          'sectionTerm': 'GROUP',
+        });
+      },
+    );
+  }
+
+  for (final drift in ['revision', 'locale', 'module unavailable', 'revoked']) {
+    testWidgets('changed $drift never sends the reviewed configuration', (
+      tester,
+    ) async {
+      final fixture = _TermConfigWire();
+      await reviewTerms(tester, fixture);
+      if (drift == 'revision') fixture.revision++;
+      if (drift == 'locale') fixture.locale = 'en-GB';
+      if (drift == 'module unavailable') fixture.moduleOn = false;
+      if (drift == 'revoked') fixture.grant = false;
+      await tap(tester, _confirmLabels);
+      expect(find.text('Staff academic labels saved'), findsNothing);
+      expect(fixture.writes, isEmpty);
+    });
+  }
+
+  for (final issue in ['lost', 'wrong receipt', 'ranged receipt']) {
+    testWidgets(
+      '$issue can only check earlier reviewed choices without another write',
+      (tester) async {
+        final fixture = _TermConfigWire()
+          ..lost = issue == 'lost'
+          ..wrongReceipt = issue == 'wrong receipt'
+          ..range = issue == 'ranged receipt';
+        await reviewTerms(tester, fixture);
+        await tap(tester, _confirmLabels);
+        expect(find.text('The label update is unconfirmed'), findsOneWidget);
+        if (issue == 'ranged receipt') {
+          expect(fixture.writes.single.cancelToken?.isCancelled, isTrue);
+        }
+        expect(find.text(_confirmLabels), findsNothing);
+        fixture.locale = 'en-GB';
+        await tap(tester, 'Check recorded labels');
+        expect(find.text('The label update is unconfirmed'), findsOneWidget);
+        fixture.locale = 'en-IN';
+        await tap(tester, 'Check recorded labels');
+        expect(find.text('The reviewed labels are recorded'), findsOneWidget);
+        expect(fixture.writes, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets('late access loss hides written acknowledgment', (tester) async {
+    final fixture = _TermConfigWire()..lateDenied = true;
+    await reviewTerms(tester, fixture);
+    await tap(tester, _confirmLabels);
+    expect(find.text('Staff label settings are unavailable'), findsOneWidget);
+    expect(find.text('Staff academic labels saved'), findsNothing);
+    expect(fixture.writes, hasLength(1));
+  });
+
+  test('same school locale and revision cannot send twice from independently reviewed handles', () async {
+    final fixture = _TermConfigWire()..dropWithoutCommit = true;
+    await signIn(fixture);
+    final editor = SchoolMembership.fromJson(_editorMember);
+    final cancel = CancelToken();
+    final row = await directory.staffTerminologySettings(
+      editor,
+      cancel: cancel,
+    );
+    Future<ReviewedStaffTerminology> preview() =>
+        directory.reviewStaffTerminologySettings(
+          editor,
+          row,
+          StaffClassLabelChoice.grade,
+          StaffSectionLabelChoice.group,
+          cancel: cancel,
+        );
+    final a = await preview(), b = await preview();
+    final result = await Future.wait([
+      directory.saveReviewedStaffTerminology(editor, a, cancel: cancel),
+      directory.saveReviewedStaffTerminology(editor, b, cancel: cancel),
+    ]);
+    expect(
+      result,
+      unorderedEquals([
+        TerminologyWriteOutcome.uncertain,
+        TerminologyWriteOutcome.notSent,
+      ]),
+    );
+    expect(fixture.writes, hasLength(1));
+  });
+
+  testWidgets('relock hides late exact terminology save', (tester) async {
+    final pending = Completer<void>();
+    final fixture = _TermConfigWire()..pending = pending;
+    await reviewTerms(tester, fixture);
+    await tap(tester, _confirmLabels, settle: false);
+    for (var i = 0; i < 45 && fixture.writes.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final request = fixture.writes.single;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(request.cancelToken?.isCancelled, isTrue);
+    pending.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Staff academic labels saved'), findsNothing);
+    expect(find.text(_confirmLabels), findsNothing);
+    expect(fixture.writes, hasLength(1));
+  });
+
+  testWidgets('read-only staff do not get the terminology editor', (
+    tester,
+  ) async {
+    final fixture = _TermConfigWire()..grant = false;
+    await classes(tester, fixture, selectYear: false);
+    expect(find.text(_configEntry), findsNothing);
+    expect(fixture.writes, isEmpty);
+  });
 
   test(
     'read or configure plus academics grant; exact optional nonmutating protected GET',

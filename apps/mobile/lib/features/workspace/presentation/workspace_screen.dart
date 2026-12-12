@@ -38,6 +38,7 @@ part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
 part 'staff_class_closure_draft_view.dart';
 part 'staff_terminology_view.dart';
+part 'staff_terminology_settings_view.dart';
 part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
@@ -254,6 +255,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   AcademicYear? _year;
   SubjectGroupYear? _subjectGroupYear;
   _AcademicCatalogueArea? _academicCatalogueArea;
+  bool _showStaffTerminologySettings = false;
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
@@ -640,6 +642,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_subjectGroupYear != null) {
         if (_subjectGroups.currentState?._back() ?? false) return;
         _subjectGroupYear = null;
+      } else if (_showStaffTerminologySettings) {
+        _showStaffTerminologySettings = false;
       } else if (_academicCatalogueArea != null) {
         _academicCatalogueArea = null;
       } else if (_year != null) {
@@ -1801,6 +1805,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _academicPage(SchoolMembership school) {
+    if (_showStaffTerminologySettings && school.canConfigureStaffTerminology) {
+      return _StaffTerminologySettingsView(
+        key: ObjectKey(school),
+        school: school,
+        runtime: widget.runtime,
+      );
+    }
     final year = _year;
     final course = _course;
     final runtime = widget.runtime;
@@ -2001,6 +2012,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       key: ValueKey(('years', school.id)),
       title: 'Academic years',
       subtitle: school.displayName,
+      headerAction: school.canConfigureStaffTerminology
+          ? Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: () => setState(() => _showStaffTerminologySettings = true),
+                child: const Text('Configure staff academic labels'),
+              ),
+            )
+          : null,
       empty: 'No academic years are listed for this school.',
       load: (cancel) => runtime.directory.academicYears(school, cancel: cancel),
       signOut: runtime.session.signOut,

@@ -62,6 +62,7 @@ part 'assigned_lesson_plan.dart';
 part 'staff_class_agenda.dart';
 part 'staff_class_closure_draft.dart';
 part 'staff_terminology.dart';
+part 'staff_terminology_settings.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
 part 'attendance_corrections.dart';
