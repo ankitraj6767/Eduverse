@@ -122,6 +122,35 @@ extension PlacementTransitionContextDirectory on SchoolDirectory {
           },
         ),
       );
+      final headers = response.headers.map.entries;
+      final media = headers
+          .where((field) => field.key.toLowerCase() == 'content-type')
+          .expand((field) => field.value)
+          .toList();
+      final cache = headers
+          .where((field) => field.key.toLowerCase() == 'cache-control')
+          .expand((field) => field.value)
+          .expand((value) => value.split(','))
+          .map((directive) => directive.trim().toLowerCase())
+          .toList();
+      const privateDirectives = {
+        'no-store',
+        'private',
+        'no-cache',
+        'max-age=0',
+        'must-revalidate',
+      };
+      if (!current()) throw _signedOut;
+      if (headers.any((field) => field.key.toLowerCase() == 'content-range') ||
+          media.length != 1 ||
+          !_exactUtf8JsonMedia.hasMatch(media.single.trim()) ||
+          !cache.contains('no-store') ||
+          !cache.every(privateDirectives.contains)) {
+        // A valid-looking JSON object cannot prove recorded facts when the
+        // response is ranged or does not satisfy the native private contract.
+        cancel.cancel();
+        throw _invalid;
+      }
       final body = response.data;
       if (body == null) throw _invalid;
       final bytes = <int>[];

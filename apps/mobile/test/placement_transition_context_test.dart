@@ -76,6 +76,32 @@ Map<String, Object?> _record({bool inside = false}) => {
   _ => (404, null),
 };
 
+class _TransitionEnvelopeAdapter extends DirectoryAdapter {
+  _TransitionEnvelopeAdapter(super.reply);
+
+  String? cacheControl = 'no-store';
+  String media = 'application/json';
+  bool ranged = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.path != _exact && options.path != _laterExact) {
+      return response;
+    }
+    response.headers[Headers.contentTypeHeader] = [media];
+    if (cacheControl case final value?) {
+      response.headers['cache-control'] = [value];
+    }
+    if (ranged) response.headers['content-range'] = ['bytes 0-80/200'];
+    return response;
+  }
+}
+
 class _RawTransitionAdapter extends DirectoryAdapter {
   _RawTransitionAdapter() : super(_standard);
 
@@ -94,6 +120,7 @@ class _RawTransitionAdapter extends DirectoryAdapter {
       200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
       },
     );
   }
@@ -203,7 +230,7 @@ void main() {
   test(
     'exact emitted placement, no-store GET and strict staff reproof',
     () async {
-      final adapter = DirectoryAdapter(_standard);
+      final adapter = _TransitionEnvelopeAdapter(_standard);
       await signIn(adapter);
       final selection = await choose();
       final context = await read(selection);
@@ -237,7 +264,7 @@ void main() {
   test(
     'foreign learner, school, directory, suspended or changed epoch and signed-out handles cannot probe',
     () async {
-      final adapter = DirectoryAdapter(_standard);
+      final adapter = _TransitionEnvelopeAdapter(_standard);
       await signIn(adapter);
       final selection = await choose();
       final currentLearners = await directory.students(school);
@@ -281,7 +308,7 @@ void main() {
       List<Map<String, Object?>>? members;
       var exactRan = false;
       var postCheck = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _TransitionEnvelopeAdapter((r) {
         if (r.path == membershipPath &&
             members != null &&
             (!postCheck || exactRan)) {
@@ -311,7 +338,7 @@ void main() {
     () async {
       var exactStatus = 404;
       var memberStatus = 200;
-      final adapter = DirectoryAdapter(
+      final adapter = _TransitionEnvelopeAdapter(
         (r) => switch (r.path) {
           _ when r.path == _exact => (exactStatus, _record()),
           membershipPath when memberStatus == 401 => (401, null),
@@ -343,7 +370,7 @@ void main() {
     'strict six facts reject malformed date/zone, unsupported payload or changed window',
     () async {
       Object? payload = _record();
-      final adapter = DirectoryAdapter(
+      final adapter = _TransitionEnvelopeAdapter(
         (r) => r.path == _exact ? (200, payload) : _standard(r),
       );
       await signIn(adapter);
@@ -423,7 +450,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final adapter = DirectoryAdapter(_standard);
+      final adapter = _TransitionEnvelopeAdapter(_standard);
       await open(tester, adapter);
       expect(adapter.requests.where((r) => r.path == _laterExact), isEmpty);
       await tap(tester, _action);
@@ -456,7 +483,7 @@ void main() {
   testWidgets('provenance alone does not show transition context or probe it', (
     tester,
   ) async {
-    final adapter = DirectoryAdapter(
+    final adapter = _TransitionEnvelopeAdapter(
       (r) => r.path == membershipPath
           ? (
               200,
@@ -483,11 +510,90 @@ void main() {
     );
   });
 
+  test('valid-looking exact facts require complete private JSON and do not reach the final grant proof', () async {
+    final adapter = _TransitionEnvelopeAdapter(_standard);
+    await signIn(adapter);
+    final selection = await choose();
+    for (final (cache, media, ranged) in [
+      ('no-store', 'application/json', true),
+      (null, 'application/json', false),
+      ('public, no-store', 'application/json', false),
+      ('no-store', 'text/plain', false),
+      ('no-store', 'application/json; charset=other', false),
+    ]) {
+      adapter.cacheControl = cache;
+      adapter.media = media;
+      adapter.ranged = ranged;
+      final before = adapter.requests.length;
+      await expectLater(read(selection), invalid);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        _exact,
+      ]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
+    }
+    adapter.cacheControl = 'Private, No-Store';
+    adapter.media = 'application/json; charset=UTF-8';
+    adapter.ranged = false;
+    final proof = await read(selection);
+    expect(proof.hasExactOutgoingPromotion, isFalse);
+    expect(adapter.requests.reversed.take(3).map((r) => r.path), [
+      membershipPath,
+      _exact,
+      membershipPath,
+    ]);
+  });
+
+  testWidgets(
+    'ranged placement response cannot say whether this exact outgoing promotion occurred',
+    (tester) async {
+      final adapter = _TransitionEnvelopeAdapter(_standard)..ranged = true;
+      await open(tester, adapter);
+      final before = adapter.requests.length;
+      await tap(tester, _action);
+      // Named stock witness: stock accepts the ranged 200's well-formed body
+      // as recorded facts and therefore does not show this unavailable state.
+      expect(
+        find.text('Placement transition context could not be verified'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Outgoing promotion recorded for this placement'),
+        findsNothing,
+      );
+      expect(find.text(_heading), findsNothing);
+      expect(find.textContaining('Asia/Kathmandu'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        _laterExact,
+      ]);
+
+      adapter.ranged = false;
+      final beforeRetry = adapter.requests.length;
+      await tap(tester, 'Try again');
+      expect(find.text(_heading), findsOneWidget);
+      expect(
+        find.text('Outgoing promotion recorded for this placement'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.skip(beforeRetry).map((r) => r.path), [
+        membershipPath,
+        _laterExact,
+        membershipPath,
+      ]);
+      expect(adapter.requests.any((r) => r.path == _exact), isFalse);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+    },
+  );
+
   testWidgets(
     'revoked effective preview on refresh removes prior facts with no body request',
     (tester) async {
       var gone = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _TransitionEnvelopeAdapter(
         (r) => gone && r.path == membershipPath
             ? (
                 200,
@@ -520,7 +626,7 @@ void main() {
     'foreground lock cancels exact request, rejects late facts and does not reopen on resume',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter(
+      final adapter = _TransitionEnvelopeAdapter(
         (r) => r.path == _laterExact ? pending.future : _standard(r),
       );
       await open(tester, adapter);
