@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -94,6 +96,80 @@ Map<String, Object?> _standardSlot(int n) => {
   _ => (404, null),
 };
 
+final _roomStatePath = '$_exact/state';
+const _manageCat = 'facilities.catalog.manage';
+
+class _RoomUnavailableAdapter extends DirectoryAdapter {
+  _RoomUnavailableAdapter() : super(_standard);
+  bool manage = true, lostAfterWrite = false;
+  String mode = 'ok';
+  String state = 'AVAILABLE';
+  int revision = 0, puts = 0;
+  bool wrongReadback = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? requestBody,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    int status = 200;
+    Object? value;
+    if (path == membershipPath) {
+      value = [
+        {
+          ..._member,
+          'permissions': [_readCat, if (manage) _manageCat],
+        },
+      ];
+    } else if (path == _cap) {
+      value = {
+        ..._capability(schedule: false),
+        'canManageCatalogue': manage,
+        'canBook': false,
+        'canManageReservations': false,
+      };
+    } else if (path == _exact) {
+      value = {
+        ..._facility(wrongReadback && puts > 0 ? 2 : 1),
+        'state': state,
+        'revision': revision,
+      };
+    } else if (path == _roomStatePath) {
+      puts++;
+      if (mode == 'no-proof') {
+        status = 503;
+      } else if (mode == 'blocked' ||
+          (request.data as Map)['expectedRevision'] != revision) {
+        status = 409;
+      } else {
+        state = 'UNAVAILABLE';
+        revision++;
+        if (lostAfterWrite) manage = false;
+        if (mode == 'lost') {
+          status = 503;
+        } else {
+          value = {'id': _facilityId(1), 'revision': revision};
+        }
+      }
+    } else {
+      (status, value) = _standard(request);
+    }
+    return ResponseBody.fromString(
+      jsonEncode(value),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (path == _roomStatePath && mode == 'ranged')
+          'content-range': ['items 0-0/2'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -185,6 +261,151 @@ void main() {
     await tester.enterText(fields.at(1), end);
     await tester.pump();
   }
+
+  testWidgets(
+    'authorized exact room can be made unavailable without touching reservations',
+    (tester) async {
+      final adapter = _RoomUnavailableAdapter();
+      await showRoom(tester, adapter);
+      expect(find.textContaining('Catalogue state: Available'), findsOneWidget);
+      expect(find.text('Review making room unavailable'), findsOneWidget);
+      expect(adapter.puts, 0);
+      await tap(tester, 'Review making room unavailable');
+      expect(
+        find.textContaining('does not cancel existing reservations'),
+        findsOneWidget,
+      );
+      expect(adapter.puts, 0);
+      await tap(tester, 'Confirm room unavailable');
+      expect(find.text('Room marked unavailable'), findsOneWidget);
+      expect(find.textContaining('cannot be newly booked'), findsOneWidget);
+      final sent = adapter.requests.where((r) => r.method == 'PUT').single;
+      expect(sent.path, _roomStatePath);
+      expect(sent.data, {'state': 'UNAVAILABLE', 'expectedRevision': 0});
+      expect(
+        adapter.requests.any((r) => r.path.contains('/reservations')),
+        isFalse,
+      );
+      await tap(tester, 'Back to facility details');
+      expect(
+        find.textContaining('Catalogue state: Unavailable'),
+        findsOneWidget,
+      );
+      expect(find.text('Review making room unavailable'), findsNothing);
+    },
+  );
+
+  for (final mode in ['lost', 'ranged']) {
+    testWidgets(
+      '$mode availability outcome only observes the exact record and never repeats',
+      (tester) async {
+        final adapter = _RoomUnavailableAdapter()..mode = mode;
+        await showRoom(tester, adapter);
+        await tap(tester, 'Review making room unavailable');
+        await tap(tester, 'Confirm room unavailable');
+        expect(
+          find.text('Could not confirm room availability change'),
+          findsOneWidget,
+        );
+        expect(find.text('Confirm room unavailable'), findsNothing);
+        expect(adapter.puts, 1);
+        await tap(tester, 'Check this exact room');
+        expect(find.text('Room was found unavailable'), findsOneWidget);
+        expect(
+          find.textContaining('does not establish which request'),
+          findsOneWidget,
+        );
+        expect(adapter.puts, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'reopening an unresolved same-revision room cannot send a second change',
+    (tester) async {
+      final adapter = _RoomUnavailableAdapter()..mode = 'no-proof';
+      await showRoom(tester, adapter);
+      Future<void> confirm() async {
+        await tap(tester, 'Review making room unavailable');
+        await tap(tester, 'Confirm room unavailable');
+      }
+
+      await confirm();
+      await tap(tester, 'Check this exact room');
+      expect(
+        find.text('Could not confirm room availability change'),
+        findsOneWidget,
+      );
+      expect(adapter.puts, 1);
+      await tap(tester, 'Back to facility details');
+      await confirm();
+      expect(find.text('No availability change was sent'), findsOneWidget);
+      expect(adapter.puts, 1);
+      expect(
+        adapter.requests.any((r) => r.path.contains('/reservations')),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'known native booking or state conflict never cancels or claims unavailable',
+    (tester) async {
+      final adapter = _RoomUnavailableAdapter()..mode = 'blocked';
+      await showRoom(tester, adapter);
+      await tap(tester, 'Review making room unavailable');
+      await tap(tester, 'Confirm room unavailable');
+      expect(
+        find.text('The room could not be marked unavailable'),
+        findsOneWidget,
+      );
+      expect(find.text('Room marked unavailable'), findsNothing);
+      expect(find.text('Check this exact room'), findsNothing);
+      expect(adapter.puts, 1);
+      expect(
+        adapter.requests.any((r) => r.path.contains('/reservations')),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('a room revision change before confirming never sends a write', (
+    tester,
+  ) async {
+    final adapter = _RoomUnavailableAdapter();
+    await showRoom(tester, adapter);
+    await tap(tester, 'Review making room unavailable');
+    adapter.revision = 2;
+    await tap(tester, 'Confirm room unavailable');
+    expect(find.text('No availability change was sent'), findsOneWidget);
+    expect(adapter.puts, 0);
+  });
+
+  for (final reason in ['role', 'wrong-room']) {
+    testWidgets('accepted response lacks confirmation on changed $reason', (
+      tester,
+    ) async {
+      final adapter = _RoomUnavailableAdapter()
+        ..lostAfterWrite = reason == 'role'
+        ..wrongReadback = reason == 'wrong-room';
+      await showRoom(tester, adapter);
+      await tap(tester, 'Review making room unavailable');
+      await tap(tester, 'Confirm room unavailable');
+      expect(find.text('Room marked unavailable'), findsNothing);
+      expect(find.text('Room was found unavailable'), findsNothing);
+      expect(adapter.puts, 1);
+    });
+  }
+
+  testWidgets('catalogue read alone does not offer the unavailable action', (
+    tester,
+  ) async {
+    final adapter = _RoomUnavailableAdapter()..manage = false;
+    await showRoom(tester, adapter);
+    expect(find.textContaining('Catalogue state: Available'), findsOneWidget);
+    expect(find.text('Review making room unavailable'), findsNothing);
+    expect(adapter.puts, 0);
+  });
 
   test(
     'catalogue and schedule reads remain separate from write roles',

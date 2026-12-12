@@ -8,6 +8,7 @@ enum _FacilityScreen {
   schedule,
   maintenance,
   staffTriage,
+  unavailable,
 }
 
 class _SchoolFacilitiesView extends StatefulWidget {
@@ -33,6 +34,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
   bool _invalidRange = false;
   final _maintenance = GlobalKey<_FacilityMaintenanceViewState>();
   final _triage = GlobalKey<_StaffFacilityTriageViewState>();
+  final _unavailable = GlobalKey<_FacilityUnavailableConfirmState>();
 
   @override
   void dispose() {
@@ -45,6 +47,10 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
 
   bool _back() {
     if (_screen == _FacilityScreen.categories) return false;
+    if (_screen == _FacilityScreen.unavailable &&
+        (_unavailable.currentState?._warnBeforeLeaving() ?? false)) {
+      return true;
+    }
     if (_screen == _FacilityScreen.maintenance &&
         (_maintenance.currentState?._back() ?? false)) {
       return true;
@@ -69,6 +75,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         case _FacilityScreen.schedule:
           _clearDates();
           _screen = _FacilityScreen.dates;
+        case _FacilityScreen.unavailable:
         case _FacilityScreen.maintenance:
         case _FacilityScreen.staffTriage:
           _screen = _FacilityScreen.detail;
@@ -111,6 +118,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.detail => _record(_selected!, dateForm: false),
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
+      _FacilityScreen.unavailable => _reviewUnavailable(_selected!),
       _FacilityScreen.staffTriage => _StaffFacilityTriageView(
         key: _triage,
         school: widget.school,
@@ -231,6 +239,25 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
     },
   );
 
+  Widget _reviewUnavailable(PrivateFacility selected) =>
+      _WorkspacePager<FacilityUnavailableReview, Never>(
+        load: (_, cancel) => widget.runtime.directory.reviewFacilityUnavailable(
+          widget.school,
+          selected,
+          cancel: cancel,
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle:
+            'The exact room could not be verified for an availability review',
+        content: (review, _, _, _) => _FacilityUnavailableConfirm(
+          key: _unavailable,
+          school: widget.school,
+          runtime: widget.runtime,
+          review: review,
+          leave: () => setState(() => _screen = _FacilityScreen.detail),
+        ),
+      );
+
   Widget _record(
     PrivateFacility selected, {
     required bool dateForm,
@@ -254,10 +281,15 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
             : _dates(proof);
       }
       final record = data.record;
+      final ordinary =
+          4 +
+          (widget.school.canReportFacilityMaintenance ? 1 : 0) +
+          (widget.school.canReadStaffFacilityTriage ? 1 : 0);
+      final canReviewUnavailable =
+          record.state == FacilityState.available &&
+          widget.school.canReviewFacilityUnavailable;
       return _List(
-        count: 4 +
-            (widget.school.canReportFacilityMaintenance ? 1 : 0) +
-            (widget.school.canReadStaffFacilityTriage ? 1 : 0),
+        count: ordinary + (canReviewUnavailable ? 1 : 0),
         item: (context, index) => switch (index) {
           0 => _Heading(record.label, widget.school.displayName),
           1 => Text(
@@ -285,6 +317,16 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                       child: const Text('Choose reservation dates'),
                     ),
                   ),
+          _ when index == ordinary => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = record;
+                _screen = _FacilityScreen.unavailable;
+              }),
+              child: const Text('Review making room unavailable'),
+            ),
+          ),
           _ => _maintenanceEntry(
             record,
             own: index == 4 && widget.school.canReportFacilityMaintenance,

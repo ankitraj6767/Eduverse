@@ -143,6 +143,7 @@ part 'operational_template_order.dart';
 part 'school_assets.dart';
 part 'asset_out_of_service.dart';
 part 'school_facilities.dart';
+part 'facility_unavailable.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
 part 'school_stock_threshold.dart';
@@ -235,6 +236,7 @@ class SchoolMembership {
       permissions.contains('timetable_substitutions.cover');
   bool get canReadFacilityCatalogue =>
       permissions.contains('facilities.catalog.read');
+  bool get canReviewFacilityUnavailable => canReadFacilityCatalogue && permissions.contains(_manageFacilityCatalogue);
   bool get canReadFacilitySchedule =>
       permissions.contains('facilities.reservations.read');
   bool get canManageStaffCirculation =>
