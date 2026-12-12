@@ -3,6 +3,8 @@ import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
+import {key} from '../../../../../../lib/auth';
+import {assignedStopCheckPath,canCheckAssignedPublishedStop,sealAssignedStopCheck} from '../../../../../../lib/transport-assigned-stop-check';
 import {assignmentRouteOptions,assignmentStops,readCurrentTransportAssignment,transportStudentEligibility,UnverifiedCurrentTransportAssignment}
   from '../../../../../../lib/transport-assignment-api';
 import {ASSIGNMENT_ROUTE_PAGE,staffAssignmentPath,staffAssignmentQuery} from '../../../../../../lib/transport-assignment-contracts';
@@ -39,6 +41,10 @@ export default async function TransportStudent({params,searchParams}:{
     </section>
   </HomeworkFrame>;
   const {current}=assignment;
+  const planLink=current&&canCheckAssignedPublishedStop(school.permissions)
+    ?assignedStopCheckPath(school.id,student.id,await sealAssignedStopCheck(key(),token,{
+      school:school.id,student:student.id,assignment:current.id,route:current.routeId,stop:current.stopId,origin:filter.data,
+    })):null;
   const {eligible}=await academicView(transportStudentEligibility(token,school.id,student.id));
   const available=!current&&eligible;
   const options=available?await academicView(assignmentRouteOptions(token,school.id,filter.data.after)):[];
@@ -61,6 +67,7 @@ export default async function TransportStudent({params,searchParams}:{
         <p><strong>Stop:</strong> {current.stopLabel}</p>
         <StopTimes pickup={current.pickup} dropOff={current.dropOff} timezone={current.timezone}/>
         <p>Assigned <time dateTime={current.assignedOn}>{current.assignedOn}</time> (school local).</p>
+        {planLink&&<p><a className="button secondary" href={planLink} referrerPolicy="no-referrer">Check this assigned stop in the published route</a></p>}
         {!eligible&&<p>This student has no current placement for a new assignment. You may still revoke this exact record.</p>}
         <RevokeTransportForm key={current.id} school={school.id} student={student.id} studentName={student.displayName} assignment={current} url={base}/>
       </>:<p>No active transport assignment for this student.</p>}
