@@ -28,12 +28,14 @@ export async function availableHostelBeds(token:string,school:string,after?:stri
   if(rows.some((row,i)=>row.bedId<=(i?rows[i-1].bedId:after??'')))throw new Error('Unexpected available bed order');
   return rows;
 }
+export class IncompleteCurrentHostelAllocation extends Error {}
+
 export async function currentHostelAllocation(token:string,school:string,student:string){
   try{
     const result=await response(allocation(school,student),token);
     if(result.status!==200||result.headers.has('content-range')){
       void result.body?.cancel().catch(()=>{});
-      throw new Error('Incomplete current hostel allocation');
+      throw new IncompleteCurrentHostelAllocation('Incomplete current hostel allocation');
     }
     const row=hostelStaffAllocation.parse(await result.json());
     if(!row.active)throw new Error('Current allocation is not active');

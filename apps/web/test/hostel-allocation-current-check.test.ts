@@ -300,3 +300,56 @@ test('incomplete available-bed page neither claims empty nor sends a reviewed al
   assert.equal((await restored.submit('allocate',true,after)).kind,'saved');
   assert.equal(restored.writes().length,1);
 });
+
+test('partial exact current allocation on ordinary chooser offers only the same authorized school student and bed page retry',async()=>{
+  const selected={after:id(104),bed:selection.bedId};
+  let partial=()=>Response.json(exact,{status:206});
+  const f=fixture({current:()=>partial()});
+  const readSet=['/api/v1/me/schools',api+'/allocation-capabilities',
+    '/api/v1/schools/'+school.id+'/students/'+student.id,currentRoute];
+  for(const response of [
+    ()=>Response.json(exact,{status:206}),
+    ()=>Response.json(exact,{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json(exact,{status:202}),
+  ]) {
+    partial=response;
+    f.calls.length=0;
+    const html=await f.renderChooser(selected);
+    assert.match(html,/The current allocation could not be verified\. Its status is unknown/);
+    assert.doesNotMatch(html,/North Hall|Room Ten|A-4|No active hostel allocation|Available beds|Review this exact allocation|Review release|Review a room transfer/);
+    const href=html.match(/<a [^>]*href="([^"]+)"[^>]*>Retry this exact allocation<\/a>/)?.[1];
+    assert.ok(href);
+    assert.equal(href.replaceAll('&amp;','&'),base+'?'+new URLSearchParams(selected));
+    assert.deepEqual(f.calls.map(({path})=>path),readSet);
+    assert.deepEqual(f.writes(),[]);
+  }
+
+  partial=()=>Response.json(exact);
+  f.calls.length=0;
+  const restored=await f.renderChooser(selected);
+  assert.match(restored,/North Hall · Room Ten · A-4/);
+  assert.match(restored,/Review a room transfer|Review release/);
+  assert.doesNotMatch(restored,/could not be verified|Available beds/);
+  assert.deepEqual(f.calls.map(({path})=>path),[...readSet,currentRoute+'-options']);
+  partial=absent;
+  f.calls.length=0;
+  const unassigned=await f.renderChooser(selected);
+  assert.match(unassigned,/No active hostel allocation for this student/);
+  assert.match(unassigned,/Available beds|Review this exact allocation/);
+  assert.doesNotMatch(unassigned,/status is unknown|Review a room transfer/);
+  assert.deepEqual(f.calls.map(({path})=>path),[...readSet,currentRoute+'-options',api+'/available-beds']);
+  assert.deepEqual(f.writes(),[]);
+});
+
+test('ordinary current allocation never converts hard denial, transport or malformed payload into partial recovery',async()=>{
+  for(const [status,error] of [[401,signIn],[403,notFound],[503,{status:503}]] as const){
+    const f=fixture({current:()=>new Response(null,{status})});
+    await assert.rejects(f.renderChooser(),error);
+    assert.equal(f.calls.at(-1)?.path,currentRoute);
+    assert.deepEqual(f.writes(),[]);
+  }
+  const invalid=fixture({current:()=>Response.json({id:exact.id})});
+  await assert.rejects(invalid.renderChooser(),{name:'ZodError'});
+  assert.equal(invalid.calls.at(-1)?.path,currentRoute);
+  assert.deepEqual(invalid.writes(),[]);
+});

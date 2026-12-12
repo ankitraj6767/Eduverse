@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
-import {IncompleteHostelBedPage,availableHostelBeds,currentHostelAllocation,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
+import {IncompleteCurrentHostelAllocation,IncompleteHostelBedPage,availableHostelBeds,currentHostelAllocation,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
 import {HOSTEL_BED_PAGE,hostelStaffAllocationQuery,staffHostelAllocationPath} from '../../../../../../lib/hostel-allocation-staff-contracts';
 import {hostelTransferPath} from '../../../../../../lib/hostel-transfer-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
@@ -19,10 +19,24 @@ export default async function StudentHostelAllocation({params,searchParams}:{
   const filter=hostelStaffAllocationQuery.safeParse(await searchParams);
   if(!filter.success)notFound();
   const {school,student,token,base}=await exactHostelStudent(schoolId,studentId);
-  const [current,{eligible}]=await academicView(Promise.all([
-    currentHostelAllocation(token,school.id,student.id),hostelStudentEligibility(token,school.id,student.id),
-  ]));
   const {after,bed}=filter.data;
+  const allocation=await academicView(currentHostelAllocation(token,school.id,student.id)).then(current=>({current})).catch((error:unknown)=>{
+    if(error instanceof IncompleteCurrentHostelAllocation)return null;
+    throw error;
+  });
+  if(!allocation)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Student hostel allocation" caption="Private staff boarding">
+    <nav className="workspace-tools" aria-label="Hostel allocation navigation">
+      <a className="button secondary" href={'/workspace/'+school.id+'/students/'+student.id}>Back to student record</a>
+    </nav>
+    <section className={'panel '+styles.panel} aria-labelledby="boarding-current-unverified">
+      <h2 id="boarding-current-unverified">Current allocation not verified</h2>
+      <p role="status">The current allocation could not be verified. Its status is unknown.</p>
+      <p><a className="button secondary" href={staffHostelAllocationPath(school.id,student.id,{after,bed})}>Retry this exact allocation</a></p>
+    </section>
+  </HomeworkFrame>;
+  const {current}=allocation;
+  const {eligible}=await academicView(hostelStudentEligibility(token,school.id,student.id));
   const showOptions=!current&&eligible;
   const options=showOptions?await academicView(availableHostelBeds(token,school.id,after).catch((error:unknown)=>{
     if(error instanceof IncompleteHostelBedPage||
