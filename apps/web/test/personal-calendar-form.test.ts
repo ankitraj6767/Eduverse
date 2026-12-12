@@ -59,8 +59,10 @@ function fixture({
         canReadLinkedChildren:registrationRole==='guardian',schoolToday:'2025-09-04'});
     }
     if (input.pathname === ownSeatPath && registrationRole==='self') {
+      // The authorized native exact seat GET is a private no-store response.
       return Response.json({enabled:true,accepting:true,seatAvailable:true,canRegister:true,canCancel:false,
-        opensOn:'2025-09-01',closesOn:'2025-09-04',schoolToday:'2025-09-04',registration:null});
+        opensOn:'2025-09-01',closesOn:'2025-09-04',schoolToday:'2025-09-04',registration:null},
+      {headers:{'Cache-Control':'no-store'}});
     }
     assert.equal(input.pathname, calendarPath);
     if (status !== 200) return new Response(null,{status});
@@ -339,6 +341,14 @@ test('signed calendar continuation does not show event or seats from a nonadvanc
     wire=[calendarEvent];f.requests.length=0;
     const resumed=await f.renderRegistration({selection:continued});
     assert.match(resumed,/Synthetic calendar meeting/);
+    if (registrationRole==='self') {
+      assert.match(resumed,/Seats available now/);
+      assert.match(resumed,/Review registration/);
+      assert.doesNotMatch(resumed,/Choose a linked child|Confirm registration/);
+    } else {
+      assert.match(resumed,/Choose a linked child/);
+      assert.doesNotMatch(resumed,/Seats available now|Review registration|Confirm registration/);
+    }
     assert.deepEqual(f.requests,['/api/v1/me/schools',calendarCaps,scopedCalendar,...(own?[ownSeatPath]:[])]);
   }
 });
