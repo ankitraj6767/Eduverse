@@ -89,6 +89,14 @@ class _StaffLibraryCatalogView extends StatefulWidget {
 
 class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   StaffCatalogBook? _book;
+  StaffCatalogBook? _queueBook;
+  (int, int)? _queueEpoch;
+
+  void _forgetQueue() {
+    _queueBook = null;
+    _queueEpoch = null;
+  }
+
   bool _showCopies = false;
   ({StaffCatalogCursor after, int page})? _bookPosition;
   ({StaffCatalogCursor after, int page})? _copyPosition;
@@ -108,12 +116,14 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     if (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
       _book = null;
+      _forgetQueue();
       _showCopies = false;
       _bookPosition = null;
       _copyPosition = null;
       _forgetCopyLoan();
-    } else if (!widget.school.canReadStaffCirculation) {
-      _forgetCopyLoan();
+    } else {
+      if (!widget.school.canReadStaffCirculation) _forgetCopyLoan();
+      if (!widget.school.canReadStaffReservationQueue) _forgetQueue();
     }
   }
 
@@ -242,8 +252,97 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
 
+  Widget _reservationQueue(
+    SchoolMembership school,
+    WorkspaceRuntime runtime,
+    StaffCatalogBook book,
+  ) {
+    final session = runtime.session;
+    if (!school.canReadStaffReservationQueue ||
+        session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended ||
+        _queueEpoch != (session.generation, session.protectedReadEpoch)) {
+      return _Notice(
+        'Reservation queue access is unavailable',
+        'Go back to the book register to make a new selection.',
+        actions: [('Back to exact book', _back)],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _back,
+          child: const Text('Back to exact book'),
+        ),
+        Expanded(
+          child:
+              _WorkspacePager<
+                StaffReservationQueuePage,
+                StaffReservationQueueCursor
+              >(
+                key: ObjectKey(book),
+                load: (after, cancel) =>
+                    runtime.directory.staffReservationQueue(
+                      school,
+                      book,
+                      after: after,
+                      cancel: cancel,
+                    ),
+                signOut: session.signOut,
+                errorTitle: 'This reservation queue could not be verified',
+                content: (page, number, first, next) => _List(
+                  count: 4 + page.statuses.length,
+                  item: (context, index) {
+                    if (index == 0) {
+                      return _Heading('Current reservation queue', book.title);
+                    }
+                    if (index == 1) {
+                      return const Text(
+                        'Positions may change. Ready reflects currently free copies, not an assignment to a specific copy.',
+                      );
+                    }
+                    if (index == 2) {
+                      return _WorkspacePageStart(
+                        page: number,
+                        first: first,
+                        label: 'Refresh reservation queue',
+                      );
+                    }
+                    if (index == 3 + page.statuses.length) {
+                      return _WorkspacePageEnd(
+                        page: number,
+                        empty: page.statuses.isEmpty
+                            ? 'No eligible live reservations on this page.'
+                            : null,
+                        onNext: page.next == null
+                            ? null
+                            : () => next(page.next!),
+                      );
+                    }
+                    final entry = page.statuses[index - 3];
+                    final expires = MaterialLocalizations.of(context)
+                        .formatFullDate(entry.expiresOn);
+                    return ListTile(
+                      title: Text(
+                        'Position ${entry.position} · ${entry.ready ? 'Ready' : 'Waiting'}',
+                      ),
+                      subtitle: Text(
+                        'Expires at the start of $expires (recorded school date)',
+                      ),
+                    );
+                  },
+                ),
+              ),
+        ),
+      ],
+    );
+  }
+
   bool _back() {
-    if (_checkedCopy != null) {
+    if (_queueBook != null) {
+      setState(_forgetQueue);
+    } else if (_checkedCopy != null) {
       setState(_forgetCopyLoan);
     } else if (_showCopies) {
       setState(() {
@@ -263,6 +362,8 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    final queueBook = _queueBook;
+    if (queueBook != null) return _reservationQueue(school, runtime, queueBook);
     final loanCopy = _checkedCopy;
     if (selected != null && loanCopy != null) {
       return _copyLoanView(school, runtime, selected, loanCopy);
@@ -339,6 +440,19 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                 onPressed: () => setState(() => _showCopies = true),
                 child: const Text('Review this book’s physical copies'),
               ),
+              if (school.canReadStaffReservationQueue &&
+                  book.state == StaffCatalogBookState.published)
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    final session = runtime.session;
+                    _queueEpoch = (
+                      session.generation,
+                      session.protectedReadEpoch,
+                    );
+                    _queueBook = book;
+                  }),
+                  child: const Text('View this book’s reservation queue'),
+                ),
             ],
           ),
         ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show AppLifecycleState, Size;
@@ -128,6 +129,108 @@ class _PrivateCopyLoan extends DirectoryAdapter {
   }
 }
 
+const _holdAction = 'View this book’s reservation queue';
+const _holdGrant = 'library_reservations.staff.read';
+const _holdManage = 'library_reservations.staff.manage';
+const _holdCapability =
+    '/api/v1/schools/$schoolId/library/reservation-capabilities';
+String _holdQueue(int book) => '${_detail(book)}/reservations';
+final _holdActor = {
+  ..._staff,
+  'permissions': ['library.read', _holdGrant],
+};
+final _holdManageOnly = {
+  ..._staff,
+  'permissions': ['library.read', _holdManage],
+};
+
+Map<String, Object?> _publishedBook(int n) => {
+  ..._book(n),
+  'state': 'PUBLISHED',
+};
+Map<String, Object?> _holdRow(int n) => {
+  'id': _id(1000 + n),
+  'studentId': _id(2000 + n),
+  'cursor': n * 2,
+  'position': n,
+  'state': n <= 3 ? 'READY' : 'WAITING',
+  'expiresOn': '2028-02-29',
+  'revision': 0,
+};
+
+class _HoldQueueWire extends DirectoryAdapter {
+  _HoldQueueWire() : super((_) => (404, null));
+  bool manageOnly = false, queueGranted = true, archived = false;
+  bool revokeAfterRows = false, archiveAfterRows = false;
+  bool revokeOnPostReadBook = false;
+  String mode = 'normal';
+  Completer<void>? pendingQueue;
+  List<RequestOptions> get reads =>
+      requests.where((r) => r.path == _holdQueue(1)).toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    var status = 200;
+    final Object? body;
+    if (path == membershipPath) {
+      body = [manageOnly ? _holdManageOnly : _holdActor];
+    } else if (path == _member) {
+      body = {'enabled': true};
+    } else if (path == _books) {
+      body = [_publishedBook(1), _publishedBook(2)];
+    } else if (path == _detail(1)) {
+      if (revokeOnPostReadBook && reads.isNotEmpty) queueGranted = false;
+      body = {..._publishedBook(1), if (archived) 'state': 'ARCHIVED'};
+    } else if (path == _detail(2)) {
+      body = _publishedBook(2);
+    } else if (path == _holdCapability) {
+      body = {'canRead': queueGranted && !manageOnly, 'canManage': manageOnly};
+    } else if (path == _holdQueue(1)) {
+      await pendingQueue?.future;
+      final after = request.queryParameters['after'];
+      body = switch (mode) {
+        'empty' => [],
+        'borrower-lookahead' => [
+          ...List.generate(20, (i) => _holdRow(i + 1)),
+          {..._holdRow(21), 'studentId': _holdRow(20)['studentId']},
+        ],
+        'wrong-position' => [_holdRow(2)],
+        'wrong-state' => [
+          {..._holdRow(1), 'state': 'WAITING'},
+          _holdRow(2),
+        ],
+        _ =>
+          after == 40
+              ? [_holdRow(21)]
+              : List.generate(21, (i) => _holdRow(i + 1)),
+      };
+      status = mode == 'partial' ? 206 : 200;
+      if (revokeAfterRows) queueGranted = false;
+      if (archiveAfterRows) archived = true;
+    } else {
+      status = 404;
+      body = null;
+    }
+    return ResponseBody.fromString(
+      body == null ? '' : jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        if (!(path == _holdQueue(1) && mode == 'cacheable'))
+          'cache-control': ['no-store'],
+        if (path == _holdQueue(1) && mode == 'ranged')
+          'content-range': ['bytes 0-15/256'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -152,6 +255,214 @@ void main() {
     await session.restore();
     await session.signIn();
   }
+
+  Future<void> queueTap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
+    final target = find.text(label).hitTestable();
+    await tester.scrollUntilVisible(
+      target,
+      145,
+      maxScrolls: 100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(target);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> openKnownQueueBook(
+    WidgetTester tester,
+    _HoldQueueWire fixture,
+  ) async {
+    await signIn(fixture);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(
+              session,
+              directory,
+              libraryNavigation: LibraryNavigationCapabilityGateway(
+                dio,
+                session,
+              ),
+            ),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await queueTap(tester, 'Oak Grove');
+    await queueTap(tester, 'Library catalog');
+    await queueTap(tester, _review);
+    await queueTap(tester, 'Synthetic staff title 1');
+  }
+
+  testWidgets(
+    'authorized published-book hold queue is explicit private and read-only',
+    (tester) async {
+      final fixture = _HoldQueueWire();
+      await openKnownQueueBook(tester, fixture);
+      expect(find.text(_reviewCopies), findsOneWidget);
+      expect(find.text(_holdAction), findsOneWidget);
+      expect(fixture.reads, isEmpty);
+      await queueTap(tester, _holdAction);
+      expect(find.text('Current reservation queue'), findsOneWidget);
+      expect(find.text('Position 1 · Ready'), findsOneWidget);
+      expect(find.text('Position 21 · Waiting'), findsNothing);
+      expect(find.text(_id(1001)), findsNothing);
+      expect(find.text(_id(2001)), findsNothing);
+      expect(find.textContaining('Borrower'), findsNothing);
+      expect(fixture.reads.single.queryParameters, {'limit': 21});
+      fixture.mode = 'ranged';
+      await queueTap(tester, 'Next page');
+      expect(
+        find.text('This reservation queue could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text('Position 1 · Ready'), findsNothing);
+      expect(
+        find.text('No eligible live reservations on this page.'),
+        findsNothing,
+      );
+      fixture.mode = 'normal';
+      await queueTap(tester, 'Try again');
+      expect(find.text('Position 21 · Waiting'), findsOneWidget);
+      expect(fixture.reads.skip(1).map((r) => r.queryParameters), [
+        {'limit': 21, 'after': 40},
+        {'limit': 21, 'after': 40},
+      ]);
+      await queueTap(tester, 'Back to exact book');
+      expect(find.text(_reviewCopies), findsOneWidget);
+      expect(fixture.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets('a manage-only reservation role never opens the queue', (
+    tester,
+  ) async {
+    final fixture = _HoldQueueWire()..manageOnly = true;
+    await openKnownQueueBook(tester, fixture);
+    expect(find.text(_reviewCopies), findsOneWidget);
+    expect(find.text(_holdAction), findsNothing);
+    expect(
+      fixture.requests.where(
+        (r) => r.path == _holdCapability || r.path == _holdQueue(1),
+      ),
+      isEmpty,
+    );
+  });
+
+  for (final deniedBy in [
+    'revoke',
+    'archive',
+    'revoke during catalogue proof',
+  ]) {
+    testWidgets(
+      'late $deniedBy conceals all queue positions and does not show empty',
+      (tester) async {
+        final fixture = _HoldQueueWire()
+          ..revokeAfterRows = deniedBy == 'revoke'
+          ..archiveAfterRows = deniedBy == 'archive'
+          ..revokeOnPostReadBook = deniedBy == 'revoke during catalogue proof';
+        await openKnownQueueBook(tester, fixture);
+        await queueTap(tester, _holdAction);
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.text('Current reservation queue'), findsNothing);
+        expect(find.text('Position 1 · Ready'), findsNothing);
+        expect(
+          find.text('No eligible live reservations on this page.'),
+          findsNothing,
+        );
+        expect(fixture.reads, hasLength(1));
+      },
+    );
+  }
+
+  test('cursor is opaque and bound to one title; malformed lookahead does not pass', () async {
+    final fixture = _HoldQueueWire();
+    final actor = SchoolMembership.fromJson(_holdActor);
+    await signIn(fixture);
+    final books = (await directory.staffLibraryBooks(
+      actor,
+      cancel: CancelToken(),
+    )).rows;
+    final first = await directory.staffReservationQueue(
+      actor,
+      books.first,
+      cancel: CancelToken(),
+    );
+    expect(first.statuses, hasLength(20));
+    expect(first.statuses.first.position, 1);
+    expect(first.statuses.first.ready, isTrue);
+    expect(first.statuses[3].ready, isFalse);
+    expect(first.next, isNotNull);
+    final count = fixture.requests.length;
+    await expectLater(
+      directory.staffReservationQueue(
+        actor,
+        books.last,
+        after: first.next,
+        cancel: CancelToken(),
+      ),
+      forbidden,
+    );
+    expect(fixture.requests, hasLength(count));
+    for (final mode in [
+      'borrower-lookahead',
+      'wrong-position',
+      'wrong-state',
+      'partial',
+      'ranged',
+      'cacheable',
+    ]) {
+      fixture.mode = mode;
+      await expectLater(
+        directory.staffReservationQueue(
+          actor,
+          books.first,
+          cancel: CancelToken(),
+        ),
+        invalid,
+      );
+      expect(fixture.reads.last.cancelToken?.isCancelled, isTrue);
+    }
+    fixture.mode = 'empty';
+    final empty = await directory.staffReservationQueue(
+      actor,
+      books.first,
+      cancel: CancelToken(),
+    );
+    expect(empty.statuses, isEmpty);
+    expect(empty.next, isNull);
+  });
+
+  testWidgets(
+    'relock cancels the exact hold queue read and drops its late rows',
+    (tester) async {
+      final pending = Completer<void>();
+      final fixture = _HoldQueueWire()..pendingQueue = pending;
+      await openKnownQueueBook(tester, fixture);
+      await queueTap(tester, _holdAction, settle: false);
+      for (var i = 0; i < 45 && fixture.reads.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final read = fixture.reads.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(read.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Current reservation queue'), findsNothing);
+      expect(find.text('Position 1 · Ready'), findsNothing);
+      expect(fixture.reads, hasLength(1));
+    },
+  );
 
   test('staff-only inventory, deliberate exact title and book-bound cursor', () async {
     var grants = _staff;

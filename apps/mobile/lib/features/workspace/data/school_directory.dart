@@ -101,6 +101,7 @@ part 'member_learning_progress.dart';
 part 'member_learning_quizzes.dart';
 part 'member_library.dart';
 part 'staff_library_catalog.dart';
+part 'staff_library_reservation_queue.dart';
 part 'member_library_loans.dart';
 part 'staff_library_circulation.dart';
 part 'staff_library_return.dart';
