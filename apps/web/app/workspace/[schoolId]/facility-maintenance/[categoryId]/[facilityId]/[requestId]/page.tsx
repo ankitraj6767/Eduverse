@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
+import {ApiError} from '../../../../../../../lib/api';
 import {IncompleteMaintenanceHistory,readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
 import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,exactMaintenanceReviewPath,isTerminalMaintenanceState,maintenanceId,maintenanceQueueReturnAfter,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
   from '../../../../../../../lib/staff-maintenance-contracts';
@@ -25,22 +26,26 @@ export default async function ExactStaffMaintenanceRequest({params,searchParams}
   const scope=input.data,{school,token,grants}=await staffMaintenanceAccess(scope.school,'canRead');
   // Validate only for navigation; neither this hint nor a filtered view authorizes a record.
   const queueAfter=maintenanceQueueReturnAfter(id.data,hints.queueAfter);
-  const reloadUrl=exactMaintenanceReviewPath(scope,id.data,queueAfter);
-  const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data)).catch((cause:unknown)=>{
-    if(!closed&&cause instanceof IncompleteMaintenanceHistory)return null;
+  const reloadUrl=exactMaintenanceReviewPath(scope,id.data,queueAfter,closed);
+  const backUrl=closed?closedMaintenanceQueuePath(scope,queueAfter):staffMaintenancePath(scope,undefined,queueAfter);
+  const backLabel=closed?'Back to recorded closed requests':'Back to exact facility queue';
+  const row=await academicView(readExactStaffMaintenanceRequest(token,scope,id.data).catch((cause:unknown)=>{
+    if(cause instanceof IncompleteMaintenanceHistory||cause instanceof TypeError||
+      (cause instanceof DOMException&&cause.name==='TimeoutError')||
+      (cause instanceof ApiError&&[429,502,503,504].includes(cause.status)))return null;
     throw cause;
-  });
+  }));
   if(!row)return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue"
     schoolId={school.id} schoolName={school.displayName}>
     <p role="alert">The exact request could not be verified. No request details are shown.</p>
-    <a href={reloadUrl}>Recheck this exact request</a>
+    <p><a href={reloadUrl}>Recheck this exact request</a></p>
+    <p><a href={backUrl}>{backLabel}</a></p>
   </HomeworkFrame>;
   if(closed&&!isTerminalMaintenanceState(row.state))notFound();
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'});
   return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue" schoolId={school.id} schoolName={school.displayName}>
     {closed&&<RevalidatePrivatePage />}
-    <p><a href={closed?closedMaintenanceQueuePath(scope,queueAfter):staffMaintenancePath(scope,undefined,queueAfter)}>
-      {closed?'Back to recorded closed requests':'Back to exact facility queue'}</a></p>
+    <p><a href={backUrl}>{backLabel}</a></p>
     <section className={'panel '+styles.panel} aria-label="Physical request details">
       <h2>{row.summary}</h2>
       <p>{MAINTENANCE_KIND_LABELS[row.kind]} · {MAINTENANCE_STATE_LABELS[row.state]} · Revision {row.revision}</p>

@@ -16,7 +16,7 @@ const origin='http://127.0.0.1:8080',token='synthetic-maintenance-reader',member
 const api='/api/v1/schools/'+school+'/facilities',capability=api+'/maintenance/capabilities';
 const review=api+'/categories/'+categoryId+'/items/'+facilityId+'/maintenance/requests';
 const root='/workspace/'+school+'/facility-maintenance/'+categoryId+'/'+facilityId,detail=root+'/'+request;
-const denied=new Error('Synthetic not found'),put=review+'/'+request+'/state';
+const denied=new Error('Synthetic not found'),signedOut=new Error('Synthetic signed-out redirect'),put=review+'/'+request+'/state';
 type Query=Record<string,string|string[]|undefined>;
 const historical={id:request,kind:'LIGHTING',summary:'Synthetic historical entry',
   reportedAt:'2026-12-04T00:00:00Z',changedAt:'2026-12-05T00:00:00Z',state:'RESOLVED',revision:3};
@@ -30,6 +30,7 @@ function fixture(mixed=false){
   let writeHeaders:HeadersInit={'Cache-Control':'no-store'};
   let listHeaders:HeadersInit={'Cache-Control':'no-store'};
   let detailHeaders:HeadersInit={'Cache-Control':'no-store'};
+  let detailFailure:Error|undefined;
   const row=()=>terminal?historical:triaged?{...active,state:'TRIAGED',revision:1}:active;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -56,6 +57,7 @@ function fixture(mixed=false){
     }
     assert.equal(url.pathname,review+'/'+request);
     assert.equal(url.search,'','Queue cursors must never reach the exact record API');
+    if(detailFailure)throw detailFailure;
     return [200,202,206].includes(exactStatus)?Response.json(row(),{status:exactStatus,headers:detailHeaders}):new Response(null,{status:exactStatus});
   };
   function load(file:string):Record<string,unknown>{
@@ -68,7 +70,7 @@ function fixture(mixed=false){
       if(name==='server-only')return {};
       if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
       if(name==='next/headers')return {headers:async()=>new Headers({Origin:origin})};
-      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(path:string)=>{assert.equal(path,'/workspace');throw signedOut;}};
       if(name.endsWith('.module.css'))return {};
       if(!name.startsWith('.'))return external(name);
       if(name.endsWith('/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
@@ -88,7 +90,7 @@ function fixture(mixed=false){
   const record=load(resolve(folder,'[requestId]/page.tsx')).default as Page;
   return {calls,writes,revalidations,asGuided(){manager=true;terminal=false;},dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},asOpen(){terminal=false;},
     setListEnvelope(status:number,headers:HeadersInit){listStatus=status;listHeaders=headers;},
-    setDetailHeaders(headers:HeadersInit){detailHeaders=headers;},
+    setDetailHeaders(headers:HeadersInit){detailHeaders=headers;},setDetailFailure(error?:Error){detailFailure=error;},
     setManageOnly(){knownOnly=true;canRead=false;terminal=false;},
     setWriteEnvelope(status:number,headers:HeadersInit){writeStatus=status;writeHeaders=headers;},
     async submit(){
@@ -205,12 +207,8 @@ test('unverified closed pages expose no statuses or next cursor and can retry th
     assert.deepEqual(f.calls,[...authorised,review+'?limit=21&after='+after]);
   }
 });
-test('closed detail is not an access grant, does not project an open row and rejects incomplete exact replies',async()=>{
+test('closed detail is not an access grant and does not project an open row',async()=>{
   const f=fixture(true);
-  f.setDetailHeaders({'Cache-Control':'no-store','Content-Range':'items 0-0/1'});
-  await assert.rejects(f.render('detail',{queueView:'closed',queueAfter:after}),/Incomplete maintenance history/);
-  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
-  f.setDetailHeaders({'Cache-Control':'no-store'});
   f.asOpen();
   await assert.rejects(f.render('detail',{queueView:'closed',queueAfter:after}),(error:unknown)=>error===denied);
   assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
@@ -219,6 +217,66 @@ test('closed detail is not an access grant, does not project an open row and rej
     await assert.rejects(f.render(mode,mode==='list'?{view:'closed'}:{queueView:'closed'}),(error:unknown)=>error===denied);
     assert.deepEqual(f.calls,authorised);
   }
+});
+
+test('temporary or incomplete exact closed detail can recheck only the original private request and return to its page',async()=>{
+  const cases:Array<{status:number;headers?:HeadersInit;failure?:Error}>=[
+    {status:206},
+    {status:200,headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/1'}},
+    {status:200,headers:{'Cache-Control':'public, max-age=60'}},
+    {status:429},{status:502},{status:503},{status:504},
+    {status:200,failure:new DOMException('Synthetic timeout','TimeoutError')},
+    {status:200,failure:new TypeError('Synthetic offline fetch')},
+  ];
+  for(const fault of cases){
+    const f=fixture(true),selection={queueView:'closed',queueAfter:after};
+    assert.match(await f.render('detail',selection),/Synthetic historical entry/);
+    f.setDetailStatus(fault.status);
+    if(fault.headers)f.setDetailHeaders(fault.headers);
+    f.setDetailFailure(fault.failure);
+    const body=await f.render('detail',selection);
+    assert.match(body,/The exact request could not be verified/);
+    assert.doesNotMatch(body,/Synthetic historical entry|Resolved · Revision|Synthetic guided|Review a maintenance state/);
+    assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    const retry=link(body,'Recheck this exact request');
+    assert.equal(retry.pathname,detail);
+    assert.deepEqual(query(retry),selection);
+    const back=link(body,'Back to recorded closed requests');
+    assert.equal(back.pathname,root);
+    assert.deepEqual(query(back),{after,view:'closed'});
+    assert.deepEqual(f.writes,[]);
+
+    f.setDetailFailure();f.setDetailHeaders({'Cache-Control':'no-store'});f.setDetailStatus(200);
+    assert.match(await f.render('detail',query(retry)),/Resolved · Revision 3/);
+    assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    f.asOpen();
+    await assert.rejects(f.render('detail',query(retry)),error=>error===denied);
+    assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('active exact detail can retry after a temporary failure, without disguising auth or not-found responses',async()=>{
+  const f=fixture();f.asGuided();f.setDetailStatus(503);
+  const body=await f.render('detail',{queueAfter:after});
+  assert.match(body,/The exact request could not be verified/);
+  assert.doesNotMatch(body,/Synthetic guided exact triage|Synthetic historical entry|Open · Revision/);
+  const retry=link(body,'Recheck this exact request');
+  assert.equal(retry.pathname,detail);
+  assert.deepEqual(query(retry),{queueAfter:after});
+  assert.deepEqual(query(link(body,'Back to exact facility queue')),{after});
+  for(const closed of [false,true]){
+    const selection={queueAfter:after,...(closed?{queueView:'closed'}:{})};
+    for(const status of [401,403,404]){
+      f.setDetailStatus(status);
+      await assert.rejects(f.render('detail',selection),error=>error===(status===401?signedOut:denied));
+      assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+    }
+  }
+  f.setDetailStatus(200);
+  assert.match(await f.render('detail',query(retry)),/Synthetic guided exact triage/);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+  assert.deepEqual(f.writes,[]);
 });
 
 test('known-ID triage manage-only does not grant the closed lane; ambiguous modes cannot reveal or mutate a record',async()=>{
