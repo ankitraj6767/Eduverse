@@ -59,6 +59,7 @@ extension StudentHomeworkFeedbackDirectory on SchoolDirectory {
     return _read<StudentHomeworkFeedback?>(
       '$path/feedback',
       cancel: cancel,
+      requireCompleteResponse: true,
       onNotFound: () => null,
       parse: (body) {
         if (body is! Map<String, Object?>) throw _invalid;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -49,6 +50,25 @@ Map<String, Object?> _answer(int revision) => {
   'revision': revision,
   'submittedAt': '2028-02-28T09:30:00+05:30',
 };
+
+class _FeedbackEnvelopeAdapter extends DirectoryAdapter {
+  _FeedbackEnvelopeAdapter(super.reply, {required this.ranged});
+
+  final bool Function() ranged;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final result = await super.fetch(options, data, cancel);
+    if (options.path == _feedback && ranged()) {
+      result.headers['Content-Range'] = ['bytes 0-49/99'];
+    }
+    return result;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -264,6 +284,97 @@ void main() {
       expect(find.text('Access no longer available'), findsOneWidget);
       expect(find.text(_comment), findsNothing);
       expect(find.text('My saved answer 3'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'only whole exact released feedback can replace what the learner saw',
+    (tester) async {
+      const unverifiedComment = 'Incomplete or mismatched synthetic feedback';
+      const verifiedComment = 'Newly verified synthetic feedback';
+      var code = 200;
+      var ranged = false;
+      var response = _grade;
+      var revokeOnFeedback = false;
+      var revoked = false;
+      final adapter = _FeedbackEnvelopeAdapter((r) {
+        if (r.path == _feedback) {
+          revoked = revokeOnFeedback;
+          return (code, response);
+        }
+        if (r.path == _submit && revoked) return (403, null);
+        return standard(r);
+      }, ranged: () => ranged);
+      await openTask(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _feedback), isEmpty);
+      await tapInList(tester, 'Check feedback');
+      expect(find.text('Score: 8 out of 10'), findsOneWidget);
+
+      for (final (status, hasRange, revision) in [
+        (206, false, 3),
+        (200, true, 3),
+        (200, false, 4),
+      ]) {
+        code = status;
+        ranged = hasRange;
+        response = {
+          ..._grade,
+          'comment': unverifiedComment,
+          'score': 9,
+          'submissionRevision': revision,
+          'revision': 5,
+        };
+        final before = adapter.requests.length;
+        await tapInList(tester, 'Refresh feedback');
+        expect(
+          find.text('Feedback could not be verified. Try again.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('No released feedback is available for this submission.'),
+          findsNothing,
+        );
+        expect(find.text('My saved answer 3'), findsOneWidget);
+        expect(find.text('Score: 8 out of 10'), findsNothing);
+        expect(find.text('Score: 9 out of 10'), findsNothing);
+        expect(find.text(_comment), findsNothing);
+        expect(find.text(unverifiedComment), findsNothing);
+        expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+          ('GET', _submit),
+          ('GET', _feedback),
+        ]);
+      }
+
+      response = {
+        ..._grade,
+        'comment': verifiedComment,
+        'score': 7,
+        'revision': 5,
+      };
+      final retry = adapter.requests.length;
+      await tapInList(tester, 'Refresh feedback');
+      expect(find.text('Score: 7 out of 10'), findsOneWidget);
+      expect(find.text(verifiedComment), findsOneWidget);
+      expect(adapter.requests.skip(retry).map((r) => (r.method, r.path)), [
+        ('GET', _submit),
+        ('GET', _feedback),
+        ('GET', _submit),
+      ]);
+
+      revokeOnFeedback = true;
+      final access = adapter.requests.length;
+      await tapInList(tester, 'Refresh feedback');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('My saved answer 3'), findsNothing);
+      expect(find.text('Score: 7 out of 10'), findsNothing);
+      expect(find.text(verifiedComment), findsNothing);
+      expect(adapter.requests.skip(access).map((r) => (r.method, r.path)), [
+        ('GET', _submit),
+        ('GET', _feedback),
+        ('GET', _submit),
+      ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
       expect(tester.takeException(), isNull);
     },
