@@ -226,6 +226,89 @@ class _RoutineClosureWire extends DirectoryAdapter {
   }
 }
 
+const _orderPath = '$_templates/OPENING';
+const _orderEntry = 'Reorder Opening routine';
+const _orderReview = 'Review template order';
+const _orderConfirm = 'Confirm template order';
+const _configure = 'operational_checklists.configure';
+const _codesBefore = ['SHARED_AREAS_READY', 'CLASSROOM_LAYOUT_READY'];
+const _codesAfter = ['CLASSROOM_LAYOUT_READY', 'SHARED_AREAS_READY'];
+
+class _RoutineOrderFixture extends DirectoryAdapter {
+  _RoutineOrderFixture() : super(_standard);
+  bool grant = true, capability = true, active = true;
+  bool commit = true, saved = false, unknown = false, partial = false;
+  bool wrongReceipt = false, revokeAfter = false, wrongReadback = false;
+  int revision = 1;
+  String today = _today;
+  Completer<void>? pendingWrite;
+  List<RequestOptions> get writes =>
+      requests.where((request) => request.method != 'GET').toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    var status = 200;
+    Object? body;
+    if (options.path == membershipPath) {
+      body = [
+        {
+          ..._member,
+          'permissions': [
+            _read,
+            if (grant && !(saved && revokeAfter)) _configure,
+          ],
+        },
+      ];
+    } else if (options.path == _cap) {
+      body = {..._capability(day: today), 'canConfigure': capability};
+    } else if (options.path == _templates) {
+      body = [
+        _template(
+          version: revision,
+          active: active,
+          codes: saved && !wrongReadback ? _codesAfter : _codesBefore,
+        ),
+      ];
+    } else if (options.path == _day) {
+      body = {
+        ..._run(),
+        'items': [
+          for (final code in _codesBefore) {'code': code, 'checked': false},
+        ],
+      };
+    } else if (options.path == _orderPath && options.method == 'PUT') {
+      await pendingWrite?.future;
+      if (commit) {
+        saved = true;
+        revision++;
+      }
+      status = unknown ? 503 : 200;
+      body = {
+        'id': wrongReceipt ? _runId : _templateId,
+        'revision': revision,
+        'state': 'ACTIVE',
+      };
+    } else {
+      status = 404;
+    }
+    return ResponseBody.fromString(
+      body == null ? '' : jsonEncode(body),
+      status,
+      headers: {
+        'content-type': ['application/json; charset=utf-8'],
+        'cache-control': ['no-store'],
+        if (partial && options.path == _orderPath)
+          'content-range': ['bytes 0-3/99'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -272,7 +355,11 @@ void main() {
     if (settle) await tester.pumpAndSettle();
   }
 
-  Future<void> open(WidgetTester tester, DirectoryAdapter adapter) async {
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    bool useDay = true,
+  }) async {
     await signIn(adapter);
     await tester.pumpWidget(
       ProviderScope(
@@ -288,7 +375,7 @@ void main() {
     await tester.tap(find.text('Oak Grove'));
     await tester.pumpAndSettle();
     await tap(tester, 'Operational checklists');
-    await tap(tester, 'Opening routine');
+    if (useDay) await tap(tester, 'Opening routine');
   }
 
   testWidgets(
@@ -889,9 +976,9 @@ void main() {
       final fixture = _RoutineClosureWire()..dropWithoutCommit = true;
       final closer = SchoolMembership.fromJson(_closer);
       await signIn(fixture);
-      final template = (await directory.operationalRoutines(closer))
-          .templates
-          .single;
+      final template = (await directory.operationalRoutines(
+        closer,
+      )).templates.single;
       final view = await directory.operationalRoutineDay(closer, template);
       final token = CancelToken();
       final first = await directory.reviewOperationalRoutineClosure(
@@ -1127,6 +1214,189 @@ void main() {
         _start,
       );
       expect(adapter.requests.last.path, _cap);
+    },
+  );
+
+  Future<void> prepareOrder(
+    WidgetTester tester,
+    _RoutineOrderFixture fixture,
+  ) async {
+    await open(tester, fixture, useDay: false);
+    expect(find.text('Opening routine'), findsOneWidget);
+    await tap(tester, _orderEntry);
+    expect(fixture.requests.where((r) => r.path == _day), isEmpty);
+    await tester.tap(find.byTooltip('Move Shared areas ready down'));
+    await tester.pumpAndSettle();
+    expect(find.text('1. Classroom layout ready'), findsOneWidget);
+    await tap(tester, _orderReview);
+    expect(find.text('Review this exact template order'), findsOneWidget);
+    expect(fixture.writes, isEmpty);
+  }
+
+  testWidgets(
+    'operational configurer reorders only the exact active template',
+    (tester) async {
+      final fixture = _RoutineOrderFixture();
+      await prepareOrder(tester, fixture);
+      await tap(tester, _orderConfirm);
+      expect(find.text('Verified template order saved.'), findsOneWidget);
+      final request = fixture.writes.single;
+      expect(request.method, 'PUT');
+      expect(request.path, _orderPath);
+      expect(request.data, {'itemCodes': _codesAfter, 'expectedRevision': 1});
+      expect(fixture.requests.where((r) => r.path == _day), isEmpty);
+      await tap(tester, 'Back to routines');
+      await tap(tester, 'Opening routine');
+      expect(find.textContaining('Frozen template version 1'), findsOneWidget);
+      await tester.runAsync(() async {
+        final actor = (await directory.memberships()).single;
+        final current = (await directory.operationalRoutines(
+          actor,
+        )).templates.single;
+        expect(current.orderedCodes, [
+          RoutineCode.layout,
+          RoutineCode.sharedAreas,
+        ]);
+        final original = await directory.operationalRoutineDay(actor, current);
+        expect(original.day!.items.map((item) => item.code), [
+          RoutineCode.sharedAreas,
+          RoutineCode.layout,
+        ]);
+      });
+      expect(fixture.requests.where((r) => r.method != 'GET'), hasLength(1));
+    },
+  );
+
+  for (final unavailable in ['read-only', 'retired']) {
+    testWidgets('$unavailable template has no reorder action', (tester) async {
+      final fixture = _RoutineOrderFixture()
+        ..grant = unavailable != 'read-only'
+        ..active = unavailable != 'retired';
+      await open(tester, fixture, useDay: false);
+      expect(find.text('Opening routine'), findsOneWidget);
+      expect(find.text(_orderEntry), findsNothing);
+      expect(fixture.writes, isEmpty);
+    });
+  }
+
+  for (final drift in ['day', 'revision', 'retired', 'grant', 'capability']) {
+    testWidgets('$drift after review prevents template reorder', (
+      tester,
+    ) async {
+      final fixture = _RoutineOrderFixture();
+      await prepareOrder(tester, fixture);
+      fixture
+        ..today = drift == 'day' ? '2028-03-01' : _today
+        ..revision = drift == 'revision' ? 2 : 1
+        ..active = drift != 'retired'
+        ..grant = drift != 'grant'
+        ..capability = drift != 'capability';
+      await tap(tester, _orderConfirm);
+      expect(find.text('Verified template order saved.'), findsNothing);
+      expect(find.text(_orderConfirm), findsNothing);
+      expect(fixture.writes, isEmpty);
+    });
+  }
+
+  for (final issue in [
+    'lost',
+    'ranged',
+    'wrong receipt',
+    'wrong readback',
+    'revoked',
+  ]) {
+    testWidgets(
+      '$issue cannot falsely acknowledge a new order or repeat the write',
+      (tester) async {
+        final fixture = _RoutineOrderFixture();
+        await prepareOrder(tester, fixture);
+        fixture
+          ..unknown = issue == 'lost'
+          ..partial = issue == 'ranged'
+          ..wrongReceipt = issue == 'wrong receipt'
+          ..wrongReadback = issue == 'wrong readback'
+          ..revokeAfter = issue == 'revoked';
+        await tap(tester, _orderConfirm);
+        expect(find.text('Verified template order saved.'), findsNothing);
+        expect(find.text(_orderConfirm), findsNothing);
+        if (issue == 'ranged') {
+          expect(fixture.writes.single.cancelToken?.isCancelled, isTrue);
+        }
+        if (issue != 'revoked') {
+          await tap(tester, 'Check this exact template');
+          expect(
+            find.text('This exact order is recorded on the template.'),
+            issue == 'wrong readback' ? findsNothing : findsOneWidget,
+          );
+        } else {
+          expect(find.text('Check this exact template'), findsNothing);
+        }
+        expect(fixture.writes, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'template reorder rejects added members and never repeats a possibly sent revision',
+    () async {
+      final fixture = _RoutineOrderFixture()
+        ..unknown = true
+        ..commit = false;
+      await signIn(fixture);
+      final actor = (await directory.memberships()).single;
+      final row = (await directory.operationalRoutines(actor)).templates.single;
+      final token = CancelToken();
+      await expectLater(
+        directory.reviewRoutineTemplateOrder(actor, row, [
+          RoutineCode.sharedAreas,
+          RoutineCode.equipment,
+        ], cancel: token),
+        invalid,
+      );
+      Future<ReviewedRoutineTemplateOrder> prepare() =>
+          directory.reviewRoutineTemplateOrder(
+            actor,
+            row,
+            row.orderedCodes.reversed.toList(),
+            cancel: token,
+          );
+      final a = await prepare(), b = await prepare();
+      final dispositions = await Future.wait([
+        directory.saveRoutineTemplateOrder(actor, a, cancel: token),
+        directory.saveRoutineTemplateOrder(actor, b, cancel: token),
+      ]);
+      expect(
+        dispositions,
+        unorderedEquals([
+          RoutineTemplateOrderResult.uncertain,
+          RoutineTemplateOrderResult.notSent,
+        ]),
+      );
+      expect(fixture.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'template reorder relock cancels the operation and hides the late result',
+    (tester) async {
+      final pending = Completer<void>();
+      final fixture = _RoutineOrderFixture()..pendingWrite = pending;
+      await prepareOrder(tester, fixture);
+      await tap(tester, _orderConfirm, settle: false);
+      for (var frame = 0; frame < 45 && fixture.writes.isEmpty; frame++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final sent = fixture.writes.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(sent.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Verified template order saved.'), findsNothing);
+      expect(find.text(_orderConfirm), findsNothing);
+      expect(fixture.writes, hasLength(1));
     },
   );
 }

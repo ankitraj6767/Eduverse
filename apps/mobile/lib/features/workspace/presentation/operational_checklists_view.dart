@@ -18,7 +18,8 @@ class _OperationalChecklistsView extends StatefulWidget {
 class _OperationalChecklistsViewState
     extends State<_OperationalChecklistsView> {
   static const _notice = 'Routine completion is not safety certification.';
-  RoutineTemplate? _selected;
+  RoutineTemplate? _selected, _ordering;
+  final _orderPane = GlobalKey<_OperationalTemplateOrderViewState>();
   RoutineDayView? _history;
   ReviewedRoutineChange? _review;
   RoutineReceipt? _receipt;
@@ -165,6 +166,10 @@ class _OperationalChecklistsViewState
   }
 
   bool _back() {
+    if (_ordering != null) {
+      if (!(_orderPane.currentState?._back() ?? false)) _catalogue();
+      return true;
+    }
     if (_closeRequest != null) {
       setState(() {
         if (_close?.mayHaveSent == true) {
@@ -210,6 +215,7 @@ class _OperationalChecklistsViewState
     _clearClose();
     _history = null;
     _selected = null;
+    _ordering = null;
     _review = null;
     _receipt = null;
     _problem = null;
@@ -317,6 +323,15 @@ class _OperationalChecklistsViewState
         ),
       );
     }
+    if (_ordering case final template?) {
+      return _OperationalTemplateOrderView(
+        key: _orderPane,
+        school: widget.school,
+        runtime: widget.runtime,
+        template: template,
+        done: _catalogue,
+      );
+    }
     if (_history case final history?) return _historyScreen(history);
     if (_review case final review?) return _reviewScreen(review);
     if (_selected case final template?) return _dayScreen(template);
@@ -351,15 +366,27 @@ class _OperationalChecklistsViewState
           }
           final template = catalogue.templates[index - 4];
           return Card(
-            child: ListTile(
-              title: Text(template.kind.label),
-              subtitle: Text(
-                template.active
-                    ? 'View today’s routine'
-                    : 'Retired · View today’s existing routine, if available',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() => _selected = template),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ListTile(
+                  title: Text(template.kind.label),
+                  subtitle: Text(
+                    template.active
+                        ? 'View today’s routine'
+                        : 'Retired · View today’s existing routine, if available',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => setState(() => _selected = template),
+                ),
+                if (template.active &&
+                    template.orderedCodes.length > 1 &&
+                    widget.school.canReorderRoutineTemplates)
+                  TextButton(
+                    onPressed: () => setState(() => _ordering = template),
+                    child: Text('Reorder ${template.kind.label}'),
+                  ),
+              ],
             ),
           );
         },

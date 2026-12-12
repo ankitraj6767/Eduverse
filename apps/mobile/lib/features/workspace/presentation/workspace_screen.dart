@@ -104,6 +104,7 @@ part 'staff_time_view.dart';
 part 'staff_followups_view.dart';
 part 'staff_followup_completion_view.dart';
 part 'operational_checklists_view.dart';
+part 'operational_template_order_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
 part 'curriculum_objectives_view.dart';
