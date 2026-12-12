@@ -108,6 +108,42 @@ test('approval cannot overwrite a newer official mark; stale decision offers a r
 });
 
 
+test('a committed decision with an incomplete receipt is checked read-only without resending', async ({ page, browser, baseURL, request }) => {
+  expect((await request.post(control, { data: { reset: true } })).ok()).toBeTruthy();
+  const reviewerContext = await browser.newContext({ baseURL });
+  try {
+    await login(page);
+    await requestCorrection(page, 'EXCUSED', 'Synthetic reason for exact recovery.');
+    await reviewerContext.addCookies([{ name: 'fixture-correction-reviewer', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    const reviewer = await reviewerContext.newPage();
+    await login(reviewer);
+    await reviewer.goto(corrections);
+    expect((await request.post(control, { data: { decisionEnvelope: 'partial' } })).ok()).toBeTruthy();
+    await decide(reviewer, 'APPROVE', 'Synthetic independently reviewed evidence.');
+    await expect(reviewer.getByRole('alert').filter({ hasText: 'without resending the decision' })).toBeVisible();
+    await expect(reviewer.getByText('Correction approved and applied to the official attendance mark.')).toHaveCount(0);
+    await expect(reviewer.getByRole('button', { name: 'Save decision' })).toBeDisabled();
+    const recovery = reviewer.getByRole('link', { name: 'Check this exact saved correction', exact: true });
+    const href = await recovery.getAttribute('href');
+    expect(href).toMatch(new RegExp('^'+school+'/attendance/corrections/[a-f0-9-]+[?]'));
+    expect(Object.fromEntries(new URL(href!, 'http://fixture.local').searchParams)).toEqual({ year, class: group, date });
+    await recovery.click();
+    await expect(reviewer.getByRole('heading', { name: 'Saved attendance correction' })).toBeVisible();
+    await expect(reviewer.getByText('Approved', { exact: true })).toBeVisible();
+    await expect(reviewer.getByText('The correction is approved. We couldn’t verify the current official mark.')).toBeVisible();
+
+    // The requester independently has the existing attendance read. No role
+    // is added to the correction-only reviewer to prove the current mark.
+    await page.goto(href!);
+    await expect(page.getByText('The current official mark matches this approval: Excused.')).toBeVisible();
+    expect(await (await request.get(control)).json()).toMatchObject({ status: 'EXCUSED', revision: 2 });
+    expect(await (await request.get(control + '?decisionAttempts=1')).json()).toEqual({ decisionAttempts: 1 });
+  } finally {
+    await reviewerContext.close();
+    expect((await request.post(control, { data: { reset: true } })).ok()).toBeTruthy();
+  }
+});
+
 test('a correction-only reviewer can select a school date without loading the class roster or carrying a prior page', async ({ browser, baseURL }) => {
   const reviewerContext = await browser.newContext({ baseURL });
   try {

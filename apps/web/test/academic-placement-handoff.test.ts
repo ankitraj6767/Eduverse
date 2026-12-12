@@ -64,10 +64,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,unmarkedAttendanceTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;unmarkedAttendanceTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
   reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
   correctionHandoff?:{canRequest?:boolean; source?:'matching'|'neighbor'|'denied'};
 }={}){
@@ -156,6 +156,14 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       if(failure instanceof Error)throw failure;
       if(failure instanceof Response)return failure;
       if(failure!==undefined)return new Response('Synthetic private response',{status:failure});
+      if(unmarkedAttendanceTarget){
+        const after=url.searchParams.get('after')??'';
+        const exactPlacement=existingPlacements.some(row=>row.yearId===year.id&&
+          path===classes+'/'+row.classId+'/attendance/'+attendanceDay+'/roster');
+        return Response.json(exactPlacement&&student.studentNumber>after?[{
+          studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,status:null,revision:null,
+        }]:[]);
+      }
       if(attendancePagingTarget){
         const placedLearner={studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,status:'PRESENT',revision:1};
         return Response.json(url.searchParams.get('after') ? [placedLearner] : [...attendanceRows.slice(0,24),placedLearner]);
@@ -620,6 +628,77 @@ test('a lost acknowledgement after exact placement keeps the enrolled learner’
   assert.deepEqual(extract(readback,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
   assert.ok(!f.paths().includes(students));
   assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+});
+
+test('the first reviewed placement reaches the exact initially unmarked attendance row only after an explicit date',async()=>{
+  const existingPlacements:Array<ReturnType<typeof placed>>=[];
+  const attendanceGrants=['academics.read','students.read','attendance.read'];
+  const f=fixture({permissions:[...admissionGrants,'attendance.read',correctionGrant],existingPlacements,commitOnPut:true,
+    unmarkedAttendanceTarget:true,correctionHandoff:{canRequest:true}});
+  const caseListAfter=id(88);
+  const handoff=extract(await f.admission({caseListAfter}),'Continue to class placement');
+  const picker=await f.academics(handoff.query);
+  const selectedYear=extract(picker,'View classes');
+  const selectedRoom=extract(await f.academics(selectedYear.query),'Choose class for placement');
+  const review=await f.academics(selectedRoom.query);
+  assert.match(review,/data-kind="placement" data-exact="true"/);
+  assert.deepEqual(fromClass(review),{path:attendance,query:attendanceScope});
+  assert.deepEqual(existingPlacements,[]);
+  const form=f.prepared.at(-1);
+  assert.ok(form?.placement);
+  const action=f.renderPlacementForm(form);
+  const fields=new FormData();fields.set('studentId',student.id);
+  const saved=await action.action({kind:'idle'},fields);
+  assert.equal(saved.kind,'success');
+  assert.deepEqual(existingPlacements,[placed()]);
+  const confirmed=f.renderPlacementForm(form,saved);
+  assert.ok(confirmed.prevented);
+  assert.ok(confirmed.reload);
+  assert.equal(await action.action(saved,fields),saved);
+  confirmed.reload();
+
+  const readback=await f.academics(selectedRoom.query);
+  assert.match(readback,/Placement already recorded/);
+  assert.doesNotMatch(readback,/data-kind="placement"/);
+  assert.deepEqual(extract(readback,'Back to this admission case'),
+    {path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+  const authorized=fromClass(readback);
+  const {fromPlacement,...scope}=authorized.query;
+  assert.deepEqual({path:authorized.path,query:scope},{path:attendance,query:attendanceScope});
+  assert.ok(fromPlacement&&!fromPlacement.includes(student.id));
+  const attendanceReads=()=>f.calls.filter(({path})=>path.includes('/attendance/'));
+  const datePicker=await f.attendance(authorized.query);
+  assert.match(datePicker,/name="fromPlacement"/);
+  assert.doesNotMatch(datePicker,/S-ENROLLED|Jump to student from placement|Attendance for <time/);
+  await f.attendance({...authorized.query,date:'2027-01-01'});
+  assert.deepEqual(attendanceReads(),[]);
+
+  const dateQuery={...authorized.query,date:attendanceDay};
+  const first=await f.attendance(dateQuery);
+  const exactRow=first.match(/<li id="student-from-placement" tabindex="-1">([\s\S]*?)<[/]li>/)?.[1];
+  assert.ok(exactRow);
+  assert.match(exactRow,/Synthetic enrolled learner/);
+  assert.match(exactRow,/S-ENROLLED/);
+  assert.match(exactRow,/Not marked/);
+  assert.doesNotMatch(first,/Open correction for this recorded mark|Next roster page/);
+  const rosterRead={path:classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/roster',
+    query:{after:'',limit:'25'},method:'GET',body:undefined};
+  assert.deepEqual(attendanceReads(),[rosterRead,{path:correctionsApi+'/capabilities',query:{},method:'GET',body:undefined}]);
+
+  const viewer=fixture({token:'synthetic-independent-attendance-reader',permissions:attendanceGrants,
+    existingPlacements,unmarkedAttendanceTarget:true});
+  const ordinary=await viewer.attendance(dateQuery);
+  assert.match(ordinary,/Synthetic enrolled learner[\s\S]*?Not marked/);
+  assert.doesNotMatch(ordinary,/student-from-placement|Jump to student from placement|Open correction for this recorded mark/);
+  assert.deepEqual(viewer.calls.filter(({path})=>path.includes('/attendance/')),[rosterRead]);
+  assert.ok(viewer.calls.every(({method})=>method==='GET'));
+  const unauthorized=fixture({token:'synthetic-reader-without-attendance',permissions:['academics.read','students.read'],
+    existingPlacements,unmarkedAttendanceTarget:true});
+  await assert.rejects(unauthorized.attendance(dateQuery),denied);
+  assert.deepEqual(unauthorized.paths(),[member]);
+  assert.deepEqual(f.calls.filter(({method})=>method!=='GET'),[
+    {path:apply,query:{},method:'PUT',body:JSON.stringify({classId:classroom.id})},
+  ]);
 });
 
 test('exact conflicts and success offer placement readback, but generic placement has no new lock',async()=>{

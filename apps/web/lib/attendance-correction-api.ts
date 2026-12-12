@@ -65,7 +65,16 @@ export async function proposeCorrection(token: string, scope: CorrectionScope, b
   return row;
 }
 export async function decideCorrection(token: string, scope: CorrectionScope, id: string, body: CorrectionDecision) {
-  const row = correctionView.parse(await (await response(path(scope) + '/' + z.uuid().parse(id) + '/decision', token, body, 'PUT')).json());
+  const receipt = await response(path(scope) + '/' + z.uuid().parse(id) + '/decision', token, body, 'PUT');
+  const media = receipt.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const directives = (receipt.headers.get('Cache-Control') ?? '').split(',').map((value) => value.trim().toLowerCase());
+  const privateDirectives = ['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate'];
+  if (receipt.status !== 200 || receipt.headers.has('Content-Range') || media !== 'application/json' ||
+      !directives.includes('no-store') || !directives.every((directive) => privateDirectives.includes(directive))) {
+    void receipt.body?.cancel().catch(() => {});
+    throw new Error('Incomplete attendance correction decision receipt');
+  }
+  const row = correctionView.parse(await receipt.json());
   if (row.id !== id || row.state !== (body.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED') || row.revision !== 1 ||
       row.decisionReason !== body.reason || row.canDecide)
     throw new Error('Unexpected attendance correction decision');

@@ -63,7 +63,7 @@ function formFor(mode:Mode) {
   }
   return form;
 }
-function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Reply={kind:'idle'},lost=false,queueAfter?:string){
+function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Reply={kind:'idle'},lost=false,queueAfter?:string, decisionEnvelope:ResponseInit={headers:{'Cache-Control':'no-store'}}){
   const apiCalls:unknown[][]=[],invalidate:string[]=[];
   let actionCalls=0;
   let dispatch:((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
@@ -74,7 +74,7 @@ function fixture(mode:Mode,returnedReason:string|number=typedReason,rendered:Rep
       apiCalls.push(args);
       if(typeof returnedReason==='number')throw new FixtureApiError(returnedReason);
       return mode==='request'?Response.json({...view,reason:returnedReason},{status:201}):
-        Response.json({...view,state:mode==='approve'?'APPROVED':'REJECTED',revision:1,decisionReason:returnedReason});
+        Response.json({...view,state:mode==='approve'?'APPROVED':'REJECTED',revision:1,decisionReason:returnedReason},decisionEnvelope);
     },
   };
   const deps=(name:string):unknown=>{
@@ -133,6 +133,38 @@ test('request and decisions confirm only the stored canonical reason, not a cont
     }
   }
 });
+test('reviewed decisions need a whole private HTTP 200 before claiming success',async()=>{
+  const envelopes:ResponseInit[]=[
+      {status:206,headers:{'Cache-Control':'no-store'}},
+      {status:201,headers:{'Cache-Control':'no-store'}},
+      {headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-40/500'}},
+      {headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}},
+      {headers:{}},
+      {headers:{'Cache-Control':'no-store, public'}},
+  ];
+  for(const mode of ['approve','reject'] as const){
+    for(const envelope of envelopes){
+      const uncertain=fixture(mode,typedReason,{kind:'idle'},false,after,envelope);
+      uncertain.html();
+      const reply=await uncertain.dispatch({kind:'idle'});
+      assert.equal(reply.kind,'unconfirmed');
+      assert.doesNotMatch(reply.message??'',/applied|did not change/);
+      assert.deepEqual(await uncertain.dispatch(reply),reply);
+      assert.equal(uncertain.actionCalls(),1);
+      assert.deepEqual(uncertain.apiCalls,[[path+'/'+id+'/decision',token,
+        {expectedRevision:0,decision:mode==='approve'?'APPROVE':'REJECT',reason:typedReason},'PUT']]);
+      assert.deepEqual(uncertain.invalidate,[]);
+      const html=fixture(mode,typedReason,reply,false,after).html();
+      assert.match(html,/Check this exact saved correction/);
+      assert.match(html,/without resending the decision/);
+      assert.doesNotMatch(html,/applied to the official attendance mark|official attendance mark did not change/);
+    }
+    const whole=fixture(mode,typedReason,{kind:'idle'},false,after,
+      {headers:{'Cache-Control':'Private, NO-STORE','Content-Type':'Application/JSON; charset=utf-8'}});
+    assert.equal((await whole.invoke(formFor(mode))).kind,'success');
+    assert.equal(whole.apiCalls.length,1);
+  }
+});
 test('lost request or decision response never dispatches a duplicate and offers only scoped recovery',async()=>{
   for(const mode of ['request','approve'] as const){
     const lost=fixture(mode,typedReason,{kind:'idle'},true);
@@ -188,7 +220,7 @@ function correctionPage(rows:object[],opts:{canRequest?:boolean;canDecide?:boole
         if(body?.decision!=='REJECT')throw new FixtureApiError(409);
         const settled={...view,state:'REJECTED',revision:1,decisionReason:body.reason};
         currentRows=currentRows.map(row=>'id' in row&&row.id===settled.id?settled:row);
-        return Response.json(settled);
+        return Response.json(settled,{headers:{'Cache-Control':'no-store'}});
       }
       assert.equal(method,'GET');
       if(url===path+'/capabilities')return Response.json({canRequest,canDecide,requiresApprovalForExisting:!opts.actualDecision,
@@ -395,4 +427,82 @@ test('explicit authorization denial still wins if the independent source mark re
   });
   await assert.rejects(f.render(),(error:unknown)=>error instanceof FixtureApiError&&error.status===403);
   assert.deepEqual(f.writes,[]);
+});
+
+test('an uncertain decision can be corroborated without a second PUT or an extra grant', async () => {
+  const officialPath = path.slice(0, -'/corrections'.length) + '?limit=1&after=' + correctionContracts.correctionExactCursor(id);
+  const savedPath = path + '?limit=1&after=' + correctionContracts.correctionExactCursor(id);
+  const reviewer = [correctionContracts.CORRECTIONS_DECIDE];
+  const allowedReader = [correctionContracts.CORRECTIONS_REQUEST, attendanceContracts.ATTENDANCE_READ];
+  let grants = reviewer;
+  let actor = token;
+  let approved = false;
+  let officialRevision = 2;
+  const trace: string[][] = [];
+  const api = {
+    ApiError: FixtureApiError,
+    memberships: async () => [{ id, permissions: grants }],
+    response: async (url:string, key:string, body?: unknown, method='GET') => {
+      assert.equal(key,actor);
+      trace.push([method,url]);
+      const saved = { ...view,state:'APPROVED',revision:1,decisionReason:typedReason };
+      if (method === 'PUT') {
+        assert.equal(url,path+'/'+id+'/decision');
+        assert.deepEqual(body,{expectedRevision:0,decision:'APPROVE',reason:typedReason});
+        assert.equal(approved,false);
+        approved=true;
+        return Response.json(saved,{status:206,headers:{'Cache-Control':'no-store'}});
+      }
+      assert.equal(method,'GET');
+      if (url === path+'/capabilities') {
+        return Response.json({canRequest:grants===allowedReader,canDecide:grants===reviewer,
+          requiresApprovalForExisting:true,classLabel:'Synthetic class',section:'A',yearLabel:'Synthetic year'});
+      }
+      if (url === savedPath) return Response.json(approved?[saved]:[]);
+      if (url === officialPath) {
+        assert.equal(grants,allowedReader);
+        return Response.json([{studentId:id,status:'PRESENT',revision:officialRevision}]);
+      }
+      throw new Error('Unrelated synthetic request');
+    },
+  };
+  const deps=(name:string):unknown=>{
+    if(name==='server-only')return {};
+    if(name.endsWith('/api'))return api;
+    if(name.endsWith('/auth'))return {appOrigin:()=>origin,sessionToken:async()=>actor};
+    if(name==='next/headers')return {headers:async()=>new Headers({origin})};
+    if(name==='next/cache')return {revalidatePath:()=>assert.fail('An uncertain receipt must not invalidate the page')};
+    if(name==='next/navigation')return {notFound:()=>{throw denied;}};
+    if(name.endsWith('/academic-view'))return {academicView:(request:Promise<unknown>)=>request,
+      signedSchool:async(requested:string)=>{assert.equal(requested,id);return {school:{id,displayName:'Synthetic school',permissions:grants},token:actor};}};
+    if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)};
+    if(name.endsWith('/attendance-contracts'))return attendanceContracts;
+    if(name.endsWith('/attendance-correction-contracts'))return correctionContracts;
+    if(name.endsWith('/contracts'))return commonContracts;
+    return external(name);
+  };
+  const correctionApi=load('../lib/attendance-correction-api.ts',deps);
+  const scoped=(name:string)=>name.endsWith('/attendance-correction-api')?correctionApi:deps(name);
+  const actions=load<Actions>(root+'actions.ts',scoped);
+  const receipt=load<typeof import('../app/workspace/[schoolId]/attendance/corrections/[correctionId]/page.tsx')>(root+'[correctionId]/page.tsx',scoped);
+  const read=async()=>renderToStaticMarkup(await receipt.default({params:Promise.resolve({schoolId:id,correctionId:id}),
+    searchParams:Promise.resolve({year:id,class:id,date:scope.date,after})}));
+
+  const result=await actions.resolveCorrection(scope,id,0,formFor('approve'));
+  assert.equal(result.kind,'unconfirmed');
+  const reviewHTML=await read();
+  assert.match(reviewHTML,/Approved/);
+  assert.match(reviewHTML,/couldn’t verify the current official mark/);
+  assert.doesNotMatch(reviewHTML,/matches this approval/);
+  assert.deepEqual(trace,[['PUT',path+'/'+id+'/decision'],['GET',path+'/capabilities'],['GET',savedPath]]);
+
+  grants=allowedReader;
+  actor='synthetic-requester-with-ordinary-attendance-read';
+  assert.match(await read(),/The current official mark matches this approval: Present/);
+  officialRevision=3;
+  assert.match(await read(),/A later official mark revision was recorded after this correction/);
+  assert.deepEqual(trace.slice(3),[
+    ['GET',path+'/capabilities'],['GET',savedPath],['GET',officialPath],
+    ['GET',path+'/capabilities'],['GET',savedPath],['GET',officialPath],
+  ]);
 });

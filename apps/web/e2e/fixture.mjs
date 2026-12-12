@@ -694,9 +694,13 @@ const correctionFixtureStudent = 'f4140406-c255-4030-832e-9e09760a5dbc';
 const correctionFixtureKey = seedGrade + ':' + correctionFixtureDay;
 const fixtureCorrections = new Map();
 let correctionReadFault = null;
+let correctionDecisionEnvelope = null;
+let correctionDecisionAttempts = 0;
 function resetCorrections() {
   fixtureCorrections.clear();
   correctionReadFault = null;
+  correctionDecisionEnvelope = null;
+  correctionDecisionAttempts = 0;
   attendanceMarks.set(correctionFixtureKey, new Map([[correctionFixtureStudent, { studentId: correctionFixtureStudent, status: 'ABSENT', revision: 1 }]]));
 }
 resetCorrections();
@@ -2042,7 +2046,7 @@ const requestHandler = async (request, response) => {
     broadInstructorCalls: instructorCalls.filter((path) => /\/academic-years(?:\/[0-9a-f-]+\/classes)?$/.test(path)) });
   if (path.pathname === '/health/attendance-corrections') {
     let mark = attendanceMarks.get(correctionFixtureKey).get(correctionFixtureStudent);
-    if (request.method === 'GET') return json(200, mark);
+    if (request.method === 'GET') return json(200, path.searchParams.has('decisionAttempts') ? { decisionAttempts: correctionDecisionAttempts } : mark);
     if (request.method !== 'POST') return json(405, {});
     const body = JSON.parse(await read(request));
     if (body.reset === true) { resetCorrections(); return json(200, { reset: true }); }
@@ -2050,6 +2054,11 @@ const requestHandler = async (request, response) => {
       if (body.readFault !== null && !['history', 'marks'].includes(body.readFault)) return json(400, {});
       correctionReadFault = body.readFault;
       return json(200, { readFault: correctionReadFault });
+    }
+    if ('decisionEnvelope' in body) {
+      if (body.decisionEnvelope !== null && body.decisionEnvelope !== 'partial') return json(400, {});
+      correctionDecisionEnvelope = body.decisionEnvelope;
+      return json(200, { decisionEnvelope: correctionDecisionEnvelope });
     }
     if (!['PRESENT','ABSENT','LATE','EXCUSED'].includes(body.status)) return json(400, {});
     attendanceMarks.get(correctionFixtureKey).set(correctionFixtureStudent, { ...mark, status: body.status, revision: mark.revision + 1 });
@@ -2732,6 +2741,7 @@ const requestHandler = async (request, response) => {
       return json(201, view(row));
     }
     if (request.method === 'PUT' && correctionId) {
+      correctionDecisionAttempts++;
       const record = fixtureCorrections.get(correctionId);
       if (!record) return json(404, {});
       if (record.actor === ownActor) return json(403, {});
@@ -2745,7 +2755,8 @@ const requestHandler = async (request, response) => {
       record.state = decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
       record.revision = 1;
       record.decisionReason = reason;
-      return json(200, view(record));
+      response.setHeader('Cache-Control', 'no-store');
+      return json(correctionDecisionEnvelope === 'partial' ? 206 : 200, view(record));
     }
     return json(405, {});
   }
