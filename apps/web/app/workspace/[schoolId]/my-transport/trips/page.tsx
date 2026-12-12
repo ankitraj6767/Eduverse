@@ -74,6 +74,11 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     if (current === false) notFound();
     if (current === null) result = { kind: 'unavailable' };
   }
+  // Both native reads project the current school timezone. If they disagree,
+  // the selected school-local day and its trip times do not share one basis.
+  if (window && result?.kind === 'records' && result.rows.some((row) => row.timezone !== window.timezone)) {
+    result = { kind: 'unavailable' };
+  }
   const invalidDay = day !== undefined && (!date.success || inWindow === false || result?.kind === 'invalid-day');
   // This is a manual link to the date shown, not a moving "today" or a trip read.
   const latestDateLink = window && view && day !== window.schoolToday

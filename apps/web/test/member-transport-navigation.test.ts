@@ -50,7 +50,7 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string;media?:string;raw?:string}; tripStatus?: 403|404;
+  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string;media?:string;raw?:string}; tripStatus?: 401|403|404; tripTimezone?:string;
   transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
   windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}; windowRange?:string;
   tripEnvelope?:{status:number;range?:string;empty?:boolean}};
@@ -91,11 +91,11 @@ function fixture(options: Options={}) {
       } else if(path.endsWith('/trips?day='+schoolDate)) {
         if(options.tripStatus)throw new ApiError(options.tripStatus);
         body=[{serviceOn:schoolDate,routeLabel:'Recorded exact day route',stopLabel:'Recorded exact day stop',direction:'DROP_OFF',
-          state:'ENDED',attendance:'DROPPED_OFF',scheduledTime:'16:45',timezone:'Asia/Kolkata'}];
+          state:'ENDED',attendance:'DROPPED_OFF',scheduledTime:'16:45',timezone:options.tripTimezone??'Asia/Kolkata'}];
       } else if (path.endsWith('/trips?day='+day)) {
         if (options.tripStatus) throw new ApiError(options.tripStatus);
         body=[{serviceOn:day,routeLabel:'Past route',stopLabel:'Past stop',direction:'PICKUP',
-          state:'ENDED',attendance:'BOARDED',scheduledTime:'07:45',timezone:'Asia/Kolkata'}];
+          state:'ENDED',attendance:'BOARDED',scheduledTime:'07:45',timezone:options.tripTimezone??'Asia/Kolkata'}];
       } else return assert.fail('Unexpected exact transport path: '+path);
       if(path.includes('/trips?')) {
         const envelope=options.tripEnvelope;
@@ -464,6 +464,40 @@ test('a chosen child can request the exact published school-date history without
     await assert.rejects(stopped.page('trips',queryOf(dateLink)),/fixture-not-found/);
     assert.equal(apiChoice(stopped,'/trip-window').length,0);
     assert.equal(apiChoice(stopped,'/trips?day='+schoolDate).length,0);
+  }
+});
+
+test('authorized records require the selected school date and its exact timezone to agree',async()=>{
+  const selection=await tripTicket.sealTransportTripSelection(key,session,schoolId,exact);
+  for(const query of [{view:'self',day:schoolDate},{view:'children',selection,day:schoolDate}]){
+    const self=query.view==='self';
+    const malformed=fixture({self,tripTimezone:'America/Los_Angeles'});
+    const uncertain=await malformed.page('trips',query);
+    assert.match(uncertain,/Trip history is unavailable right now/);
+    assert.match(uncertain,/Recorded trips for <time/);
+    assert.match(uncertain,/Available dates: .+Asia\/Kolkata/);
+    assert.doesNotMatch(uncertain,/America\/Los_Angeles|Recorded exact day route|Recorded exact day stop|Recorded as ended|Dropped off|No recorded trips were found/);
+    assert.ok(uncertain.includes('name="day"')&&uncertain.includes('value="'+schoolDate+'"'));
+    if(!self)assert.ok(uncertain.includes('name="selection" value="'+selection+'"'));
+    const exactPath='/api/v1/schools/'+schoolId+'/my-transport'+
+      (self?'':'/children/'+selectedId)+'/trips?day='+schoolDate;
+    assert.deepEqual(apiChoice(malformed,'/trips?day='+schoolDate),[['api',exactPath,session]]);
+
+    const complete=fixture({self});
+    const recorded=await complete.page('trips',query);
+    assert.match(recorded,/Recorded exact day stop/);
+    assert.match(recorded,/Recorded as ended/);
+    assert.match(recorded,/Dropped off/);
+    assert.deepEqual(complete.calls,malformed.calls);
+
+    const empty=fixture({self,tripEnvelope:{status:200,empty:true}});
+    assert.match(await empty.page('trips',query),/No recorded trips were found for this date/);
+    assert.deepEqual(empty.calls,malformed.calls);
+    for(const tripStatus of [401,403,404] as const) {
+      const denied=fixture({self,tripStatus,tripTimezone:'America/Los_Angeles'});
+      await assert.rejects(denied.page('trips',query),tripStatus===401?/fixture-redirect \/workspace/:/fixture-not-found/);
+      assert.deepEqual(apiChoice(denied,'/trips?day='+schoolDate),[['api',exactPath,session]]);
+    }
   }
 });
 
