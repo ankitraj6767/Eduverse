@@ -5,10 +5,18 @@ import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size, TextField;
+    show
+        AppLifecycleState,
+        FilledButton,
+        Focus,
+        Scrollable,
+        Semantics,
+        Size,
+        TextField;
 
 import 'assigned_classes_test.dart'
     show firstAssignment, membershipPath, myClassesPath, staffMember;
@@ -533,6 +541,62 @@ void main() {
       expect(find.text(_snapshot), findsNothing);
       expect(find.text('Mark taught'), findsNothing);
       expect(find.text('Save draft'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'choosing a school date focuses the review button without reading until Enter',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final adapter = DirectoryAdapter(_standard);
+      await open(tester, adapter);
+      final before = adapter.requests.length;
+      await tap(tester, 'Browse matching school dates');
+      await tap(tester, 'Close date choices');
+      const announced = 'Selected school date: Monday, February 28, 2028.';
+      expect(find.text(announced), findsNothing);
+      expect(adapter.requests, hasLength(before));
+
+      await tap(tester, 'Browse matching school dates');
+      await tap(tester, 'Use Monday, February 28, 2028');
+      final review = find.widgetWithText(
+        FilledButton,
+        'View the exact dated plan',
+      );
+      expect(review.hitTestable(), findsOneWidget);
+      final reviewFocus = Focus.of(
+        tester.element(find.text('View the exact dated plan')),
+      ).hasPrimaryFocus;
+      final status = find.text(announced);
+      final announcedInLiveRegion = find
+          .ancestor(
+            of: status,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics && widget.properties.liveRegion == true,
+            ),
+          )
+          .evaluate()
+          .isNotEmpty;
+      expect(adapter.requests, hasLength(before));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('Private lesson plan'), findsOneWidget);
+      expect(reviewFocus, isTrue);
+      expect(announcedInLiveRegion, isTrue);
+      expect(find.text(announced), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _context,
+        _planPath,
+        _context,
+      ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
       expect(tester.takeException(), isNull);
     },
