@@ -21,13 +21,21 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
   SchoolStockAccess? _lookupAccess;
   SchoolStockItem? _selection;
   bool _ledger = false;
+  bool _threshold = false;
+  final _thresholdEditor = GlobalKey<_StockThresholdEditorState>();
   StockMovementSelection? _movement;
   ({StockMovementsCursor after, int page})? _ledgerPosition;
 
   bool _back() {
     if (_access == null && _lookupAccess == null) return false;
+    if (_threshold &&
+        (_thresholdEditor.currentState?._warnBeforeLeaving() ?? false)) {
+      return true;
+    }
     setState(() {
-      if (_movement != null) {
+      if (_threshold) {
+        _threshold = false;
+      } else if (_movement != null) {
         _movement = null;
       } else if (_ledger) {
         _ledger = false;
@@ -61,6 +69,24 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
       );
     }
     if (selected == null) return _list(access);
+    if (_threshold) {
+      return _WorkspacePager<StockThresholdReview, Never>(
+        load: (_, cancel) => widget.runtime.directory.stockThresholdReview(
+          widget.school,
+          selected,
+          cancel: cancel,
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'The exact low-stock threshold could not be verified',
+        content: (review, _, _, _) => _StockThresholdEditor(
+          key: _thresholdEditor,
+          school: widget.school,
+          runtime: widget.runtime,
+          review: review,
+          leave: () => setState(() => _threshold = false),
+        ),
+      );
+    }
     final movement = _movement;
     if (movement != null) return _movementRecord(access, movement);
     return _ledger
@@ -172,7 +198,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Stock item could not be loaded',
     content: (row, page, first, _) => _List(
-      count: 4,
+      count: row.active && widget.school.canReviewStockThreshold ? 5 : 4,
       item: (context, index) => switch (index) {
         0 => _Heading(row.label, widget.school.displayName),
         1 => Text(
@@ -184,6 +210,16 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
           page: page,
           first: first,
           label: 'Refresh stock item',
+        ),
+        4 => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() {
+              _selection = row;
+              _threshold = true;
+            }),
+            child: const Text('Review low-stock threshold'),
+          ),
         ),
         _ => Align(
           alignment: AlignmentDirectional.centerStart,

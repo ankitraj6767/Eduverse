@@ -145,6 +145,7 @@ part 'asset_out_of_service.dart';
 part 'school_facilities.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
+part 'school_stock_threshold.dart';
 part 'school_stock_code_lookup.dart';
 part 'staff_leave.dart';
 part 'staff_leave_review.dart';
@@ -246,6 +247,7 @@ class SchoolMembership {
   bool get canReadStockAlerts =>
       permissions.contains('inventory.stock.alerts.read');
   bool get canReadStock => permissions.contains('inventory.stock.read');
+  bool get canReviewStockThreshold => canReadStock && permissions.contains(_thresholdManage);
   bool get canReadOperations => permissions.contains('analytics.overview.read');
   bool get canReadOperationalChecklists =>
       permissions.contains('operational_checklists.read');

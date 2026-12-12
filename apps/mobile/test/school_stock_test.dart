@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -80,6 +82,84 @@ final _used = {
   _ => (404, null),
 };
 
+final _threshold = '$_detail/low-stock-threshold';
+const _thresholdCap = '$_root/low-stock/capabilities';
+
+class _ThresholdAdapter extends DirectoryAdapter {
+  _ThresholdAdapter() : super(_standard);
+  bool manage = true, retired = false, loseAfterWrite = false;
+  bool retireDuringCutoff = false;
+  String receiptMode = 'normal';
+  int? cutoff;
+  int revision = 0, puts = 0;
+  Map<String, Object?> get row => {
+    'itemId': _itemId(1),
+    'threshold': cutoff,
+    'revision': revision,
+  };
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestBody,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final write = options.method == 'PUT';
+    int status = 200;
+    Object? data;
+    if (path == membershipPath) {
+      data = [
+        {
+          ..._member,
+          'permissions': [
+            'inventory.stock.read',
+            if (manage) 'inventory.stock.alerts.manage',
+          ],
+        },
+      ];
+    } else if (path == _thresholdCap) {
+      data = {'canRead': false, 'canManage': manage};
+    } else if (path == _detail) {
+      data = _item(1, active: !retired, revision: retired ? 5 : 4);
+    } else if (path == _threshold) {
+      if (write) {
+        puts++;
+        final input = options.data as Map;
+        if (receiptMode == 'no-receipt-yet') {
+          status = 503;
+        } else if (input['expectedRevision'] != revision || retired) {
+          status = 409;
+        } else {
+          cutoff = input['threshold'] as int?;
+          revision++;
+          data = row;
+          if (loseAfterWrite) manage = false;
+          if (receiptMode == 'lost') {
+            status = 503;
+            data = null;
+          }
+        }
+      } else {
+        data = row;
+        if (retireDuringCutoff) retired = true;
+      }
+    } else {
+      (status, data) = _standard(options);
+    }
+    return ResponseBody.fromString(
+      jsonEncode(data),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (write && receiptMode == 'ranged') 'content-range': ['items 0-0/2'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -150,6 +230,187 @@ void main() {
   Future<void> detail(WidgetTester tester) async {
     await tap(tester, 'Browse stock items');
     await tap(tester, _label);
+  }
+
+  testWidgets(
+    'authorized exact stock item can review a zero cutoff before one separate save',
+    (tester) async {
+      final adapter = _ThresholdAdapter();
+      await open(tester, adapter);
+      await detail(tester);
+      expect(find.text('View movement history'), findsOneWidget);
+      expect(find.text('Review low-stock threshold'), findsOneWidget);
+      expect(adapter.requests.any((r) => r.path == _threshold), isFalse);
+      await tap(tester, 'Review low-stock threshold');
+      expect(find.text('Recorded cutoff: Disabled'), findsOneWidget);
+      await tap(tester, 'Enter a cutoff');
+      await tester.enterText(find.byType(TextField), '0');
+      await tap(tester, 'Review entered cutoff');
+      expect(find.text('Reviewed cutoff: 0 cones'), findsOneWidget);
+      expect(adapter.puts, 0);
+      await tap(tester, 'Confirm reviewed threshold');
+      expect(find.text('Threshold recorded'), findsOneWidget);
+      final request = adapter.requests.where((r) => r.method == 'PUT').single;
+      expect(request.path, _threshold);
+      expect(request.data, {'threshold': 0, 'expectedRevision': 0});
+      expect(
+        adapter.requests
+            .where((r) => r.path == _threshold && r.method == 'GET')
+            .length,
+        3,
+      );
+      expect(adapter.requests.any((r) => r.path == _moves), isFalse);
+    },
+  );
+
+  testWidgets(
+    'disabling is explicit and keeps a null cutoff distinct from zero',
+    (tester) async {
+      final adapter = _ThresholdAdapter()
+        ..cutoff = 0
+        ..revision = 4;
+      await open(tester, adapter);
+      await detail(tester);
+      await tap(tester, 'Review low-stock threshold');
+      await tap(tester, 'Review disabling the cutoff');
+      expect(find.text('Reviewed cutoff: Disabled'), findsOneWidget);
+      expect(adapter.puts, 0);
+      await tap(tester, 'Confirm reviewed threshold');
+      expect(find.text('Threshold recorded'), findsOneWidget);
+      expect(adapter.requests.singleWhere((r) => r.method == 'PUT').data, {
+        'threshold': null,
+        'expectedRevision': 4,
+      });
+    },
+  );
+
+  for (final mode in ['lost', 'ranged']) {
+    testWidgets(
+      '$mode save supports manual observation only, not another write',
+      (tester) async {
+        final adapter = _ThresholdAdapter()
+          ..receiptMode = mode
+          ..cutoff = 1
+          ..revision = 3;
+        await open(tester, adapter);
+        await detail(tester);
+        await tap(tester, 'Review low-stock threshold');
+        await tap(tester, 'Review disabling the cutoff');
+        await tap(tester, 'Confirm reviewed threshold');
+        expect(
+          find.text('Could not confirm the cutoff change'),
+          findsOneWidget,
+        );
+        expect(find.text('Confirm reviewed threshold'), findsNothing);
+        expect(adapter.puts, 1);
+        await tap(tester, 'Check exact current cutoff');
+        expect(find.text('Matching current cutoff found'), findsOneWidget);
+        expect(
+          find.textContaining('does not establish which request'),
+          findsOneWidget,
+        );
+        expect(adapter.puts, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'returning to the item cannot resubmit the same unresolved cutoff revision',
+    (tester) async {
+      final adapter = _ThresholdAdapter()
+        ..receiptMode = 'no-receipt-yet'
+        ..cutoff = 8
+        ..revision = 3;
+      await open(tester, adapter);
+      await detail(tester);
+      Future<void> confirm() async {
+        await tap(tester, 'Review low-stock threshold');
+        await tap(tester, 'Review disabling the cutoff');
+        await tap(tester, 'Confirm reviewed threshold');
+      }
+
+      await confirm();
+      expect(find.text('Could not confirm the cutoff change'), findsOneWidget);
+      await tap(tester, 'Check exact current cutoff');
+      expect(find.text('Could not confirm the cutoff change'), findsOneWidget);
+      expect(adapter.puts, 1);
+      await tap(tester, 'Back to stock item');
+      await confirm();
+      expect(find.text('No cutoff change was sent'), findsOneWidget);
+      expect(adapter.puts, 1);
+    },
+  );
+
+  testWidgets(
+    'permission loss after response never displays cutoff confirmation',
+    (tester) async {
+      final adapter = _ThresholdAdapter()
+        ..loseAfterWrite = true
+        ..cutoff = 2
+        ..revision = 1;
+      await open(tester, adapter);
+      await detail(tester);
+      await tap(tester, 'Review low-stock threshold');
+      await tap(tester, 'Review disabling the cutoff');
+      await tap(tester, 'Confirm reviewed threshold');
+      expect(find.text('Access could not be verified'), findsOneWidget);
+      expect(find.text('Threshold recorded'), findsNothing);
+      expect(find.text('Check exact current cutoff'), findsNothing);
+      expect(adapter.puts, 1);
+    },
+  );
+
+  testWidgets('changed cutoff revision sends nothing from the stale review', (
+    tester,
+  ) async {
+    final adapter = _ThresholdAdapter()
+      ..cutoff = 2
+      ..revision = 1;
+    await open(tester, adapter);
+    await detail(tester);
+    await tap(tester, 'Review low-stock threshold');
+    await tap(tester, 'Review disabling the cutoff');
+    adapter.revision = 2;
+    await tap(tester, 'Confirm reviewed threshold');
+    expect(find.text('No cutoff change was sent'), findsOneWidget);
+    expect(adapter.puts, 0);
+  });
+
+  testWidgets(
+    'retirement during cutoff read hides the cutoff before any review or write',
+    (tester) async {
+      final adapter = _ThresholdAdapter()
+        ..retireDuringCutoff = true
+        ..cutoff = 23
+        ..revision = 1;
+      await open(tester, adapter);
+      await detail(tester);
+      adapter.requests.clear();
+      await tap(tester, 'Review low-stock threshold');
+      expect(find.text('Recorded cutoff: 23 cones'), findsNothing);
+      expect(find.text('Confirm reviewed threshold'), findsNothing);
+      expect(
+        adapter.requests
+            .where((r) => r.path == _detail || r.path == _threshold)
+            .map((r) => r.path),
+        [_detail, _threshold, _detail],
+      );
+      expect(adapter.puts, 0);
+    },
+  );
+
+  for (final state in ['retired', 'read-only']) {
+    testWidgets('$state has no exact cutoff review affordance', (tester) async {
+      final adapter = _ThresholdAdapter()
+        ..retired = state == 'retired'
+        ..manage = state != 'read-only';
+      await open(tester, adapter);
+      await detail(tester);
+      expect(find.text('View movement history'), findsOneWidget);
+      expect(find.text('Review low-stock threshold'), findsNothing);
+      expect(adapter.requests.any((r) => r.path == _threshold), isFalse);
+      expect(adapter.puts, 0);
+    });
   }
 
   test('management-only and revoked stock read cannot reveal items', () async {
