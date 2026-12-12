@@ -169,6 +169,98 @@ class _PrivateDraftWire extends DirectoryAdapter {
   }
 }
 
+final _cancelActions = '$_knownDraft/actions';
+final _cancelPost = '$_knownDraft/cancel';
+final _managerMember = {
+  ..._member,
+  'permissions': [..._grants, 'graduation.release'],
+};
+
+class _CancellationWire extends _PrivateDraftWire {
+  bool manager = false, actionable = true, changed = false, receiptLost = false;
+  bool releaseRace = false, wrongExact = false, noExact = false;
+  bool revokedBeforeWrite = false,
+      deniedAfterWrite = false,
+      rangeActions = false;
+  bool rangeConfirmation = false,
+      raceAtCommit = false,
+      droppedBeforeCommit = false;
+  Completer<void>? pendingPost;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    if (path == membershipPath) {
+      return answer([
+        if (revokedBeforeWrite || (changed && deniedAfterWrite))
+          _member
+        else if (manager)
+          _managerMember
+        else
+          _draftMember,
+      ]);
+    }
+    if (path == _cap) {
+      return answer({
+        ..._capability(),
+        'canDraft': !manager,
+        'canRelease': manager,
+      });
+    }
+    if (path == _graduation) {
+      return changed ? answer({}, code: 404) : answer(_record(released: false));
+    }
+    if (path == _knownDraft) {
+      if (noExact) return answer({}, code: 404);
+      return answer({
+        ..._record(released: releaseRace),
+        if (changed) ...{
+          'state': 'CANCELLED',
+          'revision': 2,
+          'releasedOn': null,
+        },
+        if (wrongExact) ...{'id': _second['id']},
+      }, ranged: changed && rangeConfirmation);
+    }
+    if (path == _cancelActions) {
+      return answer({
+        'canCancel': actionable,
+        'canRelease': manager,
+        'schoolToday': manager ? '2028-03-01' : null,
+        'timezone': manager ? 'Asia/Kolkata' : null,
+      }, ranged: rangeActions);
+    }
+    if (path == _cancelPost && options.method == 'POST') {
+      await pendingPost?.future;
+      if (raceAtCommit) {
+        releaseRace = true;
+        return answer({}, code: 409);
+      }
+      if (droppedBeforeCommit) {
+        throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'Synthetic failure before commit',
+        );
+      }
+      changed = true;
+      if (receiptLost) {
+        throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'Synthetic lost reply',
+        );
+      }
+      return answer({'id': _id, 'state': 'CANCELLED', 'revision': 2});
+    }
+    final (code, body) = _standard(options);
+    return answer(body, code: code);
+  }
+}
+
 void main() {
   late FakeAuth auth;
   late WorkspaceSession session;
@@ -241,6 +333,334 @@ void main() {
       learner.placement!,
     )).single;
   }
+
+  Future<(SchoolMembership, StudentPlacementLink, StudentGraduationRecord)>
+  cancellationRecord(_CancellationWire adapter) async {
+    await signIn(adapter);
+    final member = SchoolMembership.fromJson(
+      adapter.manager ? _managerMember : _draftMember,
+    );
+    final learner = (await directory.students(member))
+        .students
+        .first
+        .placement!;
+    final draft = (await directory.graduationForKnownStudent(member, learner))!;
+    return (member, learner, draft);
+  }
+
+  for (final manager in [false, true]) {
+    test(
+      'review and cancel the exact private draft with the ${manager ? 'manager' : 'author'} grant',
+      () async {
+        final adapter = _CancellationWire()..manager = manager;
+        final (member, learner, draft) = await cancellationRecord(adapter);
+        final lifetime = CancelToken();
+        final reviewed = await directory.reviewPrivateGraduationCancellation(
+          member,
+          learner,
+          draft,
+          cancel: lifetime,
+        );
+        expect(adapter.posts, isEmpty);
+        expect(reviewed.academicYearLabel, 'Original academic year');
+        final result = await directory.cancelReviewedPrivateGraduation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        );
+        expect(result, PrivateGraduationCancellation.cancelled);
+        expect(adapter.posts.single.path, _cancelPost);
+        expect(adapter.posts.single.data, {'expectedRevision': 1});
+        final requests = adapter.requests
+            .skipWhile((r) => r.method != 'POST')
+            .skip(1);
+        expect(
+          requests.any((r) => r.path == _knownDraft && r.method == 'GET'),
+          isTrue,
+        );
+        expect(requests.any((r) => r.path == _graduation), isFalse);
+      },
+    );
+  }
+
+  test(
+    'lost receipt is never retried; exact read can observe terminal state',
+    () async {
+      final adapter = _CancellationWire()..receiptLost = true;
+      final (member, learner, draft) = await cancellationRecord(adapter);
+      final lifetime = CancelToken();
+      final reviewed = await directory.reviewPrivateGraduationCancellation(
+        member,
+        learner,
+        draft,
+        cancel: lifetime,
+      );
+      expect(
+        await directory.cancelReviewedPrivateGraduation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      expect(
+        await directory.cancelReviewedPrivateGraduation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      adapter.noExact = true;
+      expect(
+        await directory.checkPrivateGraduationCancellation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      adapter.noExact = false;
+      adapter.rangeConfirmation = true;
+      expect(
+        await directory.checkPrivateGraduationCancellation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      adapter.rangeConfirmation = false;
+      expect(
+        await directory.checkPrivateGraduationCancellation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.observed,
+      );
+      expect(adapter.posts, hasLength(1));
+      expect(
+        adapter.requests
+            .skipWhile((r) => r.method != 'POST')
+            .skip(1)
+            .any((r) => r.path == _graduation),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'a release that wins the commit race never confirms cancellation',
+    () async {
+      final adapter = _CancellationWire()..raceAtCommit = true;
+      final (member, learner, draft) = await cancellationRecord(adapter);
+      final lifetime = CancelToken();
+      final reviewed = await directory.reviewPrivateGraduationCancellation(
+        member,
+        learner,
+        draft,
+        cancel: lifetime,
+      );
+      expect(
+        await directory.cancelReviewedPrivateGraduation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      expect(
+        await directory.checkPrivateGraduationCancellation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      expect(adapter.releaseRace, isTrue);
+      expect(adapter.posts, hasLength(1));
+    },
+  );
+
+  test('another review of the same pending revision cannot replay an uncertain POST', () async {
+    final adapter = _CancellationWire()..droppedBeforeCommit = true;
+    final (member, learner, draft) = await cancellationRecord(adapter);
+    final original = CancelToken(), reopened = CancelToken();
+    final first = await directory.reviewPrivateGraduationCancellation(
+      member,
+      learner,
+      draft,
+      cancel: original,
+    );
+    expect(
+      await directory.cancelReviewedPrivateGraduation(
+        member,
+        first,
+        cancel: original,
+      ),
+      PrivateGraduationCancellation.unconfirmed,
+    );
+    final second = await directory.reviewPrivateGraduationCancellation(
+      member,
+      learner,
+      draft,
+      cancel: reopened,
+    );
+    expect(
+      await directory.cancelReviewedPrivateGraduation(
+        member,
+        second,
+        cancel: reopened,
+      ),
+      PrivateGraduationCancellation.notSent,
+    );
+    expect(adapter.posts, hasLength(1));
+  });
+
+  for (final stoppedBy in [
+    'release',
+    'mismatch',
+    'revoked',
+    'cannot cancel',
+    'range',
+  ]) {
+    test(
+      '$stoppedBy after review prevents dispatch; no substitute record or write',
+      () async {
+        final adapter = _CancellationWire();
+        final (member, learner, draft) = await cancellationRecord(adapter);
+        final lifetime = CancelToken();
+        final reviewed = await directory.reviewPrivateGraduationCancellation(
+          member,
+          learner,
+          draft,
+          cancel: lifetime,
+        );
+        adapter.releaseRace = stoppedBy == 'release';
+        adapter.wrongExact = stoppedBy == 'mismatch';
+        adapter.revokedBeforeWrite = stoppedBy == 'revoked';
+        adapter.actionable = stoppedBy != 'cannot cancel';
+        adapter.rangeActions = stoppedBy == 'range';
+        expect(
+          await directory.cancelReviewedPrivateGraduation(
+            member,
+            reviewed,
+            cancel: lifetime,
+          ),
+          PrivateGraduationCancellation.notSent,
+        );
+        expect(adapter.posts, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'selected learner proof is not transferrable; late denial never confirms',
+    () async {
+      final adapter = _CancellationWire()..deniedAfterWrite = true;
+      final (member, learner, draft) = await cancellationRecord(adapter);
+      final other = (await directory.students(member)).students.last.placement!;
+      final lifetime = CancelToken();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.reviewPrivateGraduationCancellation(
+          member,
+          other,
+          draft,
+          cancel: lifetime,
+        ),
+        forbidden,
+      );
+      expect(adapter.requests, hasLength(before));
+      final reviewed = await directory.reviewPrivateGraduationCancellation(
+        member,
+        learner,
+        draft,
+        cancel: lifetime,
+      );
+      expect(
+        await directory.cancelReviewedPrivateGraduation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      expect(
+        await directory.checkPrivateGraduationCancellation(
+          member,
+          reviewed,
+          cancel: lifetime,
+        ),
+        PrivateGraduationCancellation.unconfirmed,
+      );
+      expect(adapter.posts, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'selected learner can review private draft cancellation without releasing it',
+    (tester) async {
+      final adapter = _CancellationWire();
+      await open(tester, adapter);
+      await tap(tester, 'View graduation record');
+      expect(find.text('Draft record · Not released'), findsOneWidget);
+      await tap(tester, 'Review cancellation of this draft');
+      expect(find.text('Confirm draft cancellation'), findsOneWidget);
+      expect(adapter.posts, isEmpty);
+      await tap(tester, 'Cancel this private draft');
+      expect(find.text('Draft cancellation recorded'), findsOneWidget);
+      expect(adapter.posts.single.path, _cancelPost);
+      expect(find.text('Released record'), findsNothing);
+    },
+  );
+
+  testWidgets('uncertain cancellation offers only exact read-only recovery', (
+    tester,
+  ) async {
+    final adapter = _CancellationWire()..receiptLost = true;
+    await open(tester, adapter);
+    await tap(tester, 'View graduation record');
+    await tap(tester, 'Review cancellation of this draft');
+    await tap(tester, 'Cancel this private draft');
+    expect(find.text('Cancellation could not be confirmed'), findsOneWidget);
+    expect(find.text('Cancel this private draft'), findsNothing);
+    await tap(tester, 'Check recorded status');
+    expect(find.text('Draft cancellation recorded'), findsOneWidget);
+    expect(
+      find.textContaining('This status check did not send a change'),
+      findsOneWidget,
+    );
+    expect(adapter.posts, hasLength(1));
+  });
+
+  testWidgets(
+    'relock cancels pending draft cancellation without showing a late result',
+    (tester) async {
+      final pending = Completer<void>();
+      final adapter = _CancellationWire()..pendingPost = pending;
+      await open(tester, adapter);
+      await tap(tester, 'View graduation record');
+      await tap(tester, 'Review cancellation of this draft');
+      await tap(tester, 'Cancel this private draft', settle: false);
+      for (var frame = 0; frame < 40 && adapter.posts.isEmpty; frame++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final post = adapter.posts.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(post.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Draft cancellation recorded'), findsNothing);
+      expect(find.text('Confirm draft cancellation'), findsNothing);
+      expect(find.text('Check recorded status'), findsNothing);
+      expect(adapter.posts, hasLength(1));
+    },
+  );
 
   test(
     'reviewed exact school day and placement dispatch one private draft with exact readback',

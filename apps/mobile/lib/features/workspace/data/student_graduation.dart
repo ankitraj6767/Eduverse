@@ -17,6 +17,10 @@ String _graduationLabel(Object? value, int maximum, {bool optional = false}) {
 
 class StudentGraduationRecord {
   const StudentGraduationRecord._(
+    this._recordId,
+    this._year,
+    this._course,
+    this._selectedStudent,
     this.academicYearLabel,
     this.classLabel,
     this.section,
@@ -24,6 +28,8 @@ class StudentGraduationRecord {
     this.releasedOn,
   );
 
+  final String _recordId, _year, _course;
+  final StudentPlacementLink? _selectedStudent;
   final String academicYearLabel;
   final String classLabel;
   final String section;
@@ -31,11 +37,14 @@ class StudentGraduationRecord {
   final DateTime? releasedOn;
   bool get released => releasedOn != null;
 
-  static StudentGraduationRecord _parse(Map<String, Object?> row) {
+  static StudentGraduationRecord _parse(
+    Map<String, Object?> row, {
+    StudentPlacementLink? selectedStudent,
+  }) {
     if (row.length != 10 || !row.containsKey('releasedOn')) throw _invalid;
-    _id(row);
-    _id(row, 'academicYearId');
-    _id(row, 'classId');
+    final id = _id(row);
+    final year = _id(row, 'academicYearId');
+    final course = _id(row, 'classId');
     final drafted = _date(row, 'draftedOn');
     final released = row['releasedOn'] == null
         ? null
@@ -50,6 +59,10 @@ class StudentGraduationRecord {
       throw _invalid;
     }
     return StudentGraduationRecord._(
+      id,
+      year,
+      course,
+      selectedStudent,
       _graduationLabel(row['academicYearLabel'], 100),
       _graduationLabel(row['classLabel'], 100),
       _graduationLabel(row['section'], 80, optional: true),
@@ -110,7 +123,7 @@ extension KnownStudentGraduationDirectory on SchoolDirectory {
       onNotFound: () => null,
       parse: (data) {
         if (data is! Map<String, Object?>) throw _invalid;
-        return StudentGraduationRecord._parse(data);
+        return StudentGraduationRecord._parse(data, selectedStudent: student);
       },
     );
     await _proveStudentGraduation(school, student, cancel);

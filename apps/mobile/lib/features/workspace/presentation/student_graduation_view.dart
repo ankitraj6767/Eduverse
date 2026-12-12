@@ -21,6 +21,108 @@ class _KnownStudentGraduationViewState
     extends State<_KnownStudentGraduationView> {
   final _cancel = CancelToken();
   late final Future<(StudentGraduationRecord?, Object?)> _projection;
+  PrivateGraduationCancelReview? _cancelReview;
+  PrivateGraduationCancellation? _cancelOutcome;
+  bool _cancelWorking = false, _cancelUnavailable = false;
+
+  Future<void> _reviewCancellation(StudentGraduationRecord record) async {
+    if (_cancelWorking || _cancelOutcome != null) return;
+    setState(() => _cancelWorking = true);
+    try {
+      final reviewed = await widget.runtime.directory
+          .reviewPrivateGraduationCancellation(
+            widget.school,
+            widget.student,
+            record,
+            cancel: _cancel,
+          );
+      if (mounted && !_cancel.isCancelled) {
+        setState(() => _cancelReview = reviewed);
+      }
+    } catch (_) {
+      if (mounted && !_cancel.isCancelled) {
+        setState(() => _cancelUnavailable = true);
+      }
+    } finally {
+      if (mounted && !_cancel.isCancelled) {
+        setState(() => _cancelWorking = false);
+      }
+    }
+  }
+
+  Future<void> _cancelDraft({required bool readOnly}) async {
+    final reviewed = _cancelReview;
+    if (reviewed == null ||
+        _cancelWorking ||
+        (readOnly
+            ? _cancelOutcome != PrivateGraduationCancellation.unconfirmed
+            : _cancelOutcome != null)) {
+      return;
+    }
+    setState(() => _cancelWorking = true);
+    final directory = widget.runtime.directory;
+    final next = readOnly
+        ? await directory.checkPrivateGraduationCancellation(
+            widget.school,
+            reviewed,
+            cancel: _cancel,
+          )
+        : await directory.cancelReviewedPrivateGraduation(
+            widget.school,
+            reviewed,
+            cancel: _cancel,
+          );
+    if (mounted && !_cancel.isCancelled) {
+      setState(() {
+        _cancelWorking = false;
+        _cancelOutcome = next;
+      });
+    }
+  }
+
+  Widget _cancellationPane(BuildContext context) {
+    final outcome = _cancelOutcome;
+    if (_cancelWorking) return const _Busy();
+    if (_cancelUnavailable ||
+        outcome == PrivateGraduationCancellation.notSent) {
+      return const _Notice(
+        'This draft could not be reviewed for cancellation',
+        'No new cancellation was sent from this review. Go back to the selected learner and reload the record.',
+      );
+    }
+    if (outcome == PrivateGraduationCancellation.unconfirmed) {
+      return _Notice(
+        'Cancellation could not be confirmed',
+        'You can check this same record without sending another cancellation.',
+        actions: [
+          ('Check recorded status', () => _cancelDraft(readOnly: true)),
+        ],
+      );
+    }
+    if (outcome != null) {
+      return _Notice(
+        'Draft cancellation recorded',
+        outcome == PrivateGraduationCancellation.cancelled
+            ? 'This exact private draft was cancelled. Enrollment, placements and attendance were not changed.'
+            : 'The exact record is now cancelled. This status check did not send a change.',
+      );
+    }
+    final review = _cancelReview!;
+    final date = MaterialLocalizations.of(
+      context,
+    ).formatFullDate(review.draftedOn);
+    return _Notice(
+      'Confirm draft cancellation',
+      'Cancel only this private draft: ${review.academicYearLabel} · '
+          '${review.classLabel}${review.section.isEmpty ? '' : ' · Section ${review.section}'} · '
+          'drafted on $date (school date). It will not be released or deleted, and '
+          'enrollment, placements and attendance will not change.',
+      actions: [
+        ('Cancel this private draft', () => _cancelDraft(readOnly: false)),
+        ('Keep this draft', () => setState(() => _cancelReview = null)),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -73,10 +175,21 @@ class _KnownStudentGraduationViewState
           },
         );
       }
+      if (_cancelWorking || _cancelUnavailable || _cancelReview != null) {
+        return _cancellationPane(context);
+      }
+      final mayReview =
+          record != null &&
+          !record.released &&
+          widget.school.canReviewPrivateGraduationCancellation;
       final released = record?.releasedOn;
       final format = MaterialLocalizations.of(context).formatFullDate;
       return _List(
-        count: record == null ? 3 : 7,
+        count: record == null
+            ? 3
+            : mayReview
+            ? 8
+            : 7,
         item: (_, index) => switch (index) {
           0 => _Heading('Graduation record', widget.school.displayName),
           1 => const Text(
@@ -99,6 +212,10 @@ class _KnownStudentGraduationViewState
                 : 'Recorded class: ${record.classLabel} · Section ${record.section}',
           ),
           5 => Text('Drafted on: ${format(record!.draftedOn)} (school date)'),
+          7 => OutlinedButton(
+            onPressed: () => _reviewCancellation(record!),
+            child: const Text('Review cancellation of this draft'),
+          ),
           _ =>
             released == null
                 ? const SizedBox.shrink()
