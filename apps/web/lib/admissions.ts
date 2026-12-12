@@ -122,6 +122,12 @@ export async function moveCase(token: string, school: string, id: string, input:
   if (previous.revision !== input.expectedRevision) throw new ApiError(409);
   const receipt = await response(item(school, id) + '/moves', token, input, 'POST');
   if (receipt.status !== 200) throw new ApiError(receipt.status);
+  const contentType = receipt.headers.get('content-type');
+  const media = contentType?.split(';', 1)[0]?.trim().toLowerCase();
+  if (receipt.headers.has('content-range') || media !== 'application/json' || contentType?.includes(',')) {
+    void receipt.body?.cancel().catch(() => {});
+    throw new IncompleteAdmissionCaseReceipt();
+  }
   const result = admissionCaseSchema.parse(await receipt.json());
   // Only stage and revision can change. Do not confirm a substituted candidate.
   if (result.id !== id || result.stageKey !== input.targetStage || result.revision !== input.expectedRevision + 1 ||

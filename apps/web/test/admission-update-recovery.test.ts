@@ -41,6 +41,11 @@ const redirected = new Error('Synthetic Next redirect');
 type Lane = 'move' | 'enroll';
 const lanes = ['move', 'enroll'] as const;
 type Reply = (lane: Lane | 'intake') => object | void;
+type FixtureOptions = {
+  origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number;
+  enrollmentRange?: string; enrollmentMedia?: string | null; moveBasis?: () => Response;
+  moveReceipt?: () => Response;
+};
 const success: Reply = (lane) => lane !== 'enroll'
   ? {id: caseId, pipelineId: studentId, reference: 'FIXTURE-C', applicantName: 'Synthetic applicant',
     stageKey: 'review', stageLabel: 'Review', outcome: 'OPEN', revision: 8}
@@ -51,7 +56,7 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic API error'); this.status = status;}
 }
 
-function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; moveStatus?: number; enrollmentStatus?: number; enrollmentRange?: string; enrollmentMedia?: string|null; moveBasis?:()=>Response} = {}) {
+function fixture(reply: Reply, options: FixtureOptions = {}) {
   const writes: unknown[][] = [], reads: unknown[][] = [];
   const revalidations: string[] = [], redirects: string[] = [];
   const api = {ApiError, async response(path: string, token: string, input?: unknown, method?: string) {
@@ -63,7 +68,9 @@ function fixture(reply: Reply, options: {origin?: string; signedOut?: boolean; m
     }
     writes.push([path, token, input, method]);
     const lane = path === intakeUrl ? 'intake' : path.endsWith('/moves') ? 'move' : 'enroll';
+    if (lane === 'move' && options.moveReceipt) return options.moveReceipt();
     const headers = new Headers();
+    if (lane === 'move') headers.set('Content-Type', 'application/json');
     if (lane === 'enroll') {
       if (options.enrollmentRange) headers.set('Content-Range', options.enrollmentRange);
       if (options.enrollmentMedia !== null) headers.set('Content-Type', options.enrollmentMedia ?? 'application/json');
@@ -573,6 +580,41 @@ test('approval can confirm the same candidate only after a complete matching pre
   assert.deepEqual(f.reads,[[apiUrl,'fixture-token']]);
   assert.deepEqual(f.writes,[[apiUrl+'/moves','fixture-token',{targetStage:'accept',expectedRevision:7},'POST']]);
   assert.deepEqual(f.revalidations,[queueUrl,caseUrl]);
+});
+
+test('an incomplete approval receipt cannot confirm the exact decision or replay a queued decision', async () => {
+  const options = [
+    new Headers({ 'Content-Type': 'application/json', 'Content-Range': 'bytes 0-99/512' }),
+    new Headers({ 'Content-Type': 'text/plain' }),
+    new Headers({ 'Content-Type': 'application/json; charset=utf-8, text/plain' }),
+  ];
+  for (const headers of options) {
+    const f = fixture(() => assert.fail('Use the exact supplied response'), {
+      moveReceipt: () => new Response(JSON.stringify(approvedMove), { status: 200, headers }),
+    });
+    const form = { change: f.actions.changeAdmissionCase, stages: approvalStages };
+    const started = renderedForm('move', { kind: 'idle' }, form);
+    const result = await started.submit({ kind: 'idle' }, decisionFields());
+    assert.equal(result.kind, 'unconfirmed');
+    assert.match(result.message ?? '', /Reload the case and check the current status/);
+    const locked = renderedForm('move', result, form);
+    assert.match(locked.html, disabledWrite);
+    assert.equal(locked.button?.props.children, 'Reload case');
+    assert.equal(await started.submit(result, decisionFields()), result);
+    assert.deepEqual(f.reads, [[apiUrl, 'fixture-token']]);
+    assert.deepEqual(f.writes, [[apiUrl + '/moves', 'fixture-token', { targetStage: 'accept', expectedRevision: 7 }, 'POST']]);
+    assert.deepEqual(f.revalidations, []);
+  }
+
+  const clean = fixture(() => assert.fail('Use the exact supplied response'), {
+    moveReceipt: () => Response.json(approvedMove, { headers: { 'Content-Type': 'application/json; charset=UTF-8' } }),
+  });
+  const form = renderedForm('move', { kind: 'idle' }, { change: clean.actions.changeAdmissionCase, stages: approvalStages });
+  assert.deepEqual(await form.submit({ kind: 'idle' }, decisionFields()),
+    { kind: 'success', message: 'Admission case updated.' });
+  assert.deepEqual(clean.reads, [[apiUrl, 'fixture-token']]);
+  assert.deepEqual(clean.writes, [[apiUrl + '/moves', 'fixture-token', { targetStage: 'accept', expectedRevision: 7 }, 'POST']]);
+  assert.deepEqual(clean.revalidations, [queueUrl, caseUrl]);
 });
 
 test('queued admission decisions do not send another exact stage move after uncertain or conflicting result', async () => {
