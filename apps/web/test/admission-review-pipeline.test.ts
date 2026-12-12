@@ -79,7 +79,9 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(currentHistoryFailure instanceof Error)throw currentHistoryFailure;
       if(currentHistoryFailure!==undefined)return new Response('Private synthetic history failure',{status:currentHistoryFailure});
       const events=historyRows??(paged
-        ?Array.from({length:25},(_,revision)=>({revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt})) :[]);
+        ?Array.from({length:25},(_,revision)=>approved&&revision===24
+          ?{revision,previousStage:second.stageKey,nextStage:'approved',occurredAt:createdAt}
+          :{revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt}) :[]);
       return Response.json(events.filter(event=>event.revision>Number(url.searchParams.get('after'))));
     }
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;

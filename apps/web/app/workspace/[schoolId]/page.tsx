@@ -118,7 +118,7 @@ export default async function Directory({ params, searchParams }: {
   if (!school) notFound();
   const [hasAssignedClasses, hasChildren, hasOwnStudent] = await Promise.all([
     assignedClasses(token, school.id).then((items) => items.length > 0).catch(() => false),
-    linkedChildren(token, school.id, undefined, 1).then((items) => items.length > 0).catch(() => false),
+    linkedChildren(token, school.id, undefined, 1, {requireCompleteResponse: true}).then((items) => items.length > 0).catch(() => false),
     ownStudent(token, school.id).then(() => true).catch(() => false),
   ]);
   const hasMemberTransport = (hasChildren || hasOwnStudent) && await memberTransportEnabled(token, school.id).catch(() => false);

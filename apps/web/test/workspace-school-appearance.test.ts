@@ -20,8 +20,9 @@ const denied=new Error('Synthetic unavailable'),unauthenticated=new Error('Synth
 const documentFor=(school:string)=>({schoolId:school,schemaVersion:1,accent:colors[school]});
 const privateJson=(body:unknown)=>Response.json(body,{headers:{'Cache-Control':'no-store, private'}});
 
-function fixture({available=schools,reply=school=>privateJson(documentFor(school)),signed=true}:{
+function fixture({available=schools,reply=school=>privateJson(documentFor(school)),signed=true,childrenReply,ownStudent}:{
   available?:typeof schools;reply?:(school:string)=>Response;signed?:boolean;
+  childrenReply?:(school:string)=>Response;ownStudent?:string;
 }={}){
   const calls:string[]=[],modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -40,6 +41,14 @@ function fixture({available=schools,reply=school=>privateJson(documentFor(school
     if(url.pathname===appearance(selected.id)){
       assert.equal(url.search,'');
       return reply(selected.id);
+    }
+    if(childrenReply&&url.pathname==='/api/v1/schools/'+selected.id+'/my-children'){
+      assert.equal(url.search,'?limit=1');
+      return childrenReply(selected.id);
+    }
+    if(ownStudent===selected.id&&url.pathname==='/api/v1/schools/'+selected.id+'/my-student'){
+      assert.equal(url.search,'');
+      return privateJson({displayName:'Synthetic own learner'});
     }
     // Other optional existing baseline routes are disabled in this small fixture.
     return new Response(null,{status:404});
@@ -112,4 +121,41 @@ test('unverified appearance uses the same neutral workspace, and denied membersh
   const publicCaller=fixture({signed:false});
   await assert.rejects(publicCaller.render(a),unauthenticated);
   assert.deepEqual(publicCaller.calls,[]);
+});
+
+
+test('family shortcuts wait for complete linked-child evidence in this authorized workspace',async()=>{
+  const row={studentId:'f7110000-0000-4000-8000-000000000011',displayName:'Synthetic linked learner'};
+  const response=(mode:'empty'|'partial'|'ranged'|'complete')=>{
+    const init=mode==='partial'?{status:206}:mode==='ranged'?{headers:{'Content-Range':'items 0-0/2'}}:{};
+    return Response.json(mode==='empty'?[]:[row],init);
+  };
+  const seen:Array<'empty'|'partial'|'ranged'|'complete'>=['empty','partial','ranged','complete'];
+  const childRead=(school:string)=>'/api/v1/schools/'+school+'/my-children';
+  let mode:typeof seen[number]='empty';
+  const f=fixture({childrenReply(school){
+    assert.equal(school,a);
+    return response(mode);
+  }});
+  for(mode of seen){
+    const html=await f.render(a);
+    assert.match(html,/<h1>School workspace<\/h1>/);
+    assert.match(html,/My school calendar/);
+    const base='/workspace/'+a;
+    for(const target of ['/my-children','/my-report-cards','/my-invoices']){
+      assert.equal(html.includes('href="'+base+target+'"'),mode==='complete');
+    }
+    assert.doesNotMatch(html,/Synthetic linked learner|f7110000-0000-4000-8000-000000000011/);
+  }
+  assert.deepEqual(f.calls.filter(call=>call.endsWith('/my-children')),Array(seen.length).fill(childRead(a)));
+  assert.ok(!f.calls.some(call=>call.includes('/my-report-cards')),'no eager report fetch');
+
+  const learner=fixture({childrenReply:()=>response('partial'),ownStudent:a});
+  const own=await learner.render(a);
+  assert.ok(own.includes('href="/workspace/'+a+'/my-report-cards"'),'independent learner access is unchanged');
+  assert.ok(!own.includes('href="/workspace/'+a+'/my-children"'),'partial link does not manufacture guardian access');
+
+  const noSchool=fixture({available:[schools[1]],childrenReply:()=>assert.fail('must not read children without this membership')});
+  await assert.rejects(noSchool.render(a),denied);
+  assert.deepEqual(noSchool.calls,[member]);
 });

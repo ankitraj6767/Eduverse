@@ -105,11 +105,14 @@ export default async function AdmissionCasePage({params, searchParams}: {
       }),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
-  // History is a separate read after the case. An observed newer stage event
-  // is evidence against showing the earlier snapshot as the current case.
+  // Do not require the current revision on an older history page. When it
+  // is present, the case and its atomically recorded stage must match.
   const historyUnavailable = historyPage === null;
   const events = historyPage ?? [];
   const newerHistory = events.some((event) => event.revision > record.revision);
+  const conflictingStage = events.some((event) =>
+    event.revision === record.revision && event.nextStage !== record.stageKey);
+  const historyConflict = newerHistory || conflictingStage;
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
   // Unavailable answers must not interrupt a verified enrollment handoff
@@ -117,19 +120,19 @@ export default async function AdmissionCasePage({params, searchParams}: {
   // Do not turn a missing or inaccessible enrollment into that recovery state.
   if (answersRead.kind === 'unavailable' && !enrolled && enrollmentRead?.kind !== 'unavailable') throw answersRead.error;
   const answers = answersRead.kind === 'loaded' ? answersRead.answers : null;
-  const placementSelection = !historyUnavailable && !newerHistory && enrolled && canOpenAcademicPlacement(school.permissions)
+  const placementSelection = !historyUnavailable && !historyConflict && enrolled && canOpenAcademicPlacement(school.permissions)
     ? await sealAdmissionPlacement(key(), token, school.id, enrolled.studentId, {
       caseId:record.id, caseListAfter:returnCursor.success ? returnCursor.data : undefined,
       ...(after >= 0 ? {revisionAfter:after} : {}),
     }) : null;
   const placementLink = placementSelection ? academicPlacementPath(school.id, placementSelection) : null;
-  const invoiceReview = !historyUnavailable && !newerHistory && enrolled && canReviewAdmissionInvoices(school.permissions)
+  const invoiceReview = !historyUnavailable && !historyConflict && enrolled && canReviewAdmissionInvoices(school.permissions)
     ? admissionInvoiceReviewPath(school.id,record.id,await sealAdmissionInvoiceReview(key(),token,{
       school:school.id,caseReturn:{caseId:record.id,caseListAfter:returnCursor.success ? returnCursor.data : undefined,
         ...(after>=0 ? {revisionAfter:after}: {})},
       revision:record.revision,student:enrolled.studentId,enrolledAt:enrolled.enrolledAt,
     })) : null;
-  const guardianHandoff=!historyUnavailable&&!newerHistory&&enrolled&&canUseAdmissionGuardianHandoff(school.permissions)
+  const guardianHandoff=!historyUnavailable&&!historyConflict&&enrolled&&canUseAdmissionGuardianHandoff(school.permissions)
     ?admissionGuardianHandoffPath(school.id,record.id,await sealAdmissionGuardianHandoff(key(),token,{
       school:school.id,student:enrolled.studentId,caseRevision:record.revision,enrolledAt:enrolled.enrolledAt,
       source:{caseId:record.id,caseListAfter:returnCursor.success?returnCursor.data:undefined,...(after>=0?{revisionAfter:after}:{})},
@@ -153,9 +156,10 @@ export default async function AdmissionCasePage({params, searchParams}: {
         <h2 id="case-history-unavailable">History page temporarily unavailable</h2>
         <p role="alert">The selected page of stage history could not be checked. No changes were made.</p>
         <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Retry this history page</a>
-      </section> : newerHistory ? <section className="panel" aria-labelledby="case-changed">
+      </section> : historyConflict ? <section className="panel" aria-labelledby="case-changed">
         <h2 id="case-changed">Case status could not be verified</h2>
-        <p role="alert">The case and its stage history were read at different revisions. Reload this case to see its current stage and available actions.</p>
+        <p role="alert">{newerHistory ? 'The case and its stage history were read at different revisions.'
+          : 'The reported stage does not match the case history.'} Reload this case to see its current stage and available actions.</p>
         <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Reload this case</a>
       </section> : <>
       <div className="academic-layout">

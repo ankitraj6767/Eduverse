@@ -20,12 +20,15 @@ const permissions=['admissions.read','admissions.enroll','students.read','studen
 const approved={id:caseId,pipelineId,reference:'SYNTHETIC-CASE',applicantName:'Synthetic Applicant',
   stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2};
 const time='2026-12-03T08:00:00Z',receipt={caseId,studentId,studentNumber:'SYNTHETIC-ENROLLED',enrolledAt:time};
+const matchingHistory=[{revision:2,previousStage:'review',nextStage:'approved',occurredAt:time}];
+const historyApi=caseApi+'/history?limit=25&after=0';
 const wrong='NEVER-SHOW-UNVERIFIED-RECEIPT';
 const denied=new Error('Synthetic notFound'),signIn=new Error('Synthetic sign-in redirect');
 
 function fixture(grants=permissions){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   let reply:()=>Response=()=>Response.json(receipt);
+  let historyReply=matchingHistory;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);assert.equal(url.origin,origin);
     assert.equal(options?.method,'GET');assert.equal(options?.body,undefined);assert.equal(options?.cache,'no-store');
@@ -36,9 +39,10 @@ function fixture(grants=permissions){
     if(path===caseApi)return Response.json(approved);
     if(path===exact)return reply();
     if(path===api+'/admission-pipelines/'+pipelineId)return Response.json({id:pipelineId,label:'Synthetic admissions pipeline',createdAt:time,
-      stages:[{key:'inquiry',label:'Inquiry',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
-      transitions:[{fromStage:'inquiry',toStage:'approved'}]});
-    if(path===caseApi+'/history?limit=25&after=0')return Response.json([{revision:2,previousStage:'inquiry',nextStage:'approved',occurredAt:time}]);
+      stages:[{key:'inquiry',label:'Inquiry',entryPoint:true,outcome:'OPEN'},{key:'review',label:'Review',entryPoint:false,outcome:'OPEN'},
+        {key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'},{key:'declined',label:'Declined',entryPoint:false,outcome:'REJECTED'}],
+      transitions:[{fromStage:'inquiry',toStage:'review'},{fromStage:'review',toStage:'approved'},{fromStage:'review',toStage:'declined'}]});
+    if(path===historyApi)return Response.json(historyReply);
     if(path===caseApi+'/form-answers'||path===caseApi+'/document-content-capability')return new Response(null,{status:404});
     if(path===documentApi)return Response.json([{id:id(10),label:'Synthetic exact document row',state:'CLEAN'}]);
     assert.fail('Unexpected scoped GET '+path);
@@ -68,6 +72,7 @@ function fixture(grants=permissions){
     default:(args:{params:Promise<{schoolId:string;caseId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>})=>Promise<ReactNode>;
   };
   return {calls, reply:(next:()=>Response)=>{reply=next;},
+    history:(events:typeof matchingHistory)=>{historyReply=events;},
     async render(query:Record<string,string|string[]|undefined>={}){
       calls.length=0;
       return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId}),
@@ -122,6 +127,43 @@ test('staff return from a later verified document page reopens the exact case re
     const fallBack=link(await f.render({documentAfter:value}),'Open case document status');
     assert.deepEqual(Object.fromEntries(fallBack.searchParams),{caseListAfter:cursor,revisionAfter:'0'});
   }
+});
+
+test('conflicting current history cannot open enrollment or expose an enrolled handoff',async()=>{
+  const f=fixture([...permissions,'admissions.documents.manage']);
+  f.reply(()=>new Response(null,{status:404}));
+  const older={...matchingHistory[0],revision:1,previousStage:'inquiry',nextStage:'review'};
+  f.history([older]);
+  const olderPage=await f.render({documentAfter});
+  assert.match(olderPage,/Synthetic enroll control/);
+  assert.doesNotMatch(olderPage,/Case status could not be verified/);
+  const allowedCalls=[...f.calls].sort();
+
+  const contradicted={...matchingHistory[0],nextStage:'declined'};
+  for(const read of [()=>new Response(null,{status:404}),()=>Response.json(receipt)]) {
+    f.history([contradicted]);
+    f.reply(read);
+    const blocked=await f.render({documentAfter});
+    assert.match(blocked,/Case status could not be verified/);
+    assert.match(blocked,/The reported stage does not match the case history/);
+    assert.doesNotMatch(blocked,/This case is approved|Synthetic enroll control|Enrolled as|Continue to class placement|SYNTHETIC-ENROLLED|Synthetic move control/);
+    const reload=link(blocked,'Reload this case');
+    assert.equal(reload.pathname,workspace);
+    assert.deepEqual(Object.fromEntries(reload.searchParams),{caseListAfter:cursor,revisionAfter:'0',documentAfter});
+    assert.deepEqual([...f.calls].sort(),allowedCalls);
+  }
+
+  f.history(matchingHistory);
+  const verified=await f.render({documentAfter});
+  assert.match(verified,/Enrolled as/);
+  assert.match(verified,/Continue to class placement/);
+  assert.doesNotMatch(verified,/Case status could not be verified/);
+  assert.deepEqual([...f.calls].sort(),allowedCalls);
+
+  f.history([{...matchingHistory[0],revision:3}]);
+  const newer=await f.render({documentAfter});
+  assert.match(newer,/The case and its stage history were read at different revisions/);
+  assert.doesNotMatch(newer,/Synthetic enroll control|Continue to class placement/);
 });
 
 test('ordinary approved case can recheck undecodable or incomplete enrollment without resending',async()=>{
