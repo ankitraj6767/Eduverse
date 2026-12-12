@@ -18,9 +18,15 @@ production account, database, issuer, records, or credentials.
 2. **Review both immutable artifacts.** Build and audit both candidate images
    from the same reviewed revision using the repository Dockerfiles. Publish
    only to the separately approved registry, then record the verified
-   platform/image digest, provenance and vulnerability review. The guard
-   validates the reference shape; it cannot prove either artifact exists,
-   verify its signature, or trust its contents from a digest alone.
+   platform/image digest, provenance and vulnerability review. Set
+   `STAGE_PLATFORM` to the exact reviewed build-plan platform, either
+   `linux/amd64` or `linux/arm64`. Both services use that same explicit
+   [Compose platform](https://docs.docker.com/reference/compose-file/container-spec/#platform);
+   there is no host-architecture default. For a multi-platform image index,
+   verify the selected platform manifest for each image, not just the index
+   digest. The guard validates the input shape and supported platform; it
+   cannot prove either artifact exists, bind a digest to the build plan,
+   verify a signature, or verify the host can run that platform.
 3. **Approve and configure platform boundaries.** Web maps only to
    `127.0.0.1:13000`, behind the operator's private HTTPS gateway/allowed
    testers on a current Docker engine ([28+ fixes older loopback-publishing
@@ -113,7 +119,8 @@ alone.
 Before a synthetic rollout, retain the previously tested **web/API digest
 pair** and record each pair's reviewed full source commit, target platform,
 and the migration state it was tested against. Do not use local aliases or
-combine images from different candidates as rollback evidence. Inspect the
+combine images from different candidates as rollback evidence. The rollback
+pair must also match the selected `STAGE_PLATFORM`. Inspect the
 migration delta from the prior to the candidate commit in the local checkout:
 
 ```sh
@@ -149,7 +156,8 @@ python3 -m unittest discover -s infra/staging
 ```
 
 The contract checks the committed template, including its loopback-only web
-port, private API, distinct bridges, secret inputs, and DB TLS mode. It does
+port, private API, distinct bridges, required shared image platform, secret
+inputs, and DB TLS mode. It does
 not resolve Compose settings, start services, or prove network enforcement.
 
 Use a local reviewed regular config file outside the checkout and the exact

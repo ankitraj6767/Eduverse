@@ -19,7 +19,7 @@ FILES = {
     "STAGE_DB_CA_FILE": 10001,
 }
 KEYS = {
-    "STAGE_SCOPE", "STAGE_WEB_IMAGE", "STAGE_API_IMAGE", "STAGE_WEB_ORIGIN",
+    "STAGE_SCOPE", "STAGE_PLATFORM", "STAGE_WEB_IMAGE", "STAGE_API_IMAGE", "STAGE_WEB_ORIGIN",
     "STAGE_OIDC_ISSUER", "STAGE_OIDC_CLIENT_ID", "STAGE_OIDC_AUDIENCE",
     "STAGE_DB_HOST", *FILES,
 }
@@ -29,6 +29,7 @@ LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CHECKOUT = Path(__file__).resolve().parents[2]
 MAX_MOUNT_BYTES = 131072
 MAX_CONFIG_BYTES = 32768
+PLATFORMS = frozenset({"linux/amd64", "linux/arm64"})
 
 
 class ConfigurationError(ValueError):
@@ -150,6 +151,8 @@ def validate(path):
     env = config(path)
     if env["STAGE_SCOPE"] != "synthetic-staging-only":
         fail("STAGE_SCOPE", "only synthetic-staging-only is allowed")
+    if env["STAGE_PLATFORM"] not in PLATFORMS:
+        fail("STAGE_PLATFORM", "use the reviewed image-pair platform: linux/amd64 or linux/arm64")
     for key in ("STAGE_WEB_IMAGE", "STAGE_API_IMAGE"):
         image = IMAGE.fullmatch(env[key])
         if (not image or not fqdn(image["registry"])

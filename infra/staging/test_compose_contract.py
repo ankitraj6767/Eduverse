@@ -9,16 +9,17 @@ These assertions do not prove Compose runtime, firewall enforcement, or readines
 from copy import deepcopy
 from pathlib import Path
 import re
+import runpy
 import unittest
 
 import yaml
 
-from guard import KEYS
+from guard import KEYS, PLATFORMS
 
 
 ROOT = Path(__file__).resolve().parent
 COMMON_SERVICE_KEYS = {
-    "image", "user", "read_only", "cap_drop", "security_opt", "networks",
+    "image", "platform", "user", "read_only", "cap_drop", "security_opt", "networks",
     "tmpfs", "environment", "secrets", "entrypoint",
 }
 SECRET_INPUTS = {
@@ -107,6 +108,7 @@ class StagingComposeContract(unittest.TestCase):
             service = manifest["services"][name]
             self.assertEqual(set(service), COMMON_SERVICE_KEYS | extra)
             self.assertTrue(required_input(service["image"], f"STAGE_{name.upper()}_IMAGE"))
+            self.assertTrue(required_input(service["platform"], "STAGE_PLATFORM"))
             self.assertEqual(service["user"], f"{uid}:{uid}")
             self.assertIs(service["read_only"], True)
             self.assertEqual(service["cap_drop"], ["ALL"])
@@ -159,6 +161,15 @@ class StagingComposeContract(unittest.TestCase):
     def test_trusted_gateway_topology_is_static_and_private(self):
         self.assert_topology(self.manifest)
 
+    def test_both_images_use_the_same_required_reviewed_platform(self):
+        for name, service in self.manifest["services"].items():
+            with self.subTest(service=name):
+                self.assertTrue(required_input(service.get("platform"), "STAGE_PLATFORM"))
+
+    def test_rollout_platform_choices_match_the_offline_image_build_plan(self):
+        build_contract = runpy.run_path(str(ROOT.parents[1] / "scripts" / "image_build_plan.py"))
+        self.assertEqual(PLATFORMS, frozenset(build_contract["PLATFORMS"]))
+
     def test_exact_inputs_and_production_features_stay_disabled(self):
         self.assert_runtime_inputs(self.manifest)
 
@@ -180,6 +191,9 @@ class StagingComposeContract(unittest.TestCase):
     def test_topology_drift_is_caught(self):
         changes = (
             ("web", "ports", ["0.0.0.0:13000:3000"]),
+            ("web", "platform", "linux/amd64"),
+            ("api", "platform", "${STAGE_API_PLATFORM:?Set the API platform}"),
+            ("api", "platform", "${STAGE_PLATFORM:-linux/amd64}"),
             ("api", "ports", ["127.0.0.1:18080:8080"]),
             ("api", "networks", {"backend": {}, "web_oidc_egress": {"gw_priority": 1}}),
             ("web", "read_only", False),

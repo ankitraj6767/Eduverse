@@ -5,6 +5,7 @@ name: eduverse-synthetic-staging
 services:
   web:
     image: ${STAGE_WEB_IMAGE:?Set the reviewed web digest}
+    platform: ${STAGE_PLATFORM:?Set the reviewed image-pair platform}
     user: "1000:1000"
     read_only: true
     cap_drop: [ALL]
@@ -43,6 +44,7 @@ services:
 
   api:
     image: ${STAGE_API_IMAGE:?Set the reviewed API digest}
+    platform: ${STAGE_PLATFORM:?Set the reviewed image-pair platform}
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

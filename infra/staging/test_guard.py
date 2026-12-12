@@ -36,6 +36,7 @@ class GuardTests(unittest.TestCase):
         self.path = Path(working.name).resolve()
         self.env = {
             "STAGE_SCOPE": "synthetic-staging-only",
+            "STAGE_PLATFORM": "linux/amd64",
             "STAGE_WEB_IMAGE": "registry.stage.example.org/eduverse/web@sha256:"
                 + hashlib.sha256(b"synthetic-web-do-not-pull").hexdigest(),
             "STAGE_API_IMAGE": "registry.stage.example.org/eduverse/api@sha256:"
@@ -135,6 +136,21 @@ class GuardTests(unittest.TestCase):
     def test_refuses_live_scope(self):
         self.env["STAGE_SCOPE"] = "production"
         self.rejected("STAGE_SCOPE")
+
+    def test_staging_requires_platform_instead_of_host_default(self):
+        self.env.pop("STAGE_PLATFORM", None)
+        self.rejected("missing settings: STAGE_PLATFORM")
+
+    def test_platform_matches_reviewed_architectures_only(self):
+        for value in ("linux/amd64", "linux/arm64"):
+            with self.subTest(platform=value):
+                self.env["STAGE_PLATFORM"] = value
+                self.validate()
+        for value in ("linux/arm/v7", "windows/amd64", "linux/arm64/v8", "amd64", "linux/AMD64"):
+            with self.subTest(platform=value):
+                self.env["STAGE_PLATFORM"] = value
+                with patch.object(guard, "checked_file", side_effect=AssertionError("mount read")):
+                    self.rejected("STAGE_PLATFORM")
 
     def test_pinned_image_required(self):
         self.env["STAGE_API_IMAGE"] = "registry.stage.example.org/eduverse/api:latest"
