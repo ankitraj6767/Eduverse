@@ -4,6 +4,7 @@ import { academicView, signedSchool } from '../../../../../lib/academic-view';
 import { ApiError } from '../../../../../lib/api';
 import { learnerDayPagePath, learnerDaySelection } from '../../../../../lib/learner-day-timetable';
 import { proveOwnTimetableLearner, readLearnerDay } from '../../../../../lib/learner-day-timetable-api';
+import { personalCalendarUrl } from '../../../../../lib/my-calendar-contracts';
 import { HomeworkFrame } from '../../homework/frame';
 import { RevalidatePrivatePage } from '../../my-report-cards/print-controls';
 
@@ -61,6 +62,10 @@ export default async function LearnerDayPage({ params, searchParams }: {
           </li>)}</ul>
         : <p>No regular periods are recorded for this date.</p>)
         : <p role="status">Recorded regular periods could not be verified for this date. No periods are shown.</p>}
+      {result?.kind === 'verified' &&
+        <p><a className="button secondary" href={personalCalendarUrl(school.id, { from: date, to: date })}>
+          Check published school calendar for this date
+        </a></p>}
       {(!result || result.kind === 'unverified') &&
         <p><a className="button secondary" href={learnerDayPagePath(school.id, date)}>Check this date again</a></p>}
     </section>}

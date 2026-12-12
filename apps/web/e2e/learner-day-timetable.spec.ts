@@ -62,6 +62,38 @@ test('ordinary learner dates stay blank until selected, then exact private perio
   } finally { await mode(request, null); }
 });
 
+test('learner checks the separate published calendar for the same verified date on an explicit click', async ({ page, context, request }) => {
+  await signIn(page, context, 'student');
+  await mode(request, 'whole');
+  const calendar = workspace + '/my-calendar?from=' + date + '&to=' + date;
+  const calendarCalls = async () => (await (await request.get('http://127.0.0.1:8024/health/my-calendar')).json()) as
+    Array<{ tenant: string; from: string; to: string; after: string }>;
+  const before = await calendarCalls();
+  const link = page.getByRole('link', { name: 'Check published school calendar for this date', exact: true });
+  try {
+    await page.goto(screen + '?on=' + date);
+    await expect(page.getByText('Fixture algebra (MATH_2)', { exact: true })).toBeVisible();
+    await expect(page.getByText('It does not confirm publication', { exact: false })).toBeVisible();
+    await expect(link).toHaveAttribute('href', calendar);
+    expect(await calendarCalls()).toEqual(before);
+    expect(await trace(request)).toEqual([proof(), lookup(date), proof()]);
+
+    await link.click();
+    await expect(page.getByRole('heading', { name: 'Published calendar dates' })).toBeVisible();
+    await expect(page.getByLabel('From date')).toHaveValue(date);
+    await expect(page.getByLabel('To date')).toHaveValue(date);
+    await expect(page.getByText('Fixture algebra (MATH_2)', { exact: true })).toHaveCount(0);
+    expect(await calendarCalls()).toEqual([...before, { tenant: schoolId, from: date, to: date, after: '' }]);
+    expect(await trace(request)).toEqual([proof(), lookup(date), proof()]);
+
+    await mode(request, 'wrong-date');
+    await page.goto(screen + '?on=' + date);
+    await expect(page.getByRole('status')).toHaveText(neutral);
+    await expect(link).toHaveCount(0);
+    expect(await calendarCalls()).toEqual([...before, { tenant: schoolId, from: date, to: date, after: '' }]);
+  } finally { await mode(request, null); }
+});
+
 test('ordinary learner opens an exact timetable date even when homework is unavailable', async ({ page, context, request }) => {
   await signIn(page, context, 'student');
   try {

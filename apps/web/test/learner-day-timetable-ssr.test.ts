@@ -35,7 +35,7 @@ const body = {
 };
 type Phase = 'initial' | 'date' | 'fresh';
 
-function fixture(blocked?: Phase, status = 429) {
+function fixture(blocked?: Phase, status = 429, empty = false) {
   const calls: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   let ownReads = 0;
@@ -54,7 +54,7 @@ function fixture(blocked?: Phase, status = 429) {
       return blocked === phase ? response({ private: 'Untrusted failure body' }, status) : response({ displayName: 'Fixture learner' });
     }
     assert.equal(path, day);
-    return blocked === 'date' ? response({ private: 'Untrusted failure body' }, status) : response(body);
+    return blocked === 'date' ? response({ private: 'Untrusted failure body' }, status) : response(empty ? { ...body, regularPeriods: [] } : body);
   };
   function load(file: string): Record<string, unknown> {
     const prior = modules.get(file);
@@ -91,8 +91,9 @@ function fixture(blocked?: Phase, status = 429) {
     typeof import('../app/workspace/[schoolId]/student/timetable/page.tsx');
   return {
     calls,
-    open: async () => renderToStaticMarkup(await page.default({ params: Promise.resolve({ schoolId }),
-      searchParams: Promise.resolve({ on: date }) })),
+    open: async (query: Record<string, string | string[] | undefined> = { on: date }) =>
+      renderToStaticMarkup(await page.default({ params: Promise.resolve({ schoolId }),
+        searchParams: Promise.resolve(query) })),
   };
 }
 
@@ -107,7 +108,7 @@ for (const [stage, expected, label] of stages) test('rate-limited ' + stage + ' 
   const html = await limited.open();
   assert.match(html, label);
   assert.ok(html.includes('href="' + retry + '"'));
-  assert.doesNotMatch(html, /Synthetic algebra|Untrusted failure body|No regular periods are recorded/);
+  assert.doesNotMatch(html, /Synthetic algebra|Untrusted failure body|No regular periods are recorded|Check published school calendar/);
   assert.deepEqual(limited.calls, expected);
 });
 
@@ -125,6 +126,28 @@ test('valid selected day still shows native periods; unauthorized responses do n
   const unavailable = fixture('date', 404);
   const html = await unavailable.open();
   assert.match(html, /Recorded regular periods could not be verified/);
-  assert.doesNotMatch(html, /Check this date again|Synthetic algebra|No regular periods are recorded/);
+  assert.doesNotMatch(html, /Check this date again|Synthetic algebra|No regular periods are recorded|Check published school calendar/);
   assert.deepEqual(unavailable.calls, [membership, own, day]);
+});
+
+
+test('a verified learner day links to its separate published calendar without fetching it on render', async () => {
+  for (const empty of [false, true]) {
+    const verified = fixture(undefined, 429, empty);
+    const html = await verified.open();
+    const href = html.match(/href="([^"]+)">Check published school calendar for this date<[/]a>/)?.[1];
+    assert.ok(href);
+    const calendar = new URL(href.replaceAll('&amp;', '&'), origin);
+    assert.equal(calendar.pathname, '/workspace/' + schoolId + '/my-calendar');
+    assert.deepEqual(Object.fromEntries(calendar.searchParams), { from: date, to: date });
+    assert.match(html, /does not confirm publication, closures/);
+    assert.match(html, empty ? /No regular periods are recorded/ : /Synthetic algebra/);
+    assert.deepEqual(verified.calls, [membership, own, day, own]);
+  }
+  const unselected = fixture();
+  assert.doesNotMatch(await unselected.open({}), /Check published school calendar/);
+  assert.deepEqual(unselected.calls, [membership, own]);
+  const malformed = fixture();
+  await assert.rejects(malformed.open({ on: ['2028-02-29', '2028-03-04'] }), denied);
+  assert.deepEqual(malformed.calls, []);
 });
