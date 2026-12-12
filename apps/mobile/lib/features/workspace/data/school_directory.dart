@@ -96,6 +96,7 @@ part 'member_library_reservation_actions.dart';
 part 'member_library_reservations.dart';
 part 'member_transport.dart';
 part 'assigned_transport_routes.dart';
+part 'staff_transport_assignment.dart';
 part 'assigned_trip_closure.dart';
 part 'campus_catalogue.dart';
 part 'member_transport_trips.dart';
@@ -222,6 +223,8 @@ class SchoolMembership {
   bool get canReadFees =>
       permissions.contains('fees.read') || permissions.contains('fees.manage');
   bool get canReadStudents => permissions.contains('students.read');
+  bool get canReadStaffTransportAssignments =>
+      canReadStudents && permissions.contains('transport.assignments.manage');
   bool get canReadAcademics => permissions.contains('academics.read');
   bool get _hasStaffCalendar =>
       permissions.contains('calendar.read') ||
@@ -295,12 +298,14 @@ class StudentSummary {
     this.id,
     this.number,
     this.displayName,
-    this.placement,
-  );
+    this.placement, [
+    this.transportLearner,
+  ]);
   final String id;
   final String number;
   final String displayName;
   final StudentPlacementLink? placement;
+  final StaffTransportLearner? transportLearner;
 
   factory StudentSummary.fromJson(Map<String, Object?> json) => _parse(json);
 
@@ -455,6 +460,7 @@ class SchoolDirectory {
   final Object _learningAuthority = Object();
   final Object _transportAuthority = Object();
   final Object _assignedTransportAuthority = Object();
+  final Object _staffTransportAssignmentAuthority = Object();
   final Object _campusCatalogueAuthority = Object();
   final Object _announcementsAuthority = Object();
   final _classNoticeAttempts = <_ClassNoticeAttempt>{};
@@ -586,18 +592,31 @@ class SchoolDirectory {
     );
     final current = await proveCurrent();
     ensureCurrent();
-    if (placementScope != null && !current.canReadPlacements) {
-      return StudentPage(
-        List<StudentSummary>.unmodifiable(
-          page.students.map(
-            (row) =>
-                StudentSummary._(row.id, row.number, row.displayName, null),
+    final addTransport =
+        school.canReadStaffTransportAssignments &&
+        before.canReadStaffTransportAssignments &&
+        current.canReadStaffTransportAssignments;
+    final keepPlacements = current.canReadPlacements;
+    if (!addTransport && (keepPlacements || placementScope == null)) {
+      return page;
+    }
+    final transportScope = _staffTransportAssignmentScope(school);
+    return StudentPage(
+      List<StudentSummary>.unmodifiable(
+        page.students.map(
+          (row) => StudentSummary._(
+            row.id,
+            row.number,
+            row.displayName,
+            keepPlacements ? row.placement : null,
+            addTransport
+                ? StaffTransportLearner._(transportScope, row.id)
+                : null,
           ),
         ),
-        page.next,
-      );
-    }
-    return page;
+      ),
+      page.next,
+    );
   }
 
   Future<StudentPage> classRoster(

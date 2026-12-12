@@ -11,6 +11,7 @@ class _PagedStudents extends StatefulWidget {
     required this.load,
     required this.unavailableTitle,
     this.openPlacement,
+    this.loadTransport,
     super.key,
   });
 
@@ -19,6 +20,11 @@ class _PagedStudents extends StatefulWidget {
   final String empty;
   final String unavailableTitle;
   final ValueChanged<StudentPlacementLink>? openPlacement;
+  final Future<StaffTransportAssignment> Function(
+    StaffTransportLearner learner,
+    CancelToken cancel,
+  )?
+  loadTransport;
   final VoidCallback signOut;
   final Future<StudentPage> Function(String? after, CancelToken cancel) load;
 
@@ -33,6 +39,48 @@ class _PagedStudentsState extends State<_PagedStudents> {
   String? _cursor;
   CancelToken? _request;
   Object? _error;
+  StaffTransportLearner? _transportSelection;
+  CancelToken? _transportRequest;
+  StaffTransportAssignment? _assignment;
+  Object? _transportError;
+
+  void _forgetTransport() {
+    _transportRequest?.cancel();
+    _transportRequest = null;
+    _transportSelection = null;
+    _assignment = null;
+    _transportError = null;
+  }
+
+  Future<void> _readTransport(StaffTransportLearner learner) async {
+    final load = widget.loadTransport;
+    if (load == null) return;
+    final cancel = CancelToken();
+    setState(() {
+      _forgetTransport();
+      _transportSelection = learner;
+      _transportRequest = cancel;
+    });
+    bool current() =>
+        mounted &&
+        identical(_transportRequest, cancel) &&
+        identical(_transportSelection, learner) &&
+        !cancel.isCancelled;
+    try {
+      final assignment = await load(learner, cancel);
+      if (!current()) return;
+      setState(() {
+        _transportRequest = null;
+        _assignment = assignment;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _transportRequest = null;
+        _transportError = error;
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -52,12 +100,14 @@ class _PagedStudentsState extends State<_PagedStudents> {
     _ids.clear();
     _numbers.clear();
     _cursor = null;
+    _forgetTransport();
   }
 
   Future<void> _load() async {
     if (_request != null) return;
     final request = CancelToken();
     setState(() {
+      _forgetTransport();
       _request = request;
       _error = null;
     });
@@ -116,16 +166,47 @@ class _PagedStudentsState extends State<_PagedStudents> {
           final place = student.placement;
           final open = widget.openPlacement;
           final hasHistory = place != null && open != null;
+          final tile = ListTile(
+            leading: const Icon(Icons.person_outline),
+            title: Text(student.displayName),
+            subtitle: Text(
+              'Student number: ${student.number}'
+              '${hasHistory ? '\nView placement history' : ''}',
+            ),
+            onTap: hasHistory ? () => open(place) : null,
+            trailing: hasHistory ? const Icon(Icons.chevron_right) : null,
+          );
+          final learner = student.transportLearner;
+          final loadTransport = widget.loadTransport;
+          if (learner == null || loadTransport == null) {
+            return Card(child: tile);
+          }
+          final selected = identical(_transportSelection, learner);
           return Card(
-            child: ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: Text(student.displayName),
-              subtitle: Text(
-                'Student number: ${student.number}'
-                '${hasHistory ? '\nView placement history' : ''}',
-              ),
-              onTap: hasHistory ? () => open(place) : null,
-              trailing: hasHistory ? const Icon(Icons.chevron_right) : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                tile,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      OutlinedButton(
+                        onPressed: selected
+                            ? () => setState(_forgetTransport)
+                            : () => _readTransport(learner),
+                        child: Text(
+                          selected
+                              ? 'Close transport assignment'
+                              : 'View transport assignment',
+                        ),
+                      ),
+                      if (selected) _transportPanel(context, learner),
+                    ],
+                  ),
+                ),
+              ],
             ),
           );
         }
@@ -152,6 +233,59 @@ class _PagedStudentsState extends State<_PagedStudents> {
           ),
         );
       },
+    );
+  }
+
+  Widget _transportPanel(BuildContext context, StaffTransportLearner learner) {
+    final assignment = _assignment;
+    final error = _transportError;
+    final denied =
+        error is DirectoryFailure &&
+        (error.kind == DirectoryFailureKind.forbidden ||
+            error.kind == DirectoryFailureKind.signInRequired);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        if (_transportRequest != null)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Checking this learner’s transport assignment'),
+          )
+        else if (assignment != null) ...[
+          Semantics(
+            header: true,
+            child: const Text('Transport assignment on record'),
+          ),
+          Text('Route: ${assignment.routeLabel}'),
+          Text('Stop: ${assignment.stopLabel}'),
+          if (assignment.pickup case final time?) Text('Pickup: $time'),
+          if (assignment.dropOff case final time?) Text('Drop-off: $time'),
+          Text('School time: ${assignment.timezone}'),
+          Text(
+            'Assigned on: ${MaterialLocalizations.of(context).formatFullDate(assignment.assignedOn)}',
+          ),
+          const Text('This does not confirm live transport service.'),
+          OutlinedButton(
+            onPressed: () => _readTransport(learner),
+            child: const Text('Refresh assignment'),
+          ),
+        ] else ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              denied
+                  ? 'Transport assignment access is no longer available.'
+                  : 'This learner’s transport assignment could not be verified.',
+            ),
+          ),
+          if (!denied)
+            OutlinedButton(
+              onPressed: () => _readTransport(learner),
+              child: const Text('Try assignment again'),
+            ),
+        ],
+      ],
     );
   }
 }

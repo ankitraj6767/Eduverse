@@ -1632,6 +1632,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       openPlacement: school.canReadPlacements
           ? (student) => setState(() => _studentPlacement = student)
           : null,
+      loadTransport: school.canReadStaffTransportAssignments
+          ? (learner, cancel) => widget.runtime.directory
+                .staffTransportAssignment(school, learner, cancel: cancel)
+          : null,
     );
   }
 
