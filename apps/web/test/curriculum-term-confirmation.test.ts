@@ -19,9 +19,13 @@ const body = { label: 'Synthetic term', startsOn: '2027-02-01', endsOn: '2027-04
 const exact = { id: id(3), ...body };
 const membership = '/api/v1/me/schools', years = '/api/v1/schools/' + schoolId + '/academic-years';
 const term = years + '/' + year.id + '/terms', workspace = '/workspace/' + schoolId;
+const subject = years + '/' + year.id + '/subjects';
+const subjectInput = { label: '\u001CSynthetic subject\u001F', code: 'Sci_01' };
+const subjectReceipt = { id: id(5), label: 'Synthetic subject', code: 'SCI_01' };
 type Submit = (state: CurriculumState, form: FormData) => Promise<CurriculumState>;
 
-function fixture(reply: Response, permissions = ['academics.read', 'academics.manage'], visibleYear = true) {
+function fixture(reply: Response, permissions = ['academics.read', 'academics.manage'], visibleYear = true,
+  kind: 'term' | 'subject' = 'term', subjectFields = subjectInput) {
   const calls: string[] = [], revalidated: string[] = [];
   const loaded = new Map<string, Record<string, unknown>>();
   let state: CurriculumState = { kind: 'idle' }, submit: Submit | undefined, resets = 0;
@@ -36,9 +40,9 @@ function fixture(reply: Response, permissions = ['academics.read', 'academics.ma
       return Response.json([{ id: schoolId, slug: 'synthetic-school', displayName: 'Synthetic school', permissions }]);
     if (url.pathname === years && options?.method === 'GET')
       return Response.json(visibleYear ? [year] : [{ ...year, id: id(4) }]);
-    assert.equal(url.pathname, term);
+    assert.equal(url.pathname, kind === 'term' ? term : subject);
     assert.equal(options?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(options?.body)), body);
+    assert.deepEqual(JSON.parse(String(options?.body)), kind === 'term' ? body : subjectFields);
     return reply;
   };
   function load(file: string): Record<string, unknown> {
@@ -69,11 +73,15 @@ function fixture(reply: Response, permissions = ['academics.read', 'academics.ma
   }
   const { CurriculumForm } = load(resolve(web, route, 'form.tsx')) as typeof import('../app/workspace/[schoolId]/curriculum/form.tsx');
   const fields = new FormData();
-  fields.set('label', '  ' + body.label + '  ');
-  fields.set('startsOn', body.startsOn);
-  fields.set('endsOn', body.endsOn);
+  fields.set('label', '  ' + (kind === 'term' ? body.label : subjectFields.label) + '  ');
+  if (kind === 'term') {
+    fields.set('startsOn', body.startsOn);
+    fields.set('endsOn', body.endsOn);
+  } else {
+    fields.set('code', subjectFields.code);
+  }
   return { calls, revalidated, get resets() { return resets; },
-    render: () => renderToStaticMarkup(CurriculumForm({ kind: 'term', schoolId, year })),
+    render: () => renderToStaticMarkup(CurriculumForm({ kind, schoolId, year })),
     async save() { assert.ok(submit); state = await submit(state, fields); return state; },
   };
 }
@@ -122,5 +130,42 @@ test('term duplicate, write denial and stale year do not reset or invalidate', a
   for (const f of [duplicate, denied, stale]) {
     assert.equal(f.resets, 0);
     assert.deepEqual(f.revalidated, []);
+  }
+});
+
+const subjectSubmissions = ['GET ' + membership, 'GET ' + years, 'POST ' + subject];
+
+for (const [name, changed] of [
+  ['a different subject code', { code: 'MATH_01' }],
+  ['a different subject label', { label: 'Other synthetic subject' }],
+  ['literal padding not returned by the native create', { label: 'Synthetic subject\u00A0' }],
+] as const) {
+  test('staff subject setup does not confirm or reset for ' + name, async () => {
+    const f = fixture(Response.json({ ...subjectReceipt, ...changed }, { status: 201 }), undefined, true, 'subject');
+    f.render();
+    assert.deepEqual(await f.save(), { kind: 'error', message: 'We could not confirm the save. Reload the list before trying again.' });
+    assert.match(f.render(), /role="alert"/);
+    assert.doesNotMatch(f.render(), /Subject created/);
+    assert.equal(f.resets, 0);
+    assert.deepEqual(f.revalidated, []);
+    assert.deepEqual(f.calls, subjectSubmissions);
+  });
+}
+
+test('staff subject setup confirms the exact native uppercase and Java-stripped label without another request', async () => {
+  // Java removes the control-character edge in the request, but retains a no-break space
+  // immediately inside it; CSS/JS trimming is not a substitute for exact receipt comparison.
+  for (const [fields, receipt] of [
+    [subjectInput, subjectReceipt],
+    [{ ...subjectInput, label: '\u001C\u00A0Synthetic subject\u001F' },
+      { ...subjectReceipt, label: '\u00A0Synthetic subject' }],
+  ]) {
+    const f = fixture(Response.json(receipt, { status: 201 }), undefined, true, 'subject', fields);
+    f.render();
+    assert.deepEqual(await f.save(), { kind: 'success', message: 'Subject created.' });
+    assert.match(f.render(), /role="status"[^>]*>Subject created/);
+    assert.equal(f.resets, 1);
+    assert.deepEqual(f.revalidated, [workspace + '/curriculum', workspace + '/timetable']);
+    assert.deepEqual(f.calls, subjectSubmissions);
   }
 });

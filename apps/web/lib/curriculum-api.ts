@@ -25,8 +25,17 @@ export async function createTerm(token: string, school: string, year: string, fi
   }
   return term;
 }
+// Curriculum.java persists String.strip() (Java 21 Character.isWhitespace),
+// which differs from JS trim() at e.g. U+001C and non-breaking spaces.
+const javaSubjectEdgeSpace = /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/gu;
+const subjectCreationReceipt = subjectSchema.extend({ label: z.string().min(1).max(100) });
+
 export async function createSubject(token: string, school: string, year: string, fields: z.output<typeof newSubjectSchema>) {
-  return subjectSchema.parse(await post(yearPath(school, year) + '/subjects', token, fields));
+  const subject = subjectCreationReceipt.parse(await post(yearPath(school, year) + '/subjects', token, fields));
+  if (subject.code !== fields.code.toUpperCase() || subject.label !== fields.label.replace(javaSubjectEdgeSpace, '')) {
+    throw new Error('Unconfirmed academic subject');
+  }
+  return subject;
 }
 export async function timetableTerms(token: string, school: string, year: string, cls: string) {
   return z.array(termSchema).max(100).parse(await (await response(classPath(school, year, cls) + '/timetable-terms', token)).json());
