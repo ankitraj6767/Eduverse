@@ -2,7 +2,8 @@ import type {Metadata} from 'next';
 import Link from 'next/link';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
-import {assignmentRouteOptions,assignmentStops,currentTransportAssignment,transportStudentEligibility}
+import {ApiError} from '../../../../../../lib/api';
+import {assignmentRouteOptions,assignmentStops,readCurrentTransportAssignment,transportStudentEligibility,UnverifiedCurrentTransportAssignment}
   from '../../../../../../lib/transport-assignment-api';
 import {ASSIGNMENT_ROUTE_PAGE,staffAssignmentPath,staffAssignmentQuery} from '../../../../../../lib/transport-assignment-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
@@ -20,9 +21,25 @@ export default async function TransportStudent({params,searchParams}:{
   const filter=staffAssignmentQuery.safeParse(await searchParams);
   if(!filter.success)notFound();
   const {school,student,token,base}=await exactTransportStudent(ids.schoolId,ids.studentId);
-  const [current,{eligible}]=await academicView(Promise.all([
-    currentTransportAssignment(token,school.id,student.id),transportStudentEligibility(token,school.id,student.id),
-  ]));
+  const assignment=await academicView(readCurrentTransportAssignment(token,school.id,student.id).then(current=>({current})).catch((error:unknown)=>{
+    if(error instanceof UnverifiedCurrentTransportAssignment||
+      error instanceof ApiError&&[502,503,504].includes(error.status)||
+      error instanceof DOMException&&error.name==='TimeoutError')return null;
+    throw error;
+  }));
+  if(!assignment)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
+    title="Student transport assignment" caption="Private staff transport">
+    <nav className="workspace-tools" aria-label="Transport assignment navigation">
+      <Link className="button secondary" prefetch={false} href={'/workspace/'+school.id+'/students/'+student.id}>Back to student record</Link>
+    </nav>
+    <section className={'panel '+styles.panel} aria-labelledby="assignment-current-unverified">
+      <h2 id="assignment-current-unverified">Current assignment not verified</h2>
+      <p role="status">The current assignment could not be checked. No assignment or change options are shown.</p>
+      <p><a className="button secondary" href={staffAssignmentPath(school.id,student.id,filter.data)}>Retry this exact assignment</a></p>
+    </section>
+  </HomeworkFrame>;
+  const {current}=assignment;
+  const {eligible}=await academicView(transportStudentEligibility(token,school.id,student.id));
   const available=!current&&eligible;
   const options=available?await academicView(assignmentRouteOptions(token,school.id,filter.data.after)):[];
   const rows=options.slice(0,ASSIGNMENT_ROUTE_PAGE);

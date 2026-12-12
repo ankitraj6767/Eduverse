@@ -5,6 +5,8 @@ import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 
 const web=fileURLToPath(new URL('../',import.meta.url));
@@ -68,7 +70,7 @@ function fixture({ack=()=>native(record,201),current=()=>native({},404),granted=
     if(cached)return cached;
     const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
       fileName:file,reportDiagnostics:true,compilerOptions:{
-        module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0',
+        module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,esModuleInterop:true,ignoreDeprecations:'6.0',
       },
     });
     assert.deepEqual(diagnostics,[]);
@@ -78,6 +80,8 @@ function fixture({ack=()=>native(record,201),current=()=>native({},404),granted=
       if(name==='server-only')return {};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='next/cache')return {revalidatePath:(path:string)=>invalidated.push(path)};
+      if(name==='next/link')return {__esModule:true,default:({prefetch,...props}:{prefetch?:boolean})=>createElement('a',props)};
+      if(name.endsWith('.module.css'))return {panel:'panel',items:'items'};
       if(name==='next/navigation')return {
         notFound:()=>{throw new Error('Fixture refused scope');},
         redirect:()=>{throw new Error('Fixture requires sign-in');},
@@ -93,7 +97,13 @@ function fixture({ack=()=>native(record,201),current=()=>native({},404),granted=
   }
   const actions=load(resolve(web,'app/workspace/[schoolId]/students/[studentId]/transport/actions.ts')) as
     typeof import('../app/workspace/[schoolId]/students/[studentId]/transport/actions.ts');
-  return {calls,invalidated,run:async(confirmed=true)=>{
+  return {calls,invalidated,render:async(searchParams:Record<string,string|string[]|undefined>={})=>{
+    const view=load(resolve(web,'app/workspace/[schoolId]/students/[studentId]/transport/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/students/[studentId]/transport/page.tsx');
+    try{return renderToStaticMarkup(await view.default({params:Promise.resolve({schoolId:school,studentId:student}),
+      searchParams:Promise.resolve(searchParams)}));}
+    finally{assert.deepEqual(transportErrors,[]);}
+  },run:async(confirmed=true)=>{
     const form=new FormData();
     if(confirmed)form.set('confirmed','yes');
     form.set('stopId',stop);
@@ -146,6 +156,54 @@ test('review, scoped grant, exact stop and canonical status remain required',asy
     const f=fixture({ack});
     assert.deepEqual(await f.run(),unconfirmed);
     assert.deepEqual(f.calls,[...reads,write]);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+
+
+test('partial current transport assignment keeps only a same-student read-only retry',async()=>{
+  for(const unverifiedResponse of [
+    ()=>native(record,206),
+    ()=>Response.json(record,{status:200,headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-33/80'}}),
+    ()=>Response.json(record),
+    ()=>native({},503),
+  ]){
+    const f=fixture({current:unverifiedResponse});
+    const html=await f.render({after,route});
+    assert.match(html,/Current assignment not verified/);
+    assert.match(html,/Retry this exact assignment/);
+    assert(html.includes('href="'+base+'?after='+after+'&amp;route='+route+'"'));
+    assert.doesNotMatch(html,/Synthetic route|Synthetic stop|No active transport assignment|Choose a published route|Review revocation/);
+    assert.deepEqual(f.calls,[...preflight.slice(0,3),'GET '+exact]);
+    assert.deepEqual(f.invalidated,[]);
+  }
+});
+
+test('an ordinary active assignment and genuine absence preserve the original workflows',async()=>{
+  const active=fixture({current:()=>Response.json(record,{headers:{
+    'Content-Type':'Application/JSON; charset="utf-8"','Cache-Control':'private, no-store',
+  }})});
+  const rendered=await active.render();
+  assert.match(rendered,/Synthetic route/);
+  assert.match(rendered,/Synthetic stop/);
+  assert.match(rendered,/Review revocation/);
+  assert.doesNotMatch(rendered,/Current assignment not verified|Choose a published route/);
+  assert.deepEqual(active.calls,[...preflight.slice(0,3),'GET '+exact,'GET '+exact+'-options']);
+  assert.deepEqual(active.invalidated,[]);
+  const absent=fixture();
+  const selection=await absent.render({after,route});
+  assert.match(selection,/No active transport assignment for this student/);
+  assert.match(selection,/Choose a published route/);
+  assert.doesNotMatch(selection,/Current assignment not verified|Review revocation/);
+  assert.deepEqual(absent.calls,[...preflight.slice(0,3),'GET '+exact,'GET '+exact+'-options',...reads.slice(5)]);
+  assert.deepEqual(absent.invalidated,[]);
+});
+
+test('the current transport page preserves definite sign-in and authority failures',async()=>{
+  for(const [status,message] of [[401,/Fixture requires sign-in/],[403,/Fixture refused scope/]] as const){
+    const f=fixture({current:()=>native(null,status)});
+    await assert.rejects(f.render({after,route}),message);
+    assert.deepEqual(f.calls,[...preflight.slice(0,3),'GET '+exact]);
     assert.deepEqual(f.invalidated,[]);
   }
 });

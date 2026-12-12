@@ -1,6 +1,7 @@
 import 'server-only';
 import {z} from 'zod';
 import {ApiError,response} from './api';
+import {readPrivateHostelTransferJson as readPrivateAssignmentJson} from './hostel-transfer-wire';
 import {transportId} from './transport-staff-contracts';
 import {
   ASSIGNMENT_ROUTE_PAGE,assignmentCapabilitySchema,assignmentRouteSchema,assignmentStopOptions,staffAssignmentSchema,
@@ -35,6 +36,28 @@ export async function currentTransportAssignment(token:string,school:string,stud
     if(error instanceof ApiError&&error.status===404)return null;
     throw error;
   }
+}
+export class UnverifiedCurrentTransportAssignment extends Error {
+  constructor(){super('The exact current transport assignment could not be verified');}
+}
+
+// The rendered staff workflow requires a complete private snapshot. Leave the
+// existing action adapter and its idempotent native replay behavior unchanged.
+export async function readCurrentTransportAssignment(token:string,school:string,student:string){
+  let reply:Response;
+  try{
+    reply=await response(assignment(school,student),token);
+  }catch(error){
+    if(error instanceof ApiError&&error.status===404)return null;
+    throw error;
+  }
+  try{
+    const row=staffAssignmentSchema.parse(await readPrivateAssignmentJson(reply,200,4096));
+    if(row.active)return row;
+  }catch{
+    throw new UnverifiedCurrentTransportAssignment();
+  }
+  throw new UnverifiedCurrentTransportAssignment();
 }
 export async function createTransportAssignment(token:string,school:string,student:string,selection:AssignmentSelection){
   const result=await response(assignment(school,student),token,selection,'POST');

@@ -3564,7 +3564,11 @@ const requestHandler = async (request, response) => {
     if(side!=='assignment')return json(404,{});
     const active=[...fixtureAssignments.values()].find((row)=>row.active&&row.student===exact);
     const show=({student,...row})=>({...row,otherStudent:'never-show-another-student'});
-    if(request.method==='GET')return active?json(200,show(active)):json(404,{});
+    if(request.method==='GET'){
+      // This exact native assignment read emits private no-store on success.
+      if(active)response.setHeader('Cache-Control','no-store');
+      return active?json(200,show(active)):json(404,{});
+    }
     if(request.method==='POST'&&!assignmentId){
       if(active)return json(409,{});
       const input=JSON.parse(await read(request));
