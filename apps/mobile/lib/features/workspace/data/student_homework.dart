@@ -211,10 +211,14 @@ extension StudentHomeworkDirectory on SchoolDirectory {
     MyStudentAccess student,
     StudentHomework task, {
     CancelToken? cancel,
-  }) async => _getObject(
+  }) async => _read(
     '${_ownHomeworkPath(school, student, task)}/submission',
     cancel: cancel,
-    parse: (json) => StudentHomeworkAnswer._parse(task, json),
+    requireCompleteResponse: true,
+    parse: (json) {
+      if (json is! Map<String, Object?>) throw _invalid;
+      return StudentHomeworkAnswer._parse(task, json);
+    },
   );
 
   /// One attempt only; even a 401 or network timeout must not replay a write.
@@ -280,6 +284,11 @@ extension StudentHomeworkDirectory on SchoolDirectory {
         ),
       );
       if (!current()) throw signIn;
+      if (response.headers.map.keys.any(
+        (header) => header.toLowerCase() == 'content-range',
+      )) {
+        throw unconfirmed;
+      }
       final body = response.data;
       if (body is! Map<String, Object?>) throw unconfirmed;
       final saved = StudentHomeworkAnswer._parse(task, body);

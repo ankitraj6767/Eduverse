@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -38,6 +39,25 @@ Map<String, Object?> _answer(int revision, String answer) => {
   'revision': revision,
   'submittedAt': '2028-02-28T09:30:00+05:30',
 };
+
+class _HomeworkEnvelopeAdapter extends DirectoryAdapter {
+  _HomeworkEnvelopeAdapter(super.reply, {required this.isRanged});
+
+  final bool Function(RequestOptions) isRanged;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (isRanged(options)) {
+      response.headers['Content-Range'] = ['bytes 0-49/99'];
+    }
+    return response;
+  }
+}
 
 void main() {
   late FakeAuth auth;
@@ -617,6 +637,175 @@ void main() {
     expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
   });
 
+  const recordedCheck = 'Check whether an answer is recorded';
+  const submitted = 'A private envelope attempt';
+  const partialSaved = 'A partial answer must remain private';
+  const peerSaved = 'A separate recorded answer must remain private';
+
+  testWidgets('ranged successful PUT stays unconfirmed and never resends', (
+    tester,
+  ) async {
+    final adapter = _HomeworkEnvelopeAdapter(
+      (request) => switch (request.path) {
+        _memberships => (200, [activeMember]),
+        _proof => (200, _student),
+        _tasks => (200, [_task(1)]),
+        _submission when request.method == 'PUT' => (
+          200,
+          _answer(1, submitted),
+        ),
+        _submission => (200, _answer(2, peerSaved)),
+        _ => (404, null),
+      },
+      isRanged: (request) =>
+          request.path == _submission && request.method == 'PUT',
+    );
+    await openHomework(tester, adapter);
+    await tapInList(tester, 'Seed observation 1');
+    await edit(tester, submitted);
+    await tapInList(tester, 'Review answer');
+    await tapInList(tester, 'Submit answer');
+    expect(
+      find.textContaining('The submission could not be confirmed'),
+      findsOneWidget,
+    );
+    expect(find.text(submitted), findsNothing);
+    expect(find.text('Revise answer'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _submission).map((r) => r.method),
+      ['PUT'],
+    );
+    await tapInList(tester, recordedCheck);
+    expect(
+      find.textContaining('This does not confirm which attempt was saved'),
+      findsOneWidget,
+    );
+    expect(find.text(peerSaved), findsNothing);
+    expect(find.text('Write answer'), findsNothing);
+    expect(find.text('Revise answer'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _submission).map((r) => r.method),
+      ['PUT', 'GET'],
+    );
+  });
+
+  for (final status in [206, 200]) {
+    testWidgets(
+      'partial $status exact GET stays neutral until a manual full read',
+      (tester) async {
+        var complete = false;
+        final adapter = _HomeworkEnvelopeAdapter(
+          (request) => switch (request.path) {
+            _memberships => (200, [activeMember]),
+            _proof => (200, _student),
+            _tasks => (200, [_task(1)]),
+            _submission when request.method == 'PUT' => (500, null),
+            _submission =>
+              complete
+                  ? (200, _answer(2, peerSaved))
+                  : (status, _answer(2, partialSaved)),
+            _ => (404, null),
+          },
+          isRanged: (request) =>
+              !complete &&
+              status == 200 &&
+              request.path == _submission &&
+              request.method == 'GET',
+        );
+        await openHomework(tester, adapter);
+        await tapInList(tester, 'Seed observation 1');
+        await edit(tester, submitted);
+        await tapInList(tester, 'Review answer');
+        await tapInList(tester, 'Submit answer');
+        await tapInList(tester, recordedCheck);
+        expect(
+          find.text(
+            'A recorded answer could not be verified. Nothing was sent again.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('The school has a recorded answer'),
+          findsNothing,
+        );
+        expect(find.text(partialSaved), findsNothing);
+        expect(find.text(submitted), findsNothing);
+        expect(find.text('Write answer'), findsNothing);
+        expect(find.text('Revise answer'), findsNothing);
+        final trace = adapter.requests.where((r) => r.path == _submission);
+        expect(trace.map((r) => r.method), ['PUT', 'GET']);
+
+        complete = true;
+        await tapInList(tester, recordedCheck);
+        expect(
+          find.textContaining('This does not confirm which attempt was saved'),
+          findsOneWidget,
+        );
+        expect(find.text(peerSaved), findsNothing);
+        expect(find.text(partialSaved), findsNothing);
+        expect(find.text('Write answer'), findsNothing);
+        expect(find.text('Revise answer'), findsNothing);
+        expect(trace.map((r) => r.method), ['PUT', 'GET', 'GET']);
+        for (final request in trace.skip(1)) {
+          expect(request.data, isNull);
+          expect(request.queryParameters, isEmpty);
+          expect(request.followRedirects, isFalse);
+        }
+      },
+    );
+  }
+
+  testWidgets('relock cancels pending manual verification after one PUT', (
+    tester,
+  ) async {
+    final pending = Completer<(int, Object?)>();
+    final adapter = DirectoryAdapter(
+      (request) => switch (request.path) {
+        _memberships => (200, [activeMember]),
+        _proof => (200, _student),
+        _tasks => (200, [_task(1)]),
+        _submission when request.method == 'PUT' => (500, null),
+        _submission => pending.future,
+        _ => (404, null),
+      },
+    );
+    await openHomework(tester, adapter);
+    await tapInList(tester, 'Seed observation 1');
+    await edit(tester, submitted);
+    await tapInList(tester, 'Review answer');
+    await tapInList(tester, 'Submit answer');
+    final check = find.text(recordedCheck).hitTestable();
+    await tester.scrollUntilVisible(
+      check,
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(check);
+    for (var i = 0; i < 25 && adapter.requests.last.method != 'GET'; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    final request = adapter.requests.last;
+    expect(request.path, _submission);
+    expect(request.method, 'GET');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(request.cancelToken?.isCancelled, isTrue);
+    pending.complete((200, _answer(2, peerSaved)));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('The school has a recorded answer'),
+      findsNothing,
+    );
+    expect(find.text(submitted), findsNothing);
+    expect(find.text(peerSaved), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _submission).map((r) => r.method),
+      ['PUT', 'GET'],
+    );
+  });
+
   for (final readable in [true, false]) {
     testWidgets(
       'uncertain homework uses only optional exact read and keeps editing blocked (${readable ? 'recorded' : 'unavailable'})',
@@ -722,9 +911,10 @@ void main() {
       dio.httpClientAdapter = adapter;
       await signIn();
       final student = await directory.myStudent(school);
-      final selected = (await directory.myStudentHomework(school, student))
-          .tasks
-          .single;
+      final selected = (await directory.myStudentHomework(
+        school,
+        student,
+      )).tasks.single;
       Future<bool> check() => directory.recheckOwnHomeworkRecordedStatus(
         school,
         student,
