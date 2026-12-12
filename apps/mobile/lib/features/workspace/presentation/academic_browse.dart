@@ -32,6 +32,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assignedTripClosure,
     required this.campusCatalogue,
     required this.notices,
+    required this.schoolNoticeDraft,
     required this.hostel,
     required this.conferences,
     required this.operations,
@@ -89,6 +90,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
   final VoidCallback notices;
+  final VoidCallback schoolNoticeDraft;
   final VoidCallback hostel;
   final VoidCallback conferences;
   final VoidCallback operations;
@@ -191,6 +193,14 @@ class _SchoolTools extends StatelessWidget {
         allowed: true,
         open: notices,
       ),
+      if (school.canEditSchoolNoticeDraft)
+        _tool(
+          icon: Icons.edit_note_outlined,
+          label: 'Edit a known school-wide draft',
+          description: 'Review and edit an existing private notice by its exact reference.',
+          allowed: true,
+          open: schoolNoticeDraft,
+        ),
       _tool(
         icon: Icons.edit_note_outlined,
         label: 'My homework',

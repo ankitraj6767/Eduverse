@@ -33,6 +33,7 @@ part 'assigned_classes_view.dart';
 part 'staff_assigned_learning_view.dart';
 part 'attendance_correction_review_view.dart';
 part 'staff_class_announcements_view.dart';
+part 'staff_school_notice_draft_view.dart';
 part 'assigned_timetable_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
@@ -156,6 +157,7 @@ enum _WorkspaceArea {
   assignedTripClosure,
   campusCatalogue,
   notices,
+  schoolNoticeDraft,
   hostel,
   conferences,
   operations,
@@ -833,6 +835,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   runtime: widget.runtime,
                 ),
                 _WorkspaceArea.notices => _noticesPage(school),
+                _WorkspaceArea.schoolNoticeDraft =>
+                  _StaffSchoolNoticeDraftView(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
                 _WorkspaceArea.curriculumObjectives =>
@@ -1091,6 +1099,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.conferences),
                   hostel: () => setState(() => _area = _WorkspaceArea.hostel),
                   notices: () => setState(() => _area = _WorkspaceArea.notices),
+                  schoolNoticeDraft: () => setState(() => _area = _WorkspaceArea.schoolNoticeDraft),
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
                   assignedTransportRoutes: () => setState(

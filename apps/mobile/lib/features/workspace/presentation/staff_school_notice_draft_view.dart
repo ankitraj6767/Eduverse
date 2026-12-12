@@ -1,0 +1,274 @@
+part of 'workspace_screen.dart';
+
+class _StaffSchoolNoticeDraftView extends StatefulWidget {
+  const _StaffSchoolNoticeDraftView({
+    super.key,
+    required this.school,
+    required this.runtime,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffSchoolNoticeDraftView> createState() =>
+      _StaffSchoolNoticeDraftViewState();
+}
+
+class _StaffSchoolNoticeDraftViewState
+    extends State<_StaffSchoolNoticeDraftView> {
+  final _life = CancelToken();
+  final _reference = TextEditingController();
+  final _title = TextEditingController();
+  final _body = TextEditingController();
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  StaffSchoolNoticeDraft? _draft;
+  ReviewedSchoolNoticeDraft? _review;
+  SchoolNoticeDraftOutcome? _outcome;
+  bool _lookupFailed = false, _cannotReview = false, _busy = false;
+
+  bool get _current =>
+      mounted &&
+      !_life.isCancelled &&
+      identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) &&
+      _school.canEditSchoolNoticeDraft &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void dispose() {
+    _life.cancel();
+    _reference.dispose();
+    _title.dispose();
+    _body.dispose();
+    super.dispose();
+  }
+
+  Future<void> _lookup() async {
+    if (!_current || _busy || _draft != null) return;
+    final reference = _reference.text;
+    setState(() {
+      _busy = true;
+      _lookupFailed = false;
+    });
+    try {
+      final draft = await _runtime.directory.openKnownSchoolNoticeDraft(
+        _school,
+        reference,
+        cancel: _life,
+      );
+      if (!_current) return;
+      setState(() {
+        _draft = draft;
+        _reference.clear();
+        _title.text = draft.title;
+        _body.text = draft.body;
+      });
+    } catch (_) {
+      if (_current) setState(() => _lookupFailed = true);
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _prepare() async {
+    final draft = _draft;
+    if (!_current || _busy || draft == null || _outcome != null) return;
+    setState(() {
+      _busy = true;
+      _cannotReview = false;
+    });
+    try {
+      final confirmed = await _runtime.directory.reviewSchoolNoticeDraftEdit(
+        _school,
+        draft,
+        _title.text,
+        _body.text,
+        cancel: _life,
+      );
+      if (_current) setState(() => _review = confirmed);
+    } on DirectoryFailure catch (error) {
+      if (!_current) return;
+      setState(() {
+        if (error.kind == DirectoryFailureKind.forbidden ||
+            error.kind == DirectoryFailureKind.signInRequired) {
+          _outcome = SchoolNoticeDraftOutcome.denied;
+        } else {
+          _cannotReview = true;
+        }
+      });
+    } catch (_) {
+      if (_current) setState(() => _cannotReview = true);
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _apply({required bool check}) async {
+    final reviewed = _review;
+    if (!_current ||
+        _busy ||
+        reviewed == null ||
+        (check
+            ? _outcome != SchoolNoticeDraftOutcome.unconfirmed
+            : _outcome != null)) {
+      return;
+    }
+    setState(() => _busy = true);
+    final directory = _runtime.directory;
+    final outcome = await (check
+        ? directory.checkReviewedSchoolNoticeDraft(
+            _school,
+            reviewed,
+            cancel: _life,
+          )
+        : directory.saveReviewedSchoolNoticeDraft(
+            _school,
+            reviewed,
+            cancel: _life,
+          ));
+    if (!_current) return;
+    setState(() {
+      _busy = false;
+      _outcome = outcome;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    if (_busy) return const _Busy();
+    final outcome = _outcome;
+    final reviewed = _review;
+    if (outcome != null) {
+      final (heading, detail) = switch (outcome) {
+        SchoolNoticeDraftOutcome.saved => (
+          'Private draft edit saved',
+          'Only the school-wide draft was edited. Nothing was published or sent.',
+        ),
+        SchoolNoticeDraftOutcome.observed => (
+          'These exact changes are recorded on the private draft',
+          'This was a read-only check. It does not identify which request saved the changes.',
+        ),
+        SchoolNoticeDraftOutcome.unconfirmed => (
+          'Draft edit could not be confirmed',
+          'Your text is kept in this review. You can check the same draft without sending another edit.',
+        ),
+        SchoolNoticeDraftOutcome.denied => (
+          'This exact school-wide draft is unavailable',
+          'Current access could not be verified. No record or result is shown.',
+        ),
+        SchoolNoticeDraftOutcome.notSent => (
+          'The reviewed draft changed',
+          'No new edit was sent from this review. Reopen the current draft before making a new review.',
+        ),
+      };
+      return _Notice(
+        heading,
+        detail,
+        actions: [
+          if (outcome == SchoolNoticeDraftOutcome.unconfirmed &&
+              reviewed != null)
+            ('Check this exact draft', () => _apply(check: true)),
+        ],
+      );
+    }
+    if (reviewed != null) {
+      return _List(
+        count: 5,
+        item: (_, index) => switch (index) {
+          0 => const _Heading(
+            'Review private school-wide draft',
+            'Nothing will be published or sent.',
+          ),
+          1 => Text(reviewed.title),
+          2 => Text(reviewed.body),
+          3 => FilledButton(
+            onPressed: () => _apply(check: false),
+            child: const Text('Confirm private draft edit'),
+          ),
+          _ => OutlinedButton(
+            onPressed: () => setState(() => _review = null),
+            child: const Text('Keep editing draft text'),
+          ),
+        },
+      );
+    }
+    if (_draft == null) {
+      return _List(
+        count: 4,
+        item: (_, index) => switch (index) {
+          0 => const _Heading(
+            'Edit a known school-wide draft',
+            'Private drafts only',
+          ),
+          1 => TextField(
+            controller: _reference,
+            maxLength: 36,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(
+              labelText: 'Existing draft reference',
+            ),
+            onSubmitted: (_) => _lookup(),
+          ),
+          2 => FilledButton(
+            onPressed: _lookup,
+            child: const Text('Open exact private draft'),
+          ),
+          _ =>
+            _lookupFailed
+                ? const Text(
+                    'This exact school-wide draft could not be verified.',
+                  )
+                : const Text(
+                    'Use the exact draft reference already available in the school staff workspace.',
+                  ),
+        },
+      );
+    }
+    return _List(
+      count: 5,
+      item: (_, index) => switch (index) {
+        0 => const _Heading(
+          'Edit private draft text',
+          'School-wide draft only · Not published',
+        ),
+        1 => TextField(
+          controller: _title,
+          maxLength: 160,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Draft title'),
+        ),
+        2 => TextField(
+          controller: _body,
+          maxLength: 8000,
+          minLines: 3,
+          maxLines: 8,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Draft text'),
+        ),
+        3 => FilledButton(
+          onPressed: _prepare,
+          child: const Text('Review draft edit'),
+        ),
+        _ =>
+          _cannotReview
+              ? const Text(
+                  'The exact draft or proposed plain text could not be verified. No edit was sent.',
+                )
+              : const Text(
+                  'This does not change the audience, publish the draft or send a notification.',
+                ),
+      },
+    );
+  }
+}
