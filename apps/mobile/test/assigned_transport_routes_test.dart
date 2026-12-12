@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -23,6 +25,13 @@ const _entry = 'Assigned transport routes';
 const _permission = 'transport.routes.assigned';
 const _manage = 'transport.routes.manage';
 const _read = 'transport.routes.read';
+const _tripGrant = 'transport.trips.assigned';
+const _tripManage = 'transport.trips.manage';
+const _tripCaps = '$_base/assigned-trip-capabilities';
+final _selectedTrips = '$_base/assigned-routes/${_id(1)}/trips';
+const _viewTrips = 'Check today’s trip records';
+const _today = '2028-02-29';
+const _tomorrow = '2028-03-01';
 const _scheduledStop = 'Synthetic North stop';
 String _id(int n) => 'fca98bf2-815e-4a6a-a5b7-${n.toString().padLeft(12, '0')}';
 
@@ -77,6 +86,70 @@ Map<String, Object?> _capability({
   };
 }
 
+Map<String, Object?> _trip(int n, String direction, String state) => {
+  'id': _id(120 + n),
+  'serviceOn': _today,
+  'direction': direction,
+  'state': state,
+  'revision': state == 'READY' ? 0 : 2,
+};
+
+class _AssignedDayAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  List<String> grants = [_permission, _tripGrant];
+  String today = _today;
+  int exactStatus = 200;
+  bool exactRanged = false;
+  int listStatus = 200;
+  bool listingRanged = false;
+  bool listingShared = false;
+  List<Map<String, Object?>> records = [
+    _trip(1, 'PICKUP', 'ENDED'),
+    _trip(2, 'DROP_OFF', 'READY'),
+  ];
+  Future<void> Function()? listResponse;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final isTripList = path == _selectedTrips;
+    if (isTripList) await listResponse?.call();
+    final (status, body) = switch (path) {
+      membershipPath => (200, [_member(grants)]),
+      _tripCaps => (
+        200,
+        {
+          'canRead': true,
+          'canPlan': false,
+          'schoolToday': today,
+          'timezone': _zone,
+        },
+      ),
+      _ when isTripList => (listStatus, records),
+      _ when path == _exact && exactStatus != 200 => (exactStatus, null),
+      _ => _ordinary(options),
+    };
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': [isTripList && listingShared ? 'public' : 'no-store'],
+        if ((isTripList && listingRanged) || (path == _exact && exactRanged))
+          'content-range': ['bytes 0-10/499'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -95,7 +168,7 @@ void main() {
     dio.close(force: true);
   });
 
-  Future<void> start(DirectoryAdapter adapter) async {
+  Future<void> start(HttpClientAdapter adapter) async {
     dio.httpClientAdapter = adapter;
     await session.restore();
     await session.signIn();
@@ -122,7 +195,7 @@ void main() {
 
   Future<void> open(
     WidgetTester tester,
-    DirectoryAdapter adapter, {
+    HttpClientAdapter adapter, {
     bool choose = true,
   }) async {
     await start(adapter);
@@ -439,6 +512,7 @@ void main() {
       final adapter = DirectoryAdapter(_ordinary);
       await open(tester, adapter);
       expect(find.textContaining('not live tracking'), findsOneWidget);
+      expect(find.text(_viewTrips), findsNothing);
       expect(adapter.requests.where((r) => r.path == _exact), isEmpty);
       await tap(tester, 'Synthetic route 1');
       expect(find.text('Scheduled school wall time: $_zone'), findsOneWidget);
@@ -495,4 +569,192 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
     },
   );
+
+  testWidgets(
+    'read exact current trip states with no write or roster request',
+    (tester) async {
+      final adapter = _AssignedDayAdapter();
+      await open(tester, adapter);
+      await tap(tester, 'Synthetic route 1');
+      expect(find.textContaining(_scheduledStop), findsOneWidget);
+      expect(
+        adapter.requests.where(
+          (r) => r.path == _tripCaps || r.path == _selectedTrips,
+        ),
+        isEmpty,
+      );
+
+      expect(find.text(_viewTrips), findsOneWidget);
+      await tap(tester, _viewTrips);
+      expect(find.text('Recorded trip states'), findsOneWidget);
+      expect(find.text('School day: $_today · $_zone'), findsOneWidget);
+      expect(find.text('Ended'), findsOneWidget);
+      expect(find.text('Ready'), findsOneWidget);
+      expect(find.textContaining(_id(121)), findsNothing);
+      expect(find.text('Confirm ending this trip record'), findsNothing);
+      expect(find.textContaining(_scheduledStop), findsNothing);
+      final list = adapter.requests.singleWhere(
+        (r) => r.path == _selectedTrips,
+      );
+      expect(list.queryParameters, {'from': _today, 'to': _today, 'limit': 3});
+      expect(
+        adapter.requests
+            .skip(adapter.requests.indexOf(list) + 1)
+            .map((r) => r.path),
+        containsAllInOrder([_exact, _tripCaps]),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(adapter.requests.any((r) => r.path.contains('/riders')), isFalse);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(_scheduledStop), findsOneWidget);
+      expect(find.text('Recorded trip states'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _selectedTrips),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets('no dated action for plan-only or broad-dispatch staff', (
+    tester,
+  ) async {
+    final adapter = _AssignedDayAdapter()
+      ..grants = [_permission, _tripGrant, _tripManage];
+    await open(tester, adapter);
+    await tap(tester, 'Synthetic route 1');
+    expect(find.textContaining(_scheduledStop), findsOneWidget);
+    expect(find.text(_viewTrips), findsNothing);
+    expect(
+      adapter.requests.where(
+        (r) => r.path == _tripCaps || r.path == _selectedTrips,
+      ),
+      isEmpty,
+    );
+  });
+
+  testWidgets('incomplete source plan cannot offer the dated read', (
+    tester,
+  ) async {
+    final adapter = _AssignedDayAdapter()..exactRanged = true;
+    await open(tester, adapter);
+    await tap(tester, 'Synthetic route 1');
+    expect(find.text(_viewTrips), findsNothing);
+    expect(find.textContaining(_scheduledStop), findsNothing);
+    expect(
+      adapter.requests.where(
+        (r) => r.path == _tripCaps || r.path == _selectedTrips,
+      ),
+      isEmpty,
+    );
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('lost exact plan on refresh hides old states without write', (
+    tester,
+  ) async {
+    final adapter = _AssignedDayAdapter();
+    await open(tester, adapter);
+    await tap(tester, 'Synthetic route 1');
+    await tap(tester, _viewTrips);
+    expect(find.text('Ended'), findsOneWidget);
+    adapter.exactStatus = 404;
+    await tap(tester, 'Check today’s records again');
+    expect(find.text('Ended'), findsNothing);
+    expect(find.text('Ready'), findsNothing);
+    expect(find.text('Recorded trip states'), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  test(
+    'rejects partial or shared list and date rollover before delivery',
+    () async {
+      final adapter = _AssignedDayAdapter();
+      await start(adapter);
+      final permitted = SchoolMembership.fromJson(
+        _member([_permission, _tripGrant]),
+      );
+      final page = await directory.assignedTransportRoutes(
+        permitted,
+        cancel: CancelToken(),
+      );
+      final plan = await directory.assignedTransportRouteDetail(
+        permitted,
+        page.routes.single,
+        cancel: CancelToken(),
+      );
+      Future<AssignedTransportDay> read() => directory.readAssignedTransportDay(
+        permitted,
+        plan,
+        cancel: CancelToken(),
+      );
+
+      adapter.listStatus = 206;
+      await expectLater(read(), invalid);
+      adapter.listStatus = 200;
+      adapter.listingRanged = true;
+      await expectLater(read(), invalid);
+      adapter.listingRanged = false;
+      adapter.listingShared = true;
+      await expectLater(read(), invalid);
+      adapter.listingShared = false;
+      adapter.listResponse = () async {
+        adapter.today = _tomorrow;
+      };
+      await expectLater(read(), forbidden);
+
+      adapter.today = _today;
+      adapter.listResponse = null;
+      adapter.records = [
+        {..._trip(1, 'PICKUP', 'ENDED'), 'serviceOn': _tomorrow},
+      ];
+      await expectLater(read(), invalid);
+      adapter.records = [];
+      expect((await read()).records, isEmpty);
+      adapter.grants = [_permission];
+      final before = adapter.requests
+          .where((r) => r.path == _selectedTrips)
+          .length;
+      await expectLater(read(), forbidden);
+      expect(
+        adapter.requests.where((r) => r.path == _selectedTrips),
+        hasLength(before),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets('late trip completion after lock does not display old states', (
+    tester,
+  ) async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final adapter = _AssignedDayAdapter()
+      ..listResponse = () async {
+        entered.complete();
+        await release.future;
+      };
+    await open(tester, adapter);
+    await tap(tester, 'Synthetic route 1');
+    await tap(tester, _viewTrips, settle: false);
+    for (var i = 0; i < 40 && !entered.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(entered.isCompleted, isTrue);
+    final old = adapter.requests.singleWhere((r) => r.path == _selectedTrips);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(old.cancelToken?.isCancelled, isTrue);
+    release.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Recorded trip states'), findsNothing);
+    expect(find.text('Ended'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _selectedTrips),
+      hasLength(1),
+    );
+  });
 }
