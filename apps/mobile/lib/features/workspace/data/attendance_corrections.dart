@@ -237,6 +237,7 @@ extension AttendanceCorrectionsDirectory on SchoolDirectory {
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
       badRequest: _invalidDate,
+      requireCompleteResponse: true,
       parse: AttendanceCorrection._parse,
     );
     var previous = after?._last;

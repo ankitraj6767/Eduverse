@@ -461,6 +461,100 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (label, status, uncertainSubmit) in [
+    ('206', 206, false),
+    ('200 with range', 200, true),
+  ]) {
+    testWidgets(
+      'partial requester history ($label) retries the same day without a write',
+      (tester) async {
+        var reads = 0;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path != _corrections) return standard(r);
+          if (r.method == 'POST') return (503, null);
+          reads++;
+          return reads == 1 ? (status, []) : (200, [_request(1)]);
+        });
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) {
+              final request = response.requestOptions;
+              if (request.path == _corrections && request.method == 'GET') {
+                response.headers.set('Cache-Control', 'no-store');
+                if (reads == 1 && status == 200) {
+                  response.headers.set('Content-Range', 'items 0-0/1');
+                }
+              }
+              handler.next(response);
+            },
+          ),
+        );
+        await mount(tester, adapter);
+        if (uncertainSubmit) {
+          await fill(tester);
+          await tapInList(tester, 'Submit correction request');
+          expect(find.text('Request could not be confirmed'), findsOneWidget);
+          await tapInList(tester, 'Review correction requests');
+        } else {
+          await tapInList(tester, 'Attendance correction requests');
+        }
+        expect(
+          find.text('Correction requests could not be verified'),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'No correction requests are available for this class and date.',
+          ),
+          findsNothing,
+        );
+        expect(find.text('Reason: $_reason'), findsNothing);
+        expect(reads, 1);
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        final pending = find.text('Status: Pending review').hitTestable();
+        await tester.scrollUntilVisible(pending, 110);
+        expect(pending, findsOneWidget);
+        expect(
+          find.textContaining('Request submitted for review.'),
+          findsNothing,
+        );
+        expect(find.text('Approve'), findsNothing);
+        final history = adapter.requests
+            .where((r) => r.path.endsWith('/corrections') && r.method == 'GET')
+            .toList();
+        expect(history.map((r) => r.path), [_corrections, _corrections]);
+        for (final request in history) {
+          expect(request.queryParameters, {'limit': 50});
+        }
+        expect(
+          adapter.requests.where((r) => r.method != 'GET'),
+          hasLength(uncertainSubmit ? 1 : 0),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('request history denial never displays rows or an empty result', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == _corrections && r.method == 'GET'
+          ? (403, [_request(1)])
+          : standard(r),
+    );
+    await mount(tester, adapter);
+    await tapInList(tester, 'Attendance correction requests');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text('Status: Pending review'), findsNothing);
+    expect(find.text('Reason: $_reason'), findsNothing);
+    expect(find.textContaining('No correction requests'), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('stale result clears form and requires roster reload', (
     tester,
   ) async {
