@@ -9,9 +9,9 @@ final class HomeworkFeedbackSubmissionInconsistent implements Exception {
 }
 
 /// Bound a released feedback read to the submission already on screen.
-/// A missing feedback response is ambiguous until the exact submission is
-/// freshly rechecked. It may have changed, become unavailable, or still be
-/// current with no released feedback. Nothing here reads another assignment.
+/// A feedback response, present or absent, is not current until the same
+/// exact submission is freshly rechecked. It may have changed or become
+/// unavailable while feedback was loading. No other assignment is read.
 Future<({A? changedAnswer, F? feedback})?>
 readBoundHomeworkFeedback<A extends Object, F extends Object>({
   required A shown,
@@ -41,9 +41,10 @@ readBoundHomeworkFeedback<A extends Object, F extends Object>({
 
   final feedback = await readFeedback(before);
   if (!isCurrent()) return null;
-  if (feedback != null) return (changedAnswer: null, feedback: feedback);
 
   final after = await readAnswer();
   if (!isCurrent()) return null;
-  return (changedAnswer: newerThanShown(after) ? after : null, feedback: null);
+  return newerThanShown(after)
+      ? (changedAnswer: after, feedback: null)
+      : (changedAnswer: null, feedback: feedback);
 }

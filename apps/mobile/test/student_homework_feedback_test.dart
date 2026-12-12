@@ -255,10 +255,10 @@ void main() {
       await tester.scrollUntilVisible(grade, 100);
       expect(find.text(_comment), findsOneWidget);
       expect(find.text(_id), findsNothing);
-      expect(adapter.requests.takeLastTwo().map((r) => r.path), [
-        _submit,
-        _feedback,
-      ]);
+      expect(
+        adapter.requests.skip(adapter.requests.length - 3).map((r) => r.path),
+        [_submit, _feedback, _submit],
+      );
       blocked = true;
       await tapInList(tester, 'Refresh feedback', -100);
       expect(find.text('Access no longer available'), findsOneWidget);
@@ -288,6 +288,143 @@ void main() {
     expect(find.text('Score: 8 out of 10'), findsNothing);
     expect(find.text('My saved answer 3'), findsOneWidget);
   });
+
+  testWidgets(
+    'released feedback is discarded when the same owned answer changes during read',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var ownRevision = 3;
+      final adapter = DirectoryAdapter(
+        (request) => switch (request.path) {
+          _submit => (200, _answer(ownRevision)),
+          _feedback => pending.future,
+          _ => standard(request),
+        },
+      );
+      await openTask(tester, adapter);
+      final start = adapter.requests.length;
+      final button = find.text('Check feedback').hitTestable();
+      await tester.scrollUntilVisible(button, 100);
+      await tester.tap(button);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _feedback; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.last.path, _feedback);
+      expect(find.text(_comment), findsNothing);
+      ownRevision = 4;
+      pending.complete((200, _grade));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('The submitted answer changed elsewhere'),
+        findsOneWidget,
+      );
+      expect(find.text('My saved answer 4'), findsOneWidget);
+      expect(find.text('My saved answer 3'), findsNothing);
+      expect(find.text('Score: 8 out of 10'), findsNothing);
+      expect(find.text(_comment), findsNothing);
+      expect(adapter.requests.skip(start).map((r) => (r.method, r.path)), [
+        ('GET', _submit),
+        ('GET', _feedback),
+        ('GET', _submit),
+      ]);
+    },
+  );
+
+  for (final status in [206, 200]) {
+    testWidgets(
+      'final same answer proof must have complete matching stamp $status',
+      (tester) async {
+        var checkCount = 0;
+        var feedbackAnswered = false;
+        var repair = false;
+        final adapter = DirectoryAdapter((request) {
+          if (request.path == _feedback) {
+            feedbackAnswered = true;
+            return (200, _grade);
+          }
+          if (request.path == _submit) {
+            checkCount++;
+            if (!repair && feedbackAnswered) {
+              return status == 206
+                  ? (206, _answer(3))
+                  : (
+                      200,
+                      {..._answer(3), 'answer': 'Inconsistent synthetic stamp'},
+                    );
+            }
+            return (200, _answer(3));
+          }
+          return standard(request);
+        });
+        await openTask(tester, adapter);
+        final start = adapter.requests.length;
+        await tapInList(tester, 'Check feedback');
+        expect(
+          find.text('Feedback could not be verified. Try again.'),
+          findsOneWidget,
+        );
+        expect(find.text(_comment), findsNothing);
+        expect(find.text('Score: 8 out of 10'), findsNothing);
+        expect(find.text('Inconsistent synthetic stamp'), findsNothing);
+        expect(find.text('My saved answer 3'), findsOneWidget);
+        repair = true;
+        await tapInList(tester, 'Refresh feedback');
+        expect(find.text('Score: 8 out of 10'), findsOneWidget);
+        expect(find.text(_comment), findsOneWidget);
+        expect(checkCount, 5);
+        expect(adapter.requests.skip(start).map((r) => (r.method, r.path)), [
+          ('GET', _submit),
+          ('GET', _feedback),
+          ('GET', _submit),
+          ('GET', _submit),
+          ('GET', _feedback),
+          ('GET', _submit),
+        ]);
+      },
+    );
+  }
+
+  testWidgets(
+    'relock cancels final positive answer proof before any grade appears',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var feedbackRead = false;
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == _feedback) {
+          feedbackRead = true;
+          return (200, _grade);
+        }
+        if (request.path == _submit && feedbackRead) return pending.future;
+        return standard(request);
+      });
+      await openTask(tester, adapter);
+      final start = adapter.requests.length;
+      final button = find.text('Check feedback').hitTestable();
+      await tester.scrollUntilVisible(button, 100);
+      await tester.tap(button);
+      for (var i = 0; i < 25 && adapter.requests.length < start + 3; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests.skip(start).map((r) => (r.method, r.path)), [
+        ('GET', _submit),
+        ('GET', _feedback),
+        ('GET', _submit),
+      ]);
+      final finalRead = adapter.requests.last;
+      expect(find.text(_comment), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(finalRead.cancelToken?.isCancelled, isTrue);
+      pending.complete((200, _answer(3)));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_comment), findsNothing);
+      expect(find.text('Score: 8 out of 10'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   testWidgets(
     'feedback 404 rechecks exact answer and surfaces a concurrent revision instead',
@@ -575,8 +712,4 @@ void main() {
     expect(find.text('Graph interpretation'), findsNothing);
     expect(adapter.requests.length, before);
   });
-}
-
-extension on List<RequestOptions> {
-  Iterable<RequestOptions> takeLastTwo() => skip(length - 2);
 }
