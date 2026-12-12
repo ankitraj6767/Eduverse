@@ -8,7 +8,7 @@ import { canOpenAcademicPlacement } from '../../../../lib/academic-placement-ent
 import { key, sessionToken } from '../../../../lib/auth';
 import { cursorSchema, schoolIdSchema } from '../../../../lib/contracts';
 import { attendanceCorrectionOptions } from '../../../../lib/attendance-correction-api';
-import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
+import { CORRECTIONS_DECIDE, CORRECTIONS_REQUEST, correctionExactCursor, correctionQuery, correctionsUrl } from '../../../../lib/attendance-correction-contracts';
 import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
 import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { EduverseMark } from '../../../mark';
@@ -105,6 +105,15 @@ export default async function ClassAttendance({ params, searchParams }: {
   const workspace = '/workspace/' + school.id;
   const placementRow = placement ? pageRows.find((row) => row.studentId === placement.studentId) : undefined;
   const placementAnchor = 'student-from-placement';
+  const correctionMarkAfter = placementRow?.status && placementRow.revision !== null &&
+      placementRow.revision < Number.MAX_SAFE_INTEGER && correctionOptions?.canRequest &&
+      school.permissions.includes(CORRECTIONS_REQUEST)
+    ? correctionExactCursor(placementRow.studentId) : null;
+  // The authorized correction picker orders recorded marks by UUID, not roster
+  // student number. Open its ordinary exact selection only for a valid predecessor.
+  const markAfter = correctionQuery.shape.markAfter.safeParse(correctionMarkAfter);
+  const placementCorrection = scope && placementRow && markAfter.success && markAfter.data
+    ? correctionsUrl(scope, { markAfter: markAfter.data, student: placementRow.studentId }) : null;
   const classPath = workspace + '/academics?' + new URLSearchParams({ ...classQuery, ...(placement ? { placement:placement.selection } : {}) });
   const attendancePath = workspace + '/attendance';
   const pageUrl = (date: string, after?: string) => attendancePath + '?' + new URLSearchParams({
@@ -160,6 +169,7 @@ export default async function ClassAttendance({ params, searchParams }: {
           return <li key={row.studentId} id={isPlacementRow ? placementAnchor : undefined} tabIndex={isPlacementRow ? -1 : undefined}>
             <div><strong>{row.displayName}</strong><p className="hint">Student number: {row.studentNumber}</p></div>
             <div><p className="attendance-status">{mark ? attendanceStatusLabels[mark.status] : 'Not marked'}</p>
+              {isPlacementRow && placementCorrection && <a className="text-link" href={placementCorrection}>Open correction for this recorded mark</a>}
               {canMarkDate && (!mark || canEditRecorded) && <MarkEditor key={date + ':' + row.studentId} studentName={row.displayName + ' (' + row.studentNumber + ')'}
                 context={{ schoolId: school.id, yearId: year.id, classId: classRecord.id, date, studentId: row.studentId }} current={mark} initialOnly={!canEditRecorded} />}
             </div>

@@ -51,6 +51,8 @@ const roster=classes+'/'+classroom.id+'/students',apply=years+'/'+year.id+'/stud
 const provenanceApi=(learner:string)=>roster+'/'+learner+'/placement-provenance';
 const directory='/workspace/'+school.id,profile=directory+'/students/'+student.id,academics=directory+'/academics';
 const attendance=directory+'/attendance', attendanceDay='2026-11-27';
+const correctionsApi=classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/corrections';
+const sourceMarksApi=correctionsApi+'/source-marks', correctionGrant='attendance.corrections.request';
 const attendanceRows=Array.from({length:25},(_,i)=>({studentId:id(300+i),studentNumber:'AT-'+String(i).padStart(3,'0'),
   displayName:'Synthetic attendance record '+i,status:null,revision:null}));
 
@@ -62,11 +64,12 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
   reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
+  correctionHandoff?:{canRequest?:boolean; source?:'matching'|'neighbor'|'denied'};
 }={}){
   const calls:{path:string;query:Record<string,string>;method:string;body?:string}[]=[],revalidated:string[]=[],prepared:Change[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -135,6 +138,18 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       schoolToday:'2026-11-27',timezone:'Asia/Kolkata',academicYearStartsOn:year.startsOn,academicYearEndsOn:year.endsOn,
       placementRecordedAt:'2026-09-27T13:05:02+05:30',outgoingPromotionRecordedAt:null,
     });
+    if(correctionHandoff&&path===correctionsApi+'/capabilities') return Response.json({
+      canRequest:correctionHandoff.canRequest!==false,canDecide:true,requiresApprovalForExisting:true,
+      yearLabel:year.label,classLabel:classroom.label,section:classroom.section,
+    });
+    if(correctionHandoff&&path===correctionsApi)return Response.json([]);
+    if(correctionHandoff&&path===sourceMarksApi){
+      if(correctionHandoff.source==='denied')return new Response(null,{status:403});
+      const marks=[...(correctionHandoff.source==='neighbor'?[]:[
+        {studentId:student.id,studentName:student.displayName,status:'LATE',revision:2},
+      ]),{studentId:other.id,studentName:other.displayName,status:'PRESENT',revision:6}];
+      return Response.json(marks.filter(row=>row.studentId>(url.searchParams.get('after')??'')));
+    }
     if(path.endsWith('/attendance/'+attendanceDay+'/roster')) {
       assert.ok([classroom.id,assignedElsewhere.id].some(classId=>path===classes+'/'+classId+'/attendance/'+attendanceDay+'/roster'));
       const failure=attendanceRosterFailures[nextRosterRead++];
@@ -174,6 +189,10 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {key:()=>secret,sessionToken:async()=>token,appOrigin:()=>origin};
       if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(path===resolve(web,'app/workspace/[schoolId]/attendance/corrections/forms'))return {
+        RequestMarkCorrection:({mark}:{mark:{studentId:string;revision:number}})=>createElement('p',
+          {'data-synthetic-correction':mark.studentId,'data-revision':mark.revision},'Private synthetic review form'),
+      };
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionUpdateForm:()=>assert.fail('Fixture must not display a case write'),};
       if(path===resolve(web,'app/workspace/[schoolId]/academics/form'))return {
@@ -196,7 +215,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:(query?:Query)=>page('students/[studentId]',query),academics:(query:Query)=>page('academics',query),
-    attendance:(query:Query)=>page('attendance',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
+    attendance:(query:Query)=>page('attendance',query),corrections:(query:Query)=>page('attendance/corrections',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
     reports:(query:Query,routeSchool?:string)=>page('report-cards',query,routeSchool),
     provenance:(query:Query)=>page('academics/placement-provenance',query),
     renderPlacementForm(change:Change,state:AcademicState={kind:'idle'}){
@@ -809,6 +828,46 @@ test('dated attendance jumps only to the exact newly placed student once their v
   assert.ok(f.calls.every(({method})=>method==='GET'));
 });
 
+
+test('dated placement attendance opens only the exact authorized recorded correction without a preparatory read',async()=>{
+  const grants=[...admissionGrants,'attendance.read',correctionGrant];
+  const place=await exactPlacement();
+  const f=fixture({permissions:grants,existingPlacements:[placed()],attendancePagingTarget:true,correctionHandoff:{}});
+  const source=fromClass(await f.academics({...attendanceScope,placement:place}));
+  const first=await f.attendance({...source.query,date:attendanceDay});
+  assert.doesNotMatch(first,/Open correction for this recorded mark/);
+  const next=extract(first,'Next roster page');
+  f.calls.length=0;
+  const found=await f.attendance(next.query);
+  const exact=extract(found,'Open correction for this recorded mark');
+  assert.deepEqual(exact,{path:attendance+'/corrections',query:{...attendanceScope,date:attendanceDay,
+    markAfter:id(1),student:student.id}});
+  assert.deepEqual(f.paths(),[member,years,classes,classes+'/'+classroom.id+'/attendance/'+attendanceDay+'/roster',correctionsApi+'/capabilities']);
+  f.calls.length=0;
+  const review=await f.corrections(exact.query);
+  assert.match(review,RegExp('data-synthetic-correction="'+student.id+'" data-revision="2"'));
+  assert.match(review,/Synthetic enrolled learner · Recorded as Late · Revision 2/);
+  assert.doesNotMatch(review,/Synthetic other learner|data-revision="6"/);
+  assert.deepEqual(f.paths(),[member,correctionsApi+'/capabilities',correctionsApi,sourceMarksApi]);
+  assert.deepEqual(f.calls.at(-1)?.query,{limit:'21',after:id(1)});
+  assert.ok(f.calls.every(({method,body})=>method==='GET'&&body===undefined));
+  for(const source of ['neighbor','denied'] as const){
+    const unavailable=fixture({permissions:grants,correctionHandoff:{source}});
+    await assert.rejects(unavailable.corrections(exact.query),denied);
+    assert.ok(unavailable.calls.every(({method})=>method==='GET'));
+  }
+  for(const [permissions,canRequest] of [
+    [grants.filter(g=>g!==correctionGrant).concat('attendance.corrections.decide'),true],
+    [grants,false],
+  ] as const){
+    const reader=fixture({permissions,existingPlacements:[placed()],attendancePagingTarget:true,correctionHandoff:{canRequest}});
+    const dated=await reader.attendance(next.query);
+    assert.doesNotMatch(dated,/Open correction for this recorded mark/);
+    assert.match(dated,/Attendance corrections/);
+  }
+  const noHandoff=await f.attendance({year:year.id,class:classroom.id,date:attendanceDay,after:attendanceRows[23].studentNumber});
+  assert.doesNotMatch(noHandoff,/Open correction for this recorded mark/);
+});
 
 const placedAttendanceRow={studentId:student.id,studentNumber:student.studentNumber,displayName:student.displayName,
   status:'PRESENT',revision:1};
