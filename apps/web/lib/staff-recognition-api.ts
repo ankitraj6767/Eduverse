@@ -34,8 +34,21 @@ export async function readRecognitionList(token:string,scope:RecognitionScope,af
   if(rows.some((row,i)=>row.id<=(i?rows[i-1].id:after??'')))throw Error('Unexpected recognition list order');
   return rows;
 }
+export class IncompleteRecognitionDetail extends Error {}
 export async function readExactRecognition(token:string,scope:RecognitionScope,record:string){
-  const row=staffRecognitionRow.parse(await(await response(exact(scope,record),token)).json());
+  const result=await response(exact(scope,record),token);
+  const mediaType=result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+  if(result.status!==200||result.headers.has('content-range')||mediaType!=='application/json'){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteRecognitionDetail();
+  }
+  let raw:unknown;
+  try{raw=await result.json();}
+  catch(cause:unknown){
+    if(cause instanceof SyntaxError)throw new IncompleteRecognitionDetail();
+    throw cause;
+  }
+  const row=staffRecognitionRow.parse(raw);
   if(row.id!==record)throw Error('Unexpected recognition record');
   return row;
 }

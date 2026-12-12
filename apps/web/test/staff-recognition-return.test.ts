@@ -29,6 +29,8 @@ function fixture({read=true,liveRead=true,detailStatus=200,publish=false,record=
   const calls:{path:string;query:Record<string,string>}[]=[];
   const writes:string[]=[];
   let actionsReply=()=>Response.json(actionFlags);
+  let detailReply=()=>detailStatus===200?Response.json(record,{headers:{'Cache-Control':'no-store'}}):
+    new Response(null,{status:detailStatus});
   const fetched=async(url:URL,options:RequestInit)=>{
     assert.equal(url.origin,origin);
     assert.equal(options.cache,'no-store');
@@ -54,7 +56,7 @@ function fixture({read=true,liveRead=true,detailStatus=200,publish=false,record=
     if(current===detail+'/actions')return actionsReply();
     assert.equal(current,detail);
     assert.deepEqual(query,{});
-    return detailStatus===200?Response.json(record):new Response(null,{status:detailStatus});
+    return detailReply();
   };
   const modules=new Map<string,Record<string,unknown>>();
   function load(file:string):Record<string,unknown>{
@@ -98,7 +100,8 @@ function fixture({read=true,liveRead=true,detailStatus=200,publish=false,record=
     form.set('confirmed','yes');
     return actions.changeKnownRecognition({schoolId,studentId},record,form);
   };
-  return {calls,writes,render,change,setActions(reply:()=>Response){actionsReply=reply;} };
+  return {calls,writes,render,change,setActions(reply:()=>Response){actionsReply=reply;},
+    setDetail(reply:()=>Response){detailReply=reply;} };
 }
 
 function follow(html:string,label:string){
@@ -155,6 +158,59 @@ test('direct recognition stays on the first page and a return hint cannot change
       options.liveRead===false?[member,caps]:[member,caps,detail]);
     assert.ok(refused.calls.every(({query})=>Object.keys(query).length===0));
   }
+});
+
+test('staff exact recognition retries unverifiable detail without showing a row or requesting actions',async()=>{
+  const route=path+'/'+tail.id;
+  const requested=[member,caps,detail];
+  const pending=[
+    ()=>Response.json(tail,{status:206}),
+    ()=>Response.json(tail,{headers:{'Content-Range':'bytes 0-50/300'}}),
+    ()=>new Response(JSON.stringify(tail),{headers:{'Content-Type':'text/plain'}}),
+    ()=>new Response('{"id":',{headers:{'Content-Type':'application/json'}}),
+    ...[502,503,504].map(status=>()=>new Response(null,{status})),
+    ()=>{throw new DOMException('Synthetic timeout','TimeoutError');},
+  ];
+  for(const reply of pending){
+    const f=fixture({publish:true});
+    f.setDetail(reply);
+    const unresolved=await f.render(route,{after:anchor});
+    assert.match(unresolved,/This exact recognition could not be verified/);
+    assert.doesNotMatch(unresolved,/Synthetic recognition 21|Synthetic historical class|2026-02-11|Revision 2|Exact review control/);
+    const retry=follow(unresolved,'Check this recognition again');
+    assert.deepEqual(retry,{route,query:{after:anchor}});
+    assert.deepEqual(follow(unresolved,'Back to this student&#x27;s recognition'),{route:path,query:{after:anchor}});
+    assert.deepEqual(f.calls.splice(0).map(({path})=>path),requested);
+    f.setDetail(()=>Response.json(tail,{headers:{'Cache-Control':'no-store','Content-Type':'Application/JSON; charset=UTF-8'}}));
+    const recovered=await f.render(retry.route,retry.query);
+    assert.match(recovered,/Synthetic recognition 21.*Released privately.*Revision 2.*Exact review control.*WITHDRAWN/s);
+    assert.deepEqual(f.calls.map(({path})=>path),[...requested,detail+'/actions']);
+    assert.deepEqual(f.writes,[]);
+  }
+  for(const status of [401,403,404]){
+    const f=fixture({publish:true,detailStatus:status});
+    await assert.rejects(f.render(route,{after:anchor}),denied);
+    assert.deepEqual(f.calls.map(({path})=>path),requested);
+    assert.deepEqual(f.writes,[]);
+  }
+  const wrong=fixture({publish:true,record:{...tail,id:id(900)}});
+  await assert.rejects(wrong.render(route,{after:anchor}),/Unexpected recognition record/);
+  assert.deepEqual(wrong.calls.map(({path})=>path),requested);
+  assert.deepEqual(wrong.writes,[]);
+});
+
+test('staff exact recognition rejects incomplete current preflight before the existing reviewed transition',async()=>{
+  const f=fixture({publish:true});
+  f.setDetail(()=>Response.json(tail,{headers:{'Content-Range':'bytes 0-50/300'}}));
+  const refused=await f.change();
+  assert.equal(refused.kind,'invalid');
+  assert.match(refused.message??'',/Nothing was submitted/);
+  assert.deepEqual(f.calls.splice(0).map(({path})=>path),[member,caps,detail]);
+  assert.deepEqual(f.writes,[]);
+  f.setDetail(()=>Response.json(tail,{headers:{'Cache-Control':'no-store'}}));
+  assert.equal((await f.change()).kind,'saved');
+  assert.deepEqual(f.calls.map(({path})=>path),[member,caps,detail,detail+'/actions']);
+  assert.deepEqual(f.writes,[detail+'/state']);
 });
 
 test('a temporary or incomplete review-options read preserves exact authorized recognition without an action',async()=>{

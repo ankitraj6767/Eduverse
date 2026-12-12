@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../../lib/api';
-import {IncompleteRecognitionActions,readExactRecognition,readRecognitionActions} from '../../../../../../../lib/staff-recognition-api';
+import {IncompleteRecognitionActions,IncompleteRecognitionDetail,readExactRecognition,readRecognitionActions} from '../../../../../../../lib/staff-recognition-api';
 import {recognitionId,recognitionKindLabel,recognitionScope,recognitionStateLabel,recognitionTransitions,staffRecognitionPath}
   from '../../../../../../../lib/staff-recognition-contracts';
 import {HomeworkFrame} from '../../../../homework/frame';
@@ -17,9 +17,18 @@ export default async function ExactRecognition({params,searchParams}:{
   const after=recognitionId.optional().safeParse((await searchParams).after);
   if(!scope.success||!record.success)notFound();
   const {school,token,grants}=await staffRecognitionAccess(scope.data.schoolId,'canRead');
-  const row=await academicView(readExactRecognition(token,scope.data,record.data));
   // This is only a list return, not part of this record's selector or authority.
-  const listAfter=after.success&&after.data&&after.data<row.id?after.data:undefined;
+  const listAfter=after.success&&after.data&&after.data<record.data?after.data:undefined;
+  const row=await academicView(readExactRecognition(token,scope.data,record.data)).catch<null>((error:unknown)=>{
+    if(error instanceof IncompleteRecognitionDetail||(error instanceof ApiError&&[502,503,504].includes(error.status))||
+      (error instanceof DOMException&&error.name==='TimeoutError'))return null;
+    throw error;
+  });
+  if(row===null)return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Exact positive recognition" caption="Positive achievements">
+    <p role="alert">This exact recognition could not be verified. No recognition details or review options are shown.</p>
+    <p><a href={staffRecognitionPath(scope.data,record.data,listAfter)}>Check this recognition again</a></p>
+    <p><a href={staffRecognitionPath(scope.data,undefined,listAfter)}>Back to this student's recognition</a></p>
+  </HomeworkFrame>;
   const terminal=row.state==='WITHDRAWN'||row.state==='DECLINED';
   const unverified=Symbol('unverified recognition review options');
   const actions=!terminal&&(grants.canReview||grants.canPublish)?
