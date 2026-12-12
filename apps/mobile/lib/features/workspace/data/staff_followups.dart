@@ -647,6 +647,9 @@ extension StaffFollowupsDirectory on SchoolDirectory {
       },
       cancel: cancel,
       retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
       parse: (raw) {
         if (raw is! List || raw.length > _followupPageSize) throw _invalid;
         final result = <StaffFollowupRecord>[];

@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable, Size;
 
 import 'my_children_test.dart' show membershipPath;
+import 'support/staff_followup_create_trace.dart' show followupTraceJson;
 import 'workspace_directory_test.dart'
     show DirectoryAdapter, allowedSchool, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
@@ -67,10 +68,10 @@ Map<String, Object?> _record(
   _ => (404, null),
 };
 
-// The existing relock control opens an OPEN row. Match the native private
-// exact C/E/C envelope for this one fixture; terminal read fixtures are unchanged.
-class _PrivateOpenFollowupAdapter extends DirectoryAdapter {
-  _PrivateOpenFollowupAdapter(super.reply);
+// Match the actual private, no-store staff controller responses.
+class _FollowupReadAdapter extends DirectoryAdapter {
+  _FollowupReadAdapter(super.reply, {this.listResponse});
+  final ResponseBody? Function(RequestOptions)? listResponse;
 
   @override
   Future<ResponseBody> fetch(
@@ -78,8 +79,13 @@ class _PrivateOpenFollowupAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
+    final custom = options.path == _mine ? listResponse?.call(options) : null;
+    if (custom != null) {
+      requests.add(options);
+      return custom;
+    }
     final reply = await super.fetch(options, data, cancel);
-    if (options.path == _cap || options.path == _exact) {
+    if ({_cap, _mine, _exact}.contains(options.path)) {
       reply.headers['cache-control'] = ['no-store'];
     }
     return reply;
@@ -147,10 +153,101 @@ void main() {
     if (view) await tap(tester, 'My operational follow-ups');
   }
 
+  for (final (name, status, headers) in [
+    ('partial status', 206, <String, List<String>>{}),
+    (
+      'partial content range',
+      200,
+      {
+        'content-range': ['items 0-0/7'],
+      },
+    ),
+    (
+      'nonprivate response',
+      200,
+      {
+        'cache-control': ['public'],
+      },
+    ),
+    (
+      'wrong media',
+      200,
+      {
+        'content-type': ['text/plain'],
+      },
+    ),
+  ]) {
+    test('follow-up history refuses $name without reporting empty', () async {
+      final adapter = _FollowupReadAdapter(
+        _standard,
+        listResponse: (_) => followupTraceJson(status, [], overrides: headers),
+      );
+      await signIn(adapter);
+      await expectLater(
+        directory.ownStaffFollowups(
+          school,
+          state: StaffFollowupState.dismissed,
+        ),
+        invalid,
+      );
+      expect(adapter.requests.map((r) => r.path), [_cap, _mine]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 30,
+        'state': 'DISMISSED',
+      });
+    });
+  }
+
+  testWidgets(
+    'incomplete dismissed history retries exact page without writes',
+    (tester) async {
+      var complete = false;
+      final adapter = _FollowupReadAdapter(
+        _standard,
+        listResponse: (request) {
+          if (request.queryParameters['state'] != 'DISMISSED') return null;
+          if (!request.queryParameters.containsKey('afterId')) {
+            return followupTraceJson(200, [
+              for (var i = 1; i <= 30; i++) _record(i, state: 'DISMISSED'),
+            ]);
+          }
+          return complete
+              ? followupTraceJson(200, [_record(31, state: 'DISMISSED')])
+              : followupTraceJson(206, []);
+        },
+      );
+      await open(tester, adapter);
+      await tester.tap(find.text('Dismissed'));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Next page');
+      expect(find.text('My follow-ups could not be verified'), findsOneWidget);
+      expect(find.text('No more matching follow-ups.'), findsNothing);
+      expect(find.text('New follow-up'), findsNothing);
+      expect(find.text(_label), findsNothing);
+      complete = true;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text(_label), findsOneWidget);
+      final reads = adapter.requests.where(
+        (r) => r.path == _mine && r.queryParameters.containsKey('afterId'),
+      );
+      expect(reads, hasLength(2));
+      for (final read in reads) {
+        expect(read.queryParameters, {
+          'state': 'DISMISSED',
+          'limit': 30,
+          'afterDueOn': _due,
+          'afterId': _id(30),
+        });
+      }
+      expect(adapter.requests.map((r) => r.method).toSet(), {'GET'});
+    },
+  );
+
   test(
     'own list and exact detail reprove capability; recorded date and historical zone unchanged',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _FollowupReadAdapter(
         (r) => r.path == _exact
             ? (200, _record(1, state: 'COMPLETED'))
             : _standard(r),
@@ -186,7 +283,7 @@ void main() {
   test(
     'opaque ordered pair cursor travels only with same filter, school and current epoch',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _FollowupReadAdapter(
         (r) => switch (r.path) {
           _mine when r.queryParameters.containsKey('afterId') => (
             200,
@@ -253,7 +350,7 @@ void main() {
       var capabilityBlocked = true;
       var revokeAfterExact = false;
       var sawExact = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _FollowupReadAdapter((r) {
         if (r.path == _cap &&
             (capabilityBlocked || (revokeAfterExact && sawExact))) {
           return (403, null);
@@ -287,7 +384,7 @@ void main() {
       Object rows = [_record(1)];
       Object exact = _record(1);
       Object cap = _capability();
-      final adapter = DirectoryAdapter(
+      final adapter = _FollowupReadAdapter(
         (r) => switch (r.path) {
           _cap => (200, cap),
           _mine => (200, rows),
@@ -351,7 +448,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.binding.setSurfaceSize(const Size(365, 705));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      final adapter = DirectoryAdapter(
+      final adapter = _FollowupReadAdapter(
         (r) => r.path == _exact
             ? (200, _record(1, state: 'COMPLETED'))
             : _standard(r),
@@ -383,7 +480,7 @@ void main() {
 
   testWidgets('late exact result cannot appear after app lock', (tester) async {
     final pending = Completer<(int, Object?)>();
-    final adapter = _PrivateOpenFollowupAdapter(
+    final adapter = _FollowupReadAdapter(
       (r) => r.path == _exact ? pending.future : _standard(r),
     );
     await open(tester, adapter);
