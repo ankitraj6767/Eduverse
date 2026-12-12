@@ -35,6 +35,7 @@ const _open = {
 final _closed = {..._open, 'state': 'COMPLETED', 'revision': 2};
 final _dismissed = {..._open, 'state': 'DISMISSED', 'revision': 2};
 const _receipt = {'id': _id, 'state': 'COMPLETED', 'revision': 2};
+const _dismissReceipt = {'id': _id, 'state': 'DISMISSED', 'revision': 2};
 const _range = {
   'content-range': ['items 0-0/2'],
 };
@@ -101,8 +102,10 @@ List<_Step> _submit() => [_c(), _e()];
 
 /// Fail the test even if the adapter assertion was sanitized by transport.
 final class _Trace implements HttpClientAdapter {
-  _Trace(Iterable<_Step> script) : _steps = Queue.of(script);
+  _Trace(Iterable<_Step> script, {this.expectedTerminal = 'COMPLETED'})
+    : _steps = Queue.of(script);
   final Queue<_Step> _steps;
+  final String expectedTerminal;
   final _violations = <Object>[];
   int puts = 0;
 
@@ -140,7 +143,7 @@ final class _Trace implements HttpClientAdapter {
         }
         expect(jsonDecode(utf8.decode(wire.takeBytes())), {
           'expectedRevision': 1,
-          'state': 'COMPLETED',
+          'state': expectedTerminal,
         });
       } else {
         expect(body, isNull);
@@ -194,8 +197,8 @@ void main() {
     dio.close(force: true);
   });
 
-  _Trace fixture(List<_Step> script) {
-    final trace = _Trace(script);
+  _Trace fixture(List<_Step> script, {String expectedTerminal = 'COMPLETED'}) {
+    final trace = _Trace(script, expectedTerminal: expectedTerminal);
     dio.httpClientAdapter = trace;
     return trace;
   }
@@ -663,4 +666,255 @@ void main() {
       trace.done(writes: 1);
     },
   );
+  group('explicit own Dismiss action, never delete or repeat', () {
+    Future<ReviewedStaffFollowupDismissal> reviewDismissal() async =>
+        directory.prepareOwnStaffFollowupDismissal(
+          school,
+          await selected(),
+          lifetime: lifetime,
+        );
+
+    test(
+      'dismisses one overdue exact own OPEN item and keeps it readable',
+      () async {
+        final started = Completer<RequestOptions>();
+        final pending = Completer<ResponseBody>();
+        final trace = fixture([
+          ..._list(),
+          ..._review(),
+          _c(),
+          _pending(_exact, 'GET', started, pending),
+          _put(200, _dismissReceipt),
+          _e(200, _dismissed),
+          _c(),
+          _c(),
+          _e(200, _dismissed),
+          _c(),
+        ], expectedTerminal: 'DISMISSED');
+        final review = await reviewDismissal();
+        expect(trace.puts, 0);
+        final submitted = directory.dismissReviewedOwnStaffFollowup(
+          school,
+          review,
+        );
+        await started.future;
+        await expectLater(
+          directory.dismissReviewedOwnStaffFollowup(school, review),
+          throwsA(same(StaffFollowupDismissalIssue.unconfirmed)),
+        );
+        expect(trace.puts, 0);
+        pending.complete(followupTraceJson(200, _open));
+        final result = await submitted;
+        expect(result.disposition, StaffFollowupDismissalDisposition.dismissed);
+        expect(result.record.state, StaffFollowupState.dismissed);
+        expect(result.record.dueOn, DateTime.utc(2028, 2, 29));
+        expect(result.record.recordedZone, 'America/Los_Angeles');
+        expect(result.record.priority, StaffFollowupPriority.high);
+        final retained = await directory.readOwnStaffFollowup(
+          school,
+          result.record,
+          cancel: lifetime,
+        );
+        expect(retained.state, StaffFollowupState.dismissed);
+        expect(retained.dueOn, result.record.dueOn);
+        await expectLater(
+          directory.dismissReviewedOwnStaffFollowup(school, review),
+          throwsA(same(StaffFollowupDismissalIssue.unconfirmed)),
+        );
+        trace.done(writes: 1);
+      },
+    );
+
+    test(
+      'retains normal Complete and never dismisses an already-completed row',
+      () async {
+        final trace = fixture([
+          ..._list(),
+          ..._review(),
+          ..._review(),
+          ..._submit(),
+          _put(200, _receipt),
+          _e(200, _closed),
+          _c(),
+          _c(),
+          _e(200, _closed),
+        ]);
+        final own = await selected();
+        final completion = await directory.prepareOwnStaffFollowupCompletion(
+          school,
+          own,
+          lifetime: lifetime,
+        );
+        final dismissal = await directory.prepareOwnStaffFollowupDismissal(
+          school,
+          own,
+          lifetime: lifetime,
+        );
+        final result = await directory.completeReviewedOwnStaffFollowup(
+          school,
+          completion,
+        );
+        expect(
+          result.disposition,
+          StaffFollowupCompletionDisposition.markedComplete,
+        );
+        expect(result.record.state, StaffFollowupState.completed);
+        await expectLater(
+          directory.dismissReviewedOwnStaffFollowup(school, dismissal),
+          throwsA(same(StaffFollowupDismissalIssue.stale)),
+        );
+        trace.done(writes: 1);
+      },
+    );
+
+    for (final (name, wrongReceipt, actual) in [
+      ('Complete receipt', _put(200, _receipt), _closed),
+      (
+        'wrong Dismissed revision',
+        _put(200, {..._dismissReceipt, 'revision': 1}),
+        _dismissed,
+      ),
+      (
+        'wrong exact ID',
+        _put(200, {
+          ..._dismissReceipt,
+          'id': '3baed394-76d5-41ed-8568-000000000002',
+        }),
+        _open,
+      ),
+      ('partial', _put(206, _dismissReceipt), _dismissed),
+      ('ranged', _put(200, _dismissReceipt, _range), _dismissed),
+      ('conflicting status', _put(409, _dismissReceipt), _open),
+    ]) {
+      test(
+        '$name never claims dismissal; one exact current read is neutral',
+        () async {
+          final trace = fixture([
+            ..._list(),
+            ..._review(),
+            ..._submit(),
+            wrongReceipt,
+            _e(200, actual),
+            _c(),
+          ], expectedTerminal: 'DISMISSED');
+          final dismissal = await reviewDismissal();
+          await expectLater(
+            directory.dismissReviewedOwnStaffFollowup(school, dismissal),
+            throwsA(same(StaffFollowupDismissalIssue.checkExactFollowup)),
+          );
+          await expectLater(
+            directory.dismissReviewedOwnStaffFollowup(school, dismissal),
+            throwsA(same(StaffFollowupDismissalIssue.unconfirmed)),
+          );
+          final checked = await directory
+              .checkReviewedOwnStaffFollowupDismissal(school, dismissal);
+          expect(
+            checked.disposition,
+            StaffFollowupDismissalDisposition.observedCurrentState,
+          );
+          expect(checked.record.state.name.toUpperCase(), actual['state']);
+          await expectLater(
+            directory.dismissReviewedOwnStaffFollowup(school, dismissal),
+            throwsA(same(StaffFollowupDismissalIssue.unconfirmed)),
+          );
+          trace.done(writes: 1);
+        },
+      );
+    }
+
+    test(
+      'no Dismiss without same school/grant and current exact OPEN proof',
+      () async {
+        final trace = fixture([
+          ..._list(),
+          ..._review(),
+          _c(),
+          _e(200, _dismissed),
+        ], expectedTerminal: 'DISMISSED');
+        final row = await selected();
+        for (final scope in [noGrant, otherSchool]) {
+          await expectLater(
+            directory.prepareOwnStaffFollowupDismissal(
+              scope,
+              row,
+              lifetime: lifetime,
+            ),
+            throwsA(same(StaffFollowupDismissalIssue.denied)),
+          );
+        }
+        final review = await directory.prepareOwnStaffFollowupDismissal(
+          school,
+          row,
+          lifetime: lifetime,
+        );
+        await expectLater(
+          directory.dismissReviewedOwnStaffFollowup(school, review),
+          throwsA(same(StaffFollowupDismissalIssue.stale)),
+        );
+        trace.done(writes: 0);
+      },
+    );
+
+    for (final (name, steps) in [
+      ('write', [_put(403, _dismissReceipt)]),
+      ('exact own check', [_put(200, _dismissReceipt), _e(403)]),
+      (
+        'final capability',
+        [_put(200, _dismissReceipt), _e(200, _dismissed), _c(403)],
+      ),
+    ]) {
+      test(
+        'denied $name gives no late result and no repeat/alternate action',
+        () async {
+          final trace = fixture([
+            ..._list(),
+            ..._review(),
+            ..._submit(),
+            ...steps,
+          ], expectedTerminal: 'DISMISSED');
+          final review = await reviewDismissal();
+          await expectLater(
+            directory.dismissReviewedOwnStaffFollowup(school, review),
+            throwsA(same(StaffFollowupDismissalIssue.denied)),
+          );
+          await expectLater(
+            directory.checkReviewedOwnStaffFollowupDismissal(school, review),
+            throwsA(same(StaffFollowupDismissalIssue.unconfirmed)),
+          );
+          trace.done(writes: 1);
+        },
+      );
+    }
+
+    test(
+      'relock during final Dismiss proof retires this handle, even after resume',
+      () async {
+        final started = Completer<RequestOptions>();
+        final pending = Completer<ResponseBody>();
+        final trace = fixture([
+          ..._list(),
+          ..._review(),
+          ..._submit(),
+          _put(200, _dismissReceipt),
+          _e(200, _dismissed),
+          _pending(_cap, 'GET', started, pending),
+        ], expectedTerminal: 'DISMISSED');
+        final review = await reviewDismissal();
+        final denied = expectLater(
+          directory.dismissReviewedOwnStaffFollowup(school, review),
+          throwsA(same(StaffFollowupDismissalIssue.denied)),
+        );
+        await started.future;
+        final epoch = session.suspendProtectedReads();
+        await session.resumeProtectedReads(epoch, revalidate: false);
+        pending.complete(followupTraceJson(200, _scope));
+        await denied;
+        await expectLater(
+          directory.checkReviewedOwnStaffFollowupDismissal(school, review),
+          throwsA(same(StaffFollowupDismissalIssue.denied)),
+        );
+        trace.done(writes: 1);
+      },
+    );
+  });
 }

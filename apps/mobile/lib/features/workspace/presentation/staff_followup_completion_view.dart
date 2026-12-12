@@ -1,5 +1,46 @@
 part of 'workspace_screen.dart';
 
+enum _FollowupTerminalIntent {
+  complete(
+    'Review marking complete',
+    'Mark complete in list',
+    'Marked complete in your list',
+    'Marking this complete changes your list; it does not verify that the work was done.',
+    'This is a list status, not a record of completed physical work.',
+  ),
+  dismiss(
+    'Review dismissal',
+    'Dismiss in list',
+    'Dismissed in your list',
+    'Dismissal keeps the follow-up in your history and does not mark it complete.',
+    'This follow-up stays in your history. It was not deleted or marked complete.',
+  );
+
+  const _FollowupTerminalIntent(
+    this.reviewLabel,
+    this.confirmLabel,
+    this.successLabel,
+    this.reviewExplanation,
+    this.successExplanation,
+  );
+
+  final String reviewLabel;
+  final String confirmLabel;
+  final String successLabel;
+  final String reviewExplanation;
+  final String successExplanation;
+}
+
+typedef _FollowupTerminalPaneResult = ({
+  bool confirmed,
+  StaffFollowupRecord record,
+});
+
+typedef _FollowupTerminalPaneReview = ({
+  StaffFollowupRecord record,
+  Future<_FollowupTerminalPaneResult> Function({required bool readingOnly}) act,
+});
+
 enum _FollowupCompletionStage {
   preparing,
   review,
@@ -14,13 +55,14 @@ enum _FollowupCompletionStage {
 }
 
 /// Mounted only from the successful, exact own OPEN detail. No list-row
-/// gesture, bulk action, raw row/operation identifier or Dismiss control.
+/// gesture, bulk action, deletion or raw row/operation identifier.
 class _StaffFollowupCompletionView extends StatefulWidget {
   const _StaffFollowupCompletionView({
     super.key,
     required this.school,
     required this.runtime,
     required this.selected,
+    required this.intent,
     required this.leave,
     required this.leaveObservedOpen,
   });
@@ -28,6 +70,7 @@ class _StaffFollowupCompletionView extends StatefulWidget {
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final StaffFollowupRecord selected;
+  final _FollowupTerminalIntent intent;
   final ValueChanged<bool> leave;
   final VoidCallback leaveObservedOpen;
 
@@ -41,11 +84,12 @@ class _StaffFollowupCompletionViewState
   final _lifetime = CancelToken();
   late final WorkspaceRuntime _runtime;
   late final String _school;
+  late final _FollowupTerminalIntent _intent;
   late final int _generation;
   late final int _epoch;
   var _stage = _FollowupCompletionStage.preparing;
-  ReviewedStaffFollowupCompletion? _review;
-  StaffFollowupCompletionResult? _result;
+  _FollowupTerminalPaneReview? _review;
+  _FollowupTerminalPaneResult? _result;
   bool _warning = false;
   bool _mayHaveSent = false;
 
@@ -55,6 +99,7 @@ class _StaffFollowupCompletionViewState
         !_lifetime.isCancelled &&
         identical(widget.runtime, _runtime) &&
         widget.school.id == _school &&
+        widget.intent == _intent &&
         widget.school.canReadOwnStaffFollowups &&
         session.phase == SessionPhase.signedIn &&
         !session.protectedReadsSuspended &&
@@ -67,6 +112,7 @@ class _StaffFollowupCompletionViewState
     super.initState();
     _runtime = widget.runtime;
     _school = widget.school.id;
+    _intent = widget.intent;
     final session = _runtime.session;
     _generation = session.generation;
     _epoch = session.protectedReadEpoch;
@@ -81,15 +127,64 @@ class _StaffFollowupCompletionViewState
     super.dispose();
   }
 
+  Future<_FollowupTerminalPaneReview> _prepareExactReview() async {
+    final directory = _runtime.directory;
+    final school = widget.school;
+    final selected = widget.selected;
+    switch (_intent) {
+      case _FollowupTerminalIntent.complete:
+        final review = await directory.prepareOwnStaffFollowupCompletion(
+          school,
+          selected,
+          lifetime: _lifetime,
+        );
+        return (
+          record: review.record,
+          act: ({required bool readingOnly}) async {
+            final result = await (readingOnly
+                ? directory.checkReviewedOwnStaffFollowupCompletion(
+                    school,
+                    review,
+                  )
+                : directory.completeReviewedOwnStaffFollowup(school, review));
+            return (
+              confirmed:
+                  result.disposition ==
+                  StaffFollowupCompletionDisposition.markedComplete,
+              record: result.record,
+            );
+          },
+        );
+      case _FollowupTerminalIntent.dismiss:
+        final review = await directory.prepareOwnStaffFollowupDismissal(
+          school,
+          selected,
+          lifetime: _lifetime,
+        );
+        return (
+          record: review.record,
+          act: ({required bool readingOnly}) async {
+            final result = await (readingOnly
+                ? directory.checkReviewedOwnStaffFollowupDismissal(
+                    school,
+                    review,
+                  )
+                : directory.dismissReviewedOwnStaffFollowup(school, review));
+            return (
+              confirmed:
+                  result.disposition ==
+                  StaffFollowupDismissalDisposition.dismissed,
+              record: result.record,
+            );
+          },
+        );
+    }
+  }
+
   Future<void> _prepare() async {
     if (!_current) return;
     try {
-      final review = await widget.runtime.directory
-          .prepareOwnStaffFollowupCompletion(
-            widget.school,
-            widget.selected,
-            lifetime: _lifetime,
-          );
+      final review = await _prepareExactReview();
       if (!_current) return;
       setState(() {
         _review = review;
@@ -97,16 +192,17 @@ class _StaffFollowupCompletionViewState
       });
     } on StaffFollowupCompletionIssue catch (error) {
       _showIssue(error, readingOnly: false);
+    } on StaffFollowupDismissalIssue catch (error) {
+      _showIssue(error, readingOnly: false);
     } catch (_) {
       if (!_current) return;
       setState(() => _stage = _FollowupCompletionStage.notSent);
     }
   }
 
-  bool _isObservedOpen(StaffFollowupCompletionResult? result) =>
+  bool _isObservedOpen(_FollowupTerminalPaneResult? result) =>
       result != null &&
-      result.disposition ==
-          StaffFollowupCompletionDisposition.observedCurrentState &&
+      !result.confirmed &&
       result.record.state == StaffFollowupState.open;
 
   void _requestExit() {
@@ -149,12 +245,8 @@ class _StaffFollowupCompletionViewState
           : _FollowupCompletionStage.sending;
       if (!readingOnly) _mayHaveSent = true;
     });
-    final directory = widget.runtime.directory;
-    final school = widget.school;
     try {
-      final result = await (readingOnly
-          ? directory.checkReviewedOwnStaffFollowupCompletion(school, review)
-          : directory.completeReviewedOwnStaffFollowup(school, review));
+      final result = await review.act(readingOnly: readingOnly);
       if (!_current) return;
       setState(() {
         _result = result;
@@ -167,6 +259,8 @@ class _StaffFollowupCompletionViewState
       });
     } on StaffFollowupCompletionIssue catch (error) {
       _showIssue(error, readingOnly: readingOnly);
+    } on StaffFollowupDismissalIssue catch (error) {
+      _showIssue(error, readingOnly: readingOnly);
     } catch (_) {
       _showIssue(
         StaffFollowupCompletionIssue.unconfirmed,
@@ -175,25 +269,24 @@ class _StaffFollowupCompletionViewState
     }
   }
 
-  void _showIssue(
-    StaffFollowupCompletionIssue error, {
-    required bool readingOnly,
-  }) {
+  void _showIssue(Object error, {required bool readingOnly}) {
     if (!_current) return;
     setState(() {
       _result = null;
       _stage = switch (error) {
-        StaffFollowupCompletionIssue.denied => _FollowupCompletionStage.denied,
-        StaffFollowupCompletionIssue.stale => _FollowupCompletionStage.stale,
-        StaffFollowupCompletionIssue.notSent =>
-          _FollowupCompletionStage.notSent,
-        StaffFollowupCompletionIssue.checkExactFollowup =>
+        StaffFollowupCompletionIssue.denied ||
+        StaffFollowupDismissalIssue.denied => _FollowupCompletionStage.denied,
+        StaffFollowupCompletionIssue.stale ||
+        StaffFollowupDismissalIssue.stale => _FollowupCompletionStage.stale,
+        StaffFollowupCompletionIssue.notSent ||
+        StaffFollowupDismissalIssue.notSent => _FollowupCompletionStage.notSent,
+        StaffFollowupCompletionIssue.checkExactFollowup ||
+        StaffFollowupDismissalIssue.checkExactFollowup =>
           _FollowupCompletionStage.check,
-        StaffFollowupCompletionIssue.unconfirmed =>
-          _FollowupCompletionStage.unconfirmed,
+        _ => _FollowupCompletionStage.unconfirmed,
       };
       if (_stage != _FollowupCompletionStage.check) _review = null;
-      if (!readingOnly && error == StaffFollowupCompletionIssue.notSent) {
+      if (!readingOnly && _stage == _FollowupCompletionStage.notSent) {
         _mayHaveSent = false;
         _warning = false;
       }
@@ -234,11 +327,10 @@ class _StaffFollowupCompletionViewState
       ] else ...[
         _Heading(
           switch (stage) {
-            _FollowupCompletionStage.review => 'Review marking complete',
+            _FollowupCompletionStage.review => _intent.reviewLabel,
             _FollowupCompletionStage.result =>
-              result!.disposition ==
-                      StaffFollowupCompletionDisposition.markedComplete
-                  ? 'Marked complete in your list'
+              result!.confirmed
+                  ? _intent.successLabel
                   : 'Current recorded follow-up',
             _FollowupCompletionStage.denied => 'Follow-up update unavailable',
             _ => 'Private follow-up update',
@@ -250,12 +342,10 @@ class _StaffFollowupCompletionViewState
           _status('Checking this follow-up and current access.'),
         if (stage == _FollowupCompletionStage.review && review != null) ...[
           _FollowupCard(review.record),
-          const Text(
-            'Marking this complete changes your list; it does not verify that the work was done.',
-          ),
+          Text(_intent.reviewExplanation),
           FilledButton(
             onPressed: () => _act(readingOnly: false),
-            child: const Text('Mark complete in list'),
+            child: Text(_intent.confirmLabel),
           ),
         ],
         if (stage == _FollowupCompletionStage.sending)
@@ -273,15 +363,12 @@ class _StaffFollowupCompletionViewState
         ],
         if (stage == _FollowupCompletionStage.result && result != null) ...[
           _FollowupCard(result.record),
-          if (result.disposition ==
-              StaffFollowupCompletionDisposition.observedCurrentState)
+          if (!result.confirmed)
             const Text(
               'This is the state currently recorded, not confirmation that your previous update changed it.',
             )
           else
-            const Text(
-              'This is a list status, not a record of completed physical work.',
-            ),
+            Text(_intent.successExplanation),
         ],
         if (stage == _FollowupCompletionStage.denied)
           _status(

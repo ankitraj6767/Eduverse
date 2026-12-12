@@ -28,6 +28,9 @@ const _reviewLabel = 'Review marking complete';
 const _completeLabel = 'Mark complete in list';
 const _label = 'Check shared equipment';
 const _completeSuccess = 'Marked complete in your list';
+const _reviewDismiss = 'Review dismissal';
+const _dismissAction = 'Dismiss in list';
+const _dismissSuccess = 'Dismissed in your list';
 const _warning = 'Leave this update?';
 const _leave = 'Leave and check my follow-ups';
 const _observedAction = 'Check this exact follow-up';
@@ -49,6 +52,7 @@ const _open = {
 final _closed = {..._open, 'state': 'COMPLETED', 'revision': 2};
 final _dismissed = {..._open, 'state': 'DISMISSED', 'revision': 2};
 const _receipt = {'id': _id, 'state': 'COMPLETED', 'revision': 2};
+const _dismissReceipt = {'id': _id, 'state': 'DISMISSED', 'revision': 2};
 
 typedef _Step = ({
   String method,
@@ -101,10 +105,12 @@ final class _Probe implements HttpClientAdapter {
     Iterable<_Step> script, {
     this.hasGrant = true,
     this.allowPriorDetailFinalProof = false,
+    this.expectedTerminal = 'COMPLETED',
   }) : _steps = Queue.of(script);
   final Queue<_Step> _steps;
   final bool hasGrant;
   final bool allowPriorDetailFinalProof;
+  final String expectedTerminal;
   int priorFinalProofs = 0;
   final _violations = <Object>[];
   int puts = 0;
@@ -159,7 +165,7 @@ final class _Probe implements HttpClientAdapter {
         }
         expect(jsonDecode(utf8.decode(wire.takeBytes())), {
           'expectedRevision': 1,
-          'state': 'COMPLETED',
+          'state': expectedTerminal,
         });
       } else {
         expect(body, isNull);
@@ -333,6 +339,8 @@ void main() {
     expect(find.text('Recorded state: Completed'), findsOneWidget);
     expect(find.text(_reviewLabel), findsNothing);
     expect(find.text(_completeLabel), findsNothing);
+    expect(find.text(_reviewDismiss), findsNothing);
+    expect(find.text(_dismissAction), findsNothing);
     trace.done(writes: 0);
   });
 
@@ -343,6 +351,8 @@ void main() {
       await openList(tester, trace, allowed: false);
       expect(find.text('My operational follow-ups'), findsNothing);
       expect(find.text(_reviewLabel), findsNothing);
+      expect(find.text(_reviewDismiss), findsNothing);
+      expect(find.text(_dismissAction), findsNothing);
       trace.done(writes: 0);
     },
   );
@@ -390,6 +400,8 @@ void main() {
         expect(find.text('Recorded state: Open'), findsNothing);
         expect(find.text(_reviewLabel), findsNothing);
         expect(find.text(_completeLabel), findsNothing);
+        expect(find.text(_reviewDismiss), findsNothing);
+        expect(find.text(_dismissAction), findsNothing);
         trace.done(writes: 0);
       },
     );
@@ -520,6 +532,8 @@ void main() {
         find.textContaining('Completion review is paused for this visit'),
         findsOneWidget,
       );
+      expect(find.text(_reviewDismiss), findsNothing);
+      expect(find.text(_dismissAction), findsNothing);
       trace.done(writes: 1);
     },
   );
@@ -560,6 +574,8 @@ void main() {
         expect(find.text(_reviewLabel), findsNothing);
         expect(find.text(_completeLabel), findsNothing);
         noIdentifiers();
+        expect(find.text(_reviewDismiss), findsNothing);
+        expect(find.text(_dismissAction), findsNothing);
         trace.done(writes: 1);
       },
     );
@@ -634,4 +650,320 @@ void main() {
       trace.done(writes: 1);
     },
   );
+  group('separate own Dismiss review', () {
+    _Step dismissalReceipt() => (
+      method: 'PUT',
+      path: _state,
+      respond: (_) => followupTraceJson(200, _dismissReceipt),
+    );
+
+    Future<void> openDismissReview(WidgetTester tester, _Probe trace) async {
+      await openList(tester, trace);
+      expect(find.text(_reviewDismiss), findsNothing);
+      await tap(tester, _label);
+      expect(find.text('My follow-up details'), findsOneWidget);
+      expect(find.text(_reviewDismiss), findsOneWidget);
+      expect(find.text(_reviewLabel), findsOneWidget);
+      await tap(tester, _reviewDismiss);
+      expect(find.text(_reviewDismiss), findsOneWidget);
+      expect(find.text(_dismissAction), findsOneWidget);
+      expect(find.text(_completeLabel), findsNothing);
+      expect(trace.puts, 0);
+    }
+
+    testWidgets(
+      'exact OPEN detail has a separate Dismiss review and one retained dismissal at 320px',
+      (tester) async {
+        final sent = Completer<RequestOptions>();
+        final pending = Completer<ResponseBody>();
+        final trace = _Probe([
+          ..._list(),
+          ..._detail(),
+          ..._detail(),
+          ..._preflight(),
+          dismissalReceipt(),
+          _e(_dismissed),
+          _waiting(_cap, 'GET', sent, pending),
+          ..._detail(_dismissed),
+        ], expectedTerminal: 'DISMISSED');
+        await openList(tester, trace);
+        expect(find.text(_reviewDismiss), findsNothing);
+        await tap(tester, _label);
+        expect(find.text('My follow-up details'), findsOneWidget);
+        // Real prior UI red: no separate action at this exact, authorized detail.
+        expect(find.text(_reviewDismiss), findsOneWidget);
+        final staleComplete = tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, _reviewLabel),
+            )
+            .onPressed!;
+        tester.platformDispatcher.textScaleFactorTestValue = 1.55;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.binding.setSurfaceSize(const Size(320, 805));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpAndSettle();
+        await tap(tester, _reviewDismiss);
+        staleComplete();
+        await tester.pumpAndSettle();
+        expect(find.bySemanticsLabel(RegExp(_reviewDismiss)), findsOneWidget);
+        expect(find.text(_completeLabel), findsNothing);
+        final keeps = find
+            .textContaining('keeps the follow-up in your history')
+            .hitTestable();
+        if (keeps.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(
+            keeps,
+            90,
+            maxScrolls: 10,
+            scrollable: find.byType(Scrollable).first,
+          );
+        }
+        expect(keeps, findsOneWidget);
+        final button = find
+            .widgetWithText(FilledButton, _dismissAction)
+            .hitTestable();
+        if (button.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(
+            button,
+            90,
+            maxScrolls: 10,
+            scrollable: find.byType(Scrollable).first,
+          );
+        }
+        expect(button, findsOneWidget);
+        await tester.tap(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(sent.isCompleted, isTrue);
+        expect(trace.puts, 1);
+        expect(find.text(_dismissSuccess), findsNothing);
+        expect(find.text(_dismissAction), findsNothing);
+        noIdentifiers();
+        pending.complete(followupTraceJson(200, _clock));
+        await tester.pumpAndSettle();
+        expect(find.text(_dismissSuccess), findsOneWidget);
+        expect(find.text('Recorded state: Dismissed'), findsOneWidget);
+        expect(find.text(_completeSuccess), findsNothing);
+        await tap(tester, _back);
+        expect(find.text('My follow-up details'), findsOneWidget);
+        expect(find.text('Recorded state: Dismissed'), findsOneWidget);
+        expect(find.text(_reviewDismiss), findsNothing);
+        expect(find.text(_reviewLabel), findsNothing);
+        expect(tester.takeException(), isNull);
+        noIdentifiers();
+        trace.done(writes: 1);
+      },
+    );
+
+    testWidgets(
+      'Back-before-Dismiss is read-only and the retired confirm callback cannot send',
+      (tester) async {
+        final trace = _Probe([
+          ..._list(),
+          ..._detail(),
+          ..._detail(),
+          ..._detail(),
+        ]);
+        await openDismissReview(tester, trace);
+        final staleDismiss = tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, _dismissAction),
+            )
+            .onPressed!;
+        await tap(tester, _back);
+        staleDismiss();
+        await tester.pumpAndSettle();
+        expect(find.text('My follow-up details'), findsOneWidget);
+        expect(find.text(_warning), findsNothing);
+        expect(find.text(_reviewDismiss), findsOneWidget);
+        expect(find.text(_reviewLabel), findsOneWidget);
+        trace.done(writes: 0);
+      },
+    );
+
+    testWidgets('denied Dismiss review hides choices and sends no PUT', (
+      tester,
+    ) async {
+      final trace = _Probe([..._list(), ..._detail(), _c(403)]);
+      await openList(tester, trace);
+      await tap(tester, _label);
+      await tap(tester, _reviewDismiss);
+      expect(find.text('Follow-up update unavailable'), findsOneWidget);
+      expect(find.text(_label), findsNothing);
+      expect(find.text(_dismissAction), findsNothing);
+      expect(find.text(_completeLabel), findsNothing);
+      expect(find.text(_dismissSuccess), findsNothing);
+      noIdentifiers();
+      trace.done(writes: 0);
+    });
+
+    testWidgets(
+      'ambiguous Dismiss then OPEN observation keeps healthy exact read and blocks both actions',
+      (tester) async {
+        final trace = _Probe([
+          ..._list(),
+          ..._detail(),
+          ..._detail(),
+          ..._preflight(),
+          (
+            method: 'PUT',
+            path: _state,
+            respond: (RequestOptions request) {
+              throw DioException(
+                requestOptions: request,
+                type: DioExceptionType.connectionError,
+              );
+            },
+          ),
+          _e(),
+          _c(),
+          ..._detail(),
+        ], expectedTerminal: 'DISMISSED');
+        await openDismissReview(tester, trace);
+        await tap(tester, _dismissAction);
+        expect(find.text(_dismissSuccess), findsNothing);
+        expect(find.text(_dismissAction), findsNothing);
+        await tap(tester, _observedAction);
+        expect(find.text('Current recorded follow-up'), findsOneWidget);
+        expect(find.text('Recorded state: Open'), findsOneWidget);
+        expect(find.text(_dismissSuccess), findsNothing);
+        await tap(tester, _back);
+        expect(find.text('My follow-up details'), findsOneWidget);
+        expect(find.text('Recorded state: Open'), findsOneWidget);
+        expect(find.text('Refresh exact follow-up'), findsOneWidget);
+        expect(find.text(_reviewDismiss), findsNothing);
+        expect(find.text(_reviewLabel), findsNothing);
+        expect(find.text(_dismissAction), findsNothing);
+        expect(find.text(_completeLabel), findsNothing);
+        noIdentifiers();
+        trace.done(writes: 1);
+      },
+    );
+
+    for (final (type, row, text) in [
+      ('same', _dismissed, 'Recorded state: Dismissed'),
+      ('opposite', _closed, 'Recorded state: Completed'),
+    ]) {
+      testWidgets(
+        'Dismiss 409 $type terminal observation does not claim which action happened',
+        (tester) async {
+          final trace = _Probe([
+            ..._list(),
+            ..._detail(),
+            ..._detail(),
+            ..._preflight(),
+            _put(409),
+            _e(row),
+            _c(),
+          ], expectedTerminal: 'DISMISSED');
+          await openDismissReview(tester, trace);
+          await tap(tester, _dismissAction);
+          expect(find.text(_dismissAction), findsNothing);
+          expect(find.text(_completeLabel), findsNothing);
+          await tap(tester, _observedAction);
+          expect(find.text('Current recorded follow-up'), findsOneWidget);
+          expect(find.text(text), findsOneWidget);
+          expect(find.text(_dismissSuccess), findsNothing);
+          expect(find.text(_completeSuccess), findsNothing);
+          noIdentifiers();
+          trace.done(writes: 1);
+        },
+      );
+    }
+
+    for (final (where, steps) in [
+      ('exact', [_e(_open, 403)]),
+      ('final', [_e(_dismissed), _c(403)]),
+    ]) {
+      testWidgets(
+        'late Dismiss $where denial hides record and warning exit blocks both actions',
+        (tester) async {
+          final trace = _Probe([
+            ..._list(),
+            ..._detail(),
+            ..._detail(),
+            ..._preflight(),
+            dismissalReceipt(),
+            ...steps,
+            ..._list(),
+            ..._detail(),
+          ], expectedTerminal: 'DISMISSED');
+          await openDismissReview(tester, trace);
+          await tap(tester, _dismissAction);
+          expect(find.text('Follow-up update unavailable'), findsOneWidget);
+          expect(find.text(_dismissSuccess), findsNothing);
+          expect(find.text(_observedAction), findsNothing);
+          expect(find.text(_label), findsNothing);
+          await tap(tester, _back);
+          expect(find.text(_warning), findsOneWidget);
+          expect(
+            find.textContaining('may already be recorded'),
+            findsOneWidget,
+          );
+          await tap(tester, _leave);
+          await tap(tester, _label);
+          expect(find.text('Recorded state: Open'), findsOneWidget);
+          expect(find.text(_reviewDismiss), findsNothing);
+          expect(find.text(_reviewLabel), findsNothing);
+          noIdentifiers();
+          trace.done(writes: 1);
+        },
+      );
+    }
+
+    for (final lock in [false, true]) {
+      testWidgets(
+        'delayed final Dismiss proof ${lock ? 'cannot show after relock' : 'retires stale Leave'}',
+        (tester) async {
+          final sent = Completer<RequestOptions>();
+          final pending = Completer<ResponseBody>();
+          final trace = _Probe([
+            ..._list(),
+            ..._detail(),
+            ..._detail(),
+            ..._preflight(),
+            dismissalReceipt(),
+            _e(_dismissed),
+            _waiting(_cap, 'GET', sent, pending),
+          ], expectedTerminal: 'DISMISSED');
+          await openDismissReview(tester, trace);
+          await tap(tester, _dismissAction);
+          expect(sent.isCompleted, isTrue);
+          if (lock) {
+            final request = await sent.future;
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+            await tester.pumpAndSettle();
+            expect(find.text('Workspace hidden'), findsOneWidget);
+            expect(request.cancelToken?.isCancelled, isTrue);
+            pending.complete(followupTraceJson(200, _clock));
+            await tester.pumpAndSettle();
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await tester.pumpAndSettle();
+            expect(find.text(_dismissSuccess), findsNothing);
+            expect(find.text(_reviewDismiss), findsNothing);
+            expect(find.text(_label), findsNothing);
+          } else {
+            await tap(tester, _back);
+            expect(find.text(_warning), findsOneWidget);
+            final staleLeave = tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, _leave))
+                .onPressed!;
+            pending.complete(followupTraceJson(200, _clock));
+            await tester.pumpAndSettle();
+            staleLeave();
+            await tester.pumpAndSettle();
+            expect(find.text(_warning), findsNothing);
+            expect(find.text(_dismissSuccess), findsOneWidget);
+            expect(find.text(_completeSuccess), findsNothing);
+          }
+          noIdentifiers();
+          trace.done(writes: 1);
+        },
+      );
+    }
+  });
 }

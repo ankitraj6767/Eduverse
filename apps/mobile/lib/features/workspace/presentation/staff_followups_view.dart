@@ -34,6 +34,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
 
   final _completionPane = GlobalKey<_StaffFollowupCompletionViewState>();
   StaffFollowupRecord? _completionRecord;
+  _FollowupTerminalIntent? _terminalIntent;
   bool _completionReviewBlocked = false;
 
   bool get _canReviewCompletion {
@@ -47,6 +48,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   void _startCompletion(
     StaffFollowupRecord selection,
     StaffFollowupRecord exact,
+    _FollowupTerminalIntent intent,
   ) {
     if (!mounted ||
         !identical(_selected, selection) ||
@@ -56,13 +58,17 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         exact.state != StaffFollowupState.open) {
       return;
     }
-    setState(() => _completionRecord = exact);
+    setState(() {
+      _completionRecord = exact;
+      _terminalIntent = intent;
+    });
   }
 
   void _leaveCompletion(bool unresolved, {bool keepDetail = false}) {
     if (!mounted || _completionRecord == null) return;
     setState(() {
       _completionRecord = null;
+      _terminalIntent = null;
       if (unresolved) {
         _completionReviewBlocked = true;
         if (!keepDetail) {
@@ -152,6 +158,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
             widget.school.canReadOwnStaffFollowups) {
       _selected = null;
       _completionRecord = null;
+      _terminalIntent = null;
       _completionReviewBlocked = false;
       _abandoned = false;
       _forgetCreation();
@@ -163,6 +170,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
     // WorkspaceLifecycle discards the protected subtree on relock/resume.
     _selected = null;
     _completionRecord = null;
+    _terminalIntent = null;
     _forgetCreation(clearInput: false);
     _due.dispose();
     _dueFocus.dispose();
@@ -588,6 +596,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         school: school,
         runtime: runtime,
         selected: record,
+        intent: _terminalIntent!,
         leave: _leaveCompletion,
         leaveObservedOpen: () => _leaveCompletion(true, keepDetail: true),
       );
@@ -613,7 +622,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
               _completionReviewBlocked &&
               record.state == StaffFollowupState.open;
           return _List(
-            count: canReview || blockedOpen ? 5 : 4,
+            count: canReview ? 6 : (blockedOpen ? 5 : 4),
             item: (context, index) => switch (index) {
               0 => _Heading('My follow-up details', school.displayName),
               1 => _FollowupCard(record),
@@ -630,14 +639,29 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
               _ when blockedOpen => Semantics(
                 liveRegion: true,
                 child: const Text(
-                  'Completion review is paused for this visit while an earlier update is unconfirmed.',
+                  'Completion review is paused for this visit while an earlier update is unconfirmed. Dismissal is paused too.',
+                ),
+              ),
+              4 => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FilledButton(
+                  onPressed: () => _startCompletion(
+                    selected,
+                    record,
+                    _FollowupTerminalIntent.complete,
+                  ),
+                  child: Text(_FollowupTerminalIntent.complete.reviewLabel),
                 ),
               ),
               _ => Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: FilledButton(
-                  onPressed: () => _startCompletion(selected, record),
-                  child: const Text('Review marking complete'),
+                child: OutlinedButton(
+                  onPressed: () => _startCompletion(
+                    selected,
+                    record,
+                    _FollowupTerminalIntent.dismiss,
+                  ),
+                  child: Text(_FollowupTerminalIntent.dismiss.reviewLabel),
                 ),
               ),
             },
