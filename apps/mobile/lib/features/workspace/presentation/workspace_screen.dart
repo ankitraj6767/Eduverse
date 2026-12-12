@@ -266,6 +266,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffHomeworkDraftRelease =
       GlobalKey<_StaffHomeworkDraftReleaseViewState>();
   AssignedTimetableTerm? _timetableTerm;
+  AssignedLessonDate? _lessonPlanPrefill;
   TimetablePeriod? _lessonPeriod;
   final _lessonPlanView = GlobalKey<_AssignedLessonPlanViewState>();
   AdmissionCaseLink? _admission;
@@ -388,11 +389,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
     _lessonPeriod = null;
+    _lessonPlanPrefill = null;
     _timetableTerm = term;
   });
 
-  void _selectLessonPeriod(TimetablePeriod period) =>
-      setState(() => _lessonPeriod = period);
+  void _selectLessonPeriod(TimetablePeriod period, DateTime? planDay) {
+    final term = _timetableTerm;
+    if (term == null) return;
+    final prefill = planDay == null
+        ? null
+        : AssignedLessonDate.review(
+            term,
+            period,
+            planDay.toIso8601String().split('T').first,
+          );
+    if (planDay != null && prefill == null) return;
+    setState(() {
+      _lessonPeriod = period;
+      _lessonPlanPrefill = prefill;
+    });
+  }
 
   void _openInvitation() => setState(() {
     _showInvite = true;
@@ -563,6 +579,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _lessonPeriod = null;
       } else if (_timetableTerm != null) {
         _timetableTerm = null;
+        _lessonPlanPrefill = null;
       } else if (_showClassAnnouncements) {
         if (_classAnnouncements.currentState?._back() ?? false) return;
         _showClassAnnouncements = false;

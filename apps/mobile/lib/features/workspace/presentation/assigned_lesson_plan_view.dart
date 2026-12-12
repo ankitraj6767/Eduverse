@@ -8,6 +8,7 @@ class _AssignedLessonPlanView extends StatefulWidget {
     required this.term,
     required this.period,
     required this.runtime,
+    required this.prefill,
   });
 
   final SchoolMembership school;
@@ -15,6 +16,7 @@ class _AssignedLessonPlanView extends StatefulWidget {
   final AssignedTimetableTerm term;
   final TimetablePeriod period;
   final WorkspaceRuntime runtime;
+  final AssignedLessonDate? prefill;
 
   @override
   State<_AssignedLessonPlanView> createState() =>
@@ -29,6 +31,22 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   static const _datesPerPage = 8;
 
   String get _weekday => _weekdays[widget.period.weekday - 1];
+
+  @override
+  void initState() {
+    super.initState();
+    _prefillDate();
+  }
+
+  void _prefillDate() {
+    final prefill = widget.prefill;
+    if (prefill != null &&
+        identical(prefill.term, widget.term) &&
+        identical(prefill.period, widget.period)) {
+      // Navigation only. The existing explicit review is the first read.
+      _date.text = prefill.day.toIso8601String().split('T').first;
+    }
+  }
 
   bool _back() {
     if (_selection == null) return false;
@@ -65,8 +83,10 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.term != widget.term ||
         oldWidget.period != widget.period ||
-        oldWidget.school.id != widget.school.id) {
+        oldWidget.school.id != widget.school.id ||
+        oldWidget.prefill != widget.prefill) {
       _date.clear();
+      _prefillDate();
       _selection = null;
       _invalid = false;
       _browseOffset = null;

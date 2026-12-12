@@ -28,6 +28,7 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
         term: term,
         period: selectedPeriod,
         runtime: runtime,
+        prefill: _lessonPlanPrefill,
       );
     }
     if (term == null) {
@@ -71,6 +72,7 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
       term: term,
       runtime: runtime,
       selectPlan: _selectLessonPeriod,
+      initialDay: _lessonPlanPrefill?.day,
     );
   }
 }
@@ -83,13 +85,15 @@ class _AssignedWeeklyTimetable extends StatefulWidget {
     required this.term,
     required this.runtime,
     required this.selectPlan,
+    required this.initialDay,
   });
 
   final SchoolMembership school;
   final AssignedClass assigned;
   final AssignedTimetableTerm term;
   final WorkspaceRuntime runtime;
-  final ValueChanged<TimetablePeriod> selectPlan;
+  final void Function(TimetablePeriod, DateTime?) selectPlan;
+  final DateTime? initialDay;
 
   @override
   State<_AssignedWeeklyTimetable> createState() =>
@@ -97,8 +101,10 @@ class _AssignedWeeklyTimetable extends StatefulWidget {
 }
 
 class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
-  final _date = TextEditingController();
-  DateTime? _day;
+  late final _date = TextEditingController(
+    text: widget.initialDay?.toIso8601String().split('T').first,
+  );
+  late DateTime? _day = widget.initialDay;
   bool _choosing = false;
   bool _invalidDate = false;
   int _readVersion = 0;
@@ -238,10 +244,14 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
                   '${slot.subjectCode} · ${slot.startsAt} to ${slot.endsAt}',
                 ),
                 if (slot.room != null) Text('Room: ${slot.room}'),
-                if (day == null && school.canReadAssignedLessonPlans)
+                if (school.canReadAssignedLessonPlans)
                   OutlinedButton(
-                    onPressed: () => widget.selectPlan(slot),
-                    child: const Text('Check own lesson plan'),
+                    onPressed: () => widget.selectPlan(slot, day),
+                    child: Text(
+                      day == null
+                          ? 'Check own lesson plan'
+                          : 'Check own lesson plan for this date',
+                    ),
                   ),
               ],
             ),

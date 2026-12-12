@@ -159,6 +159,127 @@ void main() {
     await tap(tester, 'View the exact dated plan', settle: settle);
   }
 
+  Future<void> chooseWeeklyDay(WidgetTester tester, String value) async {
+    await tap(tester, 'Choose date for weekly plan');
+    final field = find.byType(TextField);
+    await tester.scrollUntilVisible(
+      field.hitTestable(),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(field, value);
+    await tap(tester, 'Show weekly plan for date');
+  }
+
+  const datedAction = 'Check own lesson plan for this date';
+
+  testWidgets(
+    'dated weekly period prefills the own plan and returns to the exact weekly filter',
+    (tester) async {
+      final adapter = DirectoryAdapter(_standard);
+      await open(tester, adapter, choose: false);
+      await chooseWeeklyDay(tester, _day);
+      expect(find.text('Early term weekly plan'), findsOneWidget);
+      expect(
+        find.textContaining('Only the weekly pattern is shown.'),
+        findsOneWidget,
+      );
+      expect(find.text('Mathematics'), findsOneWidget);
+      expect(find.text(datedAction), findsOneWidget);
+      final beforePreview = adapter.requests.length;
+
+      await tap(tester, datedAction);
+      final field = find.byType(TextField);
+      expect(tester.widget<TextField>(field).controller!.text, _day);
+      expect(adapter.requests, hasLength(beforePreview));
+      expect(
+        find.textContaining('Cover does not grant access.'),
+        findsOneWidget,
+      );
+      await tap(tester, 'View the exact dated plan');
+
+      final exact = adapter.requests.skip(beforePreview).toList();
+      expect(exact.map((r) => r.path), [_context, _planPath, _context]);
+      expect(
+        exact.map((r) => r.queryParameters),
+        everyElement({'originalAssignmentOnly': 'true'}),
+      );
+      expect(exact.every((r) => r.method == 'GET'), isTrue);
+      expect(find.text('Private lesson plan'), findsOneWidget);
+
+      // Existing Back from the report output returns to its no-read review
+      // first. The next Back retains the original date filter, not the week.
+      final beforeBack = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('View the exact dated plan'), findsOneWidget);
+      expect(adapter.requests, hasLength(beforeBack));
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Early term weekly plan'), findsOneWidget);
+      expect(find.text('Early term weekly timetable'), findsNothing);
+      expect(find.text(datedAction), findsOneWidget);
+      expect(adapter.requests.skip(beforeBack).map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+        myClassesPath,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'dated weekly filter cannot turn original-context denial into a plan',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _context ? (403, null) : _standard(r),
+      );
+      await open(tester, adapter, choose: false);
+      await chooseWeeklyDay(tester, _day);
+      final before = adapter.requests.length;
+      await tap(tester, datedAction);
+      expect(adapter.requests, hasLength(before));
+      await tap(tester, 'View the exact dated plan');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text(_objective), findsNothing);
+      final trace = adapter.requests.skip(before).toList();
+      expect(trace.map((r) => r.path), [_context]);
+      expect(trace.single.queryParameters, {'originalAssignmentOnly': 'true'});
+      expect(trace.single.method, 'GET');
+    },
+  );
+
+  testWidgets('an ambiguous weekly date gives no dated lesson action or read', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(_standard);
+    await open(tester, adapter, choose: false);
+    final before = adapter.requests.length;
+    await chooseWeeklyDay(tester, '2028-02-30');
+    expect(
+      find.text('Enter a real date within this timetable term.'),
+      findsOneWidget,
+    );
+    expect(find.text(datedAction), findsNothing);
+    expect(adapter.requests, hasLength(before));
+  });
+
+  testWidgets(
+    'the dated weekly view does not grant an ordinary reader plan access',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == membershipPath ? (200, [staffMember]) : _standard(r),
+      );
+      await open(tester, adapter, choose: false);
+      await chooseWeeklyDay(tester, _day);
+      expect(find.text('Early term weekly plan'), findsOneWidget);
+      expect(find.text(datedAction), findsNothing);
+      expect(
+        adapter.requests.any((r) => r.path.contains('/lesson-plans/')),
+        isFalse,
+      );
+    },
+  );
+
   test(
     'old closed context is readable under exact original opt-in on all three requests',
     () async {
