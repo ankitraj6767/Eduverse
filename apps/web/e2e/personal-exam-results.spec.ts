@@ -82,6 +82,46 @@ test('guardian chooses an exact linked child; altered scopes never query any rel
   expect(await (await request.get(stats)).json()).toEqual([...before, { exam, child }]);
 });
 
+test('temporary selected guardian proof retries the same exam and child without reading a mark first', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  const after = '16f49088-dc52-451a-a889-000000000009';
+  const childAfter = '0a140406-c255-4030-832e-9e09760a5dbb';
+  const selected = familyPath + '&after=' + after + '&child=' + child + '&childAfter=' + childAfter;
+  const proof = (linkProof: string) => request.post('http://127.0.0.1:8024/health/family-reports', { data: { linkProof } });
+  const rows = async () => (await (await request.get(stats)).json()) as Array<{ exam: string; child?: string }>;
+  const before = await rows();
+  expect((await proof('outage')).ok()).toBeTruthy();
+  try {
+    await page.goto(selected);
+    await expect(page.getByRole('heading', { name: 'Could not check this released result' })).toBeVisible();
+    await expect(page.getByText('No result was shown. You can retry the same selection.')).toBeVisible();
+    await expect(page.getByText('9.05 out of 10.00')).toHaveCount(0);
+    await expect(page.getByText('Synthetic Learner')).toHaveCount(0);
+    await expect(page.getByText('Linked science exam')).toHaveCount(0);
+    await expect(page.getByText('Synthetic linkage failure canary')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Choose a different child' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Open print view for my result' })).toHaveCount(0);
+    const retry = page.getByRole('link', { name: 'Retry this result' });
+    await expect(retry).toHaveAttribute('href', selected);
+    expect(await rows()).toEqual(before);
+
+    expect((await proof('normal')).ok()).toBeTruthy();
+    await retry.click();
+    await expect(page.getByText('9.05 out of 10.00')).toBeVisible();
+    expect(await rows()).toEqual([...before, { exam, child }]);
+
+    expect((await proof('sibling-only')).ok()).toBeTruthy();
+    expect((await page.goto(selected))?.status()).toBe(404);
+    await expect(page.getByRole('link', { name: 'Retry this result' })).toHaveCount(0);
+    await expect(page.getByText('Synthetic sibling canary')).toHaveCount(0);
+    expect(await rows()).toEqual([...before, { exam, child }]);
+  } finally {
+    await proof('normal');
+  }
+});
+
 test('own private print needs a fresh released result and a separate deliberate print action', async ({page,context,request})=>{
   await context.addCookies([{name:'fixture-student',value:'enabled',domain:'127.0.0.1',path:'/authorize'}]);
   await page.addInitScript(()=>{window.print=()=>document.documentElement.setAttribute('data-exam-printed','yes');});

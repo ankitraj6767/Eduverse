@@ -69,6 +69,7 @@ const missingPage = new Error('Synthetic unavailable fixture route');
 async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
   resultFailure?:Error; resultEnvelope?:ResponseInit; route?:Record<string,string>; payload?:unknown;
+  childProofFailure?:Error; calendarProofFailure?:Error;
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -91,12 +92,14 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
     [lib+'contracts']:contracts,
     [lib+'guardian-api']:{linkedChildren:async(key:string,school:string,cursor?:string,limit?:number)=>{
       calls.push(['children',key,school,cursor,...(limit===undefined?[]:[limit])]);
+      if(options.childProofFailure)throw options.childProofFailure;
       if(cursor ? options.laterEmpty : options.firstEmpty)return [];
       return [{studentId:child,displayName:learnerName}];
     }},
     [lib+'guardian-contracts']:guardianContracts,
     [lib+'personal-exam-api']:{personalExams:async(key:string,school:string,cursor:string)=>{
       calls.push(['calendar',key,school,cursor]);
+      if(options.calendarProofFailure)throw options.calendarProofFailure;
       return options.examUnavailable?[]:[{id,title:examTitle,subjectLabel:'Synthetic exam subject',examOn:examDate}];
     }},
     [lib+'personal-exam-contracts']:examContracts,
@@ -223,6 +226,48 @@ for(const [view,reason,failure] of [
     assert.deepEqual(changed,selected?[['children',token,id,childAfter]]:[['student',token,id],['calendar',token,id,after]]);
   });
 }
+
+for(const [proof,error,expectedProofs] of [
+  ['childProofFailure',new FixtureApiError(503),[['children',token,id,childAfter]]],
+  ['calendarProofFailure',new DOMException('Synthetic proof deadline','TimeoutError'),
+    [['children',token,id,childAfter],['calendar',token,id,after]]],
+] as const){
+  test('selected linked exam initial '+proof+' can retry only the same proof selection',async()=>{
+    const result=await renderResult('family',true,true,{[proof]:error});
+    assert.match(result.html,/<h2 id="released-exam-title">Could not check this released result<[/]h2>/);
+    assert.match(result.html,/No result was shown/);
+    assert.doesNotMatch(result.html,/Synthetic exact exam title|Synthetic selected child|Synthetic exam subject|Synthetic proof deadline|Fixture grade|8\.10|Open print view|Choose a different child|No released result is available/);
+    assert.ok(!result.html.includes(examDate));
+    assert.deepEqual(result.calls,expectedProofs);
+    const href=result.html.match(/href="([^"]+)">Retry this result<[/]a>/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),'https://eduverse.example');
+    assert.equal(retry.pathname,'/workspace/'+id+'/my-exams/'+id+'/result');
+    const selection=Object.fromEntries(retry.searchParams);
+    assert.deepEqual(selection,{view:'family',after,child,childAfter});
+    const recovered=await renderResult('family',true,true,{route:selection});
+    assert.match(recovered.html,/8\.10 out of 10\.00/);
+    assert.deepEqual(recovered.calls,[
+      ['children',token,id,childAfter],['calendar',token,id,after],
+      ['result',resultBase+'/children/'+child+'/result',token],
+    ]);
+  });
+}
+
+test('invalid or denied initial linked exam proof never offers a retry or reads the score',async()=>{
+  for(const proof of ['childProofFailure','calendarProofFailure'] as const){
+    for(const error of [new FixtureApiError(401),new FixtureApiError(403),new FixtureApiError(404),
+      new FixtureApiError(429),new FixtureApiError(502),new DOMException('Interrupted','AbortError')]){
+      const calls:unknown[][]=[];
+      await assert.rejects(renderResult('family',true,true,{[proof]:error,calls}),error);
+      assert.deepEqual(calls,proof==='childProofFailure'?[['children',token,id,childAfter]]:
+        [['children',token,id,childAfter],['calendar',token,id,after]]);
+    }
+  }
+  const outage=new FixtureApiError(503);
+  await assert.rejects(renderResult('family',false,true,{childProofFailure:outage}),outage);
+  await assert.rejects(renderResult('self',true,true,{calendarProofFailure:outage}),outage);
+});
 
 test('denied, invalid and unexpected exact result failures do not become a temporary read recovery',async()=>{
   for(const error of [new FixtureApiError(401),new FixtureApiError(403),new FixtureApiError(429),

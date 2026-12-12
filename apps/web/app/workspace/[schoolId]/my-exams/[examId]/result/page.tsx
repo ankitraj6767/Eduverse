@@ -26,8 +26,29 @@ export default async function LinkedExamResult({ params, searchParams }: {
   if (!exam.success || !parsed.success) notFound();
   const query = parsed.data;
   const { school, token } = await signedSchool(schoolId);
+  const base = '/workspace/' + school.id + '/my-exams';
+  const calendarPage = query.after ? base + '?' + new URLSearchParams({ after: query.after }) : base;
+  const canRetryLinkedProof = query.view === 'family' && query.child !== undefined;
+  const readProof = <T,>(proof: Promise<T>) => proof.catch((error: unknown) => {
+    // The calendar parser also uses 502 for malformed or incomplete responses.
+    // Only a definite temporary transport problem may keep this selection.
+    if (canRetryLinkedProof && ((error instanceof ApiError && error.status === 503) ||
+        (error instanceof DOMException && error.name === 'TimeoutError'))) return undefined;
+    throw error;
+  });
+  const retryProof = () => (
+    <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">
+      <p><a className="text-link" href={calendarPage}>Back to exam calendar</a></p>
+      <section className={'panel ' + styles.panel} aria-labelledby="released-exam-title">
+        <h2 id="released-exam-title">Could not check this released result</h2>
+        <p role="alert">No result was shown. You can retry the same selection.</p>
+        <a className="button secondary" href={personalExamResultUrl(school.id, exam.data, query)}>Retry this result</a>
+      </section>
+    </HomeworkFrame>
+  );
   const profile = query.view === 'self' ? await academicView(ownStudent(token, school.id)) : null;
-  const children = query.view === 'family' ? await academicView(linkedChildren(token, school.id, query.childAfter)) : null;
+  const children = query.view === 'family' ? await readProof(academicView(linkedChildren(token, school.id, query.childAfter))) : null;
+  if (children === undefined) return retryProof();
   const visibleChildren = children?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const emptyChildPage = query.view === 'family' && !!query.childAfter && !query.child && !visibleChildren.length;
   if (query.view === 'family' && !visibleChildren.length) {
@@ -41,12 +62,11 @@ export default async function LinkedExamResult({ params, searchParams }: {
   if (query.view === 'family' && query.child && !child) notFound();
 
   // Check the actual calendar page again. The cursor is only a paging hint, not an access grant.
-  const calendar = await academicView(personalExams(token, school.id, query.after));
+  const calendar = await readProof(academicView(personalExams(token, school.id, query.after)));
+  if (calendar === undefined) return retryProof();
   const session = calendar.slice(0, PERSONAL_EXAM_PAGE).find((item) => item.id === exam.data);
   if (!session) notFound();
 
-  const base = '/workspace/' + school.id + '/my-exams';
-  const calendarPage = query.after ? base + '?' + new URLSearchParams({ after: query.after }) : base;
   const choice = (studentId?: string, childAfter?: string) => personalExamResultUrl(school.id, session.id, {
     view: 'family', after: query.after, child: studentId, childAfter,
   });
