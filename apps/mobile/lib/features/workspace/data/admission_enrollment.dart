@@ -30,13 +30,16 @@ final class ConfirmedAdmissionEnrollment {
     this._studentId,
     this._enrolledAt,
     this._canReadPlacements,
+    this._certificateGrants,
   );
   final AdmissionCaseLink _selection;
   final String _studentId;
   final DateTime _enrolledAt;
   final bool _canReadPlacements;
+  final int _certificateGrants;
 
   bool get canReadRecordedPlacements => _canReadPlacements;
+  bool get canReviewBonafideRecords => _certificateGrants != 0;
 }
 
 final class AdmissionRecordedPlacement {
@@ -177,6 +180,7 @@ extension RecordedAdmissionEnrollmentDirectory on SchoolDirectory {
       proof.studentId,
       proof.enrolledAt,
       school.canReadPlacements && membership.canReadPlacements,
+      _bonafideGrantMask(school) & _bonafideGrantMask(membership),
     );
   }
 

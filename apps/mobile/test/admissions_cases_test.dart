@@ -45,6 +45,37 @@ const syntheticStudentNumber = 'SYN-42';
 const recordedPlacementsPath =
     '/api/v1/schools/$schoolId/students/$syntheticStudentId/placements';
 const _noStore = 'no-cache, no-store, max-age=0, must-revalidate';
+const _bonafidePath =
+    '/api/v1/schools/$schoolId/students/$syntheticStudentId/certificates';
+const _bonafideCapabilitiesPath = '$_bonafidePath/capabilities';
+
+String _bonafideId(int index) =>
+    '857f0dd5-fc9b-46bc-9f6a-${index.toString().padLeft(12, '0')}';
+
+Map<String, Object?> _bonafideRow(int index, String state) => {
+  'id': _bonafideId(index),
+  'reference': 'BC-$index',
+  'kind': 'BONAFIDE',
+  'schoolLabel': 'Historic School',
+  'studentLabel': 'Historic synthetic learner',
+  'academicYearLabel': 'Historic 2030',
+  'classLabel': 'Private captured class',
+  'section': 'Private captured section',
+  'capturedOn': '2030-12-01',
+  'issuedOn': state == 'RELEASED' || state == 'WITHDRAWN' ? '2030-12-02' : null,
+  'state': state,
+  'revision': 2,
+};
+
+Map<String, Object?> _bonafideCapabilities({bool review = true}) => {
+  'canDraft': false,
+  'canReview': review,
+  'canPublish': false,
+  'schoolToday': '2030-12-01',
+  'schoolLabel': 'Different current school label',
+  'studentLabel': 'Different current learner label',
+  'eligibleYears': <Object>[],
+};
 
 Map<String, Object?> _recordedPlacement(int i) => {
   'yearId': '9390b2dc-021c-4e80-8070-00000000000$i',
@@ -74,12 +105,19 @@ ResponseBody _placementResponse(
 );
 
 class _EnrollmentWidgetAdapter extends DirectoryAdapter {
-  _EnrollmentWidgetAdapter({this.students = true, this.academics = false})
-    : super((_) => (404, null));
+  _EnrollmentWidgetAdapter({
+    this.students = true,
+    this.academics = false,
+    this.certificates = false,
+  }) : super((_) => (404, null));
 
   final bool students;
   final bool academics;
+  final bool certificates;
   bool academicsAvailable = true;
+  bool certificatesAvailable = true;
+  bool certificateCapability = true;
+  FutureOr<ResponseBody> Function(RequestOptions)? bonafideReply;
   bool? Function()? hasCurrentAcademics;
   Map<String, Object?> Function()? currentCase;
   FutureOr<(int, Object?)> Function()? enrollmentReply;
@@ -97,6 +135,22 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     requests.add(r);
+    if (r.path == _bonafideCapabilitiesPath) {
+      return _placementResponse(
+        _bonafideCapabilities(review: certificateCapability),
+      );
+    }
+    if (r.path == _bonafidePath) {
+      final reply = bonafideReply;
+      return reply == null
+          ? _placementResponse([
+              _bonafideRow(1, 'DRAFT'),
+              _bonafideRow(2, 'APPROVED'),
+              _bonafideRow(3, 'RELEASED'),
+              _bonafideRow(4, 'WITHDRAWN'),
+            ])
+          : await reply(r);
+    }
     if (r.path == recordedPlacementsPath) {
       final reply = placementReply;
       return reply == null
@@ -112,6 +166,7 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
             'permissions': [
               'admissions.read',
               if (students) 'students.read',
+              if (certificates && certificatesAvailable) 'certificates.review',
               if (academics &&
                   (hasCurrentAcademics?.call() ?? academicsAvailable))
                 'academics.read',
@@ -939,5 +994,266 @@ void main() {
       api.requests.where((r) => r.path == recordedPlacementsPath),
       hasLength(1),
     );
+  });
+
+  const openBonafide = 'Review Bonafide certificate records';
+  const bonafideUnknown = 'Bonafide certificate records could not be verified.';
+  const bonafideForbidden =
+      'Bonafide records are no longer available for review.';
+  const bonafideRetry = 'Try checking Bonafide records again';
+  const bonafideEmpty = 'No Bonafide certificate records on this page.';
+
+  Future<void> confirmForBonafide(
+    WidgetTester tester,
+    _EnrollmentWidgetAdapter api,
+  ) async {
+    await openAdmitted(tester, api);
+    expect(find.text(openBonafide), findsNothing);
+    await tapPlacementControl(tester, find.text(checkEnrollment));
+    expect(find.text(confirmed), findsOneWidget);
+    expect(
+      api.requests.where((r) => r.path == _bonafideCapabilitiesPath),
+      isEmpty,
+    );
+    expect(api.requests.where((r) => r.path == _bonafidePath), isEmpty);
+  }
+
+  testWidgets(
+    'authorized staff open the exact enrolled learner Bonafide records without a write',
+    (tester) async {
+      final api = _EnrollmentWidgetAdapter(certificates: true);
+      await confirmForBonafide(tester, api);
+      expect(find.text(openBonafide), findsOneWidget);
+      final before = api.requests.length;
+      await tapPlacementControl(tester, find.text(openBonafide));
+      expect(find.text('Private draft'), findsOneWidget);
+      expect(find.text('Approved, still private'), findsOneWidget);
+      expect(find.text('Released in Eduverse'), findsOneWidget);
+      expect(find.text('Withdrawn'), findsOneWidget);
+      expect(find.text('BC-3'), findsOneWidget);
+      expect(find.textContaining(syntheticStudentId), findsNothing);
+      expect(find.textContaining(_bonafideId(3)), findsNothing);
+      expect(find.textContaining('Historic synthetic learner'), findsNothing);
+      expect(find.text('Draft Bonafide certificate'), findsNothing);
+      expect(find.text('Download PDF'), findsNothing);
+      final routes = api.requests.skip(before).toList();
+      expect(routes.map((r) => r.path), [
+        membershipPath,
+        firstCasePath,
+        enrollmentPath,
+        _bonafideCapabilitiesPath,
+        _bonafidePath,
+        enrollmentPath,
+        firstCasePath,
+        membershipPath,
+        _bonafideCapabilitiesPath,
+      ]);
+      expect(
+        routes.firstWhere((r) => r.path == _bonafidePath).queryParameters,
+        {'limit': 21},
+      );
+      expect(
+        routes.every(
+          (r) =>
+              r.method == 'GET' &&
+              r.data == null &&
+              r.headers['Cache-Control'] == 'no-store' &&
+              !r.followRedirects,
+        ),
+        isTrue,
+      );
+      await tapPlacementControl(
+        tester,
+        find.text('Hide Bonafide certificate records'),
+      );
+      expect(find.text('BC-3'), findsNothing);
+      expect(find.text(confirmed), findsOneWidget);
+    },
+  );
+
+  testWidgets('the Bonafide lane requires its independent existing grant', (
+    tester,
+  ) async {
+    final api = _EnrollmentWidgetAdapter(academics: true);
+    await confirmForBonafide(tester, api);
+    expect(find.text(openBonafide), findsNothing);
+    expect(find.text(placements), findsOneWidget);
+    expect(
+      api.requests.where((r) => r.path.contains('/certificates')),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'a different recorded learner cannot become a certificate target',
+    (tester) async {
+      final api = _EnrollmentWidgetAdapter(certificates: true);
+      await confirmForBonafide(tester, api);
+      api.enrollmentReply = () => (
+        200,
+        {
+          ..._enrollmentReceipt,
+          'studentId': '8a3a7ebd-5f9c-4178-a8dd-876d8c4b1184',
+        },
+      );
+      final before = api.requests.length;
+      await tapPlacementControl(tester, find.text(openBonafide));
+      expect(find.text(bonafideForbidden), findsOneWidget);
+      expect(find.text(bonafideEmpty), findsNothing);
+      expect(find.text(bonafideRetry), findsNothing);
+      expect(api.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        firstCasePath,
+        enrollmentPath,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'role loss during the final enrollment proof hides all Bonafide rows',
+    (tester) async {
+      final api = _EnrollmentWidgetAdapter(certificates: true);
+      await confirmForBonafide(tester, api);
+      api.bonafideReply = (_) {
+        api.certificatesAvailable = false;
+        return _placementResponse([_bonafideRow(7, 'RELEASED')]);
+      };
+      await tapPlacementControl(tester, find.text(openBonafide));
+      expect(find.text(bonafideForbidden), findsOneWidget);
+      expect(find.text('BC-7'), findsNothing);
+      expect(find.text(bonafideEmpty), findsNothing);
+      expect(find.text(bonafideRetry), findsNothing);
+      expect(api.requests.where((r) => r.path == _bonafidePath), hasLength(1));
+      expect(api.requests.last.path, membershipPath);
+    },
+  );
+
+  testWidgets('a false independent Bonafide capability cannot open the list', (
+    tester,
+  ) async {
+    final api = _EnrollmentWidgetAdapter(certificates: true);
+    await confirmForBonafide(tester, api);
+    api.certificateCapability = false;
+    await tapPlacementControl(tester, find.text(openBonafide));
+    expect(find.text(bonafideForbidden), findsOneWidget);
+    expect(find.text(bonafideEmpty), findsNothing);
+    expect(api.requests.last.path, _bonafideCapabilitiesPath);
+    expect(api.requests.where((r) => r.path == _bonafidePath), isEmpty);
+  });
+
+  testWidgets('incomplete Bonafide replies offer manual same-page read only', (
+    tester,
+  ) async {
+    final api = _EnrollmentWidgetAdapter(certificates: true);
+    await confirmForBonafide(tester, api);
+    final rows = [_bonafideRow(1, 'APPROVED')];
+    final bad = [
+      _placementResponse(rows, code: 206),
+      _placementResponse(rows, ranged: true),
+      _placementResponse(rows, private: false),
+      _placementResponse([
+        {..._bonafideRow(1, 'APPROVED'), 'issuedOn': '2030-12-02'},
+      ]),
+      _placementResponse(
+        null,
+        raw: jsonEncode(
+          rows,
+        ).replaceFirst('"state":', r'"state":"RELEASED","state":'),
+      ),
+    ];
+    for (var i = 0; i < bad.length; i++) {
+      api.bonafideReply = (_) => bad[i];
+      await tapPlacementControl(
+        tester,
+        find.text(i == 0 ? openBonafide : bonafideRetry),
+      );
+      expect(find.text(bonafideUnknown), findsOneWidget);
+      expect(find.text(bonafideEmpty), findsNothing);
+      expect(find.text('BC-1'), findsNothing);
+      expect(api.requests.last.path, _bonafidePath);
+    }
+    api.bonafideReply = (_) => _placementResponse(rows);
+    await tapPlacementControl(tester, find.text(bonafideRetry));
+    expect(find.text('BC-1'), findsOneWidget);
+    expect(find.text('Approved, still private'), findsOneWidget);
+    final lists = api.requests.where((r) => r.path == _bonafidePath);
+    expect(lists, hasLength(bad.length + 1));
+    expect(
+      lists.every(
+        (r) =>
+            r.method == 'GET' &&
+            r.queryParameters.length == 1 &&
+            r.queryParameters['limit'] == 21,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'an exact Bonafide second page rechecks the same enrolled learner',
+    (tester) async {
+      final api = _EnrollmentWidgetAdapter(certificates: true);
+      await confirmForBonafide(tester, api);
+      api.bonafideReply = (r) => _placementResponse(
+        r.queryParameters['after'] == null
+            ? List.generate(21, (i) => _bonafideRow(i + 1, 'DRAFT'))
+            : [_bonafideRow(21, 'RELEASED')],
+      );
+      await tapPlacementControl(tester, find.text(openBonafide));
+      expect(find.text('BC-21'), findsNothing);
+      final next = find.text('Next Bonafide records page').hitTestable();
+      await tester.scrollUntilVisible(
+        next,
+        500,
+        maxScrolls: 40,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(find.text('BC-21'), findsOneWidget);
+      expect(find.text('Released in Eduverse'), findsOneWidget);
+      expect(find.text('BC-1'), findsNothing);
+      expect(find.text('Next Bonafide records page'), findsNothing);
+      expect(
+        api.requests
+            .where((r) => r.path == _bonafidePath)
+            .map((r) => r.queryParameters),
+        [
+          {'limit': 21},
+          {'limit': 21, 'after': _bonafideId(20)},
+        ],
+      );
+    },
+  );
+
+  testWidgets('relock discards a late private Bonafide list response', (
+    tester,
+  ) async {
+    final api = _EnrollmentWidgetAdapter(certificates: true);
+    await confirmForBonafide(tester, api);
+    final pending = Completer<ResponseBody>();
+    api.bonafideReply = (_) => pending.future;
+    final action = find.text(openBonafide).hitTestable();
+    expect(action, findsOneWidget);
+    await tester.tap(action);
+    for (
+      var i = 0;
+      i < 25 && !api.requests.any((r) => r.path == _bonafidePath);
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final request = api.requests.last;
+    expect(request.path, _bonafidePath);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(request.cancelToken?.isCancelled, isTrue);
+    pending.complete(_placementResponse([_bonafideRow(31, 'RELEASED')]));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('BC-31'), findsNothing);
+    expect(find.text(openBonafide), findsNothing);
+    expect(api.requests.where((r) => r.path == _bonafidePath), hasLength(1));
   });
 }

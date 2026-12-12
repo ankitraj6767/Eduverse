@@ -410,6 +410,179 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
             ),
           ],
         ],
+        if (enrollment != null && enrollment.canReviewBonafideRecords)
+          _AdmissionBonafideReview(
+            key: ObjectKey(enrollment),
+            school: _school,
+            directory: _runtime.directory,
+            enrollment: enrollment,
+            current: () => _current && identical(_enrollment, enrollment),
+          ),
+      ],
+    );
+  }
+}
+
+class _AdmissionBonafideReview extends StatefulWidget {
+  const _AdmissionBonafideReview({
+    required this.school,
+    required this.directory,
+    required this.enrollment,
+    required this.current,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final SchoolDirectory directory;
+  final ConfirmedAdmissionEnrollment enrollment;
+  final bool Function() current;
+
+  @override
+  State<_AdmissionBonafideReview> createState() =>
+      _AdmissionBonafideReviewState();
+}
+
+class _AdmissionBonafideReviewState extends State<_AdmissionBonafideReview> {
+  CancelToken? _pending;
+  AdmissionBonafideCursor? _after;
+  AdmissionBonafidePage? _page;
+  int _pageNumber = 1;
+  bool _unavailable = false;
+  bool _denied = false;
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _after = null;
+    _page = null;
+    _pageNumber = 1;
+    _unavailable = false;
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _open([
+    AdmissionBonafideCursor? after,
+    int pageNumber = 1,
+  ]) async {
+    if (!widget.current() || _pending != null || _denied) return;
+    if (_page != null) {
+      // Replacing a long inline page can otherwise move its case card outside
+      // the outer lazy list and discard this explicitly requested result.
+      await Scrollable.ensureVisible(context);
+      if (!mounted || !widget.current() || _pending != null || _denied) return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _page = null;
+      _unavailable = false;
+      _after = after;
+      _pageNumber = pageNumber;
+      _pending = request;
+    });
+    AdmissionBonafidePage? page;
+    var denied = false;
+    try {
+      page = await widget.directory.admissionBonafideRecords(
+        widget.school,
+        widget.enrollment,
+        after: after,
+        cancel: request,
+      );
+    } on DirectoryFailure catch (error) {
+      denied =
+          error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired;
+    }
+    if (!mounted || !widget.current() || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _page = page;
+      _denied = denied;
+      _unavailable = page == null && !denied;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.current()) return const SizedBox.shrink();
+    final page = _page;
+    final next = page?.next;
+    final busy = _pending != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_denied)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Bonafide records are no longer available for review.',
+            ),
+          )
+        else if (busy)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Checking Bonafide certificate records…'),
+          )
+        else if (_unavailable) ...[
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Bonafide certificate records could not be verified.',
+            ),
+          ),
+          OutlinedButton(
+            onPressed: () => _open(_after, _pageNumber),
+            child: const Text('Try checking Bonafide records again'),
+          ),
+        ] else if (page == null)
+          OutlinedButton(
+            onPressed: () => _open(),
+            child: const Text('Review Bonafide certificate records'),
+          )
+        else ...[
+          Semantics(
+            header: true,
+            liveRegion: true,
+            child: Text(
+              'Bonafide certificate records · Page $_pageNumber',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          const Text('Recorded metadata, not a downloadable certificate.'),
+          if (page.records.isEmpty)
+            const Text('No Bonafide certificate records on this page.'),
+          for (final row in page.records)
+            ListTile(
+              dense: true,
+              title: Text(row.reference),
+              subtitle: Text(switch (row.state) {
+                AdmissionBonafideState.draft => 'Private draft',
+                AdmissionBonafideState.approved => 'Approved, still private',
+                AdmissionBonafideState.released => 'Released in Eduverse',
+                AdmissionBonafideState.withdrawn => 'Withdrawn',
+              }),
+            ),
+          if (_after != null)
+            TextButton(
+              onPressed: () => _open(),
+              child: const Text('First Bonafide records page'),
+            ),
+          if (next != null)
+            OutlinedButton(
+              onPressed: () => _open(next, _pageNumber + 1),
+              child: const Text('Next Bonafide records page'),
+            ),
+        ],
+        if (busy || _unavailable || page != null)
+          TextButton(
+            onPressed: () => setState(_clear),
+            child: const Text('Hide Bonafide certificate records'),
+          ),
       ],
     );
   }

@@ -49,6 +49,7 @@ part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'admissions_cases.dart';
 part 'admission_enrollment.dart';
+part 'admission_bonafide_review.dart';
 part 'staff_admission_pipelines.dart';
 part 'applicant_status.dart';
 part 'applicant_submission.dart';
