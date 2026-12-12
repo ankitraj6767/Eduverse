@@ -38,6 +38,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   List<_DraftSurveyQuestionFields> _questions = [];
   StaffSurveyDraftEditReview? _review, _readback;
   String? _status;
+  bool _showClosure = false;
 
   bool get _current =>
       mounted &&
@@ -70,6 +71,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
     _list = null;
     _hideDraft();
     _status = null;
+    _showClosure = false;
   }
 
   void _stateChanged() {
@@ -330,6 +332,13 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
+    if (_showClosure) {
+      return _StaffSurveyClosurePane(
+        school: widget.school,
+        runtime: widget.runtime,
+        exit: () => setState(() => _showClosure = false),
+      );
+    }
     final list = _list, definition = _definition;
     final review = _review, readback = _readback;
     return ListView(
@@ -390,6 +399,10 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
             child: const Text('Discard edits and return to draft list'),
           ),
         ] else ...[
+          TextButton(
+            onPressed: () => setState(() => _showClosure = true),
+            child: const Text('Manage open staff surveys'),
+          ),
           OutlinedButton(
             onPressed: () => _load(),
             child: Text(

@@ -95,6 +95,7 @@ part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_survey_draft_editor_view.dart';
+part 'staff_survey_closure_view.dart';
 part 'staff_time_view.dart';
 part 'staff_followups_view.dart';
 part 'staff_followup_completion_view.dart';

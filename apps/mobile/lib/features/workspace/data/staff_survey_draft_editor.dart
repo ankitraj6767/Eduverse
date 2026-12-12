@@ -244,6 +244,31 @@ extension StaffSurveyDraftEditorDirectory on SchoolDirectory {
     if (nextFrom != null && (nextFrom._scope != scope || !nextFrom.hasNext)) {
       throw _forbidden;
     }
+    final (rows, next) = await _readSurveyAuthorPage(
+      school,
+      scope,
+      nextFrom?._next,
+      request,
+    );
+    return StaffSurveyDraftList._(
+      scope,
+      next,
+      List.unmodifiable(
+        rows.where(
+          (entry) =>
+              entry._state == 'DRAFT' &&
+              entry.revision <= _surveyAuthorMaxExpectedRevision,
+        ),
+      ),
+    );
+  });
+
+  Future<(List<StaffSurveyDraftListEntry>, String?)> _readSurveyAuthorPage(
+    SchoolMembership school,
+    _SurveyScope scope,
+    String? afterId,
+    CancelToken request,
+  ) async {
     await _proveSurveyDraftAuthor(school, scope, request);
     final rows = await _readSurveyAuthor(
       _staffSurveyAuthorPath(school),
@@ -251,7 +276,7 @@ extension StaffSurveyDraftEditorDirectory on SchoolDirectory {
       (raw) {
         final wire = _surveyAuthorWire(raw);
         final rows = <StaffSurveyDraftListEntry>[];
-        var after = nextFrom?._next;
+        var after = afterId;
         wire._require(0x5b);
         if (!wire._take(0x5d)) {
           do {
@@ -271,32 +296,30 @@ extension StaffSurveyDraftEditorDirectory on SchoolDirectory {
         wire._end();
         return rows;
       },
-      query: {'limit': _surveyAuthorPageSize + 1, 'after': ?nextFrom?._next},
+      query: {'limit': _surveyAuthorPageSize + 1, 'after': ?afterId},
       bound: 16 * 1024,
     );
     await _proveSurveyDraftAuthor(school, scope, request);
-    return StaffSurveyDraftList._(
-      scope,
+    return (
+      rows.take(_surveyAuthorPageSize).toList(growable: false),
       rows.length > _surveyAuthorPageSize
           ? rows[_surveyAuthorPageSize - 1]._id
           : null,
-      List.unmodifiable(
-        rows
-            .take(_surveyAuthorPageSize)
-            .where(
-              (entry) =>
-                  entry._state == 'DRAFT' &&
-                  entry.revision <= _surveyAuthorMaxExpectedRevision,
-            ),
-      ),
     );
-  });
+  }
 
   Future<StaffSurveyDraftDefinition> _readExactSurveyDraft(
     SchoolMembership school,
     StaffSurveyDraftListEntry entry,
     CancelToken cancel,
-  ) async {
+  ) => _readExactSurveyDefinition(school, entry, cancel, state: 'DRAFT');
+
+  Future<StaffSurveyDraftDefinition> _readExactSurveyDefinition(
+    SchoolMembership school,
+    StaffSurveyDraftListEntry entry,
+    CancelToken cancel, {
+    String? state,
+  }) async {
     await _proveSurveyDraftAuthor(school, entry._scope, cancel);
     final (after, questions) = await _readSurveyAuthor(
       '${_staffSurveyAuthorPath(school)}/${entry._id}',
@@ -321,7 +344,9 @@ extension StaffSurveyDraftEditorDirectory on SchoolDirectory {
       entry._scope,
       cancel,
     );
-    if (after._id != entry._id || after._state != 'DRAFT') throw _invalid;
+    if (after._id != entry._id || (state != null && after._state != state)) {
+      throw _invalid;
+    }
     return StaffSurveyDraftDefinition._(after, questions, guidance);
   }
 

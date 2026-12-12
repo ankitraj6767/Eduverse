@@ -20,6 +20,8 @@ const _root = '/api/v1/schools/$schoolId/staff-surveys';
 const _caps = '$_root/capabilities';
 const _draftId = 'ca02400c-7a20-41a0-8dc1-88ac07076902';
 const _openId = 'ca02400c-7a20-41a0-8dc1-88ac07076903';
+const _openExact = '$_root/$_openId';
+const _closePath = '$_openExact/state';
 const _exact = '$_root/$_draftId';
 const _title = 'Synthetic staff survey';
 const _newTitle = 'Synthetic revised survey';
@@ -59,6 +61,10 @@ class _SurveyAuthorWire extends DirectoryAdapter {
   bool rangeReceipt = false, rangeRead = false, reorderAfter = false;
   bool revokeAfter = false, interruptWithoutChange = false, cached = false;
   bool changedScope = false;
+  bool closeLost = false, closeLeavesOpen = false, lateCloseDenial = false;
+  bool closeReceiptRanged = false, wrongOpenDefinition = false;
+  String openState = 'OPEN';
+  int openRevision = 9;
   String state = 'DRAFT';
   int revision = 3;
   String title = _title;
@@ -112,10 +118,43 @@ class _SurveyAuthorWire extends DirectoryAdapter {
         {
           'id': _openId,
           'title': 'Already open',
-          'state': 'OPEN',
-          'revision': 9,
+          'state': openState,
+          'revision': openRevision,
         },
       ]);
+    }
+    if (request.path == _openExact && request.method == 'GET') {
+      if (openState == 'CLOSED' && lateCloseDenial) manager = false;
+      return answer({
+        'id': wrongOpenDefinition ? _draftId : _openId,
+        'title': 'Already open',
+        'state': openState,
+        'revision': openRevision,
+        'questions': _oldQuestions,
+      });
+    }
+    if (request.path == _closePath && request.method == 'PUT') {
+      final body = request.data as Map<String, Object?>;
+      if (body['expectedRevision'] != openRevision ||
+          body['state'] != 'CLOSED' ||
+          openState != 'OPEN') {
+        return answer({}, status: 409);
+      }
+      if (!closeLeavesOpen) {
+        openState = 'CLOSED';
+        openRevision++;
+      }
+      if (closeLost || closeLeavesOpen) {
+        throw DioException.connectionError(
+          requestOptions: request,
+          reason: 'Synthetic uncertain closure reply',
+        );
+      }
+      return answer({
+        'id': _openId,
+        'state': openState,
+        'revision': openRevision,
+      }, ranged: closeReceiptRanged);
     }
     if (request.path == _exact && request.method == 'GET') {
       if (wrote && revokeAfter) manager = false;
@@ -451,4 +490,235 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  const closeEntry = 'Manage open staff surveys';
+  const openForm = 'Review open survey: Already open · Revision 9';
+  const closeReview = 'Review permanent survey closure';
+  const closeConfirm = 'Confirm permanent survey closure';
+  const closeCheck = 'Check this exact survey without resending';
+
+  Future<void> pressClosure(WidgetTester tester, String label) async {
+    final target = find.text(label).hitTestable();
+    if (target.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        target,
+        135,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(target, findsOneWidget);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openClosureEditor(WidgetTester tester) async {
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await pressClosure(tester, 'Edit staff survey drafts');
+    expect(wire.requests.where((r) => r.path.startsWith(_root)), isEmpty);
+  }
+
+  Future<void> reviewClosure(WidgetTester tester) async {
+    await pressClosure(tester, closeEntry);
+    await pressClosure(tester, 'Load open staff surveys');
+    await pressClosure(tester, openForm);
+    await pressClosure(tester, closeReview);
+  }
+
+  testWidgets(
+    'existing manager explicitly closes only one exact open staff survey',
+    (tester) async {
+      await openClosureEditor(tester);
+      // Named stock witness: the existing authorized draft screen has no OPEN close entry.
+      expect(find.text(closeEntry), findsOneWidget);
+      await pressClosure(tester, closeEntry);
+      expect(wire.requests.where((r) => r.path.startsWith(_root)), isEmpty);
+      await pressClosure(tester, 'Load open staff surveys');
+      expect(find.text(openForm), findsOneWidget);
+      expect(find.textContaining(_title), findsNothing);
+      await pressClosure(tester, openForm);
+      expect(
+        find.text('1. Where should the schedule be posted?'),
+        findsOneWidget,
+      );
+      expect(find.text('Recorded open revision 9'), findsOneWidget);
+      expect(find.text(closeConfirm), findsNothing);
+      await pressClosure(tester, closeReview);
+      expect(wire.writes, isEmpty);
+      final before = wire.requests.length;
+      await pressClosure(tester, closeConfirm);
+      expect(
+        find.textContaining('The exact survey is permanently closed'),
+        findsOneWidget,
+      );
+      expect(find.text(closeConfirm), findsNothing);
+      expect(find.textContaining(_openId), findsNothing);
+      expect(wire.writes, hasLength(1));
+      expect(wire.writes.single.path, _closePath);
+      expect(wire.writes.single.data, {
+        'state': 'CLOSED',
+        'expectedRevision': 9,
+      });
+      expect(wire.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', _caps),
+        ('GET', _openExact),
+        ('GET', membershipPath),
+        ('GET', _caps),
+        ('PUT', _closePath),
+        ('GET', membershipPath),
+        ('GET', _caps),
+        ('GET', _openExact),
+        ('GET', membershipPath),
+        ('GET', _caps),
+      ]);
+      expect(
+        wire.requests.where(
+          (r) => r.path.contains('/results') || r.path.contains('/responses'),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'revision drift and loss of current manager access cause no close write',
+    (tester) async {
+      await openClosureEditor(tester);
+      await reviewClosure(tester);
+      wire.openRevision++;
+      await pressClosure(tester, closeConfirm);
+      expect(find.textContaining('No close request was sent'), findsOneWidget);
+      expect(find.text(closeCheck), findsNothing);
+      expect(wire.writes, isEmpty);
+      wire.openRevision--;
+      await pressClosure(tester, 'Load open staff surveys');
+      await pressClosure(tester, openForm);
+      await pressClosure(tester, closeReview);
+      wire.manager = false;
+      await pressClosure(tester, closeConfirm);
+      expect(find.textContaining('No close request was sent'), findsOneWidget);
+      expect(find.text('Already open'), findsNothing);
+      expect(wire.writes, isEmpty);
+    },
+  );
+
+  testWidgets('wrong exact open definition cannot be reviewed or closed', (
+    tester,
+  ) async {
+    await openClosureEditor(tester);
+    await pressClosure(tester, closeEntry);
+    await pressClosure(tester, 'Load open staff surveys');
+    wire.wrongOpenDefinition = true;
+    await pressClosure(tester, openForm);
+    expect(
+      find.text('This exact open survey could not be verified.'),
+      findsOneWidget,
+    );
+    expect(find.text(closeReview), findsNothing);
+    expect(find.text(closeConfirm), findsNothing);
+    expect(wire.writes, isEmpty);
+  });
+
+  testWidgets(
+    'ambiguous closure has only an exact readback, with no causal claim',
+    (tester) async {
+      await openClosureEditor(tester);
+      await reviewClosure(tester);
+      wire.closeLost = true;
+      await pressClosure(tester, closeConfirm);
+      expect(
+        find.textContaining('Closure could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(find.text(closeConfirm), findsNothing);
+      expect(wire.writes, hasLength(1));
+      await pressClosure(tester, closeCheck);
+      expect(
+        find.textContaining('does not identify which request closed it'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('is permanently closed'), findsNothing);
+      expect(wire.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'readback still open and back to the same survey cannot resend a close',
+    (tester) async {
+      await openClosureEditor(tester);
+      await reviewClosure(tester);
+      wire.closeLeavesOpen = true;
+      await pressClosure(tester, closeConfirm);
+      await pressClosure(tester, closeCheck);
+      expect(
+        find.textContaining('An earlier request may still complete'),
+        findsOneWidget,
+      );
+      expect(find.text(closeConfirm), findsNothing);
+      expect(wire.writes, hasLength(1));
+      await pressClosure(tester, 'Back to staff survey drafts');
+      await pressClosure(tester, closeEntry);
+      await pressClosure(tester, 'Load open staff surveys');
+      expect(find.text(openForm), findsNothing);
+      expect(find.text(closeConfirm), findsNothing);
+      expect(
+        find.textContaining('A prior close request may still complete'),
+        findsOneWidget,
+      );
+      expect(wire.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'late lost grant cannot show a closure even with a valid receipt',
+    (tester) async {
+      await openClosureEditor(tester);
+      await reviewClosure(tester);
+      wire.lateCloseDenial = true;
+      await pressClosure(tester, closeConfirm);
+      expect(
+        find.textContaining('Current access could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('permanently closed'), findsNothing);
+      expect(find.text(closeConfirm), findsNothing);
+      expect(find.text(closeCheck), findsNothing);
+      expect(find.text('Already open'), findsNothing);
+      expect(wire.writes, hasLength(1));
+    },
+  );
+
+  testWidgets('ranged closure receipt cannot confirm or auto-reconcile', (
+    tester,
+  ) async {
+    await openClosureEditor(tester);
+    await reviewClosure(tester);
+    wire.closeReceiptRanged = true;
+    await pressClosure(tester, closeConfirm);
+    expect(
+      find.textContaining('Closure could not be confirmed'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('is permanently closed'), findsNothing);
+    expect(wire.requests.last.path, _closePath);
+    await pressClosure(tester, closeCheck);
+    expect(
+      find.textContaining('does not identify which request closed it'),
+      findsOneWidget,
+    );
+    expect(wire.writes, hasLength(1));
+  });
 }
