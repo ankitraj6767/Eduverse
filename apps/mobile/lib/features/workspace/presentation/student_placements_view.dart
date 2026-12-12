@@ -52,6 +52,13 @@ class _StudentPlacementsView extends StatelessWidget {
                     child: const Text('View graduation record'),
                   ),
                 ),
+              if (school.canReviewStaffHostelTransfer)
+                _StaffHostelTransferAction(
+                  key: ObjectKey(student),
+                  school: school,
+                  student: student,
+                  runtime: runtime,
+                ),
               const Text(
                 'School academic years, newest first. Up to 100 recorded placements. The year dates are not enrollment periods.',
               ),
@@ -311,6 +318,265 @@ class _PrivateGraduationDraftActionState
           OutlinedButton(
             onPressed: _prepare,
             child: const Text('Review private graduation draft'),
+          ),
+      ],
+    );
+  }
+}
+
+class _StaffHostelTransferAction extends StatefulWidget {
+  const _StaffHostelTransferAction({
+    required this.school,
+    required this.student,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final StudentPlacementLink student;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffHostelTransferAction> createState() =>
+      _StaffHostelTransferActionState();
+}
+
+class _StaffHostelTransferActionState
+    extends State<_StaffHostelTransferAction> {
+  late final _session = widget.runtime.session;
+  late final _generation = _session.generation,
+      _epoch = _session.protectedReadEpoch;
+  CancelToken? _request;
+  StaffHostelTransferPage? _page;
+  StaffHostelTransferReview? _review, _readback;
+  String? _status;
+  bool _finished = false;
+
+  bool get _current =>
+      mounted &&
+      identical(widget.runtime.session, _session) &&
+      widget.school.canReviewStaffHostelTransfer &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  bool _accept(CancelToken request) => _current && identical(_request, request);
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_sessionChanged);
+  }
+
+  void _forget() {
+    _request?.cancel();
+    _request = null;
+    _page = null;
+    _review = null;
+    _readback = null;
+    _status = null;
+    _finished = false;
+  }
+
+  void _sessionChanged() {
+    if (mounted && !_current) setState(_forget);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffHostelTransferAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current ||
+        !identical(oldWidget.student, widget.student) ||
+        !identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _forget();
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_sessionChanged);
+    _forget();
+    super.dispose();
+  }
+
+  Future<void> _load([StaffHostelTransferPage? next]) async {
+    if (!_current || _request != null || _finished || _readback != null) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _status = null;
+      _page = null;
+      _review = null;
+    });
+    StaffHostelTransferPage? page;
+    try {
+      page = await widget.runtime.directory.openStaffHostelTransfer(
+        widget.school,
+        widget.student,
+        nextFrom: next,
+        cancel: request,
+      );
+    } catch (_) {
+      // Missing source, stale eligibility, and unavailable results are neutral.
+    }
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _page = page;
+      if (page == null) {
+        _status =
+            'The current allocation and available beds could not be verified.';
+      }
+    });
+  }
+
+  Future<void> _prepare(
+    StaffHostelTransferPage page,
+    StaffHostelTransferBed bed,
+  ) async {
+    if (!_current || _request != null || !identical(_page, page)) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _page = null;
+      _status = null;
+    });
+    StaffHostelTransferReview? review;
+    try {
+      review = await widget.runtime.directory.reviewStaffHostelTransfer(
+        widget.school,
+        page,
+        bed,
+        cancel: request,
+      );
+    } catch (_) {
+      // Do not leave room or bed labels on screen without current proof.
+    }
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _review = review;
+      if (review == null) {
+        _status =
+            'The source or destination could not be verified. No transfer was sent.';
+      }
+    });
+  }
+
+  Future<void> _submit(StaffHostelTransferReview review) async {
+    if (!_current || _request != null || !identical(_review, review)) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _review = null;
+      _status = null;
+    });
+    final result = await widget.runtime.directory.saveStaffHostelTransfer(
+      widget.school,
+      review,
+      cancel: request,
+    );
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _finished = result == StaffHostelTransferOutcome.recorded;
+      _readback = result == StaffHostelTransferOutcome.uncertain
+          ? review
+          : null;
+      _status = switch (result) {
+        StaffHostelTransferOutcome.recorded =>
+          'The recorded allocation moved to the reviewed bed. This does not confirm a physical move.',
+        StaffHostelTransferOutcome.uncertain =>
+          'The transfer could not be confirmed. Check the current allocation without resending.',
+        _ => 'No transfer was sent from this review.',
+      };
+    });
+  }
+
+  Future<void> _check(StaffHostelTransferReview review) async {
+    if (!_current || _request != null || !identical(_readback, review)) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _status = null;
+    });
+    final result = await widget.runtime.directory.checkStaffHostelTransfer(
+      widget.school,
+      review,
+      cancel: request,
+    );
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null;
+      _finished = result == StaffHostelTransferOutcome.observed;
+      if (_finished) _readback = null;
+      _status = _finished
+          ? 'The current record matches the reviewed destination. This check does not tell which request changed it or confirm a physical move.'
+          : 'The reviewed destination could not be verified. No transfer was resent.';
+    });
+  }
+
+  String _bedLabel(StaffHostelTransferBed bed) =>
+      '${bed.building} · ${bed.room} · Bed ${bed.code}';
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final page = _page, review = _review, readback = _readback;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_status case final status?)
+          Semantics(liveRegion: true, child: Text(status)),
+        if (_request != null)
+          const LinearProgressIndicator(
+            semanticsLabel: 'Checking private hostel allocation',
+          )
+        else if (readback != null)
+          OutlinedButton(
+            onPressed: () => _check(readback),
+            child: const Text('Check current allocation'),
+          )
+        else if (review != null) ...[
+          Text('From: ${_bedLabel(review.source)}'),
+          Text('To: ${_bedLabel(review.destination)}'),
+          const Text(
+            'This changes the active hostel allocation. It does not confirm a physical move.',
+          ),
+          FilledButton(
+            onPressed: () => _submit(review),
+            child: const Text('Confirm exact room transfer'),
+          ),
+          TextButton(
+            onPressed: () => _load(),
+            child: const Text('Leave transfer review'),
+          ),
+        ] else if (page != null) ...[
+          Text('Current allocation: ${_bedLabel(page.source)}'),
+          if (page.options.isEmpty)
+            const Text(
+              'No verified vacant bed in a different room on this page.',
+            ),
+          for (final bed in page.options)
+            OutlinedButton(
+              onPressed: () => _prepare(page, bed),
+              child: Text('Review ${_bedLabel(bed)}'),
+            ),
+          if (page.hasNext)
+            OutlinedButton(
+              onPressed: () => _load(page),
+              child: const Text('Next available beds'),
+            ),
+          TextButton(
+            onPressed: () => setState(_forget),
+            child: const Text('Close room transfer'),
+          ),
+        ] else if (!_finished)
+          OutlinedButton(
+            onPressed: () => _load(),
+            child: const Text('Review hostel room transfer'),
           ),
       ],
     );

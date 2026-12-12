@@ -90,6 +90,7 @@ part 'staff_helpdesk_categories.dart';
 part 'staff_helpdesk_claim.dart';
 part 'member_helpdesk_notes.dart';
 part 'member_hostel.dart';
+part 'staff_hostel_transfer.dart';
 part 'member_learning.dart';
 part 'member_learning_progress.dart';
 part 'member_learning_quizzes.dart';
