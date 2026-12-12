@@ -24,8 +24,167 @@ class _OperationalChecklistsViewState
   RoutineReceipt? _receipt;
   RoutineWriteIssue? _problem;
   CancelToken? _request;
+  CancelToken? _closeRequest;
+  ReviewedRoutineClosure? _close;
+  RoutineCloseOutcome? _closeOutcome;
+
+  Future<void> _closeFlow({RoutineDayView? pick, bool check = false}) async {
+    final review = _close;
+    if (_request != null ||
+        _closeRequest != null ||
+        (pick == null &&
+            (review == null ||
+                (check
+                    ? _closeOutcome != RoutineCloseOutcome.uncertain
+                    : _closeOutcome != null)))) {
+      return;
+    }
+    final token = CancelToken();
+    final runtime = widget.runtime;
+    final school = widget.school;
+    final session = runtime.session;
+    final generation = session.generation;
+    final epoch = session.protectedReadEpoch;
+    bool current() =>
+        mounted &&
+        identical(widget.runtime, runtime) &&
+        identical(widget.school, school) &&
+        identical(_closeRequest, token) &&
+        !token.isCancelled &&
+        session.generation == generation &&
+        session.protectedReadEpoch == epoch &&
+        !session.protectedReadsSuspended;
+    setState(() => _closeRequest = token);
+    try {
+      if (pick != null) {
+        final confirmed = await runtime.directory
+            .reviewOperationalRoutineClosure(school, pick, cancel: token);
+        if (current()) setState(() => _close = confirmed);
+      } else if (review != null) {
+        final result = await (check
+            ? runtime.directory.checkOperationalRoutineClosure(
+                school,
+                review,
+                cancel: token,
+              )
+            : runtime.directory.closeReviewedOperationalRoutine(
+                school,
+                review,
+                cancel: token,
+              ));
+        if (current()) setState(() => _closeOutcome = result);
+      }
+    } on DirectoryFailure catch (issue) {
+      if (current()) {
+        setState(
+          () => _closeOutcome =
+              issue.kind == DirectoryFailureKind.forbidden ||
+                  issue.kind == DirectoryFailureKind.signInRequired
+              ? RoutineCloseOutcome.denied
+              : RoutineCloseOutcome.notSent,
+        );
+      }
+    } catch (_) {
+      if (current()) {
+        setState(
+          () => _closeOutcome = review?.mayHaveSent == true
+              ? RoutineCloseOutcome.uncertain
+              : RoutineCloseOutcome.notSent,
+        );
+      }
+    } finally {
+      if (current()) setState(() => _closeRequest = null);
+    }
+  }
+
+  void _clearClose() {
+    _closeRequest?.cancel();
+    _closeRequest = null;
+    _close = null;
+    _closeOutcome = null;
+  }
+
+  Widget _closePane(BuildContext context) {
+    final outcome = _closeOutcome;
+    final review = _close;
+    if (outcome == null && review != null) {
+      return _List(
+        count: 5 + review.checkedItems.length,
+        item: (_, index) => switch (index) {
+          0 => _Heading('Review closing this routine', review.kind.label),
+          1 => Text(_schoolDay(context, review.schoolDay)),
+          2 => Text('Frozen template version ${review.templateVersion}'),
+          3 => const Text(
+            'Closing permanently locks this exact daily checklist. It does not certify safety or send a notice.',
+          ),
+          _ when index < 4 + review.checkedItems.length => Text(
+            '${review.checkedItems[index - 4].code.label} · Checked',
+          ),
+          _ => FilledButton(
+            onPressed: () => _closeFlow(),
+            child: const Text('Confirm close routine'),
+          ),
+        },
+      );
+    }
+    final (title, body) = switch (outcome) {
+      RoutineCloseOutcome.closed => (
+        'Routine closure recorded',
+        'The exact reviewed checklist is closed and read-only.',
+      ),
+      RoutineCloseOutcome.observed => (
+        'This exact routine is recorded as closed',
+        'The read-only check confirmed the recorded state, not which request closed it.',
+      ),
+      RoutineCloseOutcome.uncertain => (
+        'Routine closure is unconfirmed',
+        'The request may have reached the school. Check this exact record without sending another request to close it.',
+      ),
+      RoutineCloseOutcome.denied => (
+        'Routine access could not be verified',
+        'No closure outcome is available to show.',
+      ),
+      _ => (
+        'The routine could not be verified for closure',
+        'No new closure request was sent from this review.',
+      ),
+    };
+    return _Notice(
+      title,
+      body,
+      actions: [
+        if (outcome == RoutineCloseOutcome.uncertain &&
+            review?.mayHaveSent == true)
+          ('Check this exact routine', () => _closeFlow(check: true)),
+        if (outcome != RoutineCloseOutcome.denied)
+          ('Back to current routine', _reloadDay),
+        if (outcome == RoutineCloseOutcome.denied)
+          ('Return to routines', _catalogue),
+      ],
+    );
+  }
 
   bool _back() {
+    if (_closeRequest != null) {
+      setState(() {
+        if (_close?.mayHaveSent == true) {
+          _closeRequest!.cancel();
+          _closeRequest = null;
+          _closeOutcome = RoutineCloseOutcome.uncertain;
+        } else {
+          _clearClose();
+        }
+      });
+      return true;
+    }
+    if (_close != null || _closeOutcome != null) {
+      if (_closeOutcome == RoutineCloseOutcome.denied) {
+        _catalogue();
+      } else {
+        _reloadDay();
+      }
+      return true;
+    }
     if (_request != null) {
       _request?.cancel();
       setState(() {
@@ -48,6 +207,7 @@ class _OperationalChecklistsViewState
   }
 
   void _catalogue() => setState(() {
+    _clearClose();
     _history = null;
     _selected = null;
     _review = null;
@@ -56,6 +216,7 @@ class _OperationalChecklistsViewState
   });
 
   void _reloadDay() => setState(() {
+    _clearClose();
     _history = null;
     _review = null;
     _receipt = null;
@@ -64,6 +225,7 @@ class _OperationalChecklistsViewState
 
   @override
   void dispose() {
+    _clearClose();
     _history = null;
     _request?.cancel();
     _review = null;
@@ -118,7 +280,8 @@ class _OperationalChecklistsViewState
 
   @override
   Widget build(BuildContext context) {
-    if (_request != null) return const _Busy();
+    if (_request != null || _closeRequest != null) return const _Busy();
+    if (_close != null || _closeOutcome != null) return _closePane(context);
     if (_problem case final issue?) {
       final (title, body, recheck) = switch (issue) {
         RoutineWriteIssue.denied => (
@@ -234,8 +397,11 @@ class _OperationalChecklistsViewState
       }
       final day = view.day;
       final rows = day?.items ?? const <RoutineItem>[];
+      final mayClose =
+          widget.school.canCloseOperationalRoutine &&
+          ReviewedRoutineClosure.isEligible(view);
       return _List(
-        count: 6 + rows.length,
+        count: 6 + rows.length + (mayClose ? 1 : 0),
         item: (context, index) {
           if (index == 0) {
             return _Heading(
@@ -286,6 +452,15 @@ class _OperationalChecklistsViewState
                       child: const Text('View recorded item changes'),
                     ),
                   );
+          }
+          if (index == 6 + rows.length && mayClose) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: () => _closeFlow(pick: view),
+                child: const Text('Review close routine'),
+              ),
+            );
           }
           final item = rows[index - 6];
           return Card(

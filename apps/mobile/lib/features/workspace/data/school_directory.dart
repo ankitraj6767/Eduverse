@@ -131,6 +131,7 @@ part 'staff_recorded_recognition.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'operational_checklists.dart';
+part 'operational_routine_close.dart';
 part 'school_assets.dart';
 part 'asset_out_of_service.dart';
 part 'school_facilities.dart';

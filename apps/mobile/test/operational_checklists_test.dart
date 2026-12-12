@@ -153,6 +153,79 @@ class _HistoryAdapter extends DirectoryAdapter {
   }
 }
 
+const _closeDo = '$_day/close';
+const _closeGrant = 'operational_checklists.close';
+const _closeReviewLabel = 'Review close routine';
+const _closeConfirmLabel = 'Confirm close routine';
+final _closer = {
+  ..._member,
+  'permissions': [_read, _closeGrant],
+};
+
+class _RoutineClosureWire extends DirectoryAdapter {
+  _RoutineClosureWire() : super(_standard);
+  bool grant = true, capability = true, checked = true;
+  bool closed = false, lostReply = false, brokenReceipt = false;
+  bool dropWithoutCommit = false;
+  bool foreignRun = false, revokedAfterClose = false;
+  int revision = 4;
+  String today = _today;
+  Completer<void>? pendingWrite;
+  List<RequestOptions> get writes =>
+      requests.where((option) => option.method != 'GET').toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    var status = 200;
+    final Object? body;
+    if (path == membershipPath) {
+      body = [grant && !(closed && revokedAfterClose) ? _closer : _member];
+    } else if (path == _cap) {
+      body = {
+        ..._capability(complete: false, day: today),
+        'canClose': capability,
+      };
+    } else if (path == _day) {
+      body = {
+        ..._run(revision: revision, checked: checked, closed: closed),
+        if (foreignRun) 'id': _templateId,
+      };
+    } else if (path == _closeDo && options.method == 'POST') {
+      await pendingWrite?.future;
+      if (!dropWithoutCommit) {
+        closed = true;
+        revision++;
+      }
+      status = lostReply || dropWithoutCommit ? 503 : 200;
+      body = lostReply || dropWithoutCommit
+          ? null
+          : {
+              'id': brokenReceipt ? _templateId : _runId,
+              'revision': revision,
+              'state': 'CLOSED',
+            };
+    } else {
+      final fallback = _standard(options);
+      status = fallback.$1;
+      body = fallback.$2;
+    }
+    return ResponseBody.fromString(
+      body == null ? '' : jsonEncode(body),
+      status,
+      headers: const {
+        'content-type': ['application/json'],
+        'cache-control': ['no-store'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -713,6 +786,179 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'independent close grant can close a fully checked exact routine',
+    (tester) async {
+      final fixture = _RoutineClosureWire();
+      await open(tester, fixture);
+      expect(find.text('Open · Frozen template version 1'), findsOneWidget);
+      expect(find.text('Review undo · Shared areas ready'), findsNothing);
+      expect(find.text(_closeReviewLabel), findsOneWidget);
+      await tap(tester, _closeReviewLabel);
+      expect(
+        find.textContaining('does not certify safety or send a notice'),
+        findsOneWidget,
+      );
+      expect(fixture.writes, isEmpty);
+      await tap(tester, _closeConfirmLabel);
+      expect(find.text('Routine closure recorded'), findsOneWidget);
+      expect(fixture.writes.single.path, _closeDo);
+      expect(fixture.writes.single.method, 'POST');
+      expect(fixture.writes.single.data, {'expectedRevision': 4});
+      await tap(tester, 'Back to current routine');
+      expect(
+        find.text('Closed · Read-only · Frozen template version 1'),
+        findsOneWidget,
+      );
+      expect(find.text(_closeReviewLabel), findsNothing);
+    },
+  );
+
+  for (final cannot in ['unmanaged', 'unchecked', 'already closed']) {
+    testWidgets('routine $cannot has no closure control', (tester) async {
+      final fixture = _RoutineClosureWire()
+        ..grant = cannot != 'unmanaged'
+        ..checked = cannot != 'unchecked'
+        ..closed = cannot == 'already closed';
+      await open(tester, fixture);
+      expect(find.text(_closeReviewLabel), findsNothing);
+      expect(fixture.writes, isEmpty);
+    });
+  }
+
+  for (final drift in [
+    'foreign run',
+    'revision',
+    'school date',
+    'revoked',
+    'unchecked',
+    'closed',
+  ]) {
+    testWidgets('changed $drift after review does not send a closure', (
+      tester,
+    ) async {
+      final fixture = _RoutineClosureWire();
+      await open(tester, fixture);
+      await tap(tester, _closeReviewLabel);
+      fixture.foreignRun = drift == 'foreign run';
+      if (drift == 'revision') fixture.revision++;
+      if (drift == 'school date') fixture.today = '2028-03-01';
+      fixture.capability = drift != 'revoked';
+      fixture.checked = drift != 'unchecked';
+      fixture.closed = drift == 'closed';
+      await tap(tester, _closeConfirmLabel);
+      expect(find.text('Routine closure recorded'), findsNothing);
+      expect(fixture.writes, isEmpty);
+    });
+  }
+
+  for (final brokenReceipt in [false, true]) {
+    testWidgets(
+      '${brokenReceipt ? 'wrong receipt' : 'lost receipt'} only offers exact read-only recovery',
+      (tester) async {
+        final fixture = _RoutineClosureWire()
+          ..lostReply = !brokenReceipt
+          ..brokenReceipt = brokenReceipt;
+        await open(tester, fixture);
+        await tap(tester, _closeReviewLabel);
+        await tap(tester, _closeConfirmLabel);
+        expect(find.text('Routine closure is unconfirmed'), findsOneWidget);
+        expect(find.text(_closeConfirmLabel), findsNothing);
+        fixture.foreignRun = true;
+        await tap(tester, 'Check this exact routine');
+        expect(find.text('Routine closure is unconfirmed'), findsOneWidget);
+        fixture.foreignRun = false;
+        await tap(tester, 'Check this exact routine');
+        expect(
+          find.text('This exact routine is recorded as closed'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('not which request closed it'),
+          findsOneWidget,
+        );
+        expect(fixture.writes, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'two reviewed handles cannot replay the same uncertain closure',
+    () async {
+      final fixture = _RoutineClosureWire()..dropWithoutCommit = true;
+      final closer = SchoolMembership.fromJson(_closer);
+      await signIn(fixture);
+      final template = (await directory.operationalRoutines(closer))
+          .templates
+          .single;
+      final view = await directory.operationalRoutineDay(closer, template);
+      final token = CancelToken();
+      final first = await directory.reviewOperationalRoutineClosure(
+        closer,
+        view,
+        cancel: token,
+      );
+      final second = await directory.reviewOperationalRoutineClosure(
+        closer,
+        view,
+        cancel: token,
+      );
+      final outcomes = await Future.wait([
+        directory.closeReviewedOperationalRoutine(closer, first, cancel: token),
+        directory.closeReviewedOperationalRoutine(
+          closer,
+          second,
+          cancel: token,
+        ),
+      ]);
+      expect(
+        outcomes,
+        unorderedEquals([
+          RoutineCloseOutcome.uncertain,
+          RoutineCloseOutcome.notSent,
+        ]),
+      );
+      expect(fixture.writes, hasLength(1));
+    },
+  );
+
+  testWidgets('access revoked after exact closed response hides outcome', (
+    tester,
+  ) async {
+    final fixture = _RoutineClosureWire()..revokedAfterClose = true;
+    await open(tester, fixture);
+    await tap(tester, _closeReviewLabel);
+    await tap(tester, _closeConfirmLabel);
+    expect(find.text('Routine access could not be verified'), findsOneWidget);
+    expect(find.text('Routine closure recorded'), findsNothing);
+    expect(find.text('This exact routine is recorded as closed'), findsNothing);
+    expect(fixture.writes, hasLength(1));
+  });
+
+  testWidgets('relock suppresses in-flight closure and its late reply', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final fixture = _RoutineClosureWire()..pendingWrite = pending;
+    await open(tester, fixture);
+    await tap(tester, _closeReviewLabel);
+    await tap(tester, _closeConfirmLabel, settle: false);
+    for (var frame = 0; frame < 40 && fixture.writes.isEmpty; frame++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final sent = fixture.writes.single;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(sent.cancelToken?.isCancelled, isTrue);
+    pending.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Routine closure recorded'), findsNothing);
+    expect(find.text(_closeConfirmLabel), findsNothing);
+    expect(fixture.writes, hasLength(1));
+  });
 
   testWidgets(
     'explicit check and undo wire single exact states, not a safety attestation',
