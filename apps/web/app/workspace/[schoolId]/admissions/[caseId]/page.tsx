@@ -1,3 +1,4 @@
+import {admissionCertificateReviewPath,canReviewAdmissionCertificates,sealAdmissionCertificateReview} from '../../../../../lib/admission-certificate-review';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
@@ -144,6 +145,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
       school:school.id,student:enrolled.studentId,caseRevision:record.revision,enrolledAt:enrolled.enrolledAt,
       source:{caseId:record.id,caseListAfter:returnCursor.success?returnCursor.data:undefined,...(after>=0?{revisionAfter:after}:{})},
     })):null;
+  const certificateReview=!historyUnavailable&&!historyConflict&&record.outcome==='ADMITTED'&&enrolled&&canReviewAdmissionCertificates(school.permissions)
+    ?admissionCertificateReviewPath(school.id,record.id,await sealAdmissionCertificateReview(key(),token,{
+      school:school.id,student:enrolled.studentId,pipeline:record.pipelineId,source:placementOrigin,
+      revision:record.revision,enrolledAt:enrolled.enrolledAt,
+    })):null;
   const {stages, moveStatus, enrollmentStatus: verifiedEnrollmentStatus} = admissionNextSteps(record, workflow, user, enrolled !== null);
   const enrollmentStatus = enrollmentRead?.kind === 'unavailable' ? 'unavailable' : verifiedEnrollmentStatus;
   const labels = new Map(workflow.stages.map((stage) => [stage.key, stage.label]));
@@ -182,6 +188,7 @@ export default async function AdmissionCasePage({params, searchParams}: {
           </>}
           {guardianHandoff&&<p><a className="button secondary" href={guardianHandoff}>Set up guardian access for this enrolled student</a></p>}
           {invoiceReview && <p><a className="button secondary" href={invoiceReview}>Review this student's issued invoices</a></p>}
+          {certificateReview&&<p><a className="button secondary" href={certificateReview} referrerPolicy="no-referrer">Review Bonafide records for this enrolled student</a></p>}
           {placementLink && <p><Link className="button secondary" href={placementLink} prefetch={false}>Continue to class placement</Link></p>}
           {placementHistoryLink && <p><a className="button secondary" href={placementHistoryLink} referrerPolicy="no-referrer">Review recorded class placements</a></p>}
           {moveStatus === 'no-moves' && record.outcome === 'OPEN' && <p className="hint">No next stage is configured for this case.</p>}
