@@ -135,6 +135,7 @@ class _ApplicantLookup extends StatefulWidget {
 class _ApplicantLookupState extends State<_ApplicantLookup> {
   CancelToken? _request;
   Timer? _statusDeadline;
+  Timer? _reviewDeadline;
   ApplicantStatus? _result;
   _StatusProblem? _problem;
   ReviewedApplicantCancellation? _cancellation;
@@ -229,6 +230,23 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
       _cancellation = null;
       _cancellationNotice = null;
     });
+    // This deadline is only for the read-only review. A confirmation may
+    // already have been sent and must use its existing receipt handling.
+    Timer? reviewDeadline;
+    if (!confirm) {
+      reviewDeadline = Timer(const Duration(seconds: 25), () {
+        if (!current()) return;
+        setState(() {
+          _request = null;
+          _reviewDeadline = null;
+          _checkingCancellation = false;
+          _cancellationNotice =
+              'Cancellation review timed out. Check current status before reviewing again.';
+        });
+        request.cancel();
+      });
+      _reviewDeadline = reviewDeadline;
+    }
     ReviewedApplicantCancellation? next;
     String? notice;
     _StatusProblem? signIn;
@@ -275,6 +293,11 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
       notice = confirm
           ? 'Cancellation could not be confirmed. Check current status before taking another action.'
           : 'Cancellation could not be reviewed. Check current status.';
+    } finally {
+      if (reviewDeadline != null) {
+        reviewDeadline.cancel();
+        if (identical(_reviewDeadline, reviewDeadline)) _reviewDeadline = null;
+      }
     }
     if (!current()) return;
     setState(() {
@@ -289,6 +312,7 @@ class _ApplicantLookupState extends State<_ApplicantLookup> {
   @override
   void dispose() {
     _statusDeadline?.cancel();
+    _reviewDeadline?.cancel();
     _request?.cancel();
     _result = null;
     _cancellation = null;

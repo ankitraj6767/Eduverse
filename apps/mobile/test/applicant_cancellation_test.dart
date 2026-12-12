@@ -376,6 +376,83 @@ void main() {
   );
 
   testWidgets(
+    'stalled read-only cancellation review restores an explicit status check',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.binding.setSurfaceSize(const Size(365, 705));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final late = Completer<(int, Object?)>();
+        var holdReview = true;
+        final wire = _CancellationAdapter((r) {
+          if (holdReview && r.method == 'GET' && r.path == _cancel) {
+            return late.future;
+          }
+          return _ordinary(r);
+        });
+        await open(tester, wire);
+        await tap(tester, _check);
+        await tap(tester, _review, settle: false);
+        for (var i = 0; i < 25 && wire.requests.last.path != _cancel; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final stalled = wire.requests.last;
+        expect((stalled.method, stalled.path), ('GET', _cancel));
+        expect(_puts(wire), isEmpty);
+        await tester.pump(const Duration(seconds: 23));
+        expect(find.bySemanticsLabel('Checking cancellation'), findsOneWidget);
+        expect(find.text(_fresh), findsNothing);
+
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(find.bySemanticsLabel('Checking cancellation'), findsNothing);
+        expect(
+          find.text(
+            'Cancellation review timed out. Check current status before reviewing again.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(_fresh), findsOneWidget);
+        expect(find.text(_confirm), findsNothing);
+        expect(stalled.cancelToken?.isCancelled, isTrue);
+        final before = wire.requests.length;
+
+        holdReview = false;
+        await tap(tester, _fresh);
+        expect(wire.requests.skip(before).map((r) => (r.method, r.path)), [
+          ('GET', _status),
+        ]);
+        expect(find.text('Under review'), findsOneWidget);
+        late.complete((200, _context()));
+        await tester.pumpAndSettle();
+        expect(find.text(_confirm), findsNothing);
+        expect(find.text('Under review'), findsOneWidget);
+        expect(_puts(wire), isEmpty);
+        final newReview = wire.requests.length;
+        await tap(tester, _review);
+        expect(wire.requests.skip(newReview).map((r) => (r.method, r.path)), [
+          ('GET', _status),
+          ('GET', _cancel),
+        ]);
+        expect(find.text('Cancel this application?'), findsOneWidget);
+        final confirm = find.text(_confirm).hitTestable();
+        await tester.scrollUntilVisible(
+          confirm,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(confirm, findsOneWidget);
+        expect(_puts(wire), isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
     'only explicit confirmation sends; trusted receipt is not current status; manual reload verifies',
     (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 1.45;
