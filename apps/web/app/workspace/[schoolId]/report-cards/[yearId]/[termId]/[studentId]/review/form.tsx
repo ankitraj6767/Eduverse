@@ -13,7 +13,8 @@ const titles = { APPROVE: 'Approve', RELEASE: 'Release', WITHDRAW: 'Withdraw' };
 const needsReload = (kind: ReviewSaveState['kind']) => kind === 'conflict' || kind === 'unconfirmed';
 
 type ConfirmedReview = { card: string; revision: number; action: ReportReviewAction; version: number };
-type ReviewFormState = ReviewSaveState & { completion?: ConfirmedReview; releaseCheckCard?: string };
+type OutdatedDraft = { card: string; version: number };
+type ReviewFormState = ReviewSaveState & { completion?: ConfirmedReview; releaseCheckCard?: string; outdatedDraft?: OutdatedDraft };
 
 export function ReportReviewForm({ scope, report, canApprove, canPublish, reloadHref }: {
   scope: ReportCardScope; report: ReviewedReport; canApprove: boolean; canPublish: boolean; reloadHref: string;
@@ -21,7 +22,6 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
   const hydrated = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
   const [selected, setSelected] = useState<ReportReviewAction | null>(null);
   const [confirmedTarget, setConfirmedTarget] = useState<string | null>(null);
-  const [outdatedVersion, setOutdatedVersion] = useState<number>();
   const card = JSON.stringify([scope.schoolId, scope.yearId, scope.termId, scope.studentId, report.current.id]);
   const revision = report.review.reviewRevision;
   const submittedRelease = useRef<{ form: HTMLFormElement; card: string } | null>(null);
@@ -31,6 +31,9 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
     const submitted = reportReviewInput.safeParse({
       action: form.get('reviewAction'), version: form.get('version'), expectedReviewRevision: form.get('expectedReviewRevision'),
     });
+    const outdated = previous.outdatedDraft?.card === card ? previous.outdatedDraft : undefined;
+    // Display state may not have rendered yet when another confirmed callback was already queued.
+    if (outdated && submitted.success && submitted.data.action !== 'WITHDRAW' && submitted.data.version === outdated.version) return previous;
     const alreadyConfirmed = previous.completion;
     // A confirmed action consumes the entire old review revision, including
     // sibling choices. Do not let a queued stale input erase its receipt.
@@ -42,25 +45,28 @@ export function ReportReviewForm({ scope, report, canApprove, canPublish, reload
     } catch {
       result = { kind: 'unconfirmed', message: reportReviewUnconfirmedMessage };
     }
-    if (result.kind === 'outdated') setOutdatedVersion(report.current.version);
+    const outdatedDraft = result.kind === 'outdated' && submitted.success && submitted.data.action !== 'WITHDRAW'
+      ? { card, version: submitted.data.version } : outdated;
+    const scopedResult = outdatedDraft ? { ...result, outdatedDraft } : result;
     if (result.kind !== 'error') {
       setSelected(null);
       setConfirmedTarget(null);
     }
     if (result.kind === 'success' && submitted.success) {
       const { action, version, expectedReviewRevision } = submitted.data;
-      return { ...result, completion: { card, action, version, revision: expectedReviewRevision } };
+      return { ...scopedResult, completion: { card, action, version, revision: expectedReviewRevision } };
     }
-    return result.kind === 'unconfirmed' && result.releaseCheck ? { ...result, releaseCheckCard: card } : result;
+    return result.kind === 'unconfirmed' && result.releaseCheck ? { ...scopedResult, releaseCheckCard: card } : scopedResult;
   }, { kind: 'idle' });
   const completion = state.completion?.card === card ? state.completion : undefined;
   const awaitingLatest = completion !== undefined && revision <= completion.revision;
   const matchesCompletedAction = completion && revision === completion.revision + 1 &&
     (completion.action === 'APPROVE' ? report.review.approvedVersion === completion.version :
       report.review.releasedVersion === (completion.action === 'WITHDRAW' ? null : completion.version));
-  const message = !state.completion || awaitingLatest || matchesCompletedAction ? state.message : undefined;
+  const outdated = state.outdatedDraft?.card === card && state.outdatedDraft.version === report.current.version;
+  const message = (state.kind !== 'outdated' || outdated) && (!state.completion || awaitingLatest || matchesCompletedAction)
+    ? state.message : undefined;
   const grants = [...(canApprove ? [REPORT_CARD_APPROVE] : []), ...(canPublish ? [REPORT_CARD_PUBLISH] : [])];
-  const outdated = outdatedVersion === report.current.version;
   const options = awaitingLatest ? [] : availableReviewActions(report.review, report.current.version, grants)
     .filter(({ action: value }) => !outdated || value === 'WITHDRAW');
   const current = options.find((item) => item.action === selected);

@@ -73,7 +73,8 @@ class FixtureApiError extends Error {
   readonly status:number;
   constructor(status:number) {super('Synthetic API refusal');this.status=status;}
 }
-function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; writeEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean; nextOutput?:Reviewed}={}){
+function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; readEnvelope?:Response; writeEnvelope?:Response; latest?:Reviewed|Error; permissions?:string[]; renderState?:Reply; lostClient?:boolean; nextOutput?:Reviewed;
+  respond?:(path:string,method:string,input?:reviewContracts.ReportReviewInput)=>Reviewed|Error}={}){
   const requests:unknown[][]=[], revalidations:string[]=[], clientUpdates:unknown[]=[];
   let dispatch: ((state:Reply,form:FormData)=>Promise<Reply>)|undefined;
   let clientCalls=0, reads=0, writes=0;
@@ -92,8 +93,14 @@ function wire(previous:Reviewed, output:Reviewed|Error, opts:{readError?:Error; 
       return [{id:reportScope.schoolId,permissions:opts.permissions??[REPORT_CARD_APPROVE,REPORT_CARD_PUBLISH]}];
     },
     response:async (path:string, active:string, input?:reviewContracts.ReportReviewInput, method?:string) => {
-      assert.equal(path,apiPath); assert.equal(active,token);
+      assert.equal(active,token);
       requests.push([method??'GET', input??null]);
+      if(opts.respond){
+        const value=opts.respond(path,method??'GET',input);
+        if(value instanceof Error)throw value;
+        return Response.json(value,{headers:{'Cache-Control':'no-store'}});
+      }
+      assert.equal(path,apiPath);
       if(!method){
         const first = ++reads===1;
         if(first&&opts.readEnvelope)return opts.readEnvelope;
@@ -361,6 +368,63 @@ test('only the same intact review supports source-outdated advice; known withdra
   assert.equal(result.kind,'conflict');
   assert.match(result.message??'',/No change was made/);
   assert.deepEqual(withdrawn.requests,[['GET',null],['PUT',{action:'WITHDRAW',version:1,expectedReviewRevision:4}]]);
+});
+
+test('a definite source-outdated report retires queued approval and release of only that card version',async()=>{
+  for(const [action,prior] of [['APPROVE',report],['RELEASE',approved]] as const){
+    const f=wire(prior,new FixtureApiError(409));
+    f.view();
+    const signedConsent=confirm(action,2);
+    const refused=await f.dispatch({kind:'idle'},signedConsent);
+    assert.equal(refused.kind,'outdated');
+    assert.match(refused.message??'',/School records used by this draft changed or are unavailable/);
+    const queued=await f.dispatch(refused,signedConsent);
+    assert.equal(f.requests.filter(([method])=>method==='PUT').length,1,'queued stale consent must not issue a second PUT');
+    assert.equal(queued,refused);
+    assert.equal(await f.dispatch(refused,confirm(action==='APPROVE'?'RELEASE':'APPROVE',2)),refused);
+    const rendered=renderToStaticMarkup(f.view(prior,reportScope,refused));
+    assert.match(rendered,/Withdraw version 1/);
+    assert.doesNotMatch(rendered,/(Approve|Release) version 2/);
+    assert.deepEqual(f.requests,[['GET',null],['PUT',{action,version:2,expectedReviewRevision:4}],['GET',null]]);
+    assert.deepEqual(f.revalidations,[]);
+  }
+});
+
+test('an exact source refusal leaves deliberate withdrawal, a new reviewed version and another scope usable',async()=>{
+  const nextScope={...reportScope,studentId:id(40)};
+  const nextScopePath=apiPath.replace(reportScope.studentId,nextScope.studentId);
+  const nextScopeApproved={...approved,current:{...approved.current,id:id(41)}};
+  const nextVersion={...approved,current:{...approved.current,version:3,cardRevision:3},
+    review:{...approved.review,reviewRevision:5,approvedVersion:3}};
+  const afterNewRelease={...nextVersion,review:{...nextVersion.review,reviewRevision:6,releasedVersion:3}};
+  for(const [label,render,scope,input,receipt] of [
+    ['withdrawal',approved,reportScope,{action:'WITHDRAW',version:1,expectedReviewRevision:4},afterWithdrawal],
+    ['new version',nextVersion,reportScope,{action:'RELEASE',version:3,expectedReviewRevision:5},afterNewRelease],
+    ['another scope',nextScopeApproved,nextScope,{action:'RELEASE',version:2,expectedReviewRevision:4},
+      {...nextScopeApproved,review:{...nextScopeApproved.review,reviewRevision:5,releasedVersion:2}}],
+  ] as const){
+    let previousRefusal=true;
+    const f=wire(approved,afterRelease,{respond(path,method,value){
+      assert.equal(path,!previousRefusal&&label==='another scope'?nextScopePath:apiPath);
+      if(method==='GET')return previousRefusal?approved:render;
+      assert.equal(method,'PUT');
+      if(previousRefusal)return new FixtureApiError(409);
+      assert.deepEqual(value,input);
+      return receipt;
+    }});
+    f.view();
+    const refused=await f.dispatch({kind:'idle'},confirm('RELEASE',2));
+    assert.equal(refused.kind,'outdated');
+    previousRefusal=false;
+    const tree=renderToStaticMarkup(f.view(render,scope,refused));
+    assert.match(tree,new RegExp((input.action==='WITHDRAW'?'Withdraw':'Release')+' version '+input.version));
+    if(label!=='withdrawal')assert.doesNotMatch(tree,/School records used by this draft changed/);
+    const accepted=await f.dispatch(refused,confirm(input.action,input.version,input.expectedReviewRevision));
+    assert.equal(accepted.kind,'success');
+    assert.deepEqual(f.requests,[['GET',null],['PUT',{action:'RELEASE',version:2,expectedReviewRevision:4}],['GET',null],
+      ['GET',null],['PUT',input]]);
+    assert.deepEqual(f.revalidations,[reviewContracts.reportCardReviewUrl(scope)]);
+  }
 });
 
 test('staff review cannot confirm approval or release against two captured sources for the same exam',async()=>{
