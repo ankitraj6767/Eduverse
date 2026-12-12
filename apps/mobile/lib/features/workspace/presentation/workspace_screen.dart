@@ -103,6 +103,7 @@ part 'student_recognition_view.dart';
 part 'staff_sport_achievement_release_view.dart';
 part 'school_invite_form.dart';
 part 'school_operations_view.dart';
+part 'asset_out_of_service_view.dart';
 part 'school_assets_view.dart';
 part 'school_facilities_view.dart';
 part 'school_stock_alerts_view.dart';

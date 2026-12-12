@@ -100,6 +100,7 @@ final class _AssetAdapter extends DirectoryAdapter {
   };
 
   Map<String, List<String>> Function(RequestOptions)? alterEnvelope;
+  String? Function(RequestOptions)? rawResponse;
 
   @override
   Future<ResponseBody> fetch(
@@ -110,10 +111,97 @@ final class _AssetAdapter extends DirectoryAdapter {
     requests.add(options);
     final (code, value) = await reply(options);
     return ResponseBody.fromString(
-      jsonEncode(value),
+      rawResponse?.call(options) ?? jsonEncode(value),
       code,
       headers: headers(options),
     );
+  }
+}
+
+const _reviewService = 'Review taking this asset out of service';
+const _confirmService = 'Confirm out of service';
+const _recordedService = 'Out-of-service change recorded';
+const _uncertainService = 'Could not confirm the out-of-service change';
+final _assetManager = {
+  ..._member,
+  'permissions': [_permission, 'inventory.assets.manage'],
+};
+
+class _AssetServiceFixture {
+  int posts = 0;
+  int revision = 4;
+  bool manager = true;
+  bool ledgerRead = false;
+  bool revokeAfterLedger = false;
+  bool changed = false;
+  String writeCase = 'accepted';
+  String ledgerCase = 'exact';
+  Completer<(int, Object?)>? pendingMembership;
+  Completer<(int, Object?)>? pendingWrite;
+
+  late final _AssetAdapter adapter = _createAdapter();
+
+  _AssetAdapter _createAdapter() {
+    final wire = _AssetAdapter(reply);
+    wire.alterEnvelope = (r) => r.method == 'POST' && writeCase == 'ranged'
+        ? {
+            'content-range': ['bytes 0-80/140'],
+          }
+        : const {};
+    wire.rawResponse = (r) => r.method == 'POST' && writeCase == 'tainted'
+        ? '{"id":"${_eventId(91)}","id":"${_eventId(92)}","assetRevision":5}'
+        : null;
+    return wire;
+  }
+
+  FutureOr<(int, Object?)> reply(RequestOptions r) {
+    if (r.path == membershipPath) {
+      if (pendingMembership case final pending? when ledgerRead) {
+        return pending.future;
+      }
+      return (200, [manager ? _assetManager : _member]);
+    }
+    if (r.path == _cap) return (200, {'canRead': true, 'canManage': manager});
+    final asset = _asset(
+      1,
+      state: changed ? 'OUT_OF_SERVICE' : 'AVAILABLE',
+      revision: revision,
+    );
+    if (r.path == _items) return (200, [asset]);
+    if (r.path == _exact) return (200, asset);
+    if (r.path == _history && r.method == 'POST') {
+      posts++;
+      if (pendingWrite case final pending?) return pending.future;
+      if (writeCase == 'unavailable') return (503, null);
+      if (writeCase == 'conflict') return (409, null);
+      if (writeCase == 'accepted') {
+        changed = true;
+        revision = 5;
+      }
+      return (201, {'id': _eventId(91), 'assetRevision': 5});
+    }
+    if (r.path == _history) {
+      ledgerRead = true;
+      if (revokeAfterLedger) manager = false;
+      return (
+        200,
+        [
+          {
+            'id': _eventId(ledgerCase == 'different-event' ? 92 : 91),
+            'assetRevision': 5,
+            'beforeState': ledgerCase == 'different-state'
+                ? 'OUT_OF_SERVICE'
+                : 'AVAILABLE',
+            'afterState': ledgerCase == 'different-state'
+                ? 'AVAILABLE'
+                : 'OUT_OF_SERVICE',
+            'changedOn': '2028-02-29',
+            'changedAt': '2028-03-01T00:02:03Z',
+          },
+        ],
+      );
+    }
+    return _standard(r);
   }
 }
 
@@ -637,6 +725,299 @@ void main() {
       expect(find.text('Oak Grove'), findsOneWidget);
       expect(find.text('Asset state history'), findsNothing);
       expect(find.text('Available → Out of service'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'exact available asset review sends only one out of service change and checks the ledger',
+    (tester) async {
+      final state = _AssetServiceFixture();
+      await open(tester, state.adapter);
+      await detail(tester);
+      // Stock's valid current asset detail offers history but no field review.
+      expect(find.text(_reviewService), findsOneWidget);
+      expect(find.text('View state history'), findsOneWidget);
+      expect(state.posts, 0);
+
+      final before = state.adapter.requests.length;
+      await tap(tester, _reviewService);
+      expect(state.posts, 0);
+      expect(find.text('Asset tag: OPTIC.1'), findsOneWidget);
+      expect(state.adapter.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        _cap,
+        _exact,
+        membershipPath,
+        _cap,
+      ]);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(state.posts, 0);
+      await tap(tester, _reviewService);
+      final preconfirm = state.adapter.requests.length;
+      await tap(tester, _confirmService);
+      expect(state.posts, 1);
+      expect(find.text(_recordedService), findsOneWidget);
+      expect(
+        find.textContaining('does not establish the asset’s current state'),
+        findsOneWidget,
+      );
+      final trace = state.adapter.requests.skip(preconfirm).toList();
+      expect(trace.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('GET', _exact),
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('POST', _history),
+        ('GET', _history),
+        ('GET', membershipPath),
+        ('GET', _cap),
+      ]);
+      final payload = trace[5].data as Map;
+      expect(payload.keys.toSet(), {
+        'state',
+        'expectedRevision',
+        'operationId',
+      });
+      expect(payload['state'], 'OUT_OF_SERVICE');
+      expect(payload['expectedRevision'], 4);
+      expect(
+        payload['operationId'],
+        matches(
+          RegExp(
+            r'^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$',
+          ),
+        ),
+      );
+      expect(trace[5].followRedirects, isFalse);
+      expect(trace[5].headers['Cache-Control'], 'no-store');
+      expect(trace[6].queryParameters, {'limit': 1, 'after': 4});
+      expect(find.text(_eventId(91)), findsNothing);
+      expect(find.text(payload['operationId'] as String), findsNothing);
+
+      await tap(tester, 'Back to asset details');
+      expect(
+        find.textContaining('State at last check: Out of service'),
+        findsOneWidget,
+      );
+      expect(find.text(_reviewService), findsNothing);
+      expect(find.text('View state history'), findsOneWidget);
+      expect(state.posts, 1);
+    },
+  );
+
+  for (final envelope in ['ranged', 'tainted', 'unavailable', 'conflict']) {
+    testWidgets(
+      '$envelope receipt is uncertain and never dispatches a second state change',
+      (tester) async {
+        final state = _AssetServiceFixture()..writeCase = envelope;
+        await open(tester, state.adapter);
+        await detail(tester);
+        await tap(tester, _reviewService);
+        await tap(tester, _confirmService);
+        expect(state.posts, 1);
+        expect(find.text(_uncertainService), findsOneWidget);
+        expect(
+          find.textContaining('may already have been recorded'),
+          findsOneWidget,
+        );
+        expect(find.text(_recordedService), findsNothing);
+        expect(find.text(_confirmService), findsNothing);
+        expect(find.text('Check recorded change'), findsNothing);
+        expect(
+          state.adapter.requests.any(
+            (r) => r.path == _history && r.method == 'GET',
+          ),
+          isFalse,
+        );
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text('Leave this asset review?'), findsOneWidget);
+        await tap(tester, 'Leave review');
+        expect(
+          find.textContaining('State at last check: Available'),
+          findsOneWidget,
+        );
+        expect(find.text(_reviewService), findsNothing);
+        expect(state.posts, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'only the matching independently recorded event confirms; manual check never resends',
+    (tester) async {
+      final state = _AssetServiceFixture()..ledgerCase = 'different-event';
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewService);
+      await tap(tester, _confirmService);
+      expect(find.text(_uncertainService), findsOneWidget);
+      expect(find.text(_recordedService), findsNothing);
+      expect(find.text('Check recorded change'), findsOneWidget);
+
+      state.ledgerCase = 'different-state';
+      await tap(tester, 'Check recorded change');
+      expect(find.text(_uncertainService), findsOneWidget);
+      expect(find.text(_recordedService), findsNothing);
+      state.ledgerCase = 'exact';
+      final before = state.adapter.requests.length;
+      await tap(tester, 'Check recorded change');
+      expect(find.text(_recordedService), findsOneWidget);
+      expect(state.posts, 1);
+      expect(
+        state.adapter.requests.skip(before).map((r) => (r.method, r.path)),
+        [
+          ('GET', membershipPath),
+          ('GET', _cap),
+          ('GET', _history),
+          ('GET', membershipPath),
+          ('GET', _cap),
+        ],
+      );
+      expect(
+        state.adapter.requests
+            .where((r) => r.path == _history && r.method == 'GET')
+            .every(
+              (r) =>
+                  r.queryParameters['after'] == 4 &&
+                  r.queryParameters['limit'] == 1,
+            ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets('review rechecks the exact current revision before a mutation', (
+    tester,
+  ) async {
+    final state = _AssetServiceFixture();
+    await open(tester, state.adapter);
+    await detail(tester);
+    await tap(tester, _reviewService);
+    state.revision = 5;
+    final before = state.adapter.requests.length;
+    await tap(tester, _confirmService);
+    expect(find.text('No change was sent'), findsOneWidget);
+    expect(find.text(_recordedService), findsNothing);
+    expect(state.posts, 0);
+    expect(state.adapter.requests.skip(before).map((r) => r.path), [
+      membershipPath,
+      _cap,
+      _exact,
+    ]);
+  });
+
+  testWidgets('lost management before confirmation sends nothing', (
+    tester,
+  ) async {
+    final state = _AssetServiceFixture();
+    await open(tester, state.adapter);
+    await detail(tester);
+    await tap(tester, _reviewService);
+    state.manager = false;
+    final before = state.adapter.requests.length;
+    await tap(tester, _confirmService);
+    expect(find.text('Access could not be verified'), findsOneWidget);
+    expect(find.text('No change was sent.'), findsOneWidget);
+    expect(state.posts, 0);
+    expect(state.adapter.requests.skip(before).map((r) => r.path), [
+      membershipPath,
+    ]);
+  });
+
+  testWidgets(
+    'late revoked management after ledger proof exposes no asset receipt and no replay',
+    (tester) async {
+      final state = _AssetServiceFixture()..revokeAfterLedger = true;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewService);
+      await tap(tester, _confirmService);
+      expect(find.text('Access could not be verified'), findsOneWidget);
+      expect(
+        find.textContaining('may already have been recorded'),
+        findsOneWidget,
+      );
+      expect(find.text(_recordedService), findsNothing);
+      expect(find.text('Check recorded change'), findsNothing);
+      expect(find.text(_label), findsNothing);
+      expect(state.posts, 1);
+
+      await tap(tester, 'Back to asset details');
+      expect(find.text(_reviewService), findsNothing);
+      expect(state.posts, 1);
+    },
+  );
+
+  testWidgets(
+    'read only grant sees exact available asset without management action',
+    (tester) async {
+      final state = _AssetServiceFixture()..manager = false;
+      await open(tester, state.adapter);
+      await detail(tester);
+      expect(
+        find.textContaining('State at last check: Available'),
+        findsOneWidget,
+      );
+      expect(find.text(_reviewService), findsNothing);
+      expect(state.posts, 0);
+    },
+  );
+
+  testWidgets(
+    'a late recorded receipt clears the warning that leaving may not undo the action',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final state = _AssetServiceFixture()..pendingMembership = pending;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewService);
+      await tap(tester, _confirmService, settle: false);
+      for (var i = 0; i < 25 && !state.ledgerRead; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(state.ledgerRead, isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Leave this asset review?'), findsOneWidget);
+      pending.complete((200, [_assetManager]));
+      await tester.pumpAndSettle();
+      expect(find.text(_recordedService), findsOneWidget);
+      expect(find.text('Leave review'), findsNothing);
+      expect(state.posts, 1);
+    },
+  );
+
+  testWidgets(
+    'app lock cancels the pending exact state request and never restores its receipt',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final state = _AssetServiceFixture()..pendingWrite = pending;
+      await open(tester, state.adapter);
+      await detail(tester);
+      await tap(tester, _reviewService);
+      await tap(tester, _confirmService, settle: false);
+      for (var i = 0; i < 25 && state.posts == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = state.adapter.requests
+          .where((r) => r.method == 'POST')
+          .single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete((201, {'id': _eventId(91), 'assetRevision': 5}));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_recordedService), findsNothing);
+      expect(find.text(_confirmService), findsNothing);
+      expect(find.text(_assetId(1)), findsNothing);
+      expect(state.ledgerRead, isFalse);
+      expect(state.posts, 1);
     },
   );
 }

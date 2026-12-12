@@ -125,6 +125,7 @@ part 'school_invitation.dart';
 part 'school_operations.dart';
 part 'operational_checklists.dart';
 part 'school_assets.dart';
+part 'asset_out_of_service.dart';
 part 'school_facilities.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
@@ -220,6 +221,8 @@ class SchoolMembership {
   bool get canReadStaffCirculation =>
       permissions.contains('library.loans.read') || canManageStaffCirculation;
   bool get canReadAssets => permissions.contains('inventory.assets.read');
+  bool get canReviewAssetOutOfService =>
+      canReadAssets && permissions.contains('inventory.assets.manage');
   bool get canReadStockAlerts =>
       permissions.contains('inventory.stock.alerts.read');
   bool get canReadStock => permissions.contains('inventory.stock.read');

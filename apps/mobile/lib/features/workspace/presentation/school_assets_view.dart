@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-enum _AssetScreen { categories, items, detail, history }
+enum _AssetScreen { categories, items, detail, history, outOfService }
 
 class _SchoolAssetsView extends StatefulWidget {
   const _SchoolAssetsView({
@@ -19,9 +19,15 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
   _AssetScreen _screen = _AssetScreen.categories;
   SchoolAssetCategory? _category;
   SchoolAssetRecord? _selected;
+  final _outOfService = GlobalKey<_AssetOutOfServiceConfirmState>();
+  final _attempts = <AssetOutOfServiceFence>[];
 
   bool _back() {
     if (_screen == _AssetScreen.categories) return false;
+    if (_screen == _AssetScreen.outOfService &&
+        (_outOfService.currentState?._warnBeforeLeaving() ?? false)) {
+      return true;
+    }
     setState(() {
       switch (_screen) {
         case _AssetScreen.categories:
@@ -33,6 +39,7 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           _selected = null;
           _screen = _AssetScreen.items;
         case _AssetScreen.history:
+        case _AssetScreen.outOfService:
           _screen = _AssetScreen.detail;
       }
     });
@@ -47,6 +54,7 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
       _AssetScreen.items => _items(_category!),
       _AssetScreen.detail => _detail(_selected!),
       _AssetScreen.history => _history(_selected!),
+      _AssetScreen.outOfService => _reviewOutOfService(_selected!),
     },
   );
 
@@ -159,34 +167,69 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
     ),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'The asset could not be loaded',
-    content: (asset, page, first, _) => _List(
-      count: 4,
-      item: (context, index) => switch (index) {
-        0 => _Heading(asset.label, widget.school.displayName),
-        1 => Text(
-          'Asset tag: ${asset.tag}\n'
-          'State at last check: ${asset.state.label}\n'
-          'Category at registration: ${asset.registeredCategoryLabel}\n'
-          'Registered school date: ${MaterialLocalizations.of(context).formatFullDate(asset.registeredOn)}',
-        ),
-        2 => _WorkspacePageStart(
-          page: page,
-          first: first,
-          label: 'Refresh asset details',
-        ),
-        _ => Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: OutlinedButton(
-            onPressed: () => setState(() {
-              _selected = asset;
-              _screen = _AssetScreen.history;
-            }),
-            child: const Text('View state history'),
+    content: (asset, page, first, _) {
+      final canReview =
+          widget.school.canReviewAssetOutOfService &&
+          asset.state == SchoolAssetState.available &&
+          !_attempts.any((fence) => fence.matches(asset));
+      return _List(
+        count: canReview ? 5 : 4,
+        item: (context, index) => switch (index) {
+          0 => _Heading(asset.label, widget.school.displayName),
+          1 => Text(
+            'Asset tag: ${asset.tag}\n'
+            'State at last check: ${asset.state.label}\n'
+            'Category at registration: ${asset.registeredCategoryLabel}\n'
+            'Registered school date: ${MaterialLocalizations.of(context).formatFullDate(asset.registeredOn)}',
           ),
-        ),
-      },
-    ),
+          2 => _WorkspacePageStart(
+            page: page,
+            first: first,
+            label: 'Refresh asset details',
+          ),
+          3 => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = asset;
+                _screen = _AssetScreen.history;
+              }),
+              child: const Text('View state history'),
+            ),
+          ),
+          _ => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = asset;
+                _screen = _AssetScreen.outOfService;
+              }),
+              child: const Text('Review taking this asset out of service'),
+            ),
+          ),
+        },
+      );
+    },
   );
+
+  Widget _reviewOutOfService(SchoolAssetRecord asset) =>
+      _WorkspacePager<AssetOutOfServiceReview, Never>(
+        load: (_, cancel) => widget.runtime.directory.reviewAssetOutOfService(
+          widget.school,
+          asset,
+          cancel: cancel,
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'This asset could not be verified for a state change',
+        content: (review, _, _, _) => _AssetOutOfServiceConfirm(
+          key: _outOfService,
+          school: widget.school,
+          runtime: widget.runtime,
+          review: review,
+          rememberAttempt: (fence) => _attempts.add(fence),
+          leave: () => setState(() => _screen = _AssetScreen.detail),
+        ),
+      );
 
   Widget _history(
     SchoolAssetRecord selected,
