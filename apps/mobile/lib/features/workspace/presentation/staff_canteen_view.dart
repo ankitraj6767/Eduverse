@@ -79,6 +79,7 @@ class _StaffCanteenView extends StatefulWidget {
 class _StaffCanteenViewState extends State<_StaffCanteenView> {
   StaffCanteenCategory? _category;
   StaffCanteenMenu? _menu;
+  StaffCanteenMenu? _archive;
   final _servingDateInput = TextEditingController();
   bool _lookupServingDate = false;
   String? _servingDate;
@@ -109,7 +110,9 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
   }
 
   bool _back() {
-    if (_servingDate != null) {
+    if (_archive != null) {
+      setState(() => _archive = null);
+    } else if (_servingDate != null) {
       setState(() => _servingDate = null);
     } else if (_lookupServingDate) {
       _servingDateInput.clear();
@@ -193,6 +196,44 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
     );
   }
 
+  Widget _archivedDisposition(
+    StaffCanteenCategory category,
+    StaffCanteenMenu menu,
+  ) {
+    final runtime = widget.runtime;
+    final date = menu.servingOn.toIso8601String().split('T').first;
+    return _WorkspacePager<StaffCanteenArchivedDisposition, Never>(
+      key: ObjectKey(menu),
+      load: (_, cancel) => _readPage(
+        cancel,
+        () => runtime.directory.staffCanteenArchivedDisposition(
+          widget.school,
+          category,
+          menu,
+          cancel: cancel,
+        ),
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle:
+          'The withdrawal disposition for this menu could not be verified',
+      content: (disposition, _, refresh, _) => _page([
+        _Heading('Recorded menu withdrawal', 'School-local date: $date'),
+        Text(switch (disposition) {
+          StaffCanteenArchivedDisposition.abandonedDraft => 'Draft abandoned',
+          StaffCanteenArchivedDisposition.publishedThenWithdrawn =>
+            'Published, then withdrawn',
+        }),
+        const Text(
+          'This does not confirm whether meals were served or what members saw.',
+        ),
+        OutlinedButton(
+          onPressed: refresh,
+          child: const Text('Check this exact menu again'),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final school = widget.school;
@@ -243,6 +284,8 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
           ),
         ]),
       );
+    } else if (_archive case final archived?) {
+      content = _archivedDisposition(category, archived);
     } else if (_lookupServingDate) {
       content = _servingDateLookup(category);
     } else if (selected == null) {
@@ -309,6 +352,11 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
             return _page([
               Text(menu.categoryLabel),
               _schedule(menu),
+              if (menu.canCheckArchivedDisposition)
+                OutlinedButton(
+                  onPressed: () => setState(() => _archive = menu),
+                  child: const Text('Check recorded withdrawal'),
+                ),
               for (final food in detail.foods) Text(food),
               const Text('Saved food names only. No allergy or dietary advice.'),
             ]);
@@ -346,7 +394,9 @@ class _StaffCanteenViewState extends State<_StaffCanteenView> {
           OutlinedButton(
             onPressed: _back,
             child: Text(
-              _servingDate != null
+              _archive != null
+                  ? 'Back to this saved menu'
+                  : _servingDate != null
                   ? 'Back to serving date entry'
                   : _lookupServingDate || selected != null
                   ? 'Back to saved menus'

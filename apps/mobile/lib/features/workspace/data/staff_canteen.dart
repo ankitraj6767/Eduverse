@@ -63,6 +63,11 @@ final class StaffCanteenMenu {
   final StaffCanteenMenuState state;
   final List<String> _foods;
 
+  bool get canCheckArchivedDisposition =>
+      state == StaffCanteenMenuState.withdrawn &&
+      _revision >= 1 &&
+      servingOn.year >= 1900;
+
   bool _sameSnapshot(StaffCanteenMenu other) =>
       _scope == other._scope &&
       _category == other._category &&
@@ -137,23 +142,46 @@ extension StaffCanteenDirectory on SchoolDirectory {
   Future<void> _proveStaffMealRead(
     SchoolMembership school,
     _StaffMealScope scope,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    bool exactPrivate = false,
+  }) async {
     _assertStaffMealScope(school, scope, cancel);
     final current = await _readMemberships(
       cancel: cancel,
       retryUnauthorized: false,
       requireCompleteResponse: true,
+      exactPrivateJson: exactPrivate,
     );
     _assertStaffMealScope(school, scope, cancel);
     if (!current.any((entry) => entry.id == school.id && entry.canReadStaffCanteen)) {
       throw _forbidden;
     }
-    final caps = _staffMealObject(
-      await _staffMealRead('${_staffMealPath(school)}/capabilities', cancel),
-      const {'canRead', 'canConfigureCategories', 'canDraft', 'canPublish',
-        'schoolToday', 'timezone', 'guidance'},
-    );
+    final capPath = '${_staffMealPath(school)}/capabilities';
+    final caps = exactPrivate
+        ? await _privateStaffCanteenObject(
+            capPath,
+            cancel,
+            (wire) => wire._object(
+              7,
+              (name) => switch (name) {
+                'canRead' ||
+                'canConfigureCategories' ||
+                'canDraft' ||
+                'canPublish' => wire._boolean(),
+                'schoolToday' || 'timezone' || 'guidance' => wire._string(),
+                _ => throw _invalid,
+              },
+            ),
+          )
+        : _staffMealObject(await _staffMealRead(capPath, cancel), const {
+            'canRead',
+            'canConfigureCategories',
+            'canDraft',
+            'canPublish',
+            'schoolToday',
+            'timezone',
+            'guidance',
+          });
     if (caps['canRead'] is! bool ||
         caps['canConfigureCategories'] is! bool ||
         caps['canDraft'] is! bool ||
