@@ -69,6 +69,35 @@ final class StaffHelpdeskClaimReview {
 
 enum StaffHelpdeskClaimRecord { assigned, unchanged, different }
 
+/// An exact fresh own assignment obtained from the successful claim readback.
+final class StaffHelpdeskResolutionTarget {
+  const StaffHelpdeskResolutionTarget._(this._item);
+
+  final StaffHelpdeskQueueItem _item;
+}
+
+final class StaffHelpdeskResolutionReview {
+  const StaffHelpdeskResolutionReview._(this._target, this.note);
+  final StaffHelpdeskResolutionTarget _target;
+  final String note;
+  String get title => _target._item.title;
+  int get revision => _target._item.revision;
+}
+
+enum StaffHelpdeskResolutionRecord { recorded, unchanged, different }
+
+enum StaffHelpdeskResolutionIssue {
+  invalidNote,
+  notSent,
+  alreadyAttempted,
+  unconfirmed,
+}
+
+final class StaffHelpdeskResolutionFailure implements Exception {
+  const StaffHelpdeskResolutionFailure(this.issue);
+  final StaffHelpdeskResolutionIssue issue;
+}
+
 enum StaffHelpdeskClaimIssue { notSent, alreadyAttempted, unconfirmed }
 
 final class StaffHelpdeskClaimFailure implements Exception {
@@ -83,6 +112,7 @@ final class _StaffClaimAttemptLedger {
 }
 
 final _staffClaims = Expando<_StaffClaimAttemptLedger>();
+final _staffResolutions = Expando<_StaffClaimAttemptLedger>();
 const _claimStates = {'OPEN', 'IN_PROGRESS', 'RESOLVED', 'CANCELLED'};
 
 extension StaffHelpdeskClaimDirectory on SchoolDirectory {
@@ -119,6 +149,7 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
     required T Function(String) parse,
     Map<String, Object>? query,
     int? expectedRevision,
+    String? resolution,
     void Function()? reserve,
   }) async {
     _requireStaffClaimScope(school, scope, cancel);
@@ -159,7 +190,10 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
               path,
               options: options,
               cancelToken: cancel,
-              data: {'expectedRevision': expectedRevision},
+              data: {
+                'expectedRevision': expectedRevision,
+                'resolution': ?resolution,
+              },
             );
       live();
       final body = reply.data;
@@ -262,8 +296,9 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
   Future<StaffHelpdeskQueueItem> _readStaffClaimItem(
     SchoolMembership school,
     StaffHelpdeskQueueItem item,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    void Function(String?)? onExactResolution,
+  }) async {
     final scope = item._scope;
     await _proveStaffClaim(school, scope, cancel, manage: true);
     final current = await _staffClaimWire(
@@ -274,7 +309,10 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
       bound: 50 * 1024,
       parse: (raw) {
         final wire = _StaffCategoryWire(raw);
-        final row = wire._staffQueueRow(scope);
+        final row = wire._staffQueueRow(
+          scope,
+          onExactResolution: onExactResolution,
+        );
         wire._end();
         return row;
       },
@@ -336,7 +374,7 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
     return StaffHelpdeskClaimRecord.different;
   }
 
-  Future<void> claimReviewedStaffHelpdeskTicket(
+  Future<StaffHelpdeskResolutionTarget> claimReviewedStaffHelpdeskTicket(
     SchoolMembership school,
     StaffHelpdeskClaimReview review, {
     required CancelToken cancel,
@@ -377,15 +415,142 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
       if (receipt.id != item._id ||
           receipt.state != 'IN_PROGRESS' ||
           receipt.revision != item.revision + 1 ||
-          !receipt.assigned ||
-          await checkStaffHelpdeskClaim(school, review, cancel: cancel) !=
-              StaffHelpdeskClaimRecord.assigned) {
+          !receipt.assigned) {
         throw _invalid;
       }
+      final assigned = await _readStaffClaimItem(school, item, cancel);
+      if (!assigned._sameTicket(item) ||
+          assigned.revision != item.revision + 1 ||
+          assigned._state != 'IN_PROGRESS' ||
+          !assigned._assignedToMe) {
+        throw _invalid;
+      }
+      return StaffHelpdeskResolutionTarget._(assigned);
     } catch (_) {
       if (submitted) {
         throw const StaffHelpdeskClaimFailure(
           StaffHelpdeskClaimIssue.unconfirmed,
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<StaffHelpdeskResolutionReview> reviewOwnStaffHelpdeskResolution(
+    SchoolMembership school,
+    StaffHelpdeskResolutionTarget target,
+    String input, {
+    required CancelToken cancel,
+  }) async {
+    final note = _helpdeskPlain(input, 2400, multiline: true);
+    const notSent = StaffHelpdeskResolutionFailure(
+      StaffHelpdeskResolutionIssue.notSent,
+    );
+    if (note == null) {
+      throw const StaffHelpdeskResolutionFailure(
+        StaffHelpdeskResolutionIssue.invalidNote,
+      );
+    }
+    final item = target._item;
+    final current = await _readStaffClaimItem(school, item, cancel);
+    if (!current._sameTicket(item) ||
+        !current._assignedToMe ||
+        current._state != 'IN_PROGRESS' ||
+        current.revision != item.revision ||
+        current.revision >= _staffHelpdeskHighestRevision) {
+      throw notSent;
+    }
+    return StaffHelpdeskResolutionReview._(target, note);
+  }
+
+  Future<StaffHelpdeskResolutionRecord> checkOwnStaffHelpdeskResolution(
+    SchoolMembership school,
+    StaffHelpdeskResolutionReview review, {
+    required CancelToken cancel,
+  }) async {
+    final item = review._target._item;
+    String? returnedNote;
+    final current = await _readStaffClaimItem(
+      school,
+      item,
+      cancel,
+      onExactResolution: (note) => returnedNote = note,
+    );
+    if (!current._sameTicket(item) || !current._assignedToMe) {
+      return StaffHelpdeskResolutionRecord.different;
+    }
+    if (current._state == 'RESOLVED' &&
+        current.revision == item.revision + 1 &&
+        returnedNote == review.note) {
+      // The parser already requires the native closed timestamp for RESOLVED.
+      return StaffHelpdeskResolutionRecord.recorded;
+    }
+    if (current._state == 'IN_PROGRESS' && current.revision == item.revision) {
+      return StaffHelpdeskResolutionRecord.unchanged;
+    }
+    return StaffHelpdeskResolutionRecord.different;
+  }
+
+  Future<void> resolveReviewedOwnStaffHelpdeskTicket(
+    SchoolMembership school,
+    StaffHelpdeskResolutionReview review, {
+    required CancelToken cancel,
+  }) async {
+    final item = review._target._item;
+    final scope = item._scope;
+    _requireStaffClaimScope(school, scope, cancel, manage: true);
+    final key = (school.id, item._id, item.revision);
+    const repeated = StaffHelpdeskResolutionFailure(
+      StaffHelpdeskResolutionIssue.alreadyAttempted,
+    );
+    final before = _staffResolutions[this];
+    if (before?.generation == _session.generation &&
+        before!.claims.contains(key)) {
+      throw repeated;
+    }
+    await reviewOwnStaffHelpdeskResolution(
+      school,
+      review._target,
+      review.note,
+      cancel: cancel,
+    );
+    var submitted = false;
+    try {
+      final receipt = await _staffClaimWire(
+        school,
+        scope,
+        cancel,
+        '${_staffClaimPath(school, item)}/resolution',
+        bound: 1024,
+        expectedRevision: item.revision,
+        resolution: review.note,
+        reserve: () {
+          var history = _staffResolutions[this];
+          if (history == null || history.generation != _session.generation) {
+            history = _StaffClaimAttemptLedger(_session.generation);
+            _staffResolutions[this] = history;
+          }
+          if (!history.claims.add(key)) throw repeated;
+          submitted = true;
+        },
+        parse: (raw) => _StaffCategoryWire(raw)._staffClaimReceipt(),
+      );
+      if (receipt.id != item._id ||
+          receipt.state != 'RESOLVED' ||
+          receipt.revision != item.revision + 1 ||
+          !receipt.assigned ||
+          await checkOwnStaffHelpdeskResolution(
+                school,
+                review,
+                cancel: cancel,
+              ) !=
+              StaffHelpdeskResolutionRecord.recorded) {
+        throw _invalid;
+      }
+    } catch (_) {
+      if (submitted) {
+        throw const StaffHelpdeskResolutionFailure(
+          StaffHelpdeskResolutionIssue.unconfirmed,
         );
       }
       rethrow;
@@ -450,7 +615,10 @@ extension _StaffClaimDecoder on _StaffCategoryWire {
     return _string();
   }
 
-  StaffHelpdeskQueueItem _staffQueueRow(_StaffClaimScope scope) {
+  StaffHelpdeskQueueItem _staffQueueRow(
+    _StaffClaimScope scope, {
+    void Function(String?)? onExactResolution,
+  }) {
     final fields = _object(
       11,
       (key) => switch (key) {
@@ -485,6 +653,9 @@ extension _StaffClaimDecoder on _StaffCategoryWire {
       _helpdeskField(fields, 'resolution', 2400, multiline: true);
     }
     _helpdeskField(fields, 'body', 5000, multiline: true);
+    onExactResolution?.call(
+      hasResolution ? fields['resolution']! as String : null,
+    );
     return StaffHelpdeskQueueItem._(
       scope,
       _id(fields),

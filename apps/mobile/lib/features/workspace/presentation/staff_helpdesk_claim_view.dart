@@ -23,6 +23,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   StaffHelpdeskQueueCursor? _cursor;
   StaffHelpdeskQueueItem? _selection;
   StaffHelpdeskClaimReview? _review, _readback;
+  final _resolutionDraft = TextEditingController();
+  StaffHelpdeskResolutionTarget? _resolutionTarget;
+  StaffHelpdeskResolutionReview? _resolutionReview, _resolutionCheck;
   CancelToken? _operation;
   String? _status;
 
@@ -47,6 +50,13 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
       _runtime.session.generation == _generation &&
       _runtime.session.protectedReadEpoch == _epoch;
 
+  void _forgetResolution() {
+    _resolutionTarget = null;
+    _resolutionReview = null;
+    _resolutionCheck = null;
+    _resolutionDraft.clear();
+  }
+
   void _forget() {
     _operation?.cancel();
     _operation = null;
@@ -55,6 +65,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     _selection = null;
     _review = null;
     _readback = null;
+    _forgetResolution();
     _status = null;
   }
 
@@ -72,6 +83,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   void dispose() {
     _runtime.session.removeListener(_sessionChanged);
     _forget();
+    _resolutionDraft.dispose();
     super.dispose();
   }
 
@@ -94,6 +106,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
       _selection = null;
       _review = null;
       _readback = null;
+      _forgetResolution();
       _status = null;
     });
     StaffHelpdeskQueuePage? page;
@@ -160,19 +173,22 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
       _status = null;
     });
     var readbackOnly = false;
+    StaffHelpdeskResolutionTarget? assigned;
     var result =
         'The ticket could not be verified for a claim. No claim was sent.';
     try {
-      await _runtime.directory.claimReviewedStaffHelpdeskTicket(
+      assigned = await _runtime.directory.claimReviewedStaffHelpdeskTicket(
         _school,
         review,
         cancel: cancel,
       );
-      result = 'At the next revision, the ticket is in progress and assigned to you.';
+      result =
+          'At the next revision, the ticket is in progress and assigned to you.';
     } on StaffHelpdeskClaimFailure catch (error) {
       if (error.issue != StaffHelpdeskClaimIssue.notSent) {
         readbackOnly = true;
-        result = 'The assignment could not be confirmed. Check the current record without resending.';
+        result =
+            'The assignment could not be confirmed. Check the current record without resending.';
       }
     } catch (_) {
       // This known preflight failure is before the transport is handed a PUT.
@@ -181,6 +197,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     setState(() {
       _operation = null;
       _readback = readbackOnly ? review : null;
+      _resolutionTarget = assigned;
       _status = result;
     });
   }
@@ -208,12 +225,133 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     setState(() {
       _operation = null;
       _status = switch (record) {
-        StaffHelpdeskClaimRecord.assigned => 'At the next revision, the ticket is in progress and assigned to you.',
+        StaffHelpdeskClaimRecord.assigned =>
+          'At the next revision, the ticket is in progress and assigned to you.',
         StaffHelpdeskClaimRecord.unchanged =>
           'The ticket is still open and unassigned at the reviewed revision.',
         StaffHelpdeskClaimRecord.different =>
           'The current record differs from the reviewed claim.',
         null => 'The current assignment could not be verified.',
+      };
+    });
+  }
+
+  Future<void> _reviewResolution(StaffHelpdeskResolutionTarget target) async {
+    if (!_current ||
+        _operation != null ||
+        !identical(_resolutionTarget, target)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _status = null;
+    });
+    StaffHelpdeskResolutionReview? review;
+    var invalidNote = false;
+    try {
+      review = await _runtime.directory.reviewOwnStaffHelpdeskResolution(
+        _school,
+        target,
+        _resolutionDraft.text,
+        cancel: cancel,
+      );
+    } on StaffHelpdeskResolutionFailure catch (error) {
+      invalidNote = error.issue == StaffHelpdeskResolutionIssue.invalidNote;
+    } catch (_) {
+      // The selected private ticket could not be reverified.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      if (review == null) {
+        if (!invalidNote) _forgetResolution();
+        _status = invalidNote
+            ? 'Enter a nonempty plain-text resolution of up to 2,400 characters.'
+            : 'This assignment could not be verified. No resolution was sent.';
+      } else {
+        _resolutionReview = review;
+      }
+    });
+  }
+
+  Future<void> _confirmResolution(StaffHelpdeskResolutionReview review) async {
+    if (!_current ||
+        _operation != null ||
+        !identical(_resolutionReview, review)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _forgetResolution();
+      _status = null;
+    });
+    var checkOnly = false;
+    var status =
+        'This assignment could not be verified. No resolution was sent.';
+    try {
+      await _runtime.directory.resolveReviewedOwnStaffHelpdeskTicket(
+        _school,
+        review,
+        cancel: cancel,
+      );
+      status = 'The ticket is resolved and the reviewed note is recorded.';
+    } on StaffHelpdeskResolutionFailure catch (error) {
+      checkOnly =
+          error.issue == StaffHelpdeskResolutionIssue.unconfirmed ||
+          error.issue == StaffHelpdeskResolutionIssue.alreadyAttempted;
+      if (checkOnly) {
+        status =
+            'The resolution could not be confirmed. Check the current record without resending.';
+      }
+    } catch (_) {
+      // An exception not marked uncertain happens before dispatch.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _resolutionCheck = checkOnly ? review : null;
+      _status = status;
+    });
+  }
+
+  Future<void> _checkResolution(StaffHelpdeskResolutionReview review) async {
+    if (!_current ||
+        _operation != null ||
+        !identical(_resolutionCheck, review)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _status = null;
+    });
+    StaffHelpdeskResolutionRecord? record;
+    try {
+      record = await _runtime.directory.checkOwnStaffHelpdeskResolution(
+        _school,
+        review,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // This exact read cannot currently prove a resolution.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      if (record == StaffHelpdeskResolutionRecord.recorded) {
+        _resolutionCheck = null;
+      }
+      _status = switch (record) {
+        StaffHelpdeskResolutionRecord.recorded =>
+          'The current record contains the reviewed resolution. This check cannot tell which request changed it.',
+        StaffHelpdeskResolutionRecord.unchanged =>
+          'The ticket is still in progress at the reviewed revision. No resolution was resent.',
+        StaffHelpdeskResolutionRecord.different =>
+          'The current record differs from the reviewed resolution. No resolution was resent.',
+        null =>
+          'The current resolution could not be verified. No resolution was resent.',
       };
     });
   }
@@ -224,6 +362,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     final page = _page;
     final review = _review;
     final readback = _readback;
+    final target = _resolutionTarget;
+    final resolutionReview = _resolutionReview;
+    final resolutionCheck = _resolutionCheck;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -288,6 +429,44 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
             child: const Text('Check this exact claim'),
           ),
         ],
+        if (target != null &&
+            resolutionReview == null &&
+            _operation == null) ...[
+          TextField(
+            controller: _resolutionDraft,
+            decoration: const InputDecoration(labelText: 'Resolution note'),
+            maxLines: 4,
+            maxLength: 2400,
+          ),
+          const Text(
+            'The requester can read a recorded resolution in their private ticket.',
+          ),
+          OutlinedButton(
+            onPressed: () => _reviewResolution(target),
+            child: const Text('Review resolution'),
+          ),
+        ],
+        if (resolutionReview != null && _operation == null) ...[
+          Text(resolutionReview.title),
+          Text('In progress · Revision ${resolutionReview.revision}'),
+          const Text('Review the note before resolving this exact ticket.'),
+          SelectableText(resolutionReview.note),
+          FilledButton(
+            onPressed: () => _confirmResolution(resolutionReview),
+            child: const Text('Confirm exact resolution'),
+          ),
+          OutlinedButton(
+            onPressed: () => setState(() => _resolutionReview = null),
+            child: const Text('Edit resolution note'),
+          ),
+        ],
+        if (resolutionCheck != null)
+          OutlinedButton(
+            onPressed: _operation == null
+                ? () => _checkResolution(resolutionCheck)
+                : null,
+            child: const Text('Check this exact resolution'),
+          ),
         if (_selection != null && _operation == null)
           OutlinedButton(
             onPressed: _back,

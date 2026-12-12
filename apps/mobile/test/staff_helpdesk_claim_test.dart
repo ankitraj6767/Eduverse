@@ -8,7 +8,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart' show Scrollable, TextField;
 
 import 'my_children_test.dart' show membershipPath, otherMember;
 import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
@@ -43,6 +43,12 @@ class _HelpdeskWire implements HttpClientAdapter {
   bool duplicate = false, noCacheProof = false, foreign = false;
   bool wrongReceipt = false, disagreeAtReadback = false, capRange = false;
   int revision = 3;
+  String? resolvedNote;
+  bool loseResolutionReply = false, rangeResolutionReply = false;
+  bool wrongResolutionReadback = false, revokeOnResolutionReadback = false;
+  List<RequestOptions> get resolutions => writes
+      .where((request) => request.path == '$_request/resolution')
+      .toList();
 
   Map<String, Object?> _row(String id, {required bool assigned}) => {
     'id': id,
@@ -116,15 +122,45 @@ class _HelpdeskWire implements HttpClientAdapter {
       );
     }
     if (path == _request && request.method == 'GET') {
+      final row = _row(foreign ? _otherTicket : _ticket, assigned: claimed);
+      if (claimed && disagreeAtReadback) row['assignedToMe'] = false;
+      if (resolvedNote case final note?) {
+        row.addAll({
+          'state': 'RESOLVED',
+          'resolution': wrongResolutionReadback ? 'A different note' : note,
+          'closedAt': '2026-01-01T00:05:00Z',
+          'revision': revision + 2,
+        });
+        if (revokeOnResolutionReadback) manager = false;
+      }
       return _respond(
-        _row(
-          foreign ? _otherTicket : _ticket,
-          assigned: claimed,
-        )..addAll(claimed && disagreeAtReadback ? {'assignedToMe': false} : {}),
+        row,
         ranged: partial,
         noStore: !noCacheProof,
         duplicate: duplicate,
       );
+    }
+    if (path == '$_request/resolution' && request.method == 'PUT') {
+      final body = request.data as Map<String, Object?>;
+      if (!claimed ||
+          resolvedNote != null ||
+          body['expectedRevision'] != revision + 1) {
+        return _respond({}, status: 409);
+      }
+      if (!manager || disagreeAtReadback) return _respond({}, status: 403);
+      resolvedNote = body['resolution'] as String;
+      if (loseResolutionReply) {
+        throw DioException.connectionError(
+          requestOptions: request,
+          reason: 'Synthetic interrupted resolution response',
+        );
+      }
+      return _respond({
+        'id': wrongReceipt ? _otherTicket : _ticket,
+        'revision': revision + 2,
+        'state': 'RESOLVED',
+        'assignedToMe': true,
+      }, ranged: rangeResolutionReply);
     }
     if (path == '$_request/claim' && request.method == 'PUT') {
       claimed = true;
@@ -194,6 +230,195 @@ void main() {
 
   Future<StaffHelpdeskClaimReview> review() async => directory
       .reviewStaffHelpdeskClaim(school, await open(), cancel: CancelToken());
+
+  Future<StaffHelpdeskResolutionTarget> claimTarget() async =>
+      directory.claimReviewedStaffHelpdeskTicket(
+        school,
+        await review(),
+        cancel: CancelToken(),
+      );
+
+  Future<StaffHelpdeskResolutionReview> reviewResolution(
+    StaffHelpdeskResolutionTarget target,
+    String text,
+  ) => directory.reviewOwnStaffHelpdeskResolution(
+    school,
+    target,
+    text,
+    cancel: CancelToken(),
+  );
+
+  Matcher resolutionIssue(StaffHelpdeskResolutionIssue issue) => throwsA(
+    isA<StaffHelpdeskResolutionFailure>().having(
+      (error) => error.issue,
+      'issue',
+      issue,
+    ),
+  );
+
+  test(
+    'exact own assignment resolution sends only one reviewed revision and note',
+    () async {
+      await signIn();
+      final target = await claimTarget();
+      final review = await reviewResolution(
+        target,
+        '  First line\r\nSecond line   ',
+      );
+      expect(review.note, 'First line\nSecond line');
+      expect(review.revision, 4);
+      expect(adapter.resolutions, isEmpty);
+      final start = adapter.requests.length;
+      await directory.resolveReviewedOwnStaffHelpdeskTicket(
+        school,
+        review,
+        cancel: CancelToken(),
+      );
+      final writes = adapter.resolutions;
+      expect(writes, hasLength(1));
+      expect(writes.single.data, {
+        'expectedRevision': 4,
+        'resolution': review.note,
+      });
+      expect(writes.single.headers['Cache-Control'], 'no-store');
+      expect(writes.single.followRedirects, isFalse);
+      expect(adapter.requests.skip(start).map((r) => r.path), [
+        membershipPath,
+        '$_root/capabilities',
+        _request,
+        membershipPath,
+        '$_root/capabilities',
+        '$_request/resolution',
+        membershipPath,
+        '$_root/capabilities',
+        _request,
+        membershipPath,
+        '$_root/capabilities',
+      ]);
+      await expectLater(
+        directory.resolveReviewedOwnStaffHelpdeskTicket(
+          school,
+          review,
+          cancel: CancelToken(),
+        ),
+        resolutionIssue(StaffHelpdeskResolutionIssue.alreadyAttempted),
+      );
+      expect(adapter.resolutions, hasLength(1));
+      expect(
+        adapter.requests
+            .where((r) => r.path == _queue)
+            .every((r) => r.queryParameters['state'] == 'OPEN'),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'wrong school, stale owner and relock fail before any resolution write',
+    () async {
+      await signIn();
+      final target = await claimTarget();
+      final beforeInvalid = adapter.requests.length;
+      await expectLater(
+        reviewResolution(target, '\u0000'),
+        resolutionIssue(StaffHelpdeskResolutionIssue.invalidNote),
+      );
+      expect(adapter.requests, hasLength(beforeInvalid));
+      final review = await reviewResolution(target, 'Synthetic resolution');
+      final beforeForeign = adapter.requests.length;
+      await expectLater(
+        directory.resolveReviewedOwnStaffHelpdeskTicket(
+          other,
+          review,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(beforeForeign));
+      adapter.disagreeAtReadback = true;
+      await expectLater(
+        directory.resolveReviewedOwnStaffHelpdeskTicket(
+          school,
+          review,
+          cancel: CancelToken(),
+        ),
+        resolutionIssue(StaffHelpdeskResolutionIssue.notSent),
+      );
+      adapter.disagreeAtReadback = false;
+      adapter.revision++;
+      await expectLater(
+        directory.resolveReviewedOwnStaffHelpdeskTicket(
+          school,
+          review,
+          cancel: CancelToken(),
+        ),
+        resolutionIssue(StaffHelpdeskResolutionIssue.notSent),
+      );
+      session.suspendProtectedReads();
+      final beforeLocked = adapter.requests.length;
+      await expectLater(
+        directory.resolveReviewedOwnStaffHelpdeskTicket(
+          school,
+          review,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(beforeLocked));
+      expect(adapter.resolutions, isEmpty);
+    },
+  );
+
+  for (final outcome in ['lost', 'ranged', 'different note', 'late denial']) {
+    test(
+      '$outcome is inconclusive after dispatch and only permits exact observation',
+      () async {
+        await signIn();
+        final target = await claimTarget();
+        final review = await reviewResolution(target, 'Synthetic resolution');
+        adapter.loseResolutionReply = outcome == 'lost';
+        adapter.rangeResolutionReply = outcome == 'ranged';
+        adapter.wrongResolutionReadback = outcome == 'different note';
+        adapter.revokeOnResolutionReadback = outcome == 'late denial';
+        await expectLater(
+          directory.resolveReviewedOwnStaffHelpdeskTicket(
+            school,
+            review,
+            cancel: CancelToken(),
+          ),
+          resolutionIssue(StaffHelpdeskResolutionIssue.unconfirmed),
+        );
+        expect(adapter.resolutions, hasLength(1));
+        final before = adapter.requests.length;
+        if (outcome == 'late denial') {
+          await expectLater(
+            directory.checkOwnStaffHelpdeskResolution(
+              school,
+              review,
+              cancel: CancelToken(),
+            ),
+            failure(DirectoryFailureKind.forbidden),
+          );
+        } else {
+          expect(
+            await directory.checkOwnStaffHelpdeskResolution(
+              school,
+              review,
+              cancel: CancelToken(),
+            ),
+            outcome == 'different note'
+                ? StaffHelpdeskResolutionRecord.different
+                : StaffHelpdeskResolutionRecord.recorded,
+          );
+        }
+        expect(
+          adapter.requests.skip(before).every((r) => r.method == 'GET'),
+          isTrue,
+        );
+        expect(adapter.resolutions, hasLength(1));
+      },
+    );
+  }
 
   test(
     'confirms only one CAS and reads the same next assigned revision',
@@ -308,103 +533,112 @@ void main() {
     },
   );
 
-  test('denies missing read, revoked live grant, foreign scope and stale selection before write', () async {
-    await signIn();
-    await expectLater(
-      directory.openStaffHelpdeskQueue(manageOnly, cancel: CancelToken()),
-      failure(DirectoryFailureKind.forbidden),
-    );
-    expect(adapter.requests, isEmpty);
-    final item = await review();
-    final index = adapter.requests.length;
-    await expectLater(
-      directory.claimReviewedStaffHelpdeskTicket(
-        other,
-        item,
-        cancel: CancelToken(),
-      ),
-      failure(DirectoryFailureKind.forbidden),
-    );
-    expect(adapter.requests, hasLength(index));
-    adapter.manager = false;
-    await expectLater(
-      directory.claimReviewedStaffHelpdeskTicket(
-        school,
-        item,
-        cancel: CancelToken(),
-      ),
-      failure(DirectoryFailureKind.forbidden),
-    );
-    adapter.manager = true;
-    adapter.revision++;
-    await expectLater(
-      directory.claimReviewedStaffHelpdeskTicket(
-        school,
-        item,
-        cancel: CancelToken(),
-      ),
-      _claimIssue(StaffHelpdeskClaimIssue.notSent),
-    );
-    expect(adapter.writes, isEmpty);
-  });
+  test(
+    'denies missing read, revoked live grant, foreign scope and stale selection before write',
+    () async {
+      await signIn();
+      await expectLater(
+        directory.openStaffHelpdeskQueue(manageOnly, cancel: CancelToken()),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, isEmpty);
+      final item = await review();
+      final index = adapter.requests.length;
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          other,
+          item,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(index));
+      adapter.manager = false;
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      adapter.manager = true;
+      adapter.revision++;
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        _claimIssue(StaffHelpdeskClaimIssue.notSent),
+      );
+      expect(adapter.writes, isEmpty);
+    },
+  );
 
-  test('fails closed on incomplete, uncached, malformed, disabled or foreign answers', () async {
-    await signIn();
-    adapter.partial = true;
-    await expectLater(open(), failure(DirectoryFailureKind.unavailable));
-    adapter.partial = false;
-    adapter.noCacheProof = true;
-    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
-    adapter.noCacheProof = false;
-    adapter.duplicate = true;
-    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
-    adapter.duplicate = false;
-    adapter.capRange = true;
-    await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
-    adapter.capRange = false;
-    adapter.enabled = false;
-    await expectLater(open(), failure(DirectoryFailureKind.forbidden));
-    adapter.enabled = true;
-    final item = await open();
-    adapter.foreign = true;
-    await expectLater(
-      directory.reviewStaffHelpdeskClaim(school, item, cancel: CancelToken()),
-      failure(DirectoryFailureKind.invalidResponse),
-    );
-    expect(adapter.writes, isEmpty);
-  });
+  test(
+    'fails closed on incomplete, uncached, malformed, disabled or foreign answers',
+    () async {
+      await signIn();
+      adapter.partial = true;
+      await expectLater(open(), failure(DirectoryFailureKind.unavailable));
+      adapter.partial = false;
+      adapter.noCacheProof = true;
+      await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.noCacheProof = false;
+      adapter.duplicate = true;
+      await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.duplicate = false;
+      adapter.capRange = true;
+      await expectLater(open(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.capRange = false;
+      adapter.enabled = false;
+      await expectLater(open(), failure(DirectoryFailureKind.forbidden));
+      adapter.enabled = true;
+      final item = await open();
+      adapter.foreign = true;
+      await expectLater(
+        directory.reviewStaffHelpdeskClaim(school, item, cancel: CancelToken()),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.writes, isEmpty);
+    },
+  );
 
-  test('withholds action for a live read-only account and clears old review on foreground epoch', () async {
-    await signIn();
-    adapter.manager = false;
-    final page = await directory.openStaffHelpdeskQueue(
-      school,
-      cancel: CancelToken(),
-    );
-    expect(page.canReviewClaims, isFalse);
-    await expectLater(
-      directory.reviewStaffHelpdeskClaim(
+  test(
+    'withholds action for a live read-only account and clears old review on foreground epoch',
+    () async {
+      await signIn();
+      adapter.manager = false;
+      final page = await directory.openStaffHelpdeskQueue(
         school,
-        page.items.single,
         cancel: CancelToken(),
-      ),
-      failure(DirectoryFailureKind.forbidden),
-    );
-    adapter.manager = true;
-    final item = await review();
-    session.suspendProtectedReads();
-    final index = adapter.requests.length;
-    await expectLater(
-      directory.claimReviewedStaffHelpdeskTicket(
-        school,
-        item,
-        cancel: CancelToken(),
-      ),
-      failure(DirectoryFailureKind.forbidden),
-    );
-    expect(adapter.requests, hasLength(index));
-    expect(adapter.writes, isEmpty);
-  });
+      );
+      expect(page.canReviewClaims, isFalse);
+      await expectLater(
+        directory.reviewStaffHelpdeskClaim(
+          school,
+          page.items.single,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      adapter.manager = true;
+      final item = await review();
+      session.suspendProtectedReads();
+      final index = adapter.requests.length;
+      await expectLater(
+        directory.claimReviewedStaffHelpdeskTicket(
+          school,
+          item,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, hasLength(index));
+      expect(adapter.writes, isEmpty);
+    },
+  );
 
   testWidgets(
     'staff route confirms separately; lost reply offers only a GET check',
@@ -452,6 +686,63 @@ void main() {
         findsOneWidget,
       );
       expect(adapter.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'resolution requires explicit reviewed note and uncertain submit is read-only',
+    (tester) async {
+      await signIn();
+      adapter.loseResolutionReply = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      final entry = find.text('Staff helpdesk queue').hitTestable();
+      await tester.scrollUntilVisible(
+        entry,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Review claim'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm exact claim'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm exact resolution'), findsNothing);
+      await tester.enterText(
+        find.byType(TextField),
+        '  Synthetic explicit note  ',
+      );
+      await tester.tap(find.text('Review resolution'));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic explicit note'), findsOneWidget);
+      expect(find.text(_neverDraw), findsNothing);
+      expect(adapter.resolutions, isEmpty);
+      final confirm = find.text('Confirm exact resolution');
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(find.text('Synthetic explicit note'), findsNothing);
+      expect(adapter.resolutions, hasLength(1));
+      await tester.tap(find.text('Check this exact resolution'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('This check cannot tell which request changed it.'),
+        findsOneWidget,
+      );
+      expect(adapter.resolutions, hasLength(1));
+      expect(tester.takeException(), isNull);
     },
   );
 }
