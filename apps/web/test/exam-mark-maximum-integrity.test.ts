@@ -150,6 +150,56 @@ test('a transient exact mark read preserves the authorized selection and offers 
   }
 });
 
+function interruptedMarkBody(cause:Error, consumed:()=>void){
+  let sentPrefix=false;
+  return new Response(new ReadableStream<Uint8Array>({pull(controller){
+    if(!sentPrefix){
+      sentPrefix=true;
+      controller.enqueue(new TextEncoder().encode('{"version":2,"points":35.25,'));
+      return;
+    }
+    consumed();
+    controller.error(cause);
+  }}),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+}
+
+test('an interrupted exact mark stream preserves the reviewer’s same read-only continuation',async()=>{
+  for(const cause of [new TypeError('terminated'),new DOMException('Synthetic stopped response','AbortError')]){
+    let mode:'interrupt'|'valid'|'denied'='interrupt',consumed=0;
+    const f=fixture({permissions:['exams.marks.approve'],markReply:()=>mode==='interrupt'
+      ? interruptedMarkBody(cause,()=>{consumed++;})
+      : mode==='denied'?new Response('Private synthetic denial',{status:403})
+      : Response.json({...validMark,approvedVersion:null})});
+    const html=await f.render();
+    assert.equal(consumed,1);
+    assert.match(html,/This mark could not be checked right now/);
+    assert.doesNotMatch(html,/Synthetic stopped response|Current version|35\.25|remains released|No mark recorded|Existing mark editor/);
+    const href=html.match(/href="([^"]+)">Reload this exact mark<[/]a>/)?.[1];
+    assert.ok(href);
+    const retry=new URL(href.replaceAll('&amp;','&'),origin);
+    assert.equal(retry.pathname,app);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),query);
+    assert.deepEqual(f.calls,normalCalls);
+    mode='valid';
+    const recovered=await f.render(Object.fromEntries(retry.searchParams));
+    assert.match(recovered,/Current version 2/);
+    assert.match(recovered,/The current version is not approved/);
+    assert.match(recovered,/35\.25 \/ 40\.25 points/);
+    assert.match(recovered,/data-editor-grants="exams.marks.approve"/);
+    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+    mode='denied';
+    await assert.rejects(f.render(Object.fromEntries(retry.searchParams)),unavailable);
+    assert.deepEqual(f.calls,[...normalCalls,...normalCalls,...normalCalls]);
+  }
+});
+
+test('an unrelated exact mark body error is not reclassified as an interrupted read',async()=>{
+  const unexpected=new TypeError('synthetic unrelated body fault');
+  const f=fixture({markReply:()=>interruptedMarkBody(unexpected,()=>{})});
+  await assert.rejects(f.render(),unexpected);
+  assert.deepEqual(f.calls,normalCalls);
+});
+
 test('a not-yet-recorded mark remains distinct from a contradictory result',async()=>{
   const f=fixture({markStatus:404,permissions:['exams.marks.enter']});
   const html=await f.render();

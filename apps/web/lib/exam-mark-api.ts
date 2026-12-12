@@ -54,6 +54,10 @@ export async function currentExamMark(token: string, schoolId: string, examId: s
   try { body = await completeMarkRead(result, true); }
   catch (cause) {
     if (cause instanceof SyntaxError) throw new IncompleteExamMarkRead('Malformed examination mark response');
+    // Fetch can succeed at the headers and still fail while receiving this exact mark.
+    if ((cause instanceof TypeError && cause.message === 'terminated') ||
+        (cause instanceof DOMException && cause.name === 'AbortError'))
+      throw new IncompleteExamMarkRead('Interrupted examination mark response');
     throw cause;
   }
   const parsed = staffMarkSchema.safeParse(body);
