@@ -17,8 +17,34 @@ class _StaffCirculationView extends StatefulWidget {
 class _StaffCirculationViewState extends State<_StaffCirculationView> {
   StaffCirculationLoan? _selected;
   StaffCirculationLoan? _latest;
+  StaffCirculationLoan? _returnLoan;
+  final _returnForm = GlobalKey<_PhysicalLibraryReturnViewState>();
+  final _returnFences = <StaffLibraryReturnFence>[];
+
+  bool _returnFenced(StaffCirculationLoan loan) =>
+      _returnFences.any((fence) => fence.matches(loan));
+
+  void _openReturn(StaffCirculationLoan loan) {
+    if (!mounted ||
+        !identical(_latest, loan) ||
+        !loan.canReviewReturn ||
+        _returnLoan != null ||
+        _returnFenced(loan)) {
+      return;
+    }
+    setState(() => _returnLoan = loan);
+  }
 
   bool _back() {
+    if (_returnLoan != null) {
+      final form = _returnForm.currentState;
+      if (form == null) {
+        setState(() => _returnLoan = null);
+      } else {
+        form._requestClose();
+      }
+      return true;
+    }
     if (_selected == null) return false;
     setState(() {
       _selected = null;
@@ -31,6 +57,8 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
   void dispose() {
     _selected = null;
     _latest = null;
+    _returnLoan = null;
+    _returnFences.clear();
     super.dispose();
   }
 
@@ -47,6 +75,32 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
     final runtime = widget.runtime;
     final selected = _selected;
     final date = MaterialLocalizations.of(context).formatFullDate;
+    if (_returnLoan case final returnLoan?) {
+      return _PhysicalLibraryReturnView(
+        key: _returnForm,
+        school: school,
+        runtime: runtime,
+        selected: returnLoan,
+        close: (fence, known, denied) {
+          if (!mounted ||
+              !identical(_returnLoan, returnLoan) ||
+              !identical(widget.school, school) ||
+              !identical(widget.runtime, runtime)) {
+            return;
+          }
+          setState(() {
+            if (fence != null) _returnFences.add(fence);
+            _returnLoan = null;
+            if (denied) {
+              _selected = null;
+              _latest = null;
+            } else if (known?.returnedOn != null) {
+              _latest = known;
+            }
+          });
+        },
+      );
+    }
     if (selected != null) {
       return _WorkspacePager<
         ({StaffCirculationLoan loan, DateTime schoolToday}),
@@ -73,8 +127,10 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
         content: (record, _, refresh, _) {
           final loan = record.loan;
           final returned = loan.returnedOn;
+          final fenced = _returnFenced(loan);
+          final mayReview = loan.canReviewReturn && !fenced;
           return _List(
-            count: 8,
+            count: mayReview || (fenced && returned == null) ? 9 : 8,
             item: (_, index) => switch (index) {
               0 => _Heading('Recorded library loan', loan.title),
               1 => Text('Borrower: ${loan.borrower}'),
@@ -87,13 +143,25 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
                     ? 'No return is recorded.'
                     : 'Returned: ${date(returned)}',
               ),
-              _ => Align(
+              7 => Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(
                   onPressed: refresh,
                   child: const Text('Refresh exact library loan'),
                 ),
               ),
+              _ =>
+                mayReview
+                    ? Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: OutlinedButton(
+                          onPressed: () => _openReturn(loan),
+                          child: const Text('Review physical return'),
+                        ),
+                      )
+                    : const Text(
+                        'A previous return may already be recorded. Refresh this exact loan to check its status. This visit will not send it again.',
+                      ),
             },
           );
         },

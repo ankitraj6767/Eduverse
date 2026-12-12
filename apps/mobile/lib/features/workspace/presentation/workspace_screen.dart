@@ -64,6 +64,7 @@ part 'member_learning_quizzes_view.dart';
 part 'member_learning_view.dart';
 part 'member_library_loans_view.dart';
 part 'staff_library_circulation_view.dart';
+part 'staff_library_return_view.dart';
 part 'member_library_reservation_action_view.dart';
 part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';

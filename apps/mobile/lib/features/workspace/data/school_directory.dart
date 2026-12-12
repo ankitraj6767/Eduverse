@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:math' show Random;
 
@@ -92,6 +93,7 @@ part 'member_library.dart';
 part 'staff_library_catalog.dart';
 part 'member_library_loans.dart';
 part 'staff_library_circulation.dart';
+part 'staff_library_return.dart';
 part 'member_library_reservation_actions.dart';
 part 'member_library_reservations.dart';
 part 'member_transport.dart';
@@ -204,9 +206,10 @@ class SchoolMembership {
       permissions.contains('facilities.catalog.read');
   bool get canReadFacilitySchedule =>
       permissions.contains('facilities.reservations.read');
-  bool get canReadStaffCirculation =>
-      permissions.contains('library.loans.read') ||
+  bool get canManageStaffCirculation =>
       permissions.contains('library.loans.manage');
+  bool get canReadStaffCirculation =>
+      permissions.contains('library.loans.read') || canManageStaffCirculation;
   bool get canReadAssets => permissions.contains('inventory.assets.read');
   bool get canReadStockAlerts =>
       permissions.contains('inventory.stock.alerts.read');

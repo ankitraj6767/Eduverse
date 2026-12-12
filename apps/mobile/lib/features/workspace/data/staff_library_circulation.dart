@@ -25,8 +25,9 @@ final class StaffCirculationLoan {
     this.borrower,
     this.issuedOn,
     this.dueOn,
-    this.returnedOn,
-  );
+    this.returnedOn, [
+    this.canReviewReturn = false,
+  ]);
 
   final _StaffCirculationScope _scope;
   final (String loan, String book, String copy, String borrower) _identity;
@@ -36,6 +37,19 @@ final class StaffCirculationLoan {
   final DateTime issuedOn;
   final DateTime dueOn;
   final DateTime? returnedOn;
+  final bool canReviewReturn;
+
+  StaffCirculationLoan _withReturnReview() => StaffCirculationLoan._(
+    _scope,
+    _identity,
+    title,
+    accessionCode,
+    borrower,
+    issuedOn,
+    dueOn,
+    returnedOn,
+    true,
+  );
 
   static StaffCirculationLoan _parse(
     _StaffCirculationScope scope,
@@ -103,27 +117,34 @@ extension StaffCirculationDirectory on SchoolDirectory {
       school.canReadStaffCirculation &&
       scope == _staffCirculationScope(school);
 
-  Future<DateTime> _proveStaffCirculation(
+  Future<({DateTime schoolToday, bool canManage})> _proveStaffCirculation(
     SchoolMembership school,
     _StaffCirculationScope scope,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    bool requireReturnAuthority = false,
+  }) async {
     bool current() => _currentStaffCirculation(school, scope, cancel);
 
     if (!current()) throw _forbidden;
-    final member = (await memberships(
+    final member = (await _readMemberships(
       cancel: cancel,
       retryUnauthorized: false,
+      requireCompleteResponse: requireReturnAuthority,
     )).where((row) => row.id == school.id).firstOrNull;
-    if (!current() || member?.canReadStaffCirculation != true) {
+    if (!current() ||
+        member?.canReadStaffCirculation != true ||
+        (requireReturnAuthority &&
+            (!school.canManageStaffCirculation ||
+                member?.canManageStaffCirculation != true))) {
       throw _forbidden;
     }
-    final day = await _readStaffCirculationWire(
+    final capability = await _readStaffCirculationWire(
       '${_staffCirculationRoot(school)}/loan-capabilities',
       school,
       scope,
       _StaffCirculationWire.capability,
       cancel: cancel,
+      exactPrivateEnvelope: requireReturnAuthority,
       parse: (raw) {
         if (raw is! Map<String, Object?> ||
             raw.length != 3 ||
@@ -131,12 +152,21 @@ extension StaffCirculationDirectory on SchoolDirectory {
             raw['canRead'] is! bool) {
           throw _invalid;
         }
-        if (raw['canRead'] != true) throw _forbidden;
-        return _date(raw, 'schoolToday');
+        if (raw['canRead'] != true ||
+            (requireReturnAuthority && raw['canIssue'] != true)) {
+          throw _forbidden;
+        }
+        return (
+          schoolToday: _date(raw, 'schoolToday'),
+          canManage:
+              school.canManageStaffCirculation &&
+              member?.canManageStaffCirculation == true &&
+              raw['canIssue'] == true,
+        );
       },
     );
     if (!current()) throw _forbidden;
-    return day;
+    return capability;
   }
 
   Future<StaffCirculationPage> staffCirculationLoans(
@@ -176,7 +206,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
       rows.length == _staffCirculationPageSize
           ? StaffCirculationCursor._(scope, rows.last._identity.$1)
           : null,
-      day,
+      day.schoolToday,
     );
   }
 
@@ -188,7 +218,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
   }) async {
     final scope = _staffCirculationScope(school);
     if (selected._scope != scope) throw _forbidden;
-    await _proveStaffCirculation(school, scope, cancel);
+    final before = await _proveStaffCirculation(school, scope, cancel);
     final detail = await _readStaffCirculationWire<StaffCirculationLoan>(
       '${_staffCirculationRoot(school)}/loans/${selected._identity.$1}',
       school,
@@ -207,8 +237,13 @@ extension StaffCirculationDirectory on SchoolDirectory {
         return next;
       },
     );
-    final day = await _proveStaffCirculation(school, scope, cancel);
-    return (loan: detail, schoolToday: day);
+    final after = await _proveStaffCirculation(school, scope, cancel);
+    return (
+      loan: detail.returnedOn == null && before.canManage && after.canManage
+          ? detail._withReturnReview()
+          : detail,
+      schoolToday: after.schoolToday,
+    );
   }
 
   Future<T> _readStaffCirculationWire<T>(
@@ -218,6 +253,8 @@ extension StaffCirculationDirectory on SchoolDirectory {
     _StaffCirculationWire projection, {
     Map<String, Object>? query,
     required CancelToken cancel,
+    bool exactPrivateEnvelope = false,
+    void Function()? beforeReturnSend,
     required T Function(Object?) parse,
   }) async {
     final AccessLease lease;
@@ -234,11 +271,13 @@ extension StaffCirculationDirectory on SchoolDirectory {
         _session.isCurrent(lease);
     if (!current()) throw _signedOut;
     try {
-      final response = await _dio.get<ResponseBody>(
+      beforeReturnSend?.call();
+      final response = await _dio.request<ResponseBody>(
         path,
         queryParameters: query,
         cancelToken: cancel,
         options: Options(
+          method: beforeReturnSend == null ? 'GET' : 'PUT',
           responseType: ResponseType.stream,
           receiveDataWhenStatusError: false,
           followRedirects: false,
@@ -252,6 +291,10 @@ extension StaffCirculationDirectory on SchoolDirectory {
       );
       final body = response.data;
       if (body == null) throw _invalid;
+      if (exactPrivateEnvelope && !_staffReturnPrivateJson(response.headers)) {
+        cancel.cancel();
+        throw _invalid;
+      }
       final bytes = <int>[];
       await for (final chunk in body.stream) {
         if (!current()) {

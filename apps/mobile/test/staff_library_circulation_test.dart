@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, FilledButton, OutlinedButton, Scrollable, Size;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -86,6 +86,79 @@ class _RawCirculationAdapter extends DirectoryAdapter {
         Headers.contentTypeHeader: ['application/json'],
       },
     );
+  }
+}
+
+final _returnPath = '$_exact/return';
+const _returnedDay = '2029-02-11';
+
+class _PhysicalReturnAdapter extends DirectoryAdapter {
+  _PhysicalReturnAdapter({
+    this.grant = _manageGrant,
+    this.canManage = true,
+    this.exactReply,
+    this.putReply,
+  }) : super(_standard);
+
+  final String grant;
+  bool canManage;
+  final FutureOr<ResponseBody> Function()? exactReply;
+  final FutureOr<ResponseBody> Function()? putReply;
+  bool returned = false;
+  int puts = 0;
+
+  static ResponseBody privateJson(
+    int status,
+    Object? body, {
+    Map<String, List<String>> headers = const {},
+  }) => ResponseBody.fromString(
+    jsonEncode(body),
+    status,
+    headers: {
+      'content-type': ['application/json'],
+      'cache-control': ['no-store'],
+      ...headers,
+    },
+  );
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    expect(options.uri.origin, 'https://api.example.test');
+    expect(options.followRedirects, isFalse);
+    expect(options.headers['Authorization'], 'Bearer access-initial');
+    if (options.path == _returnPath) {
+      expect(options.method, 'PUT');
+      expect(options.queryParameters, isEmpty);
+      expect(options.data, isNull);
+      expect(data, isNull);
+      expect(options.headers['Cache-Control'], 'no-store');
+      puts++;
+      if (putReply != null) return putReply!();
+      returned = true;
+      return privateJson(200, _record(1, returned: _returnedDay));
+    }
+    expect(options.method, 'GET');
+    expect(data, isNull);
+    if (options.path == _exact) {
+      if (exactReply != null) return exactReply!();
+      return privateJson(
+        200,
+        _record(1, returned: returned ? _returnedDay : null),
+      );
+    }
+    return switch (options.path) {
+      membershipPath => privateJson(200, [_member(grant)]),
+      _cap => privateJson(200, _capability(issue: canManage)),
+      _list => privateJson(200, [
+        _record(1, returned: returned ? _returnedDay : null),
+      ]),
+      _ => throw StateError('Unexpected request: ${options.path}'),
+    };
   }
 }
 
@@ -423,6 +496,447 @@ void main() {
         invalid,
       );
       expect(exactToken.isCancelled, isTrue);
+    },
+  );
+
+  final manager = SchoolMembership.fromJson(_member(_manageGrant));
+
+  Future<StaffCirculationLoan> managerLoan() async =>
+      (await directory.staffCirculationLoans(
+        manager,
+        cancel: CancelToken(),
+      )).loans.single;
+
+  test(
+    'physical return is bodyless, exactly once, with fresh read reproof',
+    () async {
+      final adapter = _PhysicalReturnAdapter();
+      await signin(adapter);
+      final selected = await managerLoan();
+      final exact = await directory.exactStaffCirculationLoan(
+        manager,
+        selected,
+        cancel: CancelToken(),
+      );
+      expect(exact.loan.canReviewReturn, isTrue);
+      final handle = await directory.reviewPhysicalLibraryReturn(
+        manager,
+        exact.loan,
+        cancel: CancelToken(),
+      );
+      expect(handle.loan.returnedOn, isNull);
+      expect(adapter.puts, 0);
+      final from = adapter.requests.length;
+      final result = await directory.recordReviewedPhysicalLibraryReturn(
+        manager,
+        handle,
+        cancel: CancelToken(),
+      );
+      expect(result.outcome, StaffLibraryReturnOutcome.confirmed);
+      expect(result.loan?.returnedOn, DateTime.utc(2029, 2, 11));
+      expect(adapter.requests.skip(from).map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('GET', _exact),
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('PUT', _returnPath),
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('GET', _exact),
+        ('GET', membershipPath),
+        ('GET', _cap),
+      ]);
+      final duplicate = await directory.recordReviewedPhysicalLibraryReturn(
+        manager,
+        handle,
+        cancel: CancelToken(),
+      );
+      expect(duplicate.outcome, StaffLibraryReturnOutcome.denied);
+      expect(adapter.puts, 1);
+    },
+  );
+
+  test(
+    'return recorded while review is open is observed without PUT',
+    () async {
+      final adapter = _PhysicalReturnAdapter();
+      await signin(adapter);
+      final selected = await managerLoan();
+      final handle = await directory.reviewPhysicalLibraryReturn(
+        manager,
+        selected,
+        cancel: CancelToken(),
+      );
+      adapter.returned = true;
+      final result = await directory.recordReviewedPhysicalLibraryReturn(
+        manager,
+        handle,
+        cancel: CancelToken(),
+      );
+      expect(result.outcome, StaffLibraryReturnOutcome.observed);
+      expect(result.loan?.returnedOn, DateTime.utc(2029, 2, 11));
+      expect(handle.mayHaveSent, isFalse);
+      expect(adapter.puts, 0);
+    },
+  );
+
+  for (final (kind, status, body, headers) in [
+    (
+      'wrong exact receipt',
+      200,
+      _record(2, returned: _returnedDay),
+      <String, List<String>>{},
+    ),
+    (
+      'partial receipt status',
+      206,
+      _record(1, returned: _returnedDay),
+      <String, List<String>>{},
+    ),
+    (
+      'ranged receipt',
+      200,
+      _record(1, returned: _returnedDay),
+      {
+        'Content-Range': ['bytes 0-2/20'],
+      },
+    ),
+    (
+      'public receipt',
+      200,
+      _record(1, returned: _returnedDay),
+      {
+        'cache-control': ['public'],
+      },
+    ),
+    ('conflicting reply', 409, null, <String, List<String>>{}),
+  ]) {
+    test(
+      'ambiguous $kind only permits explicit exact read, not another PUT',
+      () async {
+        final adapter = _PhysicalReturnAdapter(
+          putReply: () => _PhysicalReturnAdapter.privateJson(
+            status,
+            body,
+            headers: headers,
+          ),
+        );
+        await signin(adapter);
+        final selected = await managerLoan();
+        final handle = await directory.reviewPhysicalLibraryReturn(
+          manager,
+          selected,
+          cancel: CancelToken(),
+        );
+        final result = await directory.recordReviewedPhysicalLibraryReturn(
+          manager,
+          handle,
+          cancel: CancelToken(),
+        );
+        expect(result.outcome, StaffLibraryReturnOutcome.uncertain);
+        expect(result.loan, isNull);
+        expect(handle.mayHaveSent, isTrue);
+        expect(adapter.requests.last.path, _returnPath);
+        final openState = await directory.checkReviewedPhysicalLibraryReturn(
+          manager,
+          handle,
+          cancel: CancelToken(),
+        );
+        expect(openState.outcome, StaffLibraryReturnOutcome.observed);
+        expect(openState.loan?.returnedOn, isNull);
+        expect(handle.fence.matches(selected), isTrue);
+        final duplicate = await directory.recordReviewedPhysicalLibraryReturn(
+          manager,
+          handle,
+          cancel: CancelToken(),
+        );
+        expect(duplicate.outcome, StaffLibraryReturnOutcome.denied);
+        adapter.returned = true;
+        final known = await directory.checkReviewedPhysicalLibraryReturn(
+          manager,
+          handle,
+          cancel: CancelToken(),
+        );
+        expect(known.outcome, StaffLibraryReturnOutcome.observed);
+        expect(known.loan?.returnedOn, DateTime.utc(2029, 2, 11));
+        expect(adapter.puts, 1);
+      },
+    );
+  }
+
+  test('no mutation without current manage proof or active scope', () async {
+    final adapter = _PhysicalReturnAdapter();
+    await signin(adapter);
+    final selected = await managerLoan();
+    final handle = await directory.reviewPhysicalLibraryReturn(
+      manager,
+      selected,
+      cancel: CancelToken(),
+    );
+    adapter.canManage = false;
+    final result = await directory.recordReviewedPhysicalLibraryReturn(
+      manager,
+      handle,
+      cancel: CancelToken(),
+    );
+    expect(result.outcome, StaffLibraryReturnOutcome.denied);
+    expect(adapter.requests.last.path, _cap);
+    expect(adapter.puts, 0);
+    final before = adapter.requests.length;
+    expect(
+      (await directory.recordReviewedPhysicalLibraryReturn(
+        other,
+        handle,
+        cancel: CancelToken(),
+      )).outcome,
+      StaffLibraryReturnOutcome.denied,
+    );
+    expect(adapter.requests.length, before);
+  });
+
+  Future<void> pickLoan(
+    WidgetTester tester,
+    _PhysicalReturnAdapter adapter,
+  ) async {
+    await openSchool(tester, adapter);
+    await tap(tester, _menu);
+    await tap(tester, _title);
+  }
+
+  const reviewLabel = 'Review physical return';
+  const physicalLabel = 'I have received this physical copy.';
+  const recordLabel = 'Record physical return';
+  const backLabel = 'Back to library loan';
+
+  Future<void> checkPhysical(WidgetTester tester) async {
+    await tap(tester, reviewLabel);
+    expect(find.text('Accession code: SYN-1'), findsOneWidget);
+    final confirm = find.widgetWithText(FilledButton, recordLabel);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tap(tester, physicalLabel);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+  }
+
+  testWidgets(
+    'staff records one explicitly reviewed physical return at large text',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 850);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.55;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final adapter = _PhysicalReturnAdapter();
+      await pickLoan(tester, adapter);
+      expect(adapter.puts, 0);
+      await checkPhysical(tester);
+      expect(adapter.puts, 0);
+      expect(find.textContaining(_id(1)), findsNothing);
+      final confirm = find.widgetWithText(FilledButton, recordLabel);
+      final duplicate = tester.widget<FilledButton>(confirm).onPressed!;
+      await tap(tester, recordLabel, settle: false);
+      duplicate();
+      for (var i = 0; i < 25 && adapter.puts == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.puts, 1);
+      await tester.pumpAndSettle();
+      expect(find.text('The return is recorded.'), findsOneWidget);
+      expect(find.textContaining('February 11, 2029'), findsOneWidget);
+      expect(find.text(recordLabel), findsNothing);
+      await tap(tester, backLabel);
+      expect(find.text('Status: Returned'), findsOneWidget);
+      expect(find.text(reviewLabel), findsNothing);
+      expect(adapter.puts, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final (grant, canManage) in [
+    (_readGrant, true),
+    (_manageGrant, false),
+  ]) {
+    testWidgets(
+      'reader or ineffective fresh manage grant sees no return action $grant',
+      (tester) async {
+        final adapter = _PhysicalReturnAdapter(
+          grant: grant,
+          canManage: canManage,
+        );
+        await pickLoan(tester, adapter);
+        expect(find.text(_exactName), findsOneWidget);
+        expect(find.text(reviewLabel), findsNothing);
+        expect(adapter.puts, 0);
+      },
+    );
+  }
+
+  testWidgets('leaving review before sending never mutates', (tester) async {
+    final adapter = _PhysicalReturnAdapter();
+    await pickLoan(tester, adapter);
+    await checkPhysical(tester);
+    await tap(tester, backLabel);
+    expect(find.text(_exactName), findsOneWidget);
+    expect(find.text('No return is recorded.'), findsOneWidget);
+    expect(adapter.puts, 0);
+  });
+
+  testWidgets(
+    'preflight finds a return already recorded and keeps neutral no-send copy',
+    (tester) async {
+      final adapter = _PhysicalReturnAdapter();
+      await pickLoan(tester, adapter);
+      await checkPhysical(tester);
+      adapter.returned = true;
+      await tap(tester, recordLabel);
+      expect(find.textContaining('No return was sent.'), findsOneWidget);
+      expect(find.text('The return is recorded.'), findsNothing);
+      expect(adapter.puts, 0);
+    },
+  );
+
+  testWidgets(
+    'ambiguous receipt allows only exact read and blocks same visit replay',
+    (tester) async {
+      final adapter = _PhysicalReturnAdapter(
+        putReply: () => _PhysicalReturnAdapter.privateJson(
+          200,
+          _record(2, returned: _returnedDay),
+        ),
+      );
+      await pickLoan(tester, adapter);
+      await checkPhysical(tester);
+      await tap(tester, recordLabel);
+      expect(find.textContaining('may already be recorded'), findsOneWidget);
+      expect(find.text('The return is recorded.'), findsNothing);
+      expect(find.text(recordLabel), findsNothing);
+      expect(adapter.requests.last.path, _returnPath);
+      await tap(tester, 'Check exact loan status');
+      expect(find.textContaining('still shown as open'), findsOneWidget);
+      expect(find.text(recordLabel), findsNothing);
+      await tap(tester, backLabel);
+      expect(find.textContaining('Leaving does not undo it.'), findsOneWidget);
+      await tap(tester, 'Leave without confirming');
+      expect(find.text('No return is recorded.'), findsOneWidget);
+      expect(
+        find.textContaining('This visit will not send it again.'),
+        findsOneWidget,
+      );
+      expect(find.text(reviewLabel), findsNothing);
+      expect(adapter.puts, 1);
+    },
+  );
+
+  testWidgets(
+    'late loss of manage after sending clears labels and blocks exact loan replay',
+    (tester) async {
+      late _PhysicalReturnAdapter adapter;
+      adapter = _PhysicalReturnAdapter(
+        putReply: () {
+          adapter.canManage = false;
+          return _PhysicalReturnAdapter.privateJson(
+            200,
+            _record(1, returned: _returnedDay),
+          );
+        },
+      );
+      await pickLoan(tester, adapter);
+      await checkPhysical(tester);
+      await tap(tester, recordLabel);
+      expect(
+        find.textContaining('Access could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(find.text(_title), findsNothing);
+      expect(find.textContaining('SYN-1'), findsNothing);
+      expect(find.text('Check exact loan status'), findsNothing);
+      await tap(tester, backLabel);
+      await tap(tester, 'Leave without confirming');
+      adapter.canManage = true;
+      await tap(tester, _title);
+      expect(
+        find.textContaining('This visit will not send it again.'),
+        findsOneWidget,
+      );
+      expect(find.text(reviewLabel), findsNothing);
+      expect(adapter.puts, 1);
+    },
+  );
+
+  testWidgets('confirmed final read wins over stale leave callback', (
+    tester,
+  ) async {
+    final pending = Completer<ResponseBody>();
+    late _PhysicalReturnAdapter adapter;
+    adapter = _PhysicalReturnAdapter(
+      exactReply: () => adapter.returned
+          ? pending.future
+          : _PhysicalReturnAdapter.privateJson(200, _record(1)),
+      putReply: () {
+        adapter.returned = true;
+        return _PhysicalReturnAdapter.privateJson(
+          200,
+          _record(1, returned: _returnedDay),
+        );
+      },
+    );
+    await pickLoan(tester, adapter);
+    await checkPhysical(tester);
+    await tap(tester, recordLabel, settle: false);
+    for (var i = 0; i < 25 && !adapter.returned; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(adapter.puts, 1);
+    await tap(tester, backLabel);
+    final leave = find.widgetWithText(
+      OutlinedButton,
+      'Leave without confirming',
+    );
+    final staleLeave = tester.widget<OutlinedButton>(leave).onPressed!;
+    pending.complete(
+      _PhysicalReturnAdapter.privateJson(
+        200,
+        _record(1, returned: _returnedDay),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('The return is recorded.'), findsOneWidget);
+    staleLeave();
+    await tester.pumpAndSettle();
+    expect(find.text('The return is recorded.'), findsOneWidget);
+    expect(adapter.puts, 1);
+  });
+
+  testWidgets(
+    'relock while the bodyless return is pending masks its late result',
+    (tester) async {
+      final pending = Completer<ResponseBody>();
+      final adapter = _PhysicalReturnAdapter(putReply: () => pending.future);
+      await pickLoan(tester, adapter);
+      await checkPhysical(tester);
+      await tap(tester, recordLabel, settle: false);
+      for (var i = 0; i < 25 && adapter.puts == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.puts, 1);
+      final actual = adapter.requests.last;
+      expect(actual.path, _returnPath);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(actual.cancelToken?.isCancelled, isTrue);
+      pending.complete(
+        _PhysicalReturnAdapter.privateJson(
+          200,
+          _record(1, returned: _returnedDay),
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('The return is recorded.'), findsNothing);
+      expect(find.textContaining('SYN-1'), findsNothing);
+      expect(adapter.puts, 1);
     },
   );
 
