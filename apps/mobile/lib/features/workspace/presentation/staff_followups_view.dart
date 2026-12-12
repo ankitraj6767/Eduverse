@@ -32,6 +32,47 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   StaffFollowupState? _filter;
   StaffFollowupRecord? _selected;
 
+  final _completionPane = GlobalKey<_StaffFollowupCompletionViewState>();
+  StaffFollowupRecord? _completionRecord;
+  bool _completionReviewBlocked = false;
+
+  bool get _canReviewCompletion {
+    final session = widget.runtime.session;
+    return !_completionReviewBlocked &&
+        widget.school.canReadOwnStaffFollowups &&
+        session.phase == SessionPhase.signedIn &&
+        !session.protectedReadsSuspended;
+  }
+
+  void _startCompletion(
+    StaffFollowupRecord selection,
+    StaffFollowupRecord exact,
+  ) {
+    if (!mounted ||
+        !identical(_selected, selection) ||
+        !_canReviewCompletion ||
+        _completionRecord != null ||
+        _stage != null ||
+        exact.state != StaffFollowupState.open) {
+      return;
+    }
+    setState(() => _completionRecord = exact);
+  }
+
+  void _leaveCompletion(bool unresolved, {bool keepDetail = false}) {
+    if (!mounted || _completionRecord == null) return;
+    setState(() {
+      _completionRecord = null;
+      if (unresolved) {
+        _completionReviewBlocked = true;
+        if (!keepDetail) {
+          _selected = null;
+          _filter = null;
+        }
+      }
+    });
+  }
+
   _FollowupCreationStage? _stage;
   CancelToken? _creation;
   int? _generation;
@@ -78,6 +119,15 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   }
 
   bool _back() {
+    if (_completionRecord != null) {
+      final pane = _completionPane.currentState;
+      if (pane != null) {
+        pane._requestExit();
+      } else {
+        _leaveCompletion(false);
+      }
+      return true;
+    }
     if (_stage != null) {
       if (_leaveWarning) {
         setState(() => _leaveWarning = false);
@@ -101,6 +151,8 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         oldWidget.school.canReadOwnStaffFollowups !=
             widget.school.canReadOwnStaffFollowups) {
       _selected = null;
+      _completionRecord = null;
+      _completionReviewBlocked = false;
       _abandoned = false;
       _forgetCreation();
     }
@@ -110,6 +162,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   void dispose() {
     // WorkspaceLifecycle discards the protected subtree on relock/resume.
     _selected = null;
+    _completionRecord = null;
     _forgetCreation(clearInput: false);
     _due.dispose();
     _dueFocus.dispose();
@@ -118,6 +171,8 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
 
   Future<void> _startCreation() async {
     if (_stage != null ||
+        _selected != null ||
+        _completionRecord != null ||
         _abandoned ||
         !widget.school.canReadOwnStaffFollowups) {
       return;
@@ -527,34 +582,67 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
         'Current access could not be verified.',
       );
     }
+    if (_completionRecord case final record?) {
+      return _StaffFollowupCompletionView(
+        key: _completionPane,
+        school: school,
+        runtime: runtime,
+        selected: record,
+        leave: _leaveCompletion,
+        leaveObservedOpen: () => _leaveCompletion(true, keepDetail: true),
+      );
+    }
     if (_stage case final stage?) return _createContent(stage);
     final selected = _selected;
     if (selected != null) {
       return _WorkspacePager<StaffFollowupRecord, Never>(
-        load: (_, cancel) => runtime.directory.readOwnStaffFollowup(
-          school,
-          selected,
-          cancel: cancel,
-        ),
+        load: (_, cancel) =>
+            runtime.directory.readVerifiedOwnStaffFollowupDetail(
+              school,
+              selected,
+              cancel: cancel,
+            ),
         signOut: runtime.session.signOut,
         errorTitle: 'The exact follow-up could not be verified',
-        content: (record, _, refresh, _) => _List(
-          count: 4,
-          item: (context, index) => switch (index) {
-            0 => _Heading('My follow-up details', school.displayName),
-            1 => _FollowupCard(record),
-            2 => const Text(
-              'This is your private operational record. Its status is not evidence that a check was independently verified.',
-            ),
-            _ => Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: OutlinedButton(
-                onPressed: refresh,
-                child: const Text('Refresh exact follow-up'),
+        content: (record, _, refresh, _) {
+          final canReview =
+              _canReviewCompletion &&
+              selected.state == StaffFollowupState.open &&
+              record.state == StaffFollowupState.open;
+          final blockedOpen =
+              _completionReviewBlocked &&
+              record.state == StaffFollowupState.open;
+          return _List(
+            count: canReview || blockedOpen ? 5 : 4,
+            item: (context, index) => switch (index) {
+              0 => _Heading('My follow-up details', school.displayName),
+              1 => _FollowupCard(record),
+              2 => const Text(
+                'This is your private operational record. Its status is not evidence that a check was independently verified.',
               ),
-            ),
-          },
-        ),
+              3 => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton(
+                  onPressed: refresh,
+                  child: const Text('Refresh exact follow-up'),
+                ),
+              ),
+              _ when blockedOpen => Semantics(
+                liveRegion: true,
+                child: const Text(
+                  'Completion review is paused for this visit while an earlier update is unconfirmed.',
+                ),
+              ),
+              _ => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FilledButton(
+                  onPressed: () => _startCompletion(selected, record),
+                  child: const Text('Review marking complete'),
+                ),
+              ),
+            },
+          );
+        },
       );
     }
     final filter = _filter;
@@ -580,6 +668,16 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
             ),
           ),
         ),
+        if (_completionReviewBlocked)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Semantics(
+              liveRegion: true,
+              child: const Text(
+                'The previous update may already be recorded. Check your follow-ups before trying again in a new visit.',
+              ),
+            ),
+          ),
         Expanded(
           child: KeyedSubtree(
             key: ValueKey(('own-followups', filter)),

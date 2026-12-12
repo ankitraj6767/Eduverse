@@ -199,7 +199,7 @@ typedef _StaffFollowupCreateCandidate = (
   StaffFollowupCreateDisposition disposition,
   StaffFollowupRecord record,
 );
-const _staffFollowupCreateMaxBytes = 8192;
+const _staffFollowupActionMaxBytes = 8192;
 
 Future<T> _withStaffFollowupTransport<T>(
   CancelToken lifetime,
@@ -326,7 +326,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
     }
   }
 
-  bool _staffFollowupCreateCurrent(
+  bool _staffFollowupActionCurrent(
     SchoolMembership school,
     _StaffFollowupScope scope,
     CancelToken lifetime,
@@ -337,14 +337,14 @@ extension StaffFollowupsDirectory on SchoolDirectory {
       !_session.protectedReadsSuspended &&
       scope == _staffFollowupScope(school);
 
-  Future<T> _readStaffFollowupForCreate<T>(
+  Future<T> _readProtectedStaffFollowup<T>(
     SchoolMembership school,
     _StaffFollowupScope scope,
     CancelToken lifetime,
     String relativePath,
     T Function(_StaffCategoryWire) parse,
   ) async {
-    if (!_staffFollowupCreateCurrent(school, scope, lifetime)) throw _forbidden;
+    if (!_staffFollowupActionCurrent(school, scope, lifetime)) throw _forbidden;
     final value = await _withStaffFollowupTransport(
       lifetime,
       (request) => _read<T>(
@@ -354,14 +354,14 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         requireCompleteResponse: true,
         requirePrivateNoStore: true,
         requireExactUtf8JsonMediaType: true,
-        rawJsonByteLimit: _staffFollowupCreateMaxBytes,
+        rawJsonByteLimit: _staffFollowupActionMaxBytes,
         parse: (raw) {
           if (raw is! String) throw _invalid;
           return parse(_StaffCategoryWire(raw));
         },
       ),
     );
-    if (!_staffFollowupCreateCurrent(school, scope, lifetime)) throw _forbidden;
+    if (!_staffFollowupActionCurrent(school, scope, lifetime)) throw _forbidden;
     return value;
   }
 
@@ -369,7 +369,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
     SchoolMembership school,
     _StaffFollowupScope scope,
     CancelToken lifetime,
-  ) => _readStaffFollowupForCreate(
+  ) => _readProtectedStaffFollowup(
     school,
     scope,
     lifetime,
@@ -411,7 +411,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
     ReviewedStaffFollowupCreate review,
     _StaffFollowupSendStage requiredStage,
   ) {
-    if (!_staffFollowupCreateCurrent(
+    if (!_staffFollowupActionCurrent(
       school,
       review.window._scope,
       review.window._lifetime,
@@ -440,7 +440,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
       row.dueOn == review.dueOn &&
       row.recordedZone == review.window.timezone;
 
-  bool _staffFollowupCreateDenied(Object error) =>
+  bool _staffFollowupActionDenied(Object error) =>
       error is NoWorkspaceSession ||
       error is DirectoryFailure &&
           (error.kind == DirectoryFailureKind.signInRequired ||
@@ -462,7 +462,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
     );
     final window = review.window;
     bool current() =>
-        _staffFollowupCreateCurrent(school, window._scope, window._lifetime);
+        _staffFollowupActionCurrent(school, window._scope, window._lifetime);
     final StaffFollowupCreateWindow fresh;
     final AccessLease lease;
     try {
@@ -474,7 +474,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
       lease = await _session.access();
     } catch (error) {
       review._consume();
-      if (!current() || _staffFollowupCreateDenied(error)) {
+      if (!current() || _staffFollowupActionDenied(error)) {
         throw StaffFollowupCreateIssue.denied;
       }
       throw replay
@@ -534,7 +534,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         }
         final wire = await readBoundedUtf8Body(
           body.stream,
-          maxBytes: _staffFollowupCreateMaxBytes,
+          maxBytes: _staffFollowupActionMaxBytes,
           ensureCurrent: ensureCurrent,
           abort: () => request.cancel(),
         );
@@ -553,7 +553,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         );
       });
     } catch (error) {
-      if (!current() || _staffFollowupCreateDenied(error)) {
+      if (!current() || _staffFollowupActionDenied(error)) {
         review._consume();
         throw StaffFollowupCreateIssue.denied;
       }
@@ -582,7 +582,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
     final (disposition, candidate) = review._candidate!;
     final StaffFollowupRecord exact;
     try {
-      exact = await _readStaffFollowupForCreate(
+      exact = await _readProtectedStaffFollowup(
         school,
         window._scope,
         window._lifetime,
@@ -601,7 +601,7 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         window._scope,
         window._lifetime,
       );
-      if (!_staffFollowupCreateCurrent(
+      if (!_staffFollowupActionCurrent(
         school,
         window._scope,
         window._lifetime,
@@ -609,12 +609,12 @@ extension StaffFollowupsDirectory on SchoolDirectory {
         throw _forbidden;
       }
     } catch (error) {
-      if (!_staffFollowupCreateCurrent(
+      if (!_staffFollowupActionCurrent(
             school,
             window._scope,
             window._lifetime,
           ) ||
-          _staffFollowupCreateDenied(error)) {
+          _staffFollowupActionDenied(error)) {
         review._consume();
         throw StaffFollowupCreateIssue.denied;
       }

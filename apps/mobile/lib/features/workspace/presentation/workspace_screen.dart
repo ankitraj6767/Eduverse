@@ -87,6 +87,7 @@ part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_time_view.dart';
 part 'staff_followups_view.dart';
+part 'staff_followup_completion_view.dart';
 part 'operational_checklists_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -65,6 +66,25 @@ Map<String, Object?> _record(
   _ when r.path == _exact => (200, _record(1)),
   _ => (404, null),
 };
+
+// The existing relock control opens an OPEN row. Match the native private
+// exact C/E/C envelope for this one fixture; terminal read fixtures are unchanged.
+class _PrivateOpenFollowupAdapter extends DirectoryAdapter {
+  _PrivateOpenFollowupAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final reply = await super.fetch(options, data, cancel);
+    if (options.path == _cap || options.path == _exact) {
+      reply.headers['cache-control'] = ['no-store'];
+    }
+    return reply;
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -363,7 +383,7 @@ void main() {
 
   testWidgets('late exact result cannot appear after app lock', (tester) async {
     final pending = Completer<(int, Object?)>();
-    final adapter = DirectoryAdapter(
+    final adapter = _PrivateOpenFollowupAdapter(
       (r) => r.path == _exact ? pending.future : _standard(r),
     );
     await open(tester, adapter);
