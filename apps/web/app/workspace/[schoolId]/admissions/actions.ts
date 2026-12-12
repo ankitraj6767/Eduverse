@@ -44,7 +44,7 @@ export async function addAdmissionCase(school: string, _state: AdmissionState, f
   redirect(root + '/' + created.id);
 }
 
-export async function changeAdmissionCase(school: string, caseId: string, operation: 'move' | 'enroll', _state: AdmissionState, form: FormData): Promise<AdmissionState> {
+export async function changeAdmissionCase(school: string, caseId: string, operation: 'move' | 'enroll', _state: AdmissionState, form: FormData, returnContext?: unknown): Promise<AdmissionState> {
   if (!schoolIdSchema.safeParse(school).success || !schoolIdSchema.safeParse(caseId).success) return error('Case not available.');
   const token = await session();
   if (!token) return error('Sign in again before saving this case.');
@@ -75,7 +75,7 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
     // The request may have committed even though no verified response reached us.
     if(attemptedNumber&&(!(cause instanceof ApiError)||cause.status>=500)){
       try{
-        const selection=await sealEnrollmentCheck(key(),token,school,caseId,attemptedNumber);
+        const selection=await sealEnrollmentCheck(key(),token,school,caseId,attemptedNumber,returnContext);
         return {kind:'unconfirmed',message:'Could not confirm enrollment. Check for a matching recorded enrollment before trying again.',
           enrollmentCheck:enrollmentCheckPath(school,caseId,selection)};
       }catch{

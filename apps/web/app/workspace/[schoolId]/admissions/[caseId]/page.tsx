@@ -181,7 +181,8 @@ export default async function AdmissionCasePage({params, searchParams}: {
         {stages.length > 0 &&
           <AdmissionUpdateForm key={'move-' + record.revision} school={school.id} caseId={record.id} revision={record.revision} operation="move" stages={stages} />}
         {enrollmentStatus === 'available' &&
-          <AdmissionUpdateForm school={school.id} caseId={record.id} revision={record.revision} operation="enroll" />}
+          <AdmissionUpdateForm school={school.id} caseId={record.id} revision={record.revision} operation="enroll"
+            returnContext={{...(returnCursor.success?{caseListAfter:returnCursor.data}:{}),...(after>=0?{revisionAfter:after}:{})}} />}
       </div>
       <section className="panel attendance-roster" aria-labelledby="case-answers">
         <h2 id="case-answers">Application form answers</h2>

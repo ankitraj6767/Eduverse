@@ -66,9 +66,9 @@ function fixture({activeSchool=school,activeActor=actor,canRead=true,allowed=tru
           token:activeActor,url:'/workspace/'+activeSchool+'/admissions'};
       },onAdmissionError(error:unknown):never{throw error;}},
     }).default;
-  return {trace,helper,async update(operation:'enroll'|'move'='enroll'){
+  return {trace,helper,async update(operation:'enroll'|'move'='enroll',returnContext?:unknown){
     const form=new FormData();form.set('revision','4');form.set('studentNumber',number);form.set('targetStage','review');
-    return action.changeAdmissionCase(activeSchool,caseId,operation,{kind:'idle'},form);
+    return action.changeAdmissionCase(activeSchool,caseId,operation,{kind:'idle'},form,returnContext);
   },async render(searchParams:Record<string,string|string[]|undefined>,requested=caseId){
     return renderToStaticMarkup(await page({params:Promise.resolve({schoolId:activeSchool,caseId:requested}),
       searchParams:Promise.resolve(searchParams)}));
@@ -90,6 +90,42 @@ test('unconfirmed native write offers a private manual exact GET, independently 
   assert.doesNotMatch(html,new RegExp(student+'|'+number+'|<form'));
   assert.deepEqual(f.trace,[['PUT',actor,school,caseId,{studentNumber:number,expectedRevision:4}],['GET',native]]);
 });
+test('manual enrollment readback retains only the original validated case navigation and does not replay',async()=>{
+  const caseListAfter=id(8),context={caseListAfter,revisionAfter:0};
+  const base=root+'/'+caseId;
+  for(const [source,tail] of [
+    [context,{caseListAfter,revisionAfter:'0'}],
+    [{caseListAfter:['https://elsewhere.test'],revisionAfter:-1},{}],
+    [{...context,url:'https://elsewhere.test',caseId:differentCase},{}],
+  ] as const){
+    let known=false;
+    const f=fixture({reply:()=>known?Response.json(receipt):Response.json(receipt,{status:206})});
+    const state=await f.update('enroll',source);
+    assert.equal(state.kind,'unconfirmed');
+    assert.ok(state.enrollmentCheck);
+    const path=new URL(state.enrollmentCheck,origin);
+    assert.deepEqual([...path.searchParams.keys()],['selection']);
+    assert.ok(!state.enrollmentCheck.includes(caseListAfter));
+    const query=Object.fromEntries(path.searchParams);
+    for(const recovered of [false,true]){
+      known=recovered;
+      const html=await f.render(query);
+      assert.match(html,recovered?/An enrollment is recorded/:/No matching enrollment could be verified/);
+      const back=html.match(/href="([^"]+)">Back to this admission case/)?.[1];
+      assert.ok(back);
+      const returnTo=new URL(back.replaceAll('&amp;','&'),origin);
+      assert.equal(returnTo.pathname,base);
+      assert.equal(returnTo.origin,origin);
+      assert.deepEqual(Object.fromEntries(returnTo.searchParams),tail);
+      assert.doesNotMatch(html,/elsewhere.test|SYNTHETIC.018|<form/);
+      if(!recovered)assert.ok(html.includes(state.enrollmentCheck));
+    }
+    assert.deepEqual(f.trace,[
+      ['PUT',actor,school,caseId,{studentNumber:number,expectedRevision:4}],['GET',native],['GET',native],
+    ]);
+  }
+});
+
 test('moves, definite API declines, wrong-origin and success never receive an unconfirmed enrollment proof',async()=>{
   for(const status of [400,401,403,404,409,422,429]){
     const f=fixture({write:()=>{throw new ApiError(status);}});

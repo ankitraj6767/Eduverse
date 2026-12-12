@@ -37,9 +37,10 @@ export function AdmissionIntakeForm({school, pipelines}: {school: string; pipeli
   </form>;
 }
 
-export function AdmissionUpdateForm({school, caseId, revision, operation, stages}: {
+export function AdmissionUpdateForm({school, caseId, revision, operation, stages, returnContext}: {
   school: string; caseId: string; revision: number; operation: 'move' | 'enroll';
   stages?: readonly {key: string; label: string; outcome: AdmissionCaseView['outcome']}[];
+  returnContext?: {caseListAfter?: string; revisionAfter?: number};
 }) {
   const ready = useReady();
   const enrolling = operation === 'enroll';
@@ -51,7 +52,7 @@ export function AdmissionUpdateForm({school, caseId, revision, operation, stages
     // the verified case revision keys a fresh move form on revalidation.
     if (mustReloadCase(previous)) return previous;
     try {
-      return await changeAdmissionCase(school, caseId, operation, previous, fields);
+      return await changeAdmissionCase(school, caseId, operation, previous, fields, returnContext);
     } catch {
       const change = enrolling ? 'enrollment' : 'the stage change';
       return {kind: 'unconfirmed', message: 'Could not confirm ' + change + '. Reload the case and check the current status before trying again.'};

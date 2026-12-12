@@ -22,7 +22,12 @@ export default async function ExactEnrollmentCheck({params,searchParams}:{
   if(!school.permissions.includes('students.read'))notFound();
   const expected=await openEnrollmentCheck(key(),token,school.id,id.data,query.data.selection);
   if(!expected)notFound();
-  const observed=await checkRecordedEnrollment(token,school.id,id.data,expected).catch(onAdmissionError);
+  const observed=await checkRecordedEnrollment(token,school.id,id.data,expected.numberDigest).catch(onAdmissionError);
+  const backQuery=new URLSearchParams();
+  const {caseListAfter,revisionAfter}=expected.returnContext??{};
+  if(caseListAfter)backQuery.set('caseListAfter',caseListAfter);
+  if(revisionAfter!==undefined)backQuery.set('revisionAfter',String(revisionAfter));
+  const back=url+'/'+id.data+(backQuery.size?'?'+backQuery:'');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     caption="Private admissions workspace" title="Check recorded enrollment">
     <RevalidatePrivatePage />
@@ -33,7 +38,7 @@ export default async function ExactEnrollmentCheck({params,searchParams}:{
           <p><a className="button secondary" href={enrollmentCheckPath(school.id,id.data,query.data.selection)}>
             Check this same enrollment again</a></p></>}
       <p>This read-only check did not resend enrollment. It does not identify who enrolled the student or confirm document review or class placement.</p>
-      <a className="text-link" href={url+'/'+id.data}>Back to this admission case</a>
+      <a className="text-link" href={back}>Back to this admission case</a>
     </section>
   </HomeworkFrame>;
 }
