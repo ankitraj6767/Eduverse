@@ -9,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show failure, schoolId;
@@ -29,6 +30,8 @@ const _roomPath = '$_items/$_roomId';
 const _queue = '$_roomPath/maintenance/requests';
 const _request = '$_queue/$_requestId';
 const _state = '$_request/state';
+const _closedId = '80a00300-e7d1-4457-a500-000000000020';
+const _closed = '$_queue/$_closedId';
 const _roomLabel = 'Synthetic workshop';
 const _privateText = 'Private synthetic issue details never rendered';
 const _cataloguePermission = 'facilities.catalog.read';
@@ -56,6 +59,16 @@ final class _TriageFixture implements HttpClientAdapter {
   bool wrongExactId = false;
   bool duplicateSummary = false;
   bool triaged = false;
+  bool paged = false;
+  bool partialStatus = false;
+  bool rangedStatus = false;
+  bool combinedStatusMedia = false;
+  bool denyAfterStatus = false;
+  int exactStatus = 200;
+  Completer<void>? resumeStatus;
+
+  Iterable<RequestOptions> get closedReads =>
+      requests.where((entry) => entry.path == _closed);
   Completer<void>? queued;
   Completer<void>? resume;
   int get puts => requests.where((entry) => entry.method == 'PUT').length;
@@ -80,17 +93,25 @@ final class _TriageFixture implements HttpClientAdapter {
     'changedAt': triaged ? '2028-03-02T00:00:00Z' : '2028-02-29T23:40:00Z',
   };
 
+  Map<String, Object?> _closedItem() => {
+    ...item(_closedId),
+    'state': 'RESOLVED',
+    'revision': 3,
+    'changedAt': '2028-03-03T00:00:00Z',
+  };
+
   ResponseBody _reply(
     Object? body, {
     int status = 200,
     bool partial = false,
     bool cache = false,
     bool raw = false,
+    String contentType = 'application/json',
   }) => ResponseBody.fromString(
     raw ? body! as String : jsonEncode(body),
     status,
     headers: {
-      'content-type': ['application/json'],
+      'content-type': [contentType],
       'cache-control': [cache ? 'public' : 'no-store'],
       if (partial) 'content-range': ['bytes 0-1/99'],
     },
@@ -142,10 +163,33 @@ final class _TriageFixture implements HttpClientAdapter {
         final wake = queued;
         if (wake != null && !wake.isCompleted) wake.complete();
         await resume?.future;
+        if (paged) {
+          return _reply(
+            request.queryParameters['after'] == null
+                ? List.generate(
+                    12,
+                    (index) => item(
+                      '80a00300-e7d1-4457-a500-${(index + 1).toString().padLeft(12, '0')}',
+                    ),
+                  )
+                : [_closedItem()],
+          );
+        }
         return _reply(
           [item(_requestId)],
           partial: partialQueue,
           cache: publicCache,
+        );
+      case _closed:
+        await resumeStatus?.future;
+        if (denyAfterStatus) canRead = false;
+        return _reply(
+          _closedItem(),
+          status: partialStatus ? 206 : exactStatus,
+          partial: partialStatus || rangedStatus,
+          contentType: combinedStatusMedia
+              ? 'application/json; charset=utf-8, text/plain'
+              : 'application/json; charset=utf-8',
         );
       case _request:
         if (duplicateSummary) {
@@ -490,7 +534,11 @@ void main() {
     },
   );
 
-  Future<void> tap(WidgetTester tester, String label) async {
+  Future<void> tap(
+    WidgetTester tester,
+    String label, {
+    bool settle = true,
+  }) async {
     final control = find.text(label).hitTestable();
     await tester.scrollUntilVisible(
       control,
@@ -498,7 +546,7 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.tap(control);
-    await tester.pumpAndSettle();
+    if (settle) await tester.pumpAndSettle();
   }
 
   testWidgets(
@@ -545,4 +593,145 @@ void main() {
       expect(find.text('Confirm triage'), findsNothing);
     },
   );
+
+  Future<void> openClosedQueue(WidgetTester tester) async {
+    fixture
+      ..canManage = false
+      ..paged = true;
+    await signIn();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'School facilities');
+    await tap(tester, 'Workshops');
+    await tap(tester, _roomLabel);
+    await tap(tester, 'Staff maintenance queue');
+    await tap(tester, 'Next maintenance requests');
+    expect(find.text('Resolved'), findsOneWidget);
+    expect(find.text('Review this maintenance request'), findsNothing);
+    expect(fixture.closedReads, isEmpty);
+  }
+
+  testWidgets(
+    'reader checks exact closed maintenance status and returns to same page',
+    (tester) async {
+      await openClosedQueue(tester);
+      final second = fixture.requests.lastWhere(
+        (entry) => entry.path == _queue,
+      );
+      expect(
+        second.queryParameters['after'],
+        '80a00300-e7d1-4457-a500-000000000012',
+      );
+      await tap(tester, 'Check recorded status');
+      expect(find.text('Recorded maintenance status'), findsOneWidget);
+      expect(find.text('Resolved'), findsOneWidget);
+      expect(
+        find.text('A recorded status does not verify work performed.'),
+        findsOneWidget,
+      );
+      expect(find.text(_privateText), findsNothing);
+      expect(find.text(_closedId), findsNothing);
+      expect(find.text('Mark as triaged'), findsNothing);
+      expect(fixture.closedReads.single.queryParameters, isEmpty);
+      await tap(tester, 'Back to maintenance queue');
+      expect(find.text('Recorded maintenance status'), findsNothing);
+      expect(find.text('Resolved'), findsOneWidget);
+      expect(
+        fixture.requests
+            .lastWhere((entry) => entry.path == _queue)
+            .queryParameters,
+        second.queryParameters,
+      );
+      expect(fixture.closedReads, hasLength(1));
+      expect(fixture.requests.every((entry) => entry.method == 'GET'), isTrue);
+    },
+  );
+
+  for (final form in ['206', 'ranged 200', 'combined media']) {
+    testWidgets(
+      '$form exact status hides stale content and retries only on tap',
+      (tester) async {
+        await openClosedQueue(tester);
+        fixture
+          ..partialStatus = form == '206'
+          ..rangedStatus = form == 'ranged 200'
+          ..combinedStatusMedia = form == 'combined media';
+        await tap(tester, 'Check recorded status');
+        expect(
+          find.text('This request’s recorded status could not be verified.'),
+          findsOneWidget,
+        );
+        expect(find.text('Resolved'), findsNothing);
+        expect(find.text('Recorded maintenance status'), findsNothing);
+        expect(fixture.closedReads, hasLength(1));
+        if (form != '206') {
+          expect(fixture.closedReads.single.cancelToken?.isCancelled, isTrue);
+        }
+        fixture
+          ..partialStatus = false
+          ..rangedStatus = false
+          ..combinedStatusMedia = false;
+        await tap(tester, 'Recheck this request’s status');
+        expect(find.text('Recorded maintenance status'), findsOneWidget);
+        expect(fixture.closedReads, hasLength(2));
+        expect(fixture.puts, 0);
+      },
+    );
+  }
+
+  for (final status in [401, 403, 404, 200]) {
+    testWidgets(
+      'denied exact status $status never reveals data or offers a retry',
+      (tester) async {
+        await openClosedQueue(tester);
+        fixture
+          ..exactStatus = status
+          ..denyAfterStatus = status == 200;
+        await tap(tester, 'Check recorded status');
+        expect(
+          find.text('This request’s recorded status could not be verified.'),
+          findsOneWidget,
+        );
+        expect(find.text('Resolved'), findsNothing);
+        expect(find.text('Recheck this request’s status'), findsNothing);
+        expect(fixture.closedReads, hasLength(1));
+        expect(fixture.puts, 0);
+      },
+    );
+  }
+
+  testWidgets('app relock drops pending exact status and does not reopen it', (
+    tester,
+  ) async {
+    await openClosedQueue(tester);
+    final delayed = Completer<void>();
+    fixture.resumeStatus = delayed;
+    await tap(tester, 'Check recorded status', settle: false);
+    for (var i = 0; i < 45 && fixture.closedReads.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final read = fixture.closedReads.single;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(read.cancelToken?.isCancelled, isTrue);
+    delayed.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Recorded maintenance status'), findsNothing);
+    expect(find.text('Resolved'), findsNothing);
+    expect(fixture.closedReads, hasLength(1));
+    expect(fixture.puts, 0);
+  });
 }

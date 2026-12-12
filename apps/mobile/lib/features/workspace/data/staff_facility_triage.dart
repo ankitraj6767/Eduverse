@@ -107,6 +107,7 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
     required int maxBytes,
     required T Function(_StaffCategoryWire) parse,
     Map<String, Object>? query,
+    bool strictStatusRead = false,
     int? expectedRevision,
     void Function()? reserve,
   }) async {
@@ -152,8 +153,17 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
               cancelToken: cancel,
             );
       final body = response.data;
-      if (body == null || !_wholeStaffClaim(response)) {
-        if (body != null) await body.stream.listen((_) {}).cancel();
+      if (body == null ||
+          !(strictStatusRead
+              ? _staffFollowupPrivateReceipt(response.headers)
+              : _wholeStaffClaim(response))) {
+        if (strictStatusRead) {
+          // Status reads own a child token. A rejected envelope must not
+          // await cancellation of a stream which the UI will never consume.
+          cancel.cancel();
+        } else if (body != null) {
+          await body.stream.listen((_) {}).cancel();
+        }
         throw _invalid;
       }
       final source = await readBoundedUtf8Body(
@@ -187,12 +197,14 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
     PrivateFacility selected,
     CancelToken cancel, {
     bool manage = false,
+    bool strictStatusRead = false,
   }) async {
     _requireFacilityTriage(school, selected, cancel, manage: manage);
     final memberships = await _readMemberships(
       cancel: cancel,
       retryUnauthorized: false,
       requireCompleteResponse: true,
+      exactPrivateJson: strictStatusRead,
     );
     _requireFacilityTriage(school, selected, cancel, manage: manage);
     SchoolMembership? live;
@@ -213,6 +225,7 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
       '$root/capabilities',
       cancel,
       maxBytes: 2048,
+      strictStatusRead: strictStatusRead,
       parse: (wire) => wire._triageCatalogue(),
     );
     if (!canCatalogue) throw _forbidden;
@@ -222,6 +235,7 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
       '$root/maintenance/capabilities',
       cancel,
       maxBytes: 1024,
+      strictStatusRead: strictStatusRead,
       parse: (wire) => wire._triageFlags(),
     );
     if (!flags.read || (manage && !flags.manage)) throw _forbidden;
@@ -232,6 +246,7 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
       _facilityPath(school, selected._exact),
       cancel,
       maxBytes: 4096,
+      strictStatusRead: strictStatusRead,
       parse: (wire) => wire._triageRoom(selected),
     );
     _requireFacilityTriage(school, selected, cancel, manage: manage);
@@ -315,17 +330,25 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
     StaffFacilityTriageItem selected,
     CancelToken cancel, {
     bool manage = false,
+    bool strictStatusRead = false,
   }) async {
     if (selected._scope != room._scope || selected._room != room._exact) {
       throw _forbidden;
     }
-    await _proveFacilityTriage(school, room, cancel, manage: manage);
+    await _proveFacilityTriage(
+      school,
+      room,
+      cancel,
+      manage: manage,
+      strictStatusRead: strictStatusRead,
+    );
     final exact = await _facilityTriageWire(
       school,
       room,
       '${_facilityTriageQueue(school, room)}/${selected._id}',
       cancel,
       maxBytes: 4096,
+      strictStatusRead: strictStatusRead,
       parse: (wire) => wire._triageRow(room),
     );
     if (!exact._sameItem(selected) ||
@@ -336,7 +359,35 @@ extension StaffFacilityTriageDirectory on SchoolDirectory {
                 exact.changedAt != selected.changedAt))) {
       throw _invalid;
     }
-    await _proveFacilityTriage(school, room, cancel, manage: manage);
+    await _proveFacilityTriage(
+      school,
+      room,
+      cancel,
+      manage: manage,
+      strictStatusRead: strictStatusRead,
+    );
+    return exact;
+  }
+
+  /// Rechecks a selected queue row under the current reader grant. No
+  /// mutation, request summary or triage permission is needed for this read.
+  Future<StaffFacilityTriageItem> readStaffFacilityMaintenanceStatus(
+    SchoolMembership school,
+    PrivateFacility room,
+    StaffFacilityTriageItem selected, {
+    required CancelToken cancel,
+  }) async {
+    final exact = await _withStaffFollowupTransport(
+      cancel,
+      (request) => _readExactFacilityTriage(
+        school,
+        room,
+        selected,
+        request,
+        strictStatusRead: true,
+      ),
+    );
+    _requireFacilityTriage(school, room, cancel);
     return exact;
   }
 

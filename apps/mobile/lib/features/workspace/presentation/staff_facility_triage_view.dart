@@ -25,6 +25,7 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
   StaffFacilityTriagePage? _page;
   StaffFacilityTriageCursor? _cursor;
   StaffFacilityTriageReview? _review, _readback;
+  StaffFacilityTriageItem? _statusTarget, _checkedStatus;
   CancelToken? _pending;
   bool _inDetail = false;
   bool _confirm = false;
@@ -60,6 +61,8 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
     _cursor = null;
     _review = null;
     _readback = null;
+    _statusTarget = null;
+    _checkedStatus = null;
     _inDetail = false;
     _confirm = false;
     _notice = null;
@@ -105,6 +108,8 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
       _page = null;
       _review = null;
       _readback = null;
+      _statusTarget = null;
+      _checkedStatus = null;
       _notice = null;
       _confirm = false;
       _inDetail = false;
@@ -126,6 +131,50 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
       _page = page;
       if (page == null) {
         _notice = 'The maintenance queue could not be verified.';
+      }
+    });
+  }
+
+  Future<void> _openStatus(StaffFacilityTriageItem selected) async {
+    if (!_current ||
+        _pending != null ||
+        (_inDetail
+            ? !identical(_statusTarget, selected)
+            : _page?.items.contains(selected) != true)) {
+      return;
+    }
+    final token = CancelToken();
+    setState(() {
+      _pending = token;
+      _page = null;
+      _statusTarget = null;
+      _checkedStatus = null;
+      _inDetail = true;
+      _notice = null;
+    });
+    StaffFacilityTriageItem? checked;
+    var canRetry = false;
+    try {
+      checked = await _runtime.directory.readStaffFacilityMaintenanceStatus(
+        _school,
+        _room,
+        selected,
+        cancel: token,
+      );
+    } on DirectoryFailure catch (error) {
+      canRetry =
+          error.kind == DirectoryFailureKind.unavailable ||
+          error.kind == DirectoryFailureKind.invalidResponse;
+    } catch (_) {
+      // Unverified responses do not expose a stale row or a fallback lookup.
+    }
+    if (!_accept(token)) return;
+    setState(() {
+      _pending = null;
+      _checkedStatus = checked;
+      if (checked == null) {
+        _statusTarget = canRetry ? selected : null;
+        _notice = 'This request’s recorded status could not be verified.';
       }
     });
   }
@@ -282,6 +331,10 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _record(item),
+                    OutlinedButton(
+                      onPressed: () => _openStatus(item),
+                      child: const Text('Check recorded status'),
+                    ),
                     if (page.canReview &&
                         _runtime.directory.canOfferStaffFacilityTriage(
                           _school,
@@ -303,6 +356,17 @@ class _StaffFacilityTriageViewState extends State<_StaffFacilityTriageView> {
             ),
         ],
       ],
+      if (_checkedStatus case final checked?) ...[
+        const Text('Recorded maintenance status'),
+        _record(checked),
+        const Text('A recorded status does not verify work performed.'),
+      ],
+      if (_pending == null)
+        if (_statusTarget case final retry?)
+          OutlinedButton(
+            onPressed: () => _openStatus(retry),
+            child: const Text('Recheck this request’s status'),
+          ),
       if (review != null) ...[
         const Text('Exact maintenance request'),
         _record(review.item),
