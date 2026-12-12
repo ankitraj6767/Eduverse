@@ -23,10 +23,18 @@ export async function staffOperableTripRoutes(token:string,school:string,after?:
   const rows=z.array(tripRoute).max(TRIP_PAGE+1).parse(await(await response(base(school)+'/trip-routes'+page(after),token)).json());
   return ordered(rows,({id})=>id,after);
 }
+export class ContradictoryStaffTripWindow extends Error {
+  constructor(){super('The route trip window has conflicting service date and direction records');}
+}
 export async function staffTrips(token:string,scope:TripScope,from:string,to:string,after?:string){
   const rows=z.array(exactTrip).max(TRIP_PAGE+1).parse(await(await response(routePath(scope)+page(after,{from,to}),token)).json());
   if(rows.some(({serviceOn})=>serviceOn<from||serviceOn>to))throw new Error('Trip outside exact date window');
-  return ordered(rows,({id})=>id,after);
+  ordered(rows,({id})=>id,after);
+  // The native route has one record per school-local service date and direction,
+  // including cancelled records. A conflicting lookahead is not a usable page.
+  if(new Set(rows.map(({serviceOn,direction})=>serviceOn+':'+direction)).size!==rows.length)
+    throw new ContradictoryStaffTripWindow();
+  return rows;
 }
 export class IncompleteTripPlanRead extends Error {
   constructor(){super('The exact service day is unavailable');}

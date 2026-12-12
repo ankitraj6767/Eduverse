@@ -35,10 +35,10 @@ const formRoot = 'app/workspace/[schoolId]/transport-trips';
 function fixture({
   permissions = ['transport.trips.manage'], canPlan = true, hasRoute = true, signed = true,
   check = () => Response.json([pickup, trip]), create = () => new Response(null, { status: 409 }),
-  requestOrigin = origin, currentActionState,
+  requestOrigin = origin, currentActionState, windowRead, routeState = 'PUBLISHED',
 }: {
   permissions?: string[]; canPlan?: boolean; hasRoute?: boolean; signed?: boolean;
-  check?: () => Response; create?: () => Response; requestOrigin?: string; currentActionState?: ActionResult;
+  check?: () => Response; create?: () => Response; requestOrigin?: string; currentActionState?: ActionResult; windowRead?:()=>Response; routeState?:'PUBLISHED'|'ARCHIVED';
 } = {}) {
   const calls: { path: string; method: string; query: Record<string, string>; body: unknown }[] = [];
   const invalidations: string[] = [];
@@ -53,7 +53,7 @@ function fixture({
     calls.push({ path, method, query, body });
     if (path === '/api/v1/me/schools') return Response.json([{ ...school, permissions }]);
     if (path.endsWith('/transport/trip-capabilities')) return Response.json({ canRead: true, canPlan, schoolToday: today, timezone: 'Asia/Kolkata' });
-    if (path.endsWith('/transport/trip-routes')) return Response.json(hasRoute ? [route] : []);
+    if (path.endsWith('/transport/trip-routes')) return Response.json(hasRoute ? [{...route,state:routeState}] : []);
     assert.equal(path, list);
     if (method === 'POST') {
       assert.deepEqual(body, { serviceOn: planDay, direction: 'DROP_OFF' });
@@ -61,6 +61,11 @@ function fixture({
       return create();
     }
     assert.equal(method, 'GET');
+    if(query.limit==='21'){
+      assert.ok(windowRead);
+      assert.equal(body,undefined);
+      return windowRead();
+    }
     assert.deepEqual(query, { from: planDay, to: planDay, limit: '3' });
     assert.equal(body, undefined);
     return check();
@@ -118,7 +123,13 @@ function fixture({
     const forms = load(resolve(root, formRoot, 'forms.tsx')) as typeof import('../app/workspace/[schoolId]/transport-trips/forms.tsx');
     return renderToStaticMarkup(createElement(forms.PlanTripForm, { scope, route: { ...route, state: 'PUBLISHED' }, today, url: routeBase }));
   };
-  return { calls, invalidations, submit, render, form, writes: () => calls.filter(row => row.method !== 'GET'),
+  const renderWindow=async(selection:Query)=>{
+    const page=load(resolve(root,formRoot,'[routeId]/page.tsx')) as typeof import('../app/workspace/[schoolId]/transport-trips/[routeId]/page.tsx');
+    return renderToStaticMarkup(await page.default({
+      params:Promise.resolve({schoolId:school.id,routeId:route.id}),searchParams:Promise.resolve(selection),
+    }));
+  };
+  return { calls, invalidations, submit, render, renderWindow, form, writes: () => calls.filter(row => row.method !== 'GET'),
     exactReads: () => calls.filter(row => row.path === list && row.method === 'GET') };
 }
 
@@ -237,5 +248,71 @@ test('a foreign school or route, expired planning grant, denied native scope or 
     await assert.rejects(nativeDenied.render(), denied);
     assert.equal(nativeDenied.exactReads().length, 1);
     assert.deepEqual(nativeDenied.writes(), []);
+  }
+});
+
+const ordinaryTripWindow = { routeAfter: anchor, from:'2027-03-01',to:'2027-03-31',after:id(300) };
+const usualTripQuery = {limit:'21',from:ordinaryTripWindow.from,to:ordinaryTripWindow.to,after:ordinaryTripWindow.after};
+const tripListRead = {path:list,method:'GET',query:usualTripQuery,body:undefined};
+const windowHref = routeBase+'?'+new URLSearchParams(ordinaryTripWindow);
+function retryWindow(html:string) {
+  const href=html.match(/<a [^>]*href="([^"]+)">Check this exact trip page again<\/a>/)?.[1];
+  assert.ok(href);
+  assert.equal(href.replaceAll('&amp;','&'),windowHref);
+}
+test('an exact staff route window cannot show contradictory records for the one date and direction', async()=>{
+  const first={...trip,direction:'PICKUP',id:id(401)}, second={...first,id:id(402),state:'ENDED',revision:2};
+  let current=()=>Response.json([first,second],{headers:{'Cache-Control':'no-store'}});
+  const f=fixture({windowRead:()=>current()});
+  const html=await f.renderWindow(ordinaryTripWindow);
+  assert.equal((html.match(/2027-03-17 · Pickup/g)??[]).length,0,'A route cannot show two records for its same service date and direction');
+  assert.match(html,/Trip records for this page could not be verified/);
+  assert.match(html,/Synthetic route|BUS-NORTH/);
+  assert.doesNotMatch(html,/Plan a route trip|Next page|No trips in this window|>Ready<|>Ended</);
+  retryWindow(html);
+  assert.deepEqual(f.exactReads(),[tripListRead]);
+  assert.deepEqual(f.writes(),[]);
+  current=()=>Response.json([first,trip,{...first,id:id(777),serviceOn:'2027-03-18'}],{headers:{'Cache-Control':'no-store'}});
+  f.calls.length=0;
+  const recovered=await f.renderWindow(ordinaryTripWindow);
+  assert.match(recovered,/2027-03-17 · Pickup/);
+  assert.match(recovered,/2027-03-17 · Drop-off/);
+  assert.match(recovered,/2027-03-18 · Pickup/);
+  assert.match(recovered,/Plan a route trip/);
+  assert.doesNotMatch(recovered,/Trip records for this page could not be verified/);
+  assert.deepEqual(f.exactReads(),[tripListRead]);
+  assert.deepEqual(f.writes(),[]);
+});
+
+test('duplicate on the lookahead hides contradictory trip window without rendering or requesting another page', async()=>{
+  const visible=Array.from({length:20},(_,i)=>({...trip,id:id(400+i),serviceOn:'2027-03-'+String(i+1).padStart(2,'0')}));
+  const lookahead={...visible[0],id:id(900),state:'CANCELLED',revision:3};
+  const f=fixture({windowRead:()=>Response.json([...visible,lookahead],{headers:{'Cache-Control':'no-store'}})});
+  const html=await f.renderWindow(ordinaryTripWindow);
+  assert.match(html,/Trip records for this page could not be verified/);
+  assert.doesNotMatch(html,/Drop-off|Next page|Plan a route trip/);
+  retryWindow(html);
+  assert.deepEqual(f.exactReads(),[tripListRead]);
+  assert.deepEqual(f.writes(),[]);
+});
+
+test('canonical empty, archived and assigned windows still show their truthful scoped read, while hard denial remains hard', async()=>{
+  const empty=fixture({windowRead:()=>Response.json([],{headers:{'Cache-Control':'no-store'}})});
+  assert.match(await empty.renderWindow(ordinaryTripWindow),/No trips in this window/);
+  const archived=fixture({routeState:'ARCHIVED',windowRead:()=>Response.json([pickup],{headers:{'Cache-Control':'no-store'}})});
+  const history=await archived.renderWindow(ordinaryTripWindow);
+  assert.match(history,/Archived route history/);
+  assert.match(history,/Pickup/);
+  assert.doesNotMatch(history,/Plan a route trip/);
+  const assigned=fixture({permissions:['transport.trips.assigned'],canPlan:false,
+    windowRead:()=>Response.json([trip],{headers:{'Cache-Control':'no-store'}})});
+  const delegated=await assigned.renderWindow(ordinaryTripWindow);
+  assert.match(delegated,/2027-03-17 · Drop-off/);
+  assert.doesNotMatch(delegated,/Plan a route trip/);
+  for (const [status,error] of [[401,login],[403,denied],[404,denied]] as const) {
+    const forbidden=fixture({windowRead:()=>new Response(null,{status})});
+    await assert.rejects(forbidden.renderWindow(ordinaryTripWindow),error);
+    assert.deepEqual(forbidden.exactReads(),[tripListRead]);
+    assert.deepEqual(forbidden.writes(),[]);
   }
 });

@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {transportId} from '../../../../../lib/transport-staff-contracts';
-import {staffTrips} from '../../../../../lib/transport-trip-api';
+import {ContradictoryStaffTripWindow,staffTrips} from '../../../../../lib/transport-trip-api';
 import {staffTripPath,tripCalendarShift,tripDirectionLabel,tripListQuery,tripStateLabel,TRIP_PAGE,type TripScope}
   from '../../../../../lib/transport-trip-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -26,8 +26,11 @@ export default async function RouteTrips({params,searchParams}:{
   const {school,token,route,canPlan,schoolToday,timezone}=await exactTripRouteAccess(scope);
   const from=query.success?query.data.from??tripCalendarShift(schoolToday,-7):tripCalendarShift(schoolToday,-7);
   const to=query.success?query.data.to??tripCalendarShift(schoolToday,7):tripCalendarShift(schoolToday,7);
-  const all=query.success?await academicView(staffTrips(token,scope,from,to,query.data.after)):[];
-  const rows=all.slice(0,TRIP_PAGE),next=all.length>TRIP_PAGE&&rows.at(-1)?.id;
+  const all=query.success?await academicView(staffTrips(token,scope,from,to,query.data.after)).catch((cause:unknown)=>{
+    if(cause instanceof ContradictoryStaffTripWindow)return null;
+    throw cause;
+  }):[];
+  const rows=all?.slice(0,TRIP_PAGE)??[],next=all!==null&&all.length>TRIP_PAGE&&rows.at(-1)?.id;
   const routeUrl=staffTripPath(school.id,route.id,undefined,{routeAfter:scope.routeAfter,from,to});
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={route.label} caption="Exact transport route trips">
     <a href={staffTripPath(school.id,undefined,undefined,{routeAfter:scope.routeAfter})} className="text-link">Back to operable routes</a>
@@ -45,17 +48,20 @@ export default async function RouteTrips({params,searchParams}:{
     </section>
     {query.success&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="trip-records">
       <h2 id="trip-records">Trips on this route</h2>
-      {rows.length?<ul className={styles.items}>{rows.map((trip)=><li key={trip.id} className={styles.item}>
+      {all===null?<><p role="status">Trip records for this page could not be verified. No trip states are shown.</p>
+        <p><a className="button secondary" href={staffTripPath(school.id,route.id,undefined,{
+          routeAfter:scope.routeAfter,from,to,after:query.data.after,
+        })}>Check this exact trip page again</a></p></>:rows.length?<ul className={styles.items}>{rows.map((trip)=><li key={trip.id} className={styles.item}>
         <a href={staffTripPath(school.id,route.id,trip.id,{routeAfter:scope.routeAfter,from,to,tripAfter:query.data.after})}>
           {trip.serviceOn} · {tripDirectionLabel[trip.direction]}</a>
         <p>{tripStateLabel[trip.state]}</p>
       </li>)}</ul>:<p>No trips in this window.</p>}
-      {(query.data.after||next)&&<nav className="pagination" aria-label="Exact route trip pages">
+      {all!==null&&(query.data.after||next)&&<nav className="pagination" aria-label="Exact route trip pages">
         {query.data.after&&<a href={routeUrl}>First page</a>}
         {next&&<a href={staffTripPath(school.id,route.id,undefined,{routeAfter:scope.routeAfter,from,to,after:next})}>Next page</a>}
       </nav>}
     </section>}
-    {query.success&&canPlan&&route.state==='PUBLISHED'&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="plan-trip">
+    {query.success&&all!==null&&canPlan&&route.state==='PUBLISHED'&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="plan-trip">
       <h2 id="plan-trip">Plan a route trip</h2>
       <PlanTripForm scope={scope} route={route} today={schoolToday} url={routeUrl}/>
     </section>}
