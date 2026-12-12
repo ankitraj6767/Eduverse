@@ -334,6 +334,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
   final _staffHelpdeskClaims = GlobalKey<_StaffHelpdeskClaimViewState>();
   final _stock = GlobalKey<_SchoolStockViewState>();
+  final _stockAlerts = GlobalKey<_SchoolStockAlertsViewState>();
   final _assets = GlobalKey<_SchoolAssetsViewState>();
   final _facilities = GlobalKey<_SchoolFacilitiesViewState>();
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
@@ -483,6 +484,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_assets.currentState?._back() ?? false) {
         return;
       } else if (_stock.currentState?._back() ?? false) {
+        return;
+      } else if (_stockAlerts.currentState?._back() ?? false) {
         return;
       } else if (_staffHelpdeskClaims.currentState?._back() ?? false) {
         return;
@@ -931,6 +934,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   runtime: widget.runtime,
                 ),
                 _WorkspaceArea.stockAlerts => _SchoolStockAlertsView(
+                  key: _stockAlerts,
                   school: school,
                   runtime: widget.runtime,
                 ),

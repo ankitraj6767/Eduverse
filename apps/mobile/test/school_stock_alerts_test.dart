@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -14,7 +16,9 @@ import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
-const _root = '/api/v1/schools/$schoolId/inventory/stock/low-stock';
+const _stockRoot = '/api/v1/schools/$schoolId/inventory/stock';
+const _root = '$_stockRoot/low-stock';
+const _stockCap = '$_stockRoot/capabilities';
 const _cap = '$_root/capabilities';
 const _permission = 'inventory.stock.alerts.read';
 const _label = 'Synthetic meter sticks';
@@ -41,6 +45,75 @@ Map<String, Object?> _row(int n, {int quantity = 0, int threshold = 0}) => {
   _root => (200, [_row(1)]),
   _ => (404, null),
 };
+
+const _updatedLabel = 'Synthetic updated register item';
+String _exactPath(int n) => '$_stockRoot/items/${_itemId(n)}';
+String _openItem(String label, int n) =>
+    'Open current stock item: $label (METER.$n)';
+
+class _AlertItemWire extends DirectoryAdapter {
+  _AlertItemWire() : super((_) => (404, null));
+
+  bool stockRead = true;
+  bool alertRead = true;
+  bool detailPrivate = true;
+  bool detailRanged = false;
+  bool pageTwo = false;
+  int detailStatus = 200;
+  int? wrongDetailIdentity;
+  Completer<(int, Object?)>? pending;
+
+  Map<String, Object?> detail(int n) => {
+    'id': _itemId(wrongDetailIdentity ?? n),
+    'code': 'METER.$n',
+    'label': _updatedLabel,
+    'unitLabel': 'sticks',
+    'quantity': 9,
+    'active': true,
+    'revision': 4,
+  };
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final exact = options.path.startsWith('$_stockRoot/items/');
+    final (status, body) = switch (options.path) {
+      membershipPath => (
+        200,
+        [
+          {
+            ..._member,
+            'permissions': [_permission, if (stockRead) 'inventory.stock.read'],
+          },
+        ],
+      ),
+      _cap => (200, {'canRead': alertRead, 'canManage': false}),
+      _stockCap => (200, {'canRead': stockRead, 'canManage': false}),
+      _root when pageTwo => (
+        200,
+        options.queryParameters['after'] == null
+            ? List.generate(50, (i) => _row(i + 1))
+            : [_row(51)],
+      ),
+      _ when exact && pending != null => await pending!.future,
+      _ when exact => (detailStatus, detail(pageTwo ? 51 : 1)),
+      _ => _standard(options),
+    };
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        if (!exact || detailPrivate) 'cache-control': ['no-store'],
+        if (exact && detailRanged) 'content-range': ['bytes 0-79/160'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -370,6 +443,184 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'stock reader opens the exact low-stock row and returns to its verified page',
+    (tester) async {
+      final wire = _AlertItemWire()..pageTwo = true;
+      await open(tester, wire);
+      final next = find.text('Next page').hitTestable();
+      await tester.scrollUntilVisible(
+        next,
+        430,
+        maxScrolls: 90,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic item 51'), findsOneWidget);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(wire.requests.where((r) => r.path == _stockCap), isEmpty);
+      expect(wire.requests.where((r) => r.path == _exactPath(51)), isEmpty);
+      // The stock page already shows the right queue row, but cannot follow it.
+      final action = _openItem('Synthetic item 51', 51);
+      expect(find.text(action), findsOneWidget);
+      final before = wire.requests.length;
+      await tap(tester, action);
+      expect(find.text(_updatedLabel), findsOneWidget);
+      expect(
+        find.textContaining('On hand at last check: 9 sticks'),
+        findsOneWidget,
+      );
+      expect(find.text('Low-stock cutoff: 0 sticks'), findsNothing);
+      expect(find.text(_itemId(51)), findsNothing);
+      expect(find.text('View movement history'), findsNothing);
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        _cap,
+        membershipPath,
+        _stockCap,
+        _exactPath(51),
+        membershipPath,
+        _stockCap,
+        _cap,
+      ]);
+      final exact = wire.requests.singleWhere((r) => r.path == _exactPath(51));
+      expect(exact.headers['Cache-Control'], 'no-store');
+      expect(exact.queryParameters, isEmpty);
+      expect(exact.data, isNull);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text(_updatedLabel), findsNothing);
+      expect(find.text('Synthetic item 51'), findsOneWidget);
+      expect(find.text('Page 2'), findsOneWidget);
+      final queue = wire.requests.where((request) => request.path == _root);
+      expect(queue.last.queryParameters, {'limit': 50, 'after': _itemId(50)});
+      expect(
+        wire.requests.where((r) => r.path == _exactPath(51)),
+        hasLength(1),
+      );
+      expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets('alert-only staff keep the queue without a register request', (
+    tester,
+  ) async {
+    final wire = _AlertItemWire()..stockRead = false;
+    await open(tester, wire);
+    expect(find.text(_label), findsOneWidget);
+    expect(find.text(_openItem(_label, 1)), findsNothing);
+    expect(wire.requests.map((r) => r.path), [
+      membershipPath,
+      _cap,
+      _root,
+      _cap,
+    ]);
+  });
+
+  testWidgets('partial or wrong exact stock cannot produce a current item', (
+    tester,
+  ) async {
+    final wire = _AlertItemWire()..detailStatus = 206;
+    await open(tester, wire);
+    await tap(tester, _openItem(_label, 1));
+    expect(find.text(_updatedLabel), findsNothing);
+    expect(
+      find.text('The current stock item could not be loaded'),
+      findsOneWidget,
+    );
+    wire.detailStatus = 200;
+    wire.detailRanged = true;
+    await tap(tester, 'Try again');
+    expect(find.text(_updatedLabel), findsNothing);
+    wire.detailRanged = false;
+    wire.detailPrivate = false;
+    await tap(tester, 'Try again');
+    expect(find.text(_updatedLabel), findsNothing);
+    wire.detailPrivate = true;
+    wire.wrongDetailIdentity = 2;
+    await tap(tester, 'Try again');
+    expect(find.text(_updatedLabel), findsNothing);
+    wire.wrongDetailIdentity = null;
+    await tap(tester, 'Try again');
+    expect(find.text(_updatedLabel), findsOneWidget);
+    expect(wire.requests.where((r) => r.path == _exactPath(1)), hasLength(5));
+    expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('Back cancels a pending exact stock read and reopens the queue', (
+    tester,
+  ) async {
+    final wire = _AlertItemWire();
+    await open(tester, wire);
+    final pending = wire.pending = Completer<(int, Object?)>();
+    await tap(tester, _openItem(_label, 1), settle: false);
+    for (
+      var i = 0;
+      i < 30 && !wire.requests.any((r) => r.path == _exactPath(1));
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 15));
+    }
+    expect(wire.requests.where((r) => r.path == _exactPath(1)), hasLength(1));
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text(_label), findsOneWidget);
+    final beforeLate = wire.requests.length;
+    pending.complete((200, wire.detail(1)));
+    await tester.pumpAndSettle();
+    expect(find.text(_updatedLabel), findsNothing);
+    expect(find.text(_label), findsOneWidget);
+    expect(wire.requests, hasLength(beforeLate));
+  });
+
+  testWidgets('exact item absence offers no repeat action from the stale row', (
+    tester,
+  ) async {
+    final wire = _AlertItemWire()..detailStatus = 404;
+    await open(tester, wire);
+    await tap(tester, _openItem(_label, 1));
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(_updatedLabel), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(wire.requests.where((r) => r.path == _exactPath(1)), hasLength(1));
+  });
+
+  for (final loseAlert in [false, true]) {
+    testWidgets(
+      'late ${loseAlert ? 'alert' : 'register'} revocation hides item',
+      (tester) async {
+        final wire = _AlertItemWire();
+        await open(tester, wire);
+        final pending = wire.pending = Completer<(int, Object?)>();
+        await tap(tester, _openItem(_label, 1), settle: false);
+        for (
+          var i = 0;
+          i < 30 && !wire.requests.any((r) => r.path == _exactPath(1));
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 15));
+        }
+        expect(
+          wire.requests.where((r) => r.path == _exactPath(1)),
+          hasLength(1),
+        );
+        expect(find.text(_label), findsNothing);
+        expect(find.text(_updatedLabel), findsNothing);
+        if (loseAlert) {
+          wire.alertRead = false;
+        } else {
+          wire.stockRead = false;
+        }
+        pending.complete((200, wire.detail(1)));
+        await tester.pumpAndSettle();
+        expect(find.text(_updatedLabel), findsNothing);
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.text('Try again'), findsNothing);
+        expect(wire.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 
   testWidgets(
     'revoked capability clears current rows without showing successful empty',

@@ -15,6 +15,7 @@ class SchoolStockAlertCursor {
 
 class SchoolLowStockAlert {
   const SchoolLowStockAlert._(
+    this._scope,
     this._item,
     this.code,
     this.label,
@@ -22,6 +23,7 @@ class SchoolLowStockAlert {
     this.quantity,
     this.threshold,
   );
+  final _StockAlertScope _scope;
   final String _item;
   final String code;
   final String label;
@@ -29,7 +31,10 @@ class SchoolLowStockAlert {
   final int quantity;
   final int threshold;
 
-  static SchoolLowStockAlert _parse(Map<String, Object?> json) {
+  static SchoolLowStockAlert _parse(
+    _StockAlertScope scope,
+    Map<String, Object?> json,
+  ) {
     // The dedicated projection never contains names, costs or configuration
     // controls. Keep it distinct from the ordinary stock item schema.
     if (json.length != 6) throw _invalid;
@@ -40,6 +45,7 @@ class SchoolLowStockAlert {
       throw _invalid;
     }
     return SchoolLowStockAlert._(
+      scope,
       _id(json, 'itemId'),
       code,
       _stockLabel(json, 'label', 120),
@@ -100,7 +106,7 @@ extension SchoolStockAlertsDirectory on SchoolDirectory {
       query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
       cancel: cancel,
       requireCompleteResponse: true,
-      parse: SchoolLowStockAlert._parse,
+      parse: (row) => SchoolLowStockAlert._parse(scope, row),
     );
     if (scope != _stockAlertScope(school)) throw _forbidden;
     if (rows.length > SchoolDirectory.pageSize) throw _invalid;
@@ -119,5 +125,80 @@ extension SchoolStockAlertsDirectory on SchoolDirectory {
           ? SchoolStockAlertCursor._(scope, rows.last._item)
           : null,
     );
+  }
+
+  /// Opens one register record from a verified queue row, without checking or
+  /// claiming that its old threshold still applies.
+  Future<SchoolStockItem> stockItemFromLowStockAlert(
+    SchoolMembership school,
+    SchoolLowStockAlert selected, {
+    required CancelToken cancel,
+  }) async {
+    final alertScope = _stockAlertScope(school);
+    final stockScope = _stockScope(school);
+    void checkScope() {
+      _checkStockCodeScope(school, stockScope, cancel);
+      if (!school.canReadStockAlerts ||
+          selected._scope != alertScope ||
+          alertScope != _stockAlertScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> proveAlertRead() async {
+      checkScope();
+      final allowed = await _read<bool>(
+        '${_stockEndpoint(school)}/low-stock/capabilities',
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 256,
+        parse: (raw) {
+          if (raw is! String) throw _invalid;
+          final wire = _StaffCategoryWire(raw);
+          final fields = wire._object(
+            2,
+            (name) => switch (name) {
+              'canRead' || 'canManage' => wire._boolean(),
+              _ => throw _invalid,
+            },
+          );
+          wire._end();
+          return fields['canRead'] == true;
+        },
+      );
+      checkScope();
+      if (!allowed) throw _forbidden;
+    }
+
+    await proveAlertRead();
+    await _proveStockCodeAccess(school, stockScope, cancel);
+    checkScope();
+    final exact = await _read<SchoolStockItem>(
+      '${_stockEndpoint(school)}/items/${selected._item}',
+      cancel: cancel,
+      retryUnauthorized: false,
+      onNotFound: () => throw _forbidden,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 2048,
+      parse: (raw) {
+        final item = _parseExactStockCodeItem(stockScope, raw);
+        if (item._itemId != selected._item ||
+            item.code != selected.code ||
+            item.unitLabel != selected.unitLabel) {
+          throw _invalid;
+        }
+        return item;
+      },
+    );
+    checkScope();
+    await _proveStockCodeAccess(school, stockScope, cancel);
+    await proveAlertRead();
+    checkScope();
+    return exact;
   }
 }
