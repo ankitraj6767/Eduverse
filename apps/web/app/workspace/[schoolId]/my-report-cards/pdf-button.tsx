@@ -65,10 +65,11 @@ export function ReportPdfButton({ url, listUrl, controlsClassName, backControl, 
         signal: controller.signal, headers: { Accept: 'application/pdf' },
       });
       if (!current()) return;
-      if (response.status === 401) return update('error', 'Sign in again before downloading the report.');
-      if (response.status === 404) {
+      if (response.status === 401 || response.status === 404) {
         blockedUrl.current = url;
-        return update('stale', 'That released report is no longer available.');
+        return update('stale', response.status === 401
+          ? 'Sign in again to check access to this report.'
+          : 'That released report is no longer available.');
       }
       if (response.status === 403)
         return update('error', 'That released report is no longer available. Reopen the report list to check access.');

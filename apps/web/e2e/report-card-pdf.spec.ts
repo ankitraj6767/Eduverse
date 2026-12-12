@@ -148,6 +148,57 @@ test('an open guardian PDF control denies the exact download after the link is r
   expect(revokedDownloads).toBe(0);
 });
 
+test('an active guardian report removes HTML and print after the exact PDF request loses its session', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  await page.goto(report);
+  const card = page.getByRole('article', { name: 'Released report card' });
+  const print = page.getByRole('button', { name: 'Print report card' });
+  const button = page.getByRole('button', { name: 'Download PDF' });
+  await expect(card).toBeVisible();
+  await expect(print).toBeVisible();
+  await expect(button).toBeEnabled();
+  const before = await (await request.get(toggle)).json();
+  const sessionCookie = 'eduverse-session'; // The existing synthetic app origin is HTTP loopback.
+  expect((await context.cookies()).some(cookie => cookie.name === sessionCookie)).toBe(true);
+  // Expire the signed-in synthetic context without navigating or replacing the active report.
+  await context.clearCookies({ name: sessionCookie });
+  expect((await context.cookies()).some(cookie => cookie.name === sessionCookie)).toBe(false);
+  const origin = new URL(page.url()).origin;
+  const isExact = (url: string) => {
+    const target = new URL(url);
+    return target.origin === origin && target.pathname === base + '/pdf' &&
+      target.searchParams.get('child') === child && target.searchParams.get('report') === query.get('report') &&
+      target.searchParams.get('version') === '2';
+  };
+  const attempts: string[] = [];
+  let downloads = 0;
+  page.on('request', item => { if (isExact(item.url())) attempts.push(item.method()); });
+  page.on('download', () => { downloads++; });
+  const pending = page.waitForResponse(item => isExact(item.url()));
+  await button.click();
+  const denied = await pending;
+  expect(denied.status()).toBe(401);
+  expect(denied.headers()['cache-control']).toBe('private, no-store');
+  expect(denied.headers()['content-disposition']).toBeUndefined();
+  const signInAlert = page.getByRole('alert').filter({ hasText: 'Sign in again' });
+  await expect(signInAlert).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await expect(print).toHaveCount(0);
+  await expect(signInAlert).toHaveText('Sign in again to check access to this report. Check the released reports list');
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
+  const recovery = page.getByRole('link', { name: 'Check the released reports list' });
+  await expect(recovery).toHaveAttribute('href', base + '?mode=children&child=' + child);
+  expect(attempts).toEqual(['GET']);
+  expect(downloads).toBe(0);
+  expect(await (await request.get(toggle)).json()).toEqual(before);
+  await recovery.click();
+  await expect(page.getByRole('button', { name: 'Continue to school sign-in' })).toBeVisible();
+});
+
 test('verified student uses the own route, without becoming a guardian or disclosing private bytes to anonymous users', async ({ page, context }) => {
   expect((await context.request.get(pdf, { headers: { 'Sec-Fetch-Site': 'same-origin' } })).status()).toBe(401);
   await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);

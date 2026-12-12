@@ -411,7 +411,7 @@ test('the unhydrated guardian download control remains natively disabled',()=>{
   assert.deepEqual(f.requests,[]);
 });
 
-test('late 404 from an earlier child does not conceal or disable the current report',async()=>{
+for(const status of [401,404]) test(`late ${status} from an earlier child does not conceal or disable the current report`,async()=>{
   const late=delayed<ReturnType<typeof pdfReply>>();
   const f=browser(async()=>late.result);
   const oldPath=pdfPath.replace('mode=student','mode=children&child='+id);
@@ -420,13 +420,32 @@ test('late 404 from an earlier child does not conceal or disable the current rep
   const pending=f.currentHandler()();
   assert.match(f.render(nextPath,undefined,true),/Synthetic verified report/);
   assert.equal(f.requests[0].signal?.aborted,true);
-  late.finish({...pdfReply(async()=>assert.fail('late denial has no body')),status:404});
+  late.finish({...pdfReply(async()=>assert.fail('late denial has no body')),status});
   await pending;
   const active=f.render(nextPath,undefined,true);
   assert.match(active,/Synthetic verified report/);
   assert.match(active,/Print report card/);
-  assert.doesNotMatch(active,/no longer available|aria-disabled/);
+  assert.doesNotMatch(active,/no longer available|Sign in again|aria-disabled/);
   assert.equal(f.requests.length,1);
+});
+
+test('the active exact report stops exposing printable content after a definitive 401',async()=>{
+  const reportListUrl='/workspace/'+id+'/my-report-cards?mode=children&child='+id+'&after='+id;
+  const exactPath=pdfPath.replace('mode=student','mode=children&child='+id);
+  const f=browser(async()=>({...pdfReply(async()=>assert.fail('session denial must not read any document body')),status:401}));
+  assert.match(f.render(exactPath,reportListUrl,true),/Synthetic verified report/);
+  const queued=f.currentHandler();
+  await queued();
+  const denied=f.render(exactPath,reportListUrl,true);
+  assert.match(denied,/Sign in again to check access to this report/);
+  assert.doesNotMatch(denied,/Synthetic verified report|Print report card|PDF download started/);
+  assert.match(denied,/<button[^>]*aria-disabled="true"/);
+  assert.ok(denied.includes('href="'+reportListUrl.replaceAll('&','&amp;')+'">Check the released reports list'));
+  await queued();
+  await f.currentHandler()();
+  assert.deepEqual(f.requests.map(request=>request.path),[exactPath]);
+  assert.deepEqual(f.fired,[]);
+  assert.equal(f.opened.length,0);
 });
 
 test('a definite stale report stops repeat download and opens the exact released list without reading a body',async()=>{
