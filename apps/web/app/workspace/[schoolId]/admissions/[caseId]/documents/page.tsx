@@ -44,10 +44,12 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
         (error instanceof DOMException && (error.name==='TimeoutError' || error.name==='AbortError'))) return null;
     return onAdmissionError(error);
   };
-  const {casePath,documentPage}=documentRegisterPaths(school.id,caseId.data,query.data);
+  const {caseReturnPath,documentPage}=documentRegisterPaths(school.id,caseId.data,query.data);
   const selection=slot ? await openDocumentStatusSelection(key(),token,school.id,caseId.data,slot) : null;
   const exact=selection ? await exactAdmissionDocumentStatus(token,school.id,caseId.data,selection).catch(recover) : null;
   const result=slot ? null : await admissionDocumentRegister(token,school.id,caseId.data,after).catch(recover);
+  // Return only an ordinary page position from a verified read, never the slot selection.
+  const casePath=caseReturnPath(result!==null || exact ? after : undefined);
   const page=result?.slice(0,DOCUMENT_STATUS_PAGE)??[];
   const selectionKey=page.length ? key() : null;
   // These display ordinals do not affect the sealed exact-slot selection.

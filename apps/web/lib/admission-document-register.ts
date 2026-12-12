@@ -31,7 +31,12 @@ export function documentRegisterPaths(school: string, caseId: string, query: Doc
     if (slot) page.set('slot', statusTicket.parse(slot));
     return casePath + '/documents' + (page.size ? '?' + page : '');
   };
-  return { casePath: casePath + (caseContext.size ? '?' + caseContext : ''), documentPage };
+  const caseReturnPath = (documentAfter?: string) => {
+    const returned = new URLSearchParams(caseContext);
+    if (documentAfter) returned.set('documentAfter', canonicalUuid.parse(documentAfter));
+    return casePath + (returned.size ? '?' + returned : '');
+  };
+  return { caseReturnPath, documentPage };
 }
 
 export class UnverifiedAdmissionDocumentRegister extends Error {

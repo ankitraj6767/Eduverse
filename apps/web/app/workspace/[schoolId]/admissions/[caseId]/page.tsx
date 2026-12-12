@@ -8,7 +8,7 @@ import {admissionGuardianHandoffPath,canUseAdmissionGuardianHandoff,sealAdmissio
 import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvoiceReview } from '../../../../../lib/admission-invoice-review';
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
-import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths } from '../../../../../lib/admission-document-register';
+import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths, documentRegisterQuery } from '../../../../../lib/admission-document-register';
 import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteAdmissionHistoryReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
@@ -39,21 +39,26 @@ function AdmissionCaseFrame({returnToCases, children}: {returnToCases: string; c
 }
 
 export default async function AdmissionCasePage({params, searchParams}: {
-  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string | string[]; caseListAfter?: string | string[]}>;
+  params: Promise<{schoolId: string; caseId: string}>; searchParams: Promise<{revisionAfter?: string | string[]; caseListAfter?: string | string[]; documentAfter?: string | string[]}>;
 }) {
   const routing = await params;
   const id = schoolIdSchema.safeParse(routing.caseId);
-  const {revisionAfter: raw, caseListAfter} = await searchParams;
+  const {revisionAfter: raw, caseListAfter, documentAfter} = await searchParams;
   const returnCursor = schoolIdSchema.safeParse(caseListAfter);
   const after = raw === undefined ? -1 : (typeof raw === 'string' && /^(0|[1-9]\d{0,15})$/.test(raw) ? Number(raw) : NaN);
   if (!id.success || !Number.isSafeInteger(after)) notFound();
   const {token, school, url} = await schoolForAdmissions(routing.schoolId);
+  const canReadDocuments = school.permissions.includes(ADMISSION_DOCUMENTS_MANAGE);
+  // A return cursor is presentation only. The existing document route still authorizes its own read.
+  const documentCursor = documentRegisterQuery.shape.after.safeParse(documentAfter);
+  const returnDocumentAfter = canReadDocuments && documentCursor.success ? documentCursor.data : undefined;
   const href = url + '/' + id.data;
   const returnToCases = returnCursor.success ? url + '?' + new URLSearchParams({after: returnCursor.data}) : url;
   function historyUrl(revisionAfter?: number) {
     const params = new URLSearchParams();
     if (returnCursor.success) params.set('caseListAfter', returnCursor.data);
     if (revisionAfter !== undefined) params.set('revisionAfter', String(revisionAfter));
+    if (returnDocumentAfter) params.set('documentAfter', returnDocumentAfter);
     return params.size ? href + '?' + params : href;
   }
   const record = await loadCase(token, school.id, id.data).catch((error: unknown) => {
@@ -69,11 +74,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
     <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Check this admission case again</a>
   </AdmissionCaseFrame>;
   const user = new Set(school.permissions);
-  const documentRegister = user.has(ADMISSION_DOCUMENTS_MANAGE)
+  const documentRegister = canReadDocuments
     ? documentRegisterPaths(school.id,record.id,{
       caseListAfter:returnCursor.success ? returnCursor.data : undefined,
       revisionAfter:after >= 0 ? String(after) : undefined,
-    }).documentPage() : null;
+    }).documentPage(returnDocumentAfter) : null;
   const approved = record.outcome === 'ADMITTED';
   const [workflow, historyPage, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
     pipeline(token, school.id, record.pipelineId),

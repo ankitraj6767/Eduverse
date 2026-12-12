@@ -15,6 +15,7 @@ const id=(n:number)=>'e9690783-b587-4c06-a4e9-'+String(n).padStart(12,'0');
 const school=id(1),caseId=id(2),studentId=id(3),pipelineId=id(4),cursor=id(5),otherCase=id(6);
 const api='/api/v1/schools/'+school,caseApi=api+'/admission-cases/'+caseId;
 const exact=caseApi+'/enrollment',workspace='/workspace/'+school+'/admissions/'+caseId;
+const documentAfter=id(9),documentApi=caseApi+'/documents?limit=17&after='+documentAfter;
 const permissions=['admissions.read','admissions.enroll','students.read','students.create','academics.read','academics.manage'];
 const approved={id:caseId,pipelineId,reference:'SYNTHETIC-CASE',applicantName:'Synthetic Applicant',
   stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:2};
@@ -38,7 +39,8 @@ function fixture(grants=permissions){
       stages:[{key:'inquiry',label:'Inquiry',entryPoint:true,outcome:'OPEN'},{key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
       transitions:[{fromStage:'inquiry',toStage:'approved'}]});
     if(path===caseApi+'/history?limit=25&after=0')return Response.json([{revision:2,previousStage:'inquiry',nextStage:'approved',occurredAt:time}]);
-    if(path===caseApi+'/form-answers')return new Response(null,{status:404});
+    if(path===caseApi+'/form-answers'||path===caseApi+'/document-content-capability')return new Response(null,{status:404});
+    if(path===documentApi)return Response.json([{id:id(10),label:'Synthetic exact document row',state:'CLEAN'}]);
     assert.fail('Unexpected scoped GET '+path);
   };
   function load(file:string):Record<string,unknown>{
@@ -63,16 +65,64 @@ function fixture(grants=permissions){
     return mod.exports;
   }
   const {default:Page}=load(resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/page.tsx')) as {
-    default:(args:{params:Promise<{schoolId:string;caseId:string}>;searchParams:Promise<{caseListAfter:string;revisionAfter:string}>})=>Promise<ReactNode>;
+    default:(args:{params:Promise<{schoolId:string;caseId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>})=>Promise<ReactNode>;
   };
   return {calls, reply:(next:()=>Response)=>{reply=next;},
-    async render(){
+    async render(query:Record<string,string|string[]|undefined>={}){
       calls.length=0;
       return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId}),
-        searchParams:Promise.resolve({caseListAfter:cursor,revisionAfter:'0'})}));
+        searchParams:Promise.resolve({caseListAfter:cursor,revisionAfter:'0',...query})}));
+    },
+    async renderDocuments(query:Record<string,string|string[]|undefined>){
+      calls.length=0;
+      const {default:Documents}=load(resolve(web,'app/workspace/[schoolId]/admissions/[caseId]/documents/page.tsx')) as
+        typeof import('../app/workspace/[schoolId]/admissions/[caseId]/documents/page');
+      return renderToStaticMarkup(await Documents({params:Promise.resolve({schoolId:school,caseId}),
+        searchParams:Promise.resolve(query)}));
     }};
 }
 const checkPath=workspace+'?caseListAfter='+cursor+'&amp;revisionAfter=0';
+function link(html:string,label:string) {
+  const row=[...html.matchAll(/<a\b([^>]*)>([^<]*)<\/a>/gu)].find(value=>value[2]===label);
+  const href=row?.[1].match(/\bhref="([^"]+)"/u)?.[1];
+  assert.ok(href,'Missing exact link '+label);
+  return new URL(href.replaceAll('&amp;','&'),'https://synthetic.test');
+}
+
+test('staff return from a later verified document page reopens the exact case register position',async()=>{
+  const f=fixture([...permissions,'admissions.documents.manage']);
+  const pageQuery={caseListAfter:cursor,revisionAfter:'0',after:documentAfter};
+  const register=await f.renderDocuments(pageQuery);
+  assert.match(register,/Synthetic exact document row/);
+  const caseLink=link(register,'Back to this admission case');
+  assert.equal(caseLink.pathname,workspace);
+  assert.deepEqual(Object.fromEntries(caseLink.searchParams),{
+    caseListAfter:cursor,revisionAfter:'0',documentAfter,
+  });
+  assert.deepEqual(f.calls,['/api/v1/me/schools',documentApi]);
+
+  const page=await f.render(Object.fromEntries(caseLink.searchParams));
+  assert.match(page,/Continue to class placement/);
+  assert.doesNotMatch(page,/Synthetic exact document row|[?&]slot=/);
+  assert.ok(!f.calls.includes(documentApi),'case must not eagerly fetch its document register');
+  const reopen=link(page,'Open case document status');
+  assert.equal(reopen.pathname,workspace+'/documents');
+  assert.deepEqual(Object.fromEntries(reopen.searchParams),pageQuery);
+  assert.match(await f.renderDocuments(Object.fromEntries(reopen.searchParams)),/Synthetic exact document row/);
+  assert.deepEqual(f.calls,['/api/v1/me/schools',documentApi]);
+
+  const without=fixture();
+  const noLink=await without.render(Object.fromEntries(caseLink.searchParams));
+  assert.match(noLink,/Continue to class placement/);
+  assert.doesNotMatch(noLink,/Open case document status|documentAfter|Synthetic exact document row/);
+  await assert.rejects(without.renderDocuments(pageQuery),(error:unknown)=>error===denied);
+  assert.deepEqual(without.calls,['/api/v1/me/schools']);
+
+  for(const value of ['//other.example.test', [documentAfter,documentAfter]]) {
+    const fallBack=link(await f.render({documentAfter:value}),'Open case document status');
+    assert.deepEqual(Object.fromEntries(fallBack.searchParams),{caseListAfter:cursor,revisionAfter:'0'});
+  }
+});
 
 test('ordinary approved case can recheck undecodable or incomplete enrollment without resending',async()=>{
   const f=fixture();

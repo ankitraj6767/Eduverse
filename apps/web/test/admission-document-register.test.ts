@@ -104,6 +104,7 @@ test('authorized same document page can be retried without treating an unverifie
     const body=await f.render({...ctx,after:cursor});
     assert.match(body,/The current page could not be verified/);
     assert.doesNotMatch(body,/Synthetic slot|Next page|First page|No document slots/);
+    assert.deepEqual(Object.fromEntries(href(body,'Back to this admission case').searchParams),ctx);
     const exact=href(body,'Check this document page again');
     assert.equal(exact.pathname,caseUrl+'/documents');
     assert.deepEqual(Object.fromEntries(exact.searchParams),{...ctx,after:cursor});
@@ -203,6 +204,7 @@ test('staff can check one exact selected slot without reopening the page or fetc
   assert.doesNotMatch(body,/private-fixture-|Next page|No document slots|<form/);
   assert.deepEqual(Object.fromEntries(href(body,'Check this slot again').searchParams),{...ctx,after:cursor,slot:ticket});
   assert.deepEqual(Object.fromEntries(href(body,'Back to the document status page').searchParams),{...ctx,after:cursor});
+  assert.deepEqual(Object.fromEntries(href(body,'Back to this admission case').searchParams),{...ctx,documentAfter:cursor});
   assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=1&after='+cursor]);
 });
 test('same-label rows have unique visible slots and accessible links that recheck only their own native rows',async()=>{
