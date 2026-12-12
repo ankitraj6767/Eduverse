@@ -165,7 +165,7 @@ test('a temporarily unavailable receipt ledger offers a read-only retry on the s
     const html=await renderFixture(754,after,{receiptStatus,invoiceAfter});
     assert.match(html,/Receipts are temporarily unavailable/);
     assert.ok(html.includes('href="' + detail + '/receipts?invoiceAfter=' + invoiceAfter + '&amp;after=' + after + '"'));
-    assert.ok(html.includes('href="' + detail + '?invoiceAfter=' + invoiceAfter + '"'));
+    assert.ok(html.includes('href="' + detail + '?invoiceAfter=' + invoiceAfter + '&amp;receiptAfter=' + after + '"'));
     assert.doesNotMatch(html,/Invoice balance|Receipt history|No receipts|KWD|RCPT-|fixture API error/);
   }
   const restored=await renderFixture(754,after,{invoiceAfter});

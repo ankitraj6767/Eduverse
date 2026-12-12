@@ -52,7 +52,8 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
     </FamilyInvoiceFrame>;
   }
   const { invoice } = verified;
-  const invoiceUrl = detailPath(invoice.id) + (listContext ? '?' + new URLSearchParams(listContext) : '');
+  const invoiceReturnContext = new URLSearchParams({ ...listContext, ...(cursor.data ? { receiptAfter: cursor.data } : {}) });
+  const invoiceReturnUrl = detailPath(invoice.id) + (invoiceReturnContext.size ? '?' + invoiceReturnContext : '');
   const receiptUrl = (after?: string) => receiptPagePath(invoice.id, after);
   let ledger: Awaited<ReturnType<typeof familyReceipts>>;
   try {
@@ -67,14 +68,12 @@ export default async function FamilyReceiptsPage({ params, searchParams }: {
         <p>Try this receipt page again, or return to the issued invoice.</p>
         <div className="workspace-tools">
           <a className="button" href={receiptUrl(cursor.data)}>Retry receipt page</a>
-          <a className="button secondary" href={invoiceUrl}>Back to invoice</a>
+          <a className="button secondary" href={invoiceReturnUrl}>Back to invoice</a>
         </div>
       </section>
     </FamilyInvoiceFrame>;
   }
   const { balance, payments } = ledger;
-  const invoiceReturnContext = new URLSearchParams({ ...listContext, ...(cursor.data ? { receiptAfter: cursor.data } : {}) });
-  const invoiceReturnUrl = detailPath(invoice.id) + (invoiceReturnContext.size ? '?' + invoiceReturnContext : '');
   const visible = payments.slice(0, FAMILY_RECEIPT_PAGE);
   const next = payments.length > FAMILY_RECEIPT_PAGE ? visible.at(-1)?.id : undefined;
   const amount = (minor: number) => showMinorAmount(minor, balance.currencyMinorDigits, balance.currency);

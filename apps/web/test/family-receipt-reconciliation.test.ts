@@ -253,7 +253,7 @@ test('a receipt request deadline preserves one read-only retry and the exact inv
   assert.match(unavailable,/Receipts are temporarily unavailable/);
   assert.doesNotMatch(unavailable,/Invoice balance|Receipt history|No receipts|RCPT-|KWD|Private fixture|INV-SYNTHETIC|Synthetic student/i);
   const back=navigation(unavailable,'Back to invoice');
-  expectNavigation(back,invoicePath,{invoiceAfter});
+  expectNavigation(back,invoicePath,{invoiceAfter,receiptAfter:after});
   const retry=navigation(unavailable,'Retry receipt page');
   expectNavigation(retry,receiptsPath,query);
   assert.deepEqual(f.calls,expected);
@@ -263,11 +263,22 @@ test('a receipt request deadline preserves one read-only retry and the exact inv
   assert.match(restored,new RegExp(options.payments[0]!.receiptReference));
   assert.deepEqual(f.calls,[...expected,...expected]);
 
+  const invoice=await f.renderTarget(back.pathname,Object.fromEntries(back.searchParams));
+  assert.match(invoice,/Issued invoice/);
+  assert.doesNotMatch(invoice,/Receipt history|RCPT-/);
+  const reopen=navigation(invoice,'View recorded fee receipts');
+  expectNavigation(reopen,receiptsPath,query);
+  assert.deepEqual(f.calls,[...expected,...expected,...expected.slice(0,2)]);
+  const samePage=await f.renderTarget(reopen.pathname,Object.fromEntries(reopen.searchParams));
+  assert.match(samePage,new RegExp(options.payments[0]!.receiptReference));
+  assert.deepEqual(f.calls,[...expected,...expected,...expected.slice(0,2),...expected]);
+
   const revoked=fixture(options);
   await revoked.renderTarget(receiptsPath,query);
   revoked.unlink();
+  await assert.rejects(revoked.renderTarget(back.pathname,Object.fromEntries(back.searchParams)),denied);
   await assert.rejects(revoked.renderTarget(retry.pathname,Object.fromEntries(retry.searchParams)),denied);
-  assert.deepEqual(revoked.calls,[...expected,{path:memberApi,query:{}},{path:invoiceApi,query:{}}]);
+  assert.deepEqual(revoked.calls,[...expected,...expected.slice(0,2),...expected.slice(0,2)]);
 });
 
 test('invoice return context is optional, rejects duplicate/redirect input, and cannot authorize denied invoice reads',async()=>{
