@@ -28,9 +28,11 @@ const exact = exactRoot + '/exact';
 const chooser = root + '/my-children';
 const origin = 'http://127.0.0.1:8080';
 const denied = new Error('Synthetic scope no longer available');
+const expired = new Error('Synthetic session expired');
 
 function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unchanged' | 'withdrawn' | 'incomplete' | 'wrong-media',
-  opts: { initialNewer?: boolean; guardian?: boolean; loseLinkOnFollow?: boolean; wrongDetailMedia?: boolean; wrongFirstListMedia?: boolean } = {}) {
+  opts: { initialNewer?: boolean; guardian?: boolean; loseLinkOnFollow?: boolean; wrongDetailMedia?: boolean;
+    wrongFirstListMedia?: boolean; firstLinkProof?: 401 | 403 | 404 | 429 | 503 | 504 | 'partial' | 'range' | 'timeout' | 'missing' } = {}) {
   const calls: string[] = [];
   const childSuffix = opts.guardian ? '/children/' + linked : '';
   let listReads = 0;
@@ -54,8 +56,16 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
     if (opts.guardian && path === chooser) {
       assert.deepEqual(Object.fromEntries(target.searchParams), { limit: '25', after: childAfter });
       linkedReads++;
-      return Response.json(opts.loseLinkOnFollow && linkedReads > 1 ? [] :
-        [{ studentId: linked, displayName: 'Synthetic private learner' }]);
+      const rows = [{ studentId: linked, displayName: 'Synthetic private learner' }];
+      if (linkedReads === 1) {
+        const initial = opts.firstLinkProof;
+        if (typeof initial === 'number') return new Response('Internal synthetic cause', { status: initial });
+        if (initial === 'partial') return Response.json(rows, { status: 206 });
+        if (initial === 'range') return Response.json(rows, { headers: { 'Content-Range': 'items 0-0/2' } });
+        if (initial === 'timeout') throw new DOMException('Internal synthetic cause', 'TimeoutError');
+        if (initial === 'missing') return Response.json([{ ...rows[0], studentId: id(22) }]);
+      }
+      return Response.json(opts.loseLinkOnFollow && linkedReads > 1 ? [] : rows);
     }
     if (path === list + childSuffix) {
       assert.deepEqual(Object.fromEntries(target.searchParams), { limit: '21', after });
@@ -81,7 +91,10 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
     const version = new Headers(options?.headers).get('X-Eduverse-Report-Version');
     assert.equal(new Headers(options?.headers).get('X-Eduverse-Report-Cursor'), card);
     const wrongMedia = opts.wrongDetailMedia && listReads === 1;
-    if (!wrongMedia && listReads === 1) { assert.equal(version, '2'); return new Response(null, { status: 404 }); }
+    if (!wrongMedia && listReads === 1 && !opts.initialNewer) {
+      assert.equal(version, '2');
+      return new Response(null, { status: 404 });
+    }
     const detailVersion = wrongMedia ? 2 : 3;
     assert.equal(version, String(detailVersion));
     const body = {
@@ -110,7 +123,10 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
     cache.set(file, module.exports);
     const imports = (name: string): unknown => {
       if (name === 'server-only') return {};
-      if (name === 'next/navigation') return { notFound: () => { throw denied; }, redirect: () => { throw denied; } };
+      if (name === 'next/navigation') return {
+        notFound: () => { throw denied; },
+        redirect: (path: string) => { assert.equal(path, '/workspace'); throw expired; },
+      };
       if (name.endsWith('.module.css')) return {};
       if (!name.startsWith('.')) return external(name);
       const path = resolve(dirname(file), name);
@@ -191,6 +207,36 @@ test('own release reproof does not treat revoked access as a temporary outage', 
   assert.deepEqual(f.calls, firstSequence);
   assert.equal(f.availabilityReads(), 0);
 });
+
+for (const firstLinkProof of ['partial', 'range', 'timeout', 429, 503, 504] as const) {
+  test('exact guardian report preserves the selection when the first link proof is ' + firstLinkProof, async () => {
+    const f = scenario('newer', { guardian: true, initialNewer: true, firstLinkProof });
+    const firstRead = ['/api/v1/me/schools', chooser];
+    const failed = await f.render('3');
+    assertPrivateReadWasWithheld(failed);
+    assert.match(failed, /No linked student or report was opened/);
+    assert.doesNotMatch(failed, /A newer report version is available|Open current released report/);
+    const retry = expectQuery(failed, 'Retry this selection',
+      { mode: 'children', child: linked, childAfter, after, report: card, version: '3' });
+    assert.deepEqual(f.calls, firstRead);
+    assert.equal(f.availabilityReads(), 0);
+
+    const report = await f.render('3', retry);
+    assert.match(report, /Synthetic private remark/);
+    assert.deepEqual(f.calls, [...firstRead, ...firstRead, list + '/children/' + linked,
+      exactRoot + '/children/' + linked + '/exact']);
+    assert.equal(f.availabilityReads(), 0);
+  });
+}
+
+for (const firstLinkProof of [401, 403, 404, 'missing'] as const) {
+  test('exact guardian report keeps authentication or denial for initial link proof ' + firstLinkProof, async () => {
+    const f = scenario('newer', { guardian: true, initialNewer: true, firstLinkProof });
+    await assert.rejects(f.render('3'), error => error === (firstLinkProof === 401 ? expired : denied));
+    assert.deepEqual(f.calls, ['/api/v1/me/schools', chooser]);
+    assert.equal(f.availabilityReads(), 0);
+  });
+}
 
 test('guardian stale bookmark offers the current version of the same linked learner and both page cursors', async () => {
   const f = scenario('newer', { initialNewer: true, guardian: true });

@@ -2148,7 +2148,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.replacementListOutage === 'boolean') guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
-    if (['normal', 'outage', 'sibling-only'].includes(body.linkProof))
+    if (['normal', 'outage', 'partial', 'ranged', 'sibling-only'].includes(body.linkProof))
       familyReportLinkProof = body.linkProof;
     if (typeof body.crossCheckReview === 'boolean') {
       guardianReviewCrossCheck = body.crossCheckReview
@@ -2672,9 +2672,11 @@ const requestHandler = async (request, response) => {
     const sibling = { studentId: 'd36ab583-65cb-4dd6-82fa-afc117433481', displayName: 'Synthetic sibling canary' };
     if (familyReportLinkProof === 'outage') return json(503, { message: 'Synthetic linkage failure canary' });
     if (familyReportLinkProof === 'sibling-only') return json(200, [sibling]);
-    return json(200, familyReportLinked ? [guardianReviewCrossCheck
+    const rows = familyReportLinked ? [guardianReviewCrossCheck
       ? { studentId: reportReviewStudent, displayName: 'Synthetic review learner' }
-      : selected] : []);
+      : selected] : [];
+    if (familyReportLinkProof === 'ranged') response.setHeader('Content-Range', 'items 0-0/2');
+    return json(familyReportLinkProof === 'partial' ? 206 : 200, rows);
   }
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-classes') return json(200, []);
   const correctionReviewer = request.headers.authorization === 'Bearer ' + correctionReviewerToken;

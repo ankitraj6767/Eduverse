@@ -365,10 +365,19 @@ test('an incomplete linked-child page cannot authorize the chooser, exact report
     assert.deepEqual(chooser.calls,expectedProof);
 
     for(const query of [childLink,listQuery]){
-      const exact=fixture({linkedReply:reply()});
-      await assert.rejects(exact.render(query),{status:502});
+      const exact=fixture({linkedReply:reply(),availability:true});
+      const neutral=await exact.render(query);
+      assert.match(neutral,/Could not verify linked students/);
+      assert.match(neutral,/No linked student or report was opened/);
+      assert.doesNotMatch(neutral,/Incomplete upstream child canary|No linked children are available|Private student name|Open report card|Download PDF|Print report card|Check report availability/);
+      const retry=neutral.match(/href="([^"]+)">Retry this selection<[/]a>/)?.[1];
+      assert.ok(retry);
+      const target=new URL(retry.replaceAll('&amp;','&'),origin);
+      assert.equal(target.pathname,app);
+      assert.deepEqual(Object.fromEntries(target.searchParams),query);
       assert.deepEqual(exact.calls,expectedProof);
       assert.deepEqual(exact.exactSelections,[]);
+      assert.deepEqual(exact.pdfSelections,[]);
     }
 
     const download=fixture({linkedReply:reply()});
@@ -1027,7 +1036,7 @@ test('report entry keeps only independently verified choices when the other role
   }
 });
 
-test('default report chooser never softens stale session, malformed reads or no role, and explicit selection is unchanged',async()=>{
+test('default report chooser never softens stale session, malformed reads or no role, and exact linked outages remain neutral',async()=>{
   for(const inputs of [{ownReply:401,linkedReply:503},{ownReply:503,linkedReply:401},
     {verifiedOwn:false,linked:false},{ownReply:403,linkedReply:404}] as const){
     const f=fixture(inputs);
@@ -1038,9 +1047,20 @@ test('default report chooser never softens stale session, malformed reads or no 
   await assert.rejects(fixture({ownReply:unknown}).render({}),unknown);
   await assert.rejects(fixture({ownReply:503}).render({mode:'student'}),{status:503});
   for(const status of [502,504]){
-    const selected=fixture({linkedReply:status});
-    await assert.rejects(selected.render({mode:'children',child:child.studentId}),{status});
-    assert.deepEqual(selected.paths(),[member,linkedApi]);
+    const selected=fixture({linkedReply:status,availability:true});
+    const query={mode:'children',child:child.studentId};
+    const neutral=await selected.render(query);
+    assert.match(neutral,/Could not verify linked students/);
+    assert.match(neutral,/No linked student or report was opened/);
+    assert.doesNotMatch(neutral,/Private linked-child upstream reason|Synthetic student|Private student name|Open report card|Download PDF|Print report card|Check report availability/);
+    const retry=neutral.match(/href="([^"]+)">Retry this selection<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),origin);
+    assert.equal(target.pathname,app);
+    assert.deepEqual(Object.fromEntries(target.searchParams),query);
+    assert.deepEqual(selected.calls,[{path:member,query:{}},{path:linkedApi,query:{limit:'25'}}]);
+    assert.deepEqual(selected.exactSelections,[]);
+    assert.deepEqual(selected.pdfSelections,[]);
   }
   const healthy=await fixture().render({});
   assert.match(healthy,/>Choose a linked child<\/a>/);

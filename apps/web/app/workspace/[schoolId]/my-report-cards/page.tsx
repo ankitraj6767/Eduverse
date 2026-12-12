@@ -61,7 +61,10 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     mode !== 'children' ? optionalChoice(ownStudent(token, school.id), !mode) : null,
     mode !== 'student' ? optionalChoice(
       reportLinkedChildren(token, school.id, childAfter, mode === 'children' ? CHILD_PAGE_SIZE + 1 : 1), !child).catch((error: unknown) => {
-      if (exactChildSelection && error instanceof ApiError && error.status === 503) return undefined;
+      // An incomplete linked-child response is an upstream 502, not proof that
+      // the child is absent. Keep the same selection behind a deliberate retry.
+      if (exactChildSelection && ((error instanceof ApiError && [429, 502, 503, 504].includes(error.status)) ||
+        (error instanceof DOMException && error.name === 'TimeoutError'))) return undefined;
       throw error;
     }) : null,
   ]));

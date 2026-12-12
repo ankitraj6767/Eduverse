@@ -278,56 +278,63 @@ test('guardian retries a temporarily unavailable linked-child report page withou
   }
 });
 
-test('guardian retries the same exact bookmark when linkage cannot be verified, not after revocation', async ({ page, context, request }) => {
-  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
-  await signIn(page);
-  const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
-  const availabilityTrace = 'http://127.0.0.1:8024/health/family-report-availability';
-  const counts = async () => Promise.all([reportReads(request), (await request.get(pdfTrace)).json(),
-    (await request.get(availabilityTrace)).json()]);
-  // A saved report on the second report page with a known previous child-page cursor.
-  const childAfter = '636ab583-65cb-4dd6-82fa-afc117433481';
-  const after = '12f96c77-4e5e-4284-9c34-000000000020';
-  const cursor = '12f96c77-4e5e-4284-9c34-000000000021';
-  const bookmark = family + '&childAfter=' + childAfter + '&after=' + after + '&report=' + cursor + '&version=2';
-  async function noReport(response: Awaited<ReturnType<Page['goto']>>, previous: Awaited<ReturnType<typeof counts>>) {
-    expect(response?.headers()['cache-control']).toContain('no-store');
-    await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: /Open report card|View reports for/ })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
-    const html = await response?.text();
-    for (const canary of ['Synthetic Learner', 'Synthetic sibling canary', 'Synthetic linkage failure canary',
-      'Fixture Progress Summary', 'Report Term 21', mark]) expect(html).not.toContain(canary);
-    expect(await counts()).toEqual(previous);
-  }
-  try {
-    const before = await counts();
-    expect((await request.post(trace, { data: { linkProof: 'outage' } })).ok()).toBeTruthy();
-    const response = await page.goto(bookmark);
-    expect(response?.status()).toBe(200);
-    const neutral = page.getByRole('region', { name: 'Could not verify linked students', exact: true });
-    await expect(neutral.getByRole('alert')).toHaveText('No linked student or report was opened. Retry the same selection.');
-    await expect(neutral.getByRole('link', { name: 'Retry this selection', exact: true })).toHaveAttribute('href', bookmark);
-    await noReport(response, before);
+for (const linkProof of ['outage', 'partial', 'ranged'] as const) {
+  test('guardian retries the same exact bookmark for ' + linkProof + ', not after revocation', async ({ page, context, request }) => {
+    await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    await signIn(page);
+    const writes: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() !== 'GET') writes.push(request.method());
+    });
+    const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
+    const availabilityTrace = 'http://127.0.0.1:8024/health/family-report-availability';
+    const counts = async () => Promise.all([reportReads(request), (await request.get(pdfTrace)).json(),
+      (await request.get(availabilityTrace)).json()]);
+    // A saved report on the second report page with a known previous child-page cursor.
+    const childAfter = '636ab583-65cb-4dd6-82fa-afc117433481';
+    const after = '12f96c77-4e5e-4284-9c34-000000000020';
+    const cursor = '12f96c77-4e5e-4284-9c34-000000000021';
+    const bookmark = family + '&childAfter=' + childAfter + '&after=' + after + '&report=' + cursor + '&version=2';
+    async function noReport(response: Awaited<ReturnType<Page['goto']>>, previous: Awaited<ReturnType<typeof counts>>) {
+      expect(response?.headers()['cache-control']).toContain('no-store');
+      await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: /Open report card|View reports for/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
+      const html = await response?.text();
+      for (const canary of ['Synthetic Learner', 'Synthetic sibling canary', 'Synthetic linkage failure canary',
+        'Fixture Progress Summary', 'Report Term 21', mark]) expect(html).not.toContain(canary);
+      expect(await counts()).toEqual(previous);
+    }
+    try {
+      const before = await counts();
+      expect((await request.post(trace, { data: { linkProof } })).ok()).toBeTruthy();
+      const response = await page.goto(bookmark);
+      expect(response?.status()).toBe(200);
+      const neutral = page.getByRole('region', { name: 'Could not verify linked students', exact: true });
+      await expect(neutral.getByRole('alert')).toHaveText('No linked student or report was opened. Retry the same selection.');
+      await expect(neutral.getByRole('link', { name: 'Retry this selection', exact: true })).toHaveAttribute('href', bookmark);
+      await noReport(response, before);
 
-    expect((await request.post(trace, { data: { linkProof: 'normal' } })).ok()).toBeTruthy();
-    await page.getByRole('link', { name: 'Retry this selection', exact: true }).click();
-    await expect(page).toHaveURL(bookmark);
-    await expect(page.getByRole('article', { name: 'Released report card' }).getByText('Report Term 21', { exact: true })).toBeVisible();
-    expect(await counts()).toEqual([
-      [...before[0], childList, { detail: true, linkedChild: child, term: '713ee52c-9c91-490c-b306-000000000021', exact: true }],
-      before[1], before[2],
-    ]);
-    const afterRecovery = await counts();
-    expect((await request.post(trace, { data: { linkProof: 'sibling-only' } })).ok()).toBeTruthy();
-    const denied = await page.goto(bookmark);
-    expect(denied?.status()).toBe(404);
-    await expect(page.getByRole('link', { name: 'Retry this selection', exact: true })).toHaveCount(0);
-    await noReport(denied, afterRecovery);
-  } finally {
-    expect((await request.post(trace, { data: { linkProof: 'normal' } })).ok()).toBeTruthy();
-  }
-});
+      expect((await request.post(trace, { data: { linkProof: 'normal' } })).ok()).toBeTruthy();
+      await page.getByRole('link', { name: 'Retry this selection', exact: true }).click();
+      await expect(page).toHaveURL(bookmark);
+      await expect(page.getByRole('article', { name: 'Released report card' }).getByText('Report Term 21', { exact: true })).toBeVisible();
+      expect(await counts()).toEqual([
+        [...before[0], childList, { detail: true, linkedChild: child, term: '713ee52c-9c91-490c-b306-000000000021', exact: true }],
+        before[1], before[2],
+      ]);
+      const afterRecovery = await counts();
+      expect((await request.post(trace, { data: { linkProof: 'sibling-only' } })).ok()).toBeTruthy();
+      const denied = await page.goto(bookmark);
+      expect(denied?.status()).toBe(404);
+      await expect(page.getByRole('link', { name: 'Retry this selection', exact: true })).toHaveCount(0);
+      await noReport(denied, afterRecovery);
+      expect(writes).toEqual([]);
+    } finally {
+      expect((await request.post(trace, { data: { linkProof: 'normal' } })).ok()).toBeTruthy();
+    }
+  });
+}
 
 test('guardian can retry an exact report when the replacement recheck temporarily fails', async ({ page, context, request }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
