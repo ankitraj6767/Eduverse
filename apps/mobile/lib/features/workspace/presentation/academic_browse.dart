@@ -56,6 +56,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffLeaveReview,
     required this.staffSurveys,
     required this.staffSurveyDrafts,
+    required this.staffSurveyResults,
     required this.staffEventCapacity,
     required this.staffTime,
     required this.staffFollowups,
@@ -115,6 +116,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffLeaveReview;
   final VoidCallback staffSurveys;
   final VoidCallback staffSurveyDrafts;
+  final VoidCallback staffSurveyResults;
   final VoidCallback staffEventCapacity;
   final VoidCallback staffTime;
   final VoidCallback staffFollowups;
@@ -447,6 +449,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review seats and intake dates for a known published event.',
           allowed: true,
           open: staffEventCapacity,
+        ),
+      if (school.canReadClosedStaffSurveyResults)
+        _tool(
+          icon: Icons.poll_outlined,
+          label: 'Closed staff survey results',
+          description: 'Check combined results for one known closed survey.',
+          allowed: true,
+          open: staffSurveyResults,
         ),
       if (school.canEditStaffSurveyDrafts)
         _tool(

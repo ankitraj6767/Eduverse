@@ -100,6 +100,7 @@ part 'school_calendar_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_survey_draft_editor_view.dart';
 part 'staff_survey_closure_view.dart';
+part 'staff_survey_results_view.dart';
 part 'staff_time_view.dart';
 part 'staff_followups_view.dart';
 part 'staff_followup_completion_view.dart';
@@ -183,6 +184,7 @@ enum _WorkspaceArea {
   staffLeaveReview,
   staffSurveys,
   staffSurveyDrafts,
+  staffSurveyResults,
   staffEventCapacity,
   staffTime,
   staffFollowups,
@@ -921,6 +923,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffSurveyResults => _StaffSurveyResultsView(
+                  key: ValueKey(('staff-survey-results', school.id)),
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffSurveyDrafts => _StaffSurveyDraftEditorView(
                   key: ValueKey(('staff-survey-drafts', school.id)),
                   school: school,
@@ -1057,6 +1064,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.staffCirculation),
                   staffEventCapacity: () =>
                       setState(() => _area = _WorkspaceArea.staffEventCapacity),
+                  staffSurveyResults: () =>
+                      setState(() => _area = _WorkspaceArea.staffSurveyResults),
                   staffSurveyDrafts: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveyDrafts),
                   staffSurveys: () =>
