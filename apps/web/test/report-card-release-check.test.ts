@@ -9,6 +9,8 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import * as draft from '../lib/report-card-draft-contracts.ts';
 import * as review from '../lib/report-card-review-contracts.ts';
+import * as sourceContracts from '../lib/report-card-source-review-contracts.ts';
+import * as sourceTicket from '../lib/report-card-source-review-ticket.ts';
 
 const id=(n:number)=>'38b8fa87-1139-4cae-86a1-'+String(n).padStart(12,'0');
 const scope={schoolId:id(1),yearId:id(2),termId:id(3),studentId:id(4)};
@@ -60,6 +62,8 @@ function fixture({grants=[review.REPORT_CARD_PUBLISH],current=actor,activeSchool
     if(name.endsWith('/api')||name==='./api')return api;
     if(name.endsWith('/report-card-draft-contracts')||name==='./report-card-draft-contracts')return draft;
     if(name.endsWith('/report-card-review-contracts')||name==='./report-card-review-contracts')return review;
+    if(name.endsWith('/report-card-source-review-contracts'))return sourceContracts;
+    if(name.endsWith('/report-card-source-review-ticket'))return sourceTicket;
     if(name.endsWith('/auth'))return {key:()=>key,appOrigin:()=>origin,sessionToken:async()=>current};
     if(name==='next/navigation')return {notFound:()=>{throw deny;}};
     if(name==='next/cache')return {revalidatePath:(path:string)=>{revalidated.push(path);}};
@@ -104,8 +108,46 @@ test('attempted uncertain RELEASE can be checked with one exact GET without rese
   const body=await f.show(selection);
   assert.match(body,/Reviewed report version 2 is currently recorded as released/);
   assert.match(body,/did not resend the change, identify who released/);
-  assert.doesNotMatch(body,/Synthetic hidden learner|Synthetic private remark|<form|Check this exact release again/);
+  assert.doesNotMatch(body,/Synthetic hidden learner|Synthetic private remark|<form|Check this exact release again|Review sources for released version/);
   assert.deepEqual(f.calls,['GET','PUT','GET']);
+});
+
+test('confirmed release check links the same exact version to passive source review only with both independent grants',async()=>{
+  const f=fixture({grants:[review.REPORT_CARD_PUBLISH,'academics.manage']});
+  const ticket=await f.helper.sealReportReleaseCheck(key,actor,scope,snapshot);
+  const body=await f.show(ticket);
+  assert.match(body,/Reviewed report version 2 is currently recorded as released/);
+  const href=body.match(/href="([^"]+)" referrerPolicy="no-referrer">Review sources for released version 2<\/a>/i)?.[1];
+  assert.ok(href,'confirmed exact release offers its already authorized source review');
+  const next=new URL(href,origin);
+  assert.equal(next.pathname,reviewPath+'/released-sources');
+  assert.deepEqual([...next.searchParams.keys()],['review']);
+  const source=next.searchParams.get('review');
+  assert.ok(source);
+  assert.notEqual(source,ticket);
+  assert.deepEqual(await sourceTicket.openReportSourceReview(key,actor,scope,source),{...scope,version:2});
+  assert.equal(await sourceTicket.openReportSourceReview(key,'another-viewer',scope,source),null);
+  assert.equal(await sourceTicket.openReportSourceReview(key,actor,{...scope,studentId:id(72)},source),null);
+  assert.doesNotMatch(body,/Synthetic hidden learner|Synthetic private remark|<form|compareAttendance|Check this exact release again/);
+  // Rendering the new navigation does not read sources, compare attendance or resend.
+  assert.deepEqual(f.calls,['GET']);
+});
+
+test('latest, withdrawn and incomplete replies cannot offer released source review from this exact check',async()=>{
+  const f=fixture({grants:[review.REPORT_CARD_PUBLISH,'academics.manage']});
+  const ticket=await f.helper.sealReportReleaseCheck(key,actor,scope,snapshot);
+  for(const reply of [
+    ()=>Response.json({...recorded,review:{reviewRevision:6,approvedVersion:2,releasedVersion:null}},{headers:noStore}),
+    ()=>Response.json({...recorded,current:{...recorded.current,version:3,cardRevision:3},
+      review:{reviewRevision:7,approvedVersion:3,releasedVersion:3}},{headers:noStore}),
+    ()=>Response.json(recorded,{status:206,headers:noStore}),
+  ]){
+    f.setRead(reply);
+    const body=await f.show(ticket);
+    assert.match(body,/Check this exact release again/);
+    assert.doesNotMatch(body,/Review sources for released version|\/released-sources\?|Synthetic hidden learner|Synthetic private remark|<form/);
+  }
+  assert.deepEqual(f.calls,['GET','GET','GET']);
 });
 
 const firstApproved:review.ReviewedReport={
