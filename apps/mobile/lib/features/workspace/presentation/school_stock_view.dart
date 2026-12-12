@@ -16,13 +16,16 @@ class _SchoolStockView extends StatefulWidget {
 
 class _SchoolStockViewState extends State<_SchoolStockView> {
   SchoolStockAccess? _access;
+  // The code lookup is entered from the register entry, not a stock list
+  // cursor; back from the exact item returns to an empty lookup form.
+  SchoolStockAccess? _lookupAccess;
   SchoolStockItem? _selection;
   bool _ledger = false;
   StockMovementSelection? _movement;
   ({StockMovementsCursor after, int page})? _ledgerPosition;
 
   bool _back() {
-    if (_access == null) return false;
+    if (_access == null && _lookupAccess == null) return false;
     setState(() {
       if (_movement != null) {
         _movement = null;
@@ -31,6 +34,8 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
         _ledgerPosition = null;
       } else if (_selection != null) {
         _selection = null;
+      } else if (_lookupAccess != null) {
+        _lookupAccess = null;
       } else {
         _access = null;
       }
@@ -40,13 +45,27 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
 
   @override
   Widget build(BuildContext context) {
-    final access = _access;
+    final lookup = _lookupAccess;
+    final access = lookup ?? _access;
     final selected = _selection;
     if (access == null) return _entry();
+    if (selected == null && lookup != null) {
+      return _SchoolStockCodeLookupView(
+        school: widget.school,
+        runtime: widget.runtime,
+        access: lookup,
+        openVerified: (item) {
+          if (!identical(_lookupAccess, lookup)) return;
+          setState(() => _selection = item);
+        },
+      );
+    }
     if (selected == null) return _list(access);
     final movement = _movement;
     if (movement != null) return _movementRecord(access, movement);
-    return _ledger ? _movements(access, selected) : _detail(access, selected);
+    return _ledger
+        ? _movements(access, selected)
+        : _detail(access, selected, fromLookup: lookup != null);
   }
 
   Widget _entry() => _WorkspacePager<SchoolStockAccess, Never>(
@@ -57,17 +76,24 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Stock register access could not be verified',
     content: (access, _, _, _) => _List(
-      count: 3,
+      count: 4,
       item: (_, index) => switch (index) {
         0 => _Heading('Stock register', widget.school.displayName),
         1 => const Text(
           'Read current recorded quantities and the receipt and usage history for each item.',
         ),
-        _ => Align(
+        2 => Align(
           alignment: AlignmentDirectional.centerStart,
           child: FilledButton(
             onPressed: () => setState(() => _access = access),
             child: const Text('Browse stock items'),
+          ),
+        ),
+        _ => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() => _lookupAccess = access),
+            child: const Text('Find a stock item by code'),
           ),
         ),
       },
@@ -127,14 +153,22 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
 
   Widget _detail(
     SchoolStockAccess access,
-    SchoolStockItem selected,
-  ) => _WorkspacePager<SchoolStockItem, Never>(
-    load: (_, cancel) => widget.runtime.directory.schoolStockItem(
-      widget.school,
-      access,
-      selected,
-      cancel: cancel,
-    ),
+    SchoolStockItem selected, {
+    required bool fromLookup,
+  }) => _WorkspacePager<SchoolStockItem, Never>(
+    load: (_, cancel) => fromLookup
+        ? widget.runtime.directory.stockItemOpenedFromCode(
+            widget.school,
+            access,
+            selected,
+            cancel: cancel,
+          )
+        : widget.runtime.directory.schoolStockItem(
+            widget.school,
+            access,
+            selected,
+            cancel: cancel,
+          ),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Stock item could not be loaded',
     content: (row, page, first, _) => _List(

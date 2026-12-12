@@ -126,6 +126,7 @@ part 'school_assets.dart';
 part 'school_facilities.dart';
 part 'school_stock.dart';
 part 'school_stock_alerts.dart';
+part 'school_stock_code_lookup.dart';
 part 'staff_leave.dart';
 part 'staff_leave_review.dart';
 part 'staff_time.dart';
