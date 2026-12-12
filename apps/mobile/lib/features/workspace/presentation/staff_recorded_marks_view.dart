@@ -40,24 +40,28 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
           signOut: runtime.session.signOut,
           errorTitle: 'This exact recorded mark could not be verified',
           content: (mark, page, first, _) => _List(
-            count: 6,
+            count: 7,
             item: (_, index) => switch (index) {
               0 => _Heading(
                 'Recorded mark',
                 '${mark.studentName} · ${mark.exam.title} · Read only',
               ),
-              1 => _WorkspacePageStart(
+              1 => Text(
+                'Exam date: ${MaterialLocalizations.of(context).formatFullDate(mark.exam.day)}'
+                '\n${mark.exam.classLabel} · Section ${mark.exam.section} · ${mark.exam.subject}',
+              ),
+              2 => _WorkspacePageStart(
                 page: page,
                 first: first,
                 label: 'Check this exact mark again',
               ),
-              2 => Text('Version ${mark.version} · ${mark.status.label}'),
-              3 => Text(
+              3 => Text('Version ${mark.version} · ${mark.status.label}'),
+              4 => Text(
                 mark.points == null
                     ? 'Permanent maximum: ${mark.maximum} points'
                     : '${mark.points} / ${mark.maximum} points',
               ),
-              4 => Text(
+              5 => Text(
                 mark.approved
                     ? 'Current version approved'
                     : 'Current version not approved',

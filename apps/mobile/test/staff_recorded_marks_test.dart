@@ -19,9 +19,12 @@ const _entry = 'Read recorded exam marks';
 const _school = '/api/v1/schools/$schoolId';
 const _exams = '$_school/exam-mark-sessions';
 const _exam = 'af72a4ad-2d28-415f-8d2a-000000000002';
+const _secondExam = 'af72a4ad-2d28-415f-8d2a-000000000003';
 const _pupil = 'bf72a4ad-2d28-415f-8d2a-000000000048';
 const _roster = '$_school/exam-sessions/$_exam/mark-roster';
 const _mark = '$_school/exam-sessions/$_exam/students/$_pupil/mark';
+const _secondRoster = '$_school/exam-sessions/$_secondExam/mark-roster';
+const _secondMark = '$_school/exam-sessions/$_secondExam/students/$_pupil/mark';
 const _title = 'Term Mathematics';
 const _name = 'Synthetic Pupil';
 const _sibling = 'Another Roster Entry';
@@ -112,6 +115,7 @@ class _MarksFake implements HttpClientAdapter {
       case _exams:
         return _wire(examPage ?? [_sessionRow(max: maximum)]);
       case _roster:
+      case _secondRoster:
         if (exactCount > 0 && lateRosterStatus != 200) {
           return _wire(null, code: lateRosterStatus);
         }
@@ -125,6 +129,7 @@ class _MarksFake implements HttpClientAdapter {
           _studentRow('bf72a4ad-2d28-415f-8d2a-000000000049', _sibling),
         ]);
       case _mark:
+      case _secondMark:
         exactCount++;
         return onMark == null ? _wire(_recorded()) : await onMark!();
       default:
@@ -222,16 +227,17 @@ void main() {
     await tap(t, _name);
     expect(find.text(_details), findsOneWidget);
     expect(find.textContaining(_name), findsOneWidget);
-    expect(find.text(_score), findsOneWidget);
-    expect(find.text(_approved), findsOneWidget);
-    if (find.text(_released).evaluate().isEmpty) {
-      await t.scrollUntilVisible(
-        find.text(_released),
-        100,
-        scrollable: find.byType(Scrollable).first,
-      );
+    for (final value in [_score, _approved, _released]) {
+      final visible = find.text(value).hitTestable();
+      if (visible.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          visible,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(visible, findsOneWidget);
     }
-    expect(find.text(_released), findsOneWidget);
     expect(find.text(_sibling), findsNothing);
     expect(find.textContaining(_pupil), findsNothing);
     expect(find.text('Private grade'), findsNothing);
@@ -258,6 +264,73 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'same-title mark review shows only the verified exact exam date and class after retry',
+    (t) async {
+      const otherDay = 'Thursday, March 20, 2031';
+      const chosenDay = 'Saturday, March 22, 2031';
+      final api = _MarksFake()
+        ..examPage = [
+          _sessionRow(),
+          {
+            ..._sessionRow(id: _secondExam),
+            'title': _title,
+            'examOn': '2031-03-22',
+            'classLabel': 'Year 8',
+            'section': 'B',
+            'subjectLabel': 'Geometry',
+          },
+        ]
+        ..onMark = () => _wire(null, code: 503);
+      await mount(t, api);
+      await tap(t, _entry);
+      expect(find.text(_title), findsNWidgets(2));
+      await t.tap(find.textContaining(chosenDay).hitTestable());
+      await t.pumpAndSettle();
+      api.calls.clear();
+      await tap(t, _name);
+      expect(find.text(_error), findsOneWidget);
+      expect(find.textContaining(chosenDay), findsNothing);
+      expect(find.textContaining('Geometry'), findsNothing);
+      expect(find.text(_score), findsNothing);
+      expect(api.calls.map((r) => r.path), [
+        membershipPath,
+        _exams,
+        _secondRoster,
+        _secondMark,
+      ]);
+
+      api.calls.clear();
+      api.onMark = () => _wire(_recorded());
+      await tap(t, 'Try again');
+      expect(
+        find.text('Exam date: $chosenDay\nYear 8 · Section B · Geometry'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(otherDay), findsNothing);
+      expect(find.text(_score), findsOneWidget);
+      expect(api.calls.map((r) => r.path), [
+        membershipPath,
+        _exams,
+        _secondRoster,
+        _secondMark,
+        _exams,
+        _secondRoster,
+        membershipPath,
+      ]);
+      expect(api.calls.every((r) => r.method == 'GET'), isTrue);
+
+      api.grants = ['exams.manage', 'exams.read'];
+      api.calls.clear();
+      await tap(t, 'Check this exact mark again');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.textContaining(chosenDay), findsNothing);
+      expect(find.textContaining('Geometry'), findsNothing);
+      expect(find.text(_score), findsNothing);
+      expect(api.calls.map((r) => r.path), [membershipPath]);
+    },
+  );
 
   testWidgets(
     'manage and schedule without distinct mark grant neither offer nor read',
