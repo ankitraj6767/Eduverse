@@ -31,6 +31,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         runtime: runtime,
       );
     }
+    if (_showStaffAssignedLearning && school.canReviewAssignedLearning) {
+      return _StaffAssignedLearningView(
+        key: _staffAssignedLearning,
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+      );
+    }
     if (_showStaffHomeworkDraftRelease && school.canEditPrivateHomeworkDraft) {
       return _StaffHomeworkDraftReleaseView(
         key: _staffHomeworkDraftRelease,
@@ -206,6 +214,9 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
             : null,
         openAnnouncements: school.canPublishClassNotices
             ? _openStaffClassAnnouncements
+            : null,
+        openStaffCourses: school.canReviewAssignedLearning
+            ? _openStaffAssignedLearning
             : null,
         openHomeworkDraftRelease: school.canEditPrivateHomeworkDraft
             ? _openStaffHomeworkDraftRelease

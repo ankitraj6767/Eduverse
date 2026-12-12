@@ -79,6 +79,7 @@ extension AssignedClassDirectory on SchoolDirectory {
     CancelToken? cancel,
     bool requireCompleteResponse = false,
     bool exactReviewProof = false,
+    bool retryUnauthorized = true,
   }) async {
     final generation = _session.generation;
     final epoch = _session.protectedReadEpoch;
@@ -87,7 +88,7 @@ extension AssignedClassDirectory on SchoolDirectory {
       cancel: cancel,
       requireCompleteResponse: requireCompleteResponse || exactReviewProof,
       exactPrivateJson: exactReviewProof,
-      retryUnauthorized: !exactReviewProof,
+      retryUnauthorized: retryUnauthorized && !exactReviewProof,
       parse: (item) => AssignedClass._parse(
         _assignmentAuthority,
         school.id,

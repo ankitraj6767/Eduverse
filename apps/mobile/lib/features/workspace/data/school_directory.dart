@@ -54,6 +54,7 @@ part 'applicant_status.dart';
 part 'applicant_submission.dart';
 part 'applicant_cancellation.dart';
 part 'assigned_classes.dart';
+part 'staff_assigned_learning.dart';
 part 'assigned_timetable.dart';
 part 'learner_day_timetable.dart';
 part 'assigned_lesson_plan.dart';

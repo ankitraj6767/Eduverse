@@ -13,6 +13,7 @@ class _ClassTools extends StatelessWidget {
     this.openAgenda,
     this.openAnnouncements,
     this.openHomeworkDraftRelease,
+    this.openStaffCourses,
     this.openClosureDraft,
     this.openCorrectionReview,
     this.sectionLabel = 'Section',
@@ -28,6 +29,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openAgenda;
   final VoidCallback? openAnnouncements;
   final VoidCallback? openHomeworkDraftRelease;
+  final VoidCallback? openStaffCourses;
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
   final String sectionLabel;
@@ -44,9 +46,12 @@ class _ClassTools extends StatelessWidget {
   int get _correctionReviewPosition =>
       _closurePosition + (openClosureDraft == null ? 0 : 1);
 
+  int get _staffCoursesPosition =>
+      _correctionReviewPosition + (openCorrectionReview == null ? 0 : 1);
+
   @override
   Widget build(BuildContext context) => _List(
-    count: _correctionReviewPosition + (openCorrectionReview == null ? 0 : 1),
+    count: _staffCoursesPosition + (openStaffCourses == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -103,6 +108,17 @@ class _ClassTools extends StatelessWidget {
           subtitle: const Text('Prepare one private date for this class only.'),
           trailing: const Icon(Icons.chevron_right),
           onTap: openClosureDraft,
+        ),
+      ),
+      _ when openStaffCourses != null && i == _staffCoursesPosition => Card(
+        child: ListTile(
+          leading: const Icon(Icons.menu_book_outlined),
+          title: const Text('Review class courses'),
+          subtitle: const Text(
+            'Read currently authorized course and lesson content.',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openStaffCourses,
         ),
       ),
       _ when openCorrectionReview != null && i == _correctionReviewPosition =>
