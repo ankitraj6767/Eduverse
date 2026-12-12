@@ -208,6 +208,10 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
 
   CancelToken? _operation;
   bool? _confirmed;
+  ConfirmedAdmissionEnrollment? _enrollment;
+  CancelToken? _placementsRequest;
+  List<AdmissionRecordedPlacement>? _placements;
+  bool _placementsUnverified = false;
 
   bool get _current =>
       mounted &&
@@ -226,7 +230,11 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
   }
 
   void _sessionChanged() {
-    if (!_current && (_operation != null || _confirmed != null)) {
+    if (!_current &&
+        (_operation != null ||
+            _confirmed != null ||
+            _placementsRequest != null ||
+            _placements != null)) {
       setState(_clear);
     }
   }
@@ -241,6 +249,15 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
     _operation?.cancel();
     _operation = null;
     _confirmed = null;
+    _enrollment = null;
+    _clearPlacements();
+  }
+
+  void _clearPlacements() {
+    _placementsRequest?.cancel();
+    _placementsRequest = null;
+    _placements = null;
+    _placementsUnverified = false;
   }
 
   @override
@@ -251,27 +268,64 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
   }
 
   Future<void> _check() async {
-    if (!_current || _operation != null) return;
+    if (!_current || _operation != null || _placementsRequest != null) return;
     final token = CancelToken();
     setState(() {
       _confirmed = null;
+      _enrollment = null;
+      _clearPlacements();
       _operation = token;
     });
-    var confirmed = false;
+    ConfirmedAdmissionEnrollment? receipt;
     try {
-      await _runtime.directory.confirmExactAdmissionEnrollment(
+      receipt = await _runtime.directory.checkExactRecordedEnrollment(
         _school,
         _selection,
         cancel: token,
       );
-      confirmed = true;
     } on DirectoryFailure {
       // A denial or incomplete proof must not imply absence of enrollment.
     }
     if (!_current || !identical(_operation, token)) return;
     setState(() {
       _operation = null;
-      _confirmed = confirmed;
+      _confirmed = receipt != null;
+      _enrollment = receipt;
+    });
+  }
+
+  Future<void> _checkPlacements(ConfirmedAdmissionEnrollment receipt) async {
+    if (!_current ||
+        !identical(_enrollment, receipt) ||
+        !receipt.canReadRecordedPlacements ||
+        _placementsRequest != null ||
+        _operation != null) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _clearPlacements();
+      _placementsRequest = request;
+    });
+    List<AdmissionRecordedPlacement>? rows;
+    try {
+      rows = await _runtime.directory.admissionRecordedPlacements(
+        _school,
+        receipt,
+        cancel: request,
+      );
+    } on DirectoryFailure {
+      // An unavailable or changed scope is not an empty placement history.
+    }
+    if (!_current ||
+        !identical(_enrollment, receipt) ||
+        !identical(_placementsRequest, request)) {
+      return;
+    }
+    setState(() {
+      _placementsRequest = null;
+      _placements = rows;
+      _placementsUnverified = rows == null;
     });
   }
 
@@ -284,14 +338,78 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
       (false, false) => 'Recorded enrollment could not be verified.',
       _ => null,
     };
+    final enrollment = _enrollment;
+    final placements = _placements;
+    final localizations = MaterialLocalizations.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         OutlinedButton(
-          onPressed: _operation == null ? _check : null,
+          onPressed: _operation == null && _placementsRequest == null
+              ? _check
+              : null,
           child: const Text('Check recorded enrollment'),
         ),
         if (message != null) Semantics(liveRegion: true, child: Text(message)),
+        if (enrollment != null && enrollment.canReadRecordedPlacements) ...[
+          OutlinedButton(
+            onPressed: _placementsRequest == null && _operation == null
+                ? () => _checkPlacements(enrollment)
+                : null,
+            child: Text(
+              _placementsUnverified
+                  ? 'Try checking recorded placements again'
+                  : placements == null
+                  ? 'View recorded placements'
+                  : 'Check recorded placements again',
+            ),
+          ),
+          if (_placementsRequest != null)
+            Semantics(
+              liveRegion: true,
+              child: const Text('Checking recorded placements…'),
+            ),
+          if (_placementsUnverified)
+            Semantics(
+              liveRegion: true,
+              child: const Text('Recorded placements could not be verified.'),
+            ),
+          if (placements != null) ...[
+            Text(
+              'Recorded placements',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const Text('These records do not identify a current class.'),
+            if (placements.isEmpty)
+              const Text(
+                'No placement records were returned for this enrolled student.',
+              ),
+            if (placements.length == 100)
+              const Text('Showing up to 100 recorded placements.'),
+            for (final row in placements)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      row.yearLabel,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    Text('${row.classLabel} · ${row.section}'),
+                    Text(
+                      '${localizations.formatFullDate(row.startsOn)} to '
+                      '${localizations.formatFullDate(row.endsOn)}',
+                    ),
+                  ],
+                ),
+              ),
+            TextButton(
+              onPressed: () => setState(_clearPlacements),
+              child: const Text('Hide recorded placements'),
+            ),
+          ],
+        ],
       ],
     );
   }
