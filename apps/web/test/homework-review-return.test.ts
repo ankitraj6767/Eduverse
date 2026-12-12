@@ -28,6 +28,7 @@ type Query=Record<string,string|string[]>;
 
 function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, rosterReply?: (rows: typeof students) => typeof students | Response){
   let assigned=true, submissionAdvanced=false;
+  let feedbackReply:(()=>Response)|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -57,6 +58,7 @@ function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, ros
       return page instanceof Response ? page : Response.json(page);
     }
     assert.equal(path,selectedRead);
+    if(feedbackReply)return feedbackReply();
     if(published){
       // The exact staff feedback GET can still succeed for the saved revision after a learner submits a later revision.
       if(published.advanceOnFeedback)submissionAdvanced=true;
@@ -106,7 +108,7 @@ function fixture(canReview=true, published?: { advanceOnFeedback: boolean }, ros
     return route.default({params:Promise.resolve({schoolId,homeworkId:target.id}),searchParams:Promise.resolve(query)})
       .then(renderToStaticMarkup);
   };
-  return {calls,forPath,unassign:()=>{assigned=false;}};
+  return {calls,forPath,unassign:()=>{assigned=false;},setFeedback:(next?:()=>Response)=>{feedbackReply=next;}};
 }
 
 function link(html:string,label:string){
@@ -148,6 +150,42 @@ test('later exact assignment review and learner reload return to the originating
     {path:submits,query:{limit:'21'}},{path:submits,query:{limit:'21',after}},{path:submits,query:{limit:'21',after}},
     {path:selectedRead,query:{}},{path:work,query:{limit:'31',after:homeworkAfter}},
   ]);
+});
+
+test('a temporary exact homework feedback failure offers only a fresh same-submission review',async()=>{
+  const query={year,class:cls,after,student:selected.studentId,homeworkAfter};
+  const proof=[{path:member,query:{}},{path:submits,query:{limit:'21',after}}];
+  const read=[...proof,{path:selectedRead,query:{}}];
+  for(const reply of [
+    ...[503,502,504].map(status=>()=>new Response(null,{status})),
+    ()=>{throw new DOMException('Synthetic feedback timeout','TimeoutError');},
+  ]){
+    const f=fixture(true,{advanceOnFeedback:false});
+    f.setFeedback(reply);
+    const pending=await f.forPath(reviewPath,query);
+    assert.match(pending,/Saved feedback could not be verified/);
+    assert.doesNotMatch(pending,/Synthetic answer 21|Fictional released comment|No feedback saved|id="student-answer"|You have read-only review access/);
+    const retry=link(pending,'Reload this submission');
+    assert.deepEqual(retry,{path:reviewPath,query});
+    assert.deepEqual(link(pending,'Back to class homework'),{path:listing,query:{year,class:cls,after:homeworkAfter}});
+    assert.deepEqual(f.calls.splice(0),read);
+
+    f.setFeedback();
+    const current=await f.forPath(retry.path,retry.query);
+    assert.match(current,/Synthetic answer 21.*Fictional released comment.*You have read-only review access/s);
+    assert.doesNotMatch(current,/Reload this submission/);
+    assert.deepEqual(f.calls.splice(0),read);
+
+    f.unassign();
+    await assert.rejects(f.forPath(retry.path,retry.query),denied);
+    assert.deepEqual(f.calls,proof);
+  }
+  for(const status of [401,403]){
+    const f=fixture();
+    f.setFeedback(()=>new Response(null,{status}));
+    await assert.rejects(f.forPath(reviewPath,query),denied);
+    assert.deepEqual(f.calls,read);
+  }
 });
 
 test('a homework return hint cannot authorize review or become a submission cursor',async()=>{

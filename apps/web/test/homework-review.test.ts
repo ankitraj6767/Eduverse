@@ -61,7 +61,8 @@ async function renderReview(feedbackSubmissionRevision:number){
   const shared=(name:string):unknown=>{
     if(name==='server-only')return {};
     if(name==='./homework-draft-digest')return draftDigest;
-    if(name==='./api')return {response:async(path:string,key:string)=>{
+    if(name===libPath+'api')return {ApiError:FixtureApiError};
+    if(name==='./api')return {ApiError:FixtureApiError,response:async(path:string,key:string)=>{
       calls.push([path,key]);
       if(path===apiBase+'?'+new URLSearchParams({limit:'21',after}))
         return Response.json([{studentId:student,studentName:'Synthetic learner',revision:2,answer,submittedAt:time}]);

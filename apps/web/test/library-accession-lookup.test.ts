@@ -35,12 +35,13 @@ const privateCopies=(body:unknown,init:ResponseInit={})=>{
 function fixture({
   permissions=['library.loans.manage'], canIssue=true, requestOrigin=origin,
   copies=()=>privateCopies([noise(112), exact]),
+  issue=()=>privateCopies({id:id(600),...exact,...borrower,issuedOn:today,dueOn,returnedOn:null},{status:201}),
 }: {
   permissions?: string[]; canIssue?: boolean; requestOrigin?: string;
-  copies?: (query: Record<string,string>)=>Response;
+  copies?: (query: Record<string,string>)=>Response; issue?:()=>Response;
 } = {}) {
   const modules=new Map<string,Record<string,unknown>>();
-  const calls:Call[]=[];
+  const calls:Call[]=[]; const revalidations:string[]=[];
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -64,7 +65,7 @@ function fixture({
     assert.equal(method,'POST');
     assert.deepEqual({...body,operationId:undefined},{studentId:borrower.studentId,dueOn,operationId:undefined});
     assert.match(body.operationId,/^[a-f0-9-]+$/);
-    return Response.json({id:id(600),...exact,...borrower,issuedOn:today,dueOn,returnedOn:null},{status:201});
+    return issue();
   };
   function load(file:string):Record<string,unknown>{
     const old=modules.get(file);
@@ -80,7 +81,7 @@ function fixture({
       if(name==='server-only')return {};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:requestOrigin})};
       if(name==='next/navigation')return {redirect:()=>{throw Error('Unauthorized');},notFound:()=>{throw Error('Not found');}};
-      if(name==='next/cache')return {revalidatePath:()=>{}};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>revalidations.push(path)};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(root,'lib/auth'))return {key:()=>new Uint8Array(32).fill(8),sessionToken:async()=>'synthetic-library-only',appOrigin:()=>origin};
@@ -91,7 +92,7 @@ function fixture({
     return module.exports;
   }
   const action=load(resolve(root,actionPath)) as typeof import('../app/workspace/[schoolId]/library-circulation/actions.ts');
-  return { action, calls, copyReads:()=>calls.filter(({path})=>path===books), writes:()=>calls.filter(({method})=>method!=='GET') };
+  return { action, calls, revalidations, copyReads:()=>calls.filter(({path})=>path===books), writes:()=>calls.filter(({method})=>method!=='GET') };
 }
 
 test('scanner lookup selects only the exact school accession, including a configured single-character code',async()=>{
@@ -258,4 +259,92 @@ test('exact accession needs a complete native private JSON result before search 
   const genuine=fixture({copies:()=>privateCopies([])});
   assert.deepEqual(await genuine.action.searchLibraryAccession(school.id,scan),{kind:'not-found'});
   assert.deepEqual(genuine.writes(),[]);
+});
+
+const existingLoan={id:id(600),...exact,...borrower,issuedOn:today,dueOn,returnedOn:null as string|null};
+test('reviewed library issue never confirms a mismatched physical accession or newly issued loan already returned',async()=>{
+  for(const correction of [{accessionCode:'B.17'},{returnedOn:dueOn}]){
+    const f=fixture({issue:()=>privateCopies({...existingLoan,...correction},{status:201})});
+    const reviewed=await f.action.reviewLibraryIssue(school.id,input);
+    if(reviewed.kind!=='review')assert.fail('Expected an exact synthetic physical review');
+    const outcome=await f.action.issueLibraryLoan(school.id,reviewed.ticket,'yes');
+    assert.equal(outcome.kind,'uncertain','Only the exact reviewed accession and a genuinely new unreturned loan can confirm 201');
+    assert.ok(!('id' in outcome));
+    assert.deepEqual(f.revalidations,[]);
+    assert.equal(f.writes().length,1);
+  }
+});
+
+test('canonical 201 and same-ticket 200 replay keep the operation and allow existing returned status and mutable labels',async()=>{
+  let replay=false;
+  const f=fixture({issue:()=>privateCopies({...existingLoan,title:'Renamed synthetic book',
+    studentName:'Renamed synthetic borrower',returnedOn:replay?dueOn:null},{status:replay?200:201})});
+  const review=await f.action.reviewLibraryIssue(school.id,input);
+  if(review.kind!=='review')assert.fail('Expected exact synthetic review');
+  assert.deepEqual(await f.action.issueLibraryLoan(school.id,review.ticket,'yes'),{
+    kind:'success',id:existingLoan.id,message:'Loan issued for the reviewed copy and borrower.',
+  });
+  replay=true;
+  assert.deepEqual(await f.action.issueLibraryLoan(school.id,review.ticket,'yes'),{
+    kind:'success',id:existingLoan.id,message:'This exact loan was already recorded. No duplicate was created.',
+  });
+  assert.equal(f.writes().length,2);
+  assert.deepEqual(f.writes()[0],f.writes()[1]);
+});
+
+test('the actual issue controller retains the exact review after contradiction, and only explicit replay clears it',async()=>{
+  let replay=false;
+  const f=fixture({issue:()=>replay?privateCopies({...existingLoan,returnedOn:dueOn},{status:200}):
+    privateCopies({...existingLoan,accessionCode:'B.17'},{status:201})});
+  const reviewed=await f.action.reviewLibraryIssue(school.id,input);
+  if(reviewed.kind!=='review')assert.fail('Expected exact synthetic review');
+  const values:unknown[]=[true,undefined,undefined,undefined,today,reviewed,true,false,false,false,undefined];
+  const reads=new Map<string,string>(), removals:string[]=[];
+  let stateIndex=0;
+  let finished:()=>void=()=>assert.fail('No in-flight explicit reviewed issue');
+  const ref={current:false};
+  const file=resolve(root,clientPath);
+  const {outputText}=ts.transpileModule(readFileSync(file,'utf8'),{
+    fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022,
+      esModuleInterop:true,ignoreDeprecations:'6.0'}});
+  const mod={exports:{} as typeof import('../app/workspace/[schoolId]/library-circulation/issue/review.tsx')};
+  compileFunction(outputText,['require','exports','module','sessionStorage'],{filename:file})((name:string)=>{
+    if(name==='react')return {useEffect:()=>{},useRef:()=>ref,useState:(initial:unknown)=>{
+      const i=stateIndex++;
+      if(!(i in values))values[i]=initial;
+      return [values[i],(value:unknown)=>{values[i]=value;if(i===7&&value===false)finished();}];
+    }};
+    if(name==='../actions')return f.action;
+    if(name.endsWith('.module.css'))return {};
+    if(name==='next/link')return 'a';
+    if(name.endsWith('/library-circulation-contracts'))return {loanDueWindow:()=>({first:today,last:dueOn}),validLoanDue:()=>true};
+    return external(name);
+  },mod.exports,mod,{
+    getItem:(key:string)=>reads.get(key)??null,
+    setItem:(key:string,value:string)=>reads.set(key,value),
+    removeItem:(key:string)=>{removals.push(key);reads.delete(key);},
+  });
+  const render=()=>{stateIndex=0;return mod.exports.ReviewIssueForm({school:school.id,base,schoolToday:today});};
+  async function submit(){
+    const form=find(render(),element=>element.props['aria-label']==='Confirm exact library issue');
+    assert.ok(form?.props.onSubmit);
+    const settled=new Promise<void>(resolve=>{finished=resolve;});
+    form.props.onSubmit({preventDefault:()=>{}});
+    await settled;
+  }
+  await submit();
+  assert.equal(f.writes().length,1);
+  assert.deepEqual(f.revalidations,[]);
+  assert.equal(reads.get('eduverse-library-pending:'+school.id),reviewed.ticket);
+  assert.deepEqual(removals,[]);
+  assert.ok(find(render(),element=>element.props.children==='Retry same issue'));
+  assert.ok(!find(render(),element=>element.props.children==='Open exact recorded loan'));
+  assert.equal(values[6],false,'Fresh deliberate re-confirmation is required');
+  replay=true;
+  values[6]=true;
+  await submit();
+  assert.equal(f.writes().length,2);
+  assert.deepEqual(f.writes()[0],f.writes()[1]);
+  assert.deepEqual(removals,['eduverse-library-pending:'+school.id]);
+  assert.ok(find(render(),element=>element.props.children==='Open exact recorded loan'));
 });

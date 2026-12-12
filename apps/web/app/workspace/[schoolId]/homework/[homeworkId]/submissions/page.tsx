@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../lib/academic-view';
+import { ApiError } from '../../../../../../lib/api';
 import { homeworkUrl } from '../../../../../../lib/homework-contracts';
 import { IncompleteSubmissionPage, NonAdvancingSubmissionPage, reviewFeedback, reviewSubmissions } from '../../../../../../lib/homework-review-api';
 import {
@@ -44,9 +45,14 @@ export default async function ReviewPage({ params, searchParams }: {
   const picked = pageRows.find(({ studentId }) => studentId === student);
   if (student && !picked) notFound();
   const last = pageRows.at(-1);
-  const feedback = picked ? await academicView(reviewFeedback(token, scope.data, picked.studentId)) : null;
+  const checkedFeedback = picked ? await academicView(reviewFeedback(token, scope.data, picked.studentId)).catch<undefined>((error: unknown) => {
+    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+      (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+    throw error;
+  }) : null;
+  const feedback = checkedFeedback ?? null;
   const isCurrent = picked?.revision === feedback?.submissionRevision;
-  const feedbackAhead = picked && feedback && feedback.submissionRevision > picked.revision;
+  const reviewUnavailable = checkedFeedback === undefined || (picked && feedback && feedback.submissionRevision > picked.revision);
   const mayGrade = school.permissions.includes(SUBMISSIONS_GRADE);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title="Review homework submissions" caption={school.displayName}>
     <p className="lead">Private staff review. Select a student’s submission to view their answer and feedback.</p>
@@ -62,12 +68,14 @@ export default async function ReviewPage({ params, searchParams }: {
         </li>)}</ul> : <p className="hint">No answers are available on this page.</p>}
         <HomeworkPager first={after && currentReview()} next={rows.length > REVIEW_PAGE && last ? currentReview(last.studentId) : undefined} />
       </section>
-      {picked && feedbackAhead && <section className={'panel ' + styles.panel} aria-labelledby="submission-changed">
+      {picked && reviewUnavailable && <section className={'panel ' + styles.panel} aria-labelledby="submission-changed">
         <h2 id="submission-changed">Submission review needs a reload</h2>
-        <p role="alert">The answer and feedback could not be verified together. Reload this submission before grading or releasing feedback.</p>
+        <p role="alert">{checkedFeedback === undefined
+          ? 'Saved feedback could not be verified. No answer or feedback is shown. Reload this submission to check again.'
+          : 'The answer and feedback could not be verified together. Reload this submission before grading or releasing feedback.'}</p>
         <a className="button secondary" href={currentReview(after, picked.studentId)}>Reload this submission</a>
       </section>}
-      {picked && !feedbackAhead && <section className={'panel ' + styles.panel + ' ' + review.fields} aria-labelledby="student-answer">
+      {picked && !reviewUnavailable && <section className={'panel ' + styles.panel + ' ' + review.fields} aria-labelledby="student-answer">
         <h2 id="student-answer">{picked.studentName}’s submission</h2>
         <div><p className="hint">Answer version {picked.revision} · Submitted <time dateTime={picked.submittedAt}>{picked.submittedAt}</time></p>
           <p className={review.answer}>{picked.answer}</p></div>

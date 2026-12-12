@@ -66,12 +66,13 @@ export async function readLendableAccession(token:string,school:string,raw:Acces
   return rows.length>CIRCULATION_PAGE&&last?{kind:'more',scope:{...scope,after:last.copyId}}:{kind:'not-found'};
 }
 export async function issueReviewedLoan(token:string, payload:ReviewTicketPayload) {
-  const {school,bookId,copyId,studentId,dueOn,operationId} = payload;
+  const {school,bookId,copyId,studentId,dueOn,accessionCode,operationId} = payload;
   const path = library(school) + '/books/' + z.uuid().parse(bookId) + '/copies/' + z.uuid().parse(copyId) + '/loans';
   const res = await response(path, token, {studentId,dueOn,operationId}, 'POST');
   const result = staffLoanSchema.parse(await res.json());
   if ((res.status !== 200 && res.status !== 201) || result.bookId !== bookId ||
-      result.copyId !== copyId || result.studentId !== studentId || result.dueOn !== dueOn) throw new Error('Loan issue not confirmed');
+      result.copyId !== copyId || result.accessionCode !== accessionCode || result.studentId !== studentId ||
+      result.dueOn !== dueOn || (res.status === 201 && result.returnedOn !== null)) throw new Error('Loan issue not confirmed');
   return {loan:result, fresh:res.status === 201};
 }
 export async function markLibraryReturn(token:string, school:string, prior:StaffLoan) {
