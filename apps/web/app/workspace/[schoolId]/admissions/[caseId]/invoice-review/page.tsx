@@ -18,6 +18,12 @@ import {onAdmissionError,schoolForAdmissions} from '../../access';
 export const metadata:Metadata={title:'Admission invoice review',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
 
+function RecordedTime({instant}:{instant:string}){
+  // Preserve the exact precision and the returned UTC offset; do not apply a device timezone.
+  const text=instant.replace('T',' ').replace(/(?:Z|[+-][0-9]{2}:[0-9]{2})$/,offset=>offset==='Z'?' UTC':' '+offset);
+  return <time dateTime={instant}>{text}</time>;
+}
+
 function recover(cause:unknown){
   // These statuses represent fresh access or exact-record loss and should hide
   // the whole private projection, even when an earlier read succeeded.
@@ -63,11 +69,13 @@ export default async function AdmissionInvoiceReview({params,searchParams}:{
       <a className="button secondary" href={here}>Check this selection again</a>
     </section>:<>
       <p>Review issued invoices belonging to this enrolled student. This does not establish when or why an invoice was created, which academic year it covers, or whether payment settled.</p>
+      {verified?.row&&<p><strong>Enrollment recorded:</strong> <RecordedTime instant={verified.row.enrolledAt}/></p>}
       {options&&<section className="panel" aria-labelledby="admission-invoice-options">
         <h2 id="admission-invoice-options">Issued invoices on this directory page</h2>
         <p>School invoice pages are checked one at a time. A page without matches does not mean there are no invoices for the student.</p>
         {options.rows.length?<ul>{options.rows.map(row=><li key={row.id}>
           <a href={path(query.data.selection,row.id)}>Review issued invoice {row.reference}</a>
+          {row.issuedAt&&<> · Issued at <RecordedTime instant={row.issuedAt}/></>}
         </li>)}</ul>:<p>No matching issued invoice on this page.</p>}
         {(first||next)&&<nav aria-label="Invoice directory pages" className="workspace-tools">
           {first&&<a href={first}>First directory page</a>}
@@ -78,6 +86,7 @@ export default async function AdmissionInvoiceReview({params,searchParams}:{
         <section className="panel" aria-labelledby="admission-invoice-exact">
           <h2 id="admission-invoice-exact">Issued invoice {detail.invoice.reference}</h2>
           <p>This exact issued invoice belongs to the student enrolled on this case.</p>
+          {detail.invoice.issuedAt&&<p><strong>Issued at:</strong> <RecordedTime instant={detail.invoice.issuedAt}/></p>}
           <p><strong>Issued invoice total:</strong> {showMinorAmount(detail.totalMinor,detail.invoice.currencyMinorDigits,detail.invoice.currency)}</p>
           <nav aria-label="Exact invoice links" className="workspace-tools">
             <a href={path(query.data.selection)}>Back to this invoice directory page</a>

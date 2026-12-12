@@ -165,6 +165,50 @@ test('admissions exposes an explicit same-learner offline invoice review to curr
   assert.equal(link(review,/Open exact issued invoice/).pathname,'/workspace/'+school.id+'/fees/invoices/'+matching.id);
 });
 
+test('only verified same-learner issue and enrollment times appear without changing order or attribution',async()=>{
+  const recent={...matching,issuedAt:'2026-12-03T09:30:00.234567+05:30'};
+  const earlier={...matching,id:id(105),reference:'FEE-EARLIER',issuedAt:'2026-12-02T03:00:00Z'};
+  const unrelated={...foreign,issuedAt:'2026-12-04T06:20:00Z'};
+  const rows=[unrelated,draft,recent,earlier];
+  const f=fixture({list:rows,detail:{...invoiceDetail,invoice:recent}}), selection=await f.seal();
+  const exactTime=(html:string,instant:string,text:string)=>{
+    assert.ok(html.includes('<time dateTime="'+instant+'">'+text+'</time>'),'Missing exact recorded time');
+  };
+  const enrollmentText='2026-12-01 01:00:00.123456 UTC';
+  const issueText='2026-12-03 09:30:00.234567 +05:30';
+  const directory=await f.review({selection});
+  exactTime(directory,enrolledDate,enrollmentText);
+  exactTime(directory,recent.issuedAt,issueText);
+  exactTime(directory,earlier.issuedAt,'2026-12-02 03:00:00 UTC');
+  assert.ok(directory.indexOf('FEE-EXACT')<directory.indexOf('FEE-EARLIER'),'Do not infer chronological invoice order');
+  assert.ok(!directory.includes(unrelated.issuedAt));
+  assert.doesNotMatch(directory,/NEVER-DRAFT|NEVER-FOREIGN|first invoice|payment confirmed/i);
+  assert.deepEqual(f.calls,[member,caseRead,enrollmentRead,listed]);
+  const exact=await f.review({selection,invoice:recent.id});
+  exactTime(exact,enrolledDate,enrollmentText);
+  exactTime(exact,recent.issuedAt,issueText);
+  assert.match(exact,/Enrollment recorded:<[/]strong>/);
+  assert.match(exact,/Issued at:<[/]strong>/);
+  assert.match(exact,/does not establish when or why an invoice was created.*whether payment settled/);
+  assert.ok(!exact.includes(earlier.issuedAt));
+  assert.deepEqual(f.calls.slice(4),[member,caseRead,enrollmentRead,invoice,integrity]);
+
+  const unverified=fixture({list:Response.json(rows,{status:206})});
+  const incomplete=await unverified.review({selection});
+  assert.match(incomplete,/No invoice amounts are shown/);
+  for(const time of [enrolledDate,recent.issuedAt,earlier.issuedAt,unrelated.issuedAt])
+    assert.ok(!incomplete.includes(time));
+  assert.deepEqual(unverified.calls,[member,caseRead,enrollmentRead,listed]);
+  const mislabeled=fixture({detail:{...invoiceDetail,invoice:{...recent,state:'DRAFT'}}});
+  const noIssuedTime=await mislabeled.review({selection,invoice:recent.id});
+  assert.match(noIssuedTime,/No invoice amounts are shown/);
+  assert.ok(!noIssuedTime.includes(enrolledDate)&&!noIssuedTime.includes(recent.issuedAt));
+  assert.deepEqual(mislabeled.calls,[member,caseRead,enrollmentRead,invoice]);
+  const outside=fixture({detail:{...invoiceDetail,invoice:unrelated}});
+  await assert.rejects(outside.review({selection,invoice:unrelated.id}),denied);
+  assert.deepEqual(outside.calls,[member,caseRead,enrollmentRead,invoiceBase+'/'+unrelated.id]);
+});
+
 test('a page without matches preserves one opaque paging action, while incomplete or unordered pages do not prove absence',async()=>{
   const f=fixture({list:firstPage.map(row=>({...row,studentId:foreignStudent}))}), selection=await f.seal();
   const page=await f.review({selection});
