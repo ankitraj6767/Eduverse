@@ -124,6 +124,7 @@ part 'school_stock_code_lookup_view.dart';
 part 'school_stock_view.dart';
 part 'staff_leave_view.dart';
 part 'staff_leave_review_view.dart';
+part 'staff_leave_category_labels_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
 part 'student_homework_view.dart';
@@ -184,6 +185,7 @@ enum _WorkspaceArea {
   activeHostelInventory,
   staffLeave,
   staffLeaveReview,
+  staffLeaveLabels,
   staffSurveys,
   staffSurveyDrafts,
   staffSurveyResults,
@@ -353,6 +355,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _hostelAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   final _activeHostelInventory = GlobalKey<_ActiveHostelInventoryViewState>();
   final _staffLeave = GlobalKey<_StaffLeaveViewState>();
+  final _staffLeaveLabels = GlobalKey<_StaffLeaveCategoryLabelsViewState>();
   final _staffLeaveReview = GlobalKey<_StaffLeaveReviewViewState>();
   final _staffSurveys = GlobalKey<_StaffSurveysViewState>();
   final _staffTime = GlobalKey<_OwnStaffTimeScreenState>();
@@ -487,6 +490,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         return;
       } else if (_staffSurveys.currentState?._back() ?? false) {
         return;
+      } else if (_staffLeaveLabels.currentState?._back() ?? false) {
       } else if (_staffLeaveReview.currentState?._back() ?? false) {
         return;
       } else if (_staffLeave.currentState?._back() ?? false) {
@@ -947,6 +951,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffLeaveLabels => _StaffLeaveCategoryLabelsView(
+                  key: _staffLeaveLabels,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.staffLeaveReview => _StaffLeaveReviewView(
                   key: _staffLeaveReview,
                   school: school,
@@ -1088,6 +1097,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   staffLeave: () =>
                       setState(() => _area = _WorkspaceArea.staffLeave),
+                  staffLeaveLabels: () =>
+                      setState(() => _area = _WorkspaceArea.staffLeaveLabels),
                   staffLeaveReview: () =>
                       setState(() => _area = _WorkspaceArea.staffLeaveReview),
                   activeHostelInventory: () =>

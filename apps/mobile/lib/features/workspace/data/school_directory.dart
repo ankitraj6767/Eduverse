@@ -148,6 +148,7 @@ part 'school_stock_alerts.dart';
 part 'school_stock_code_lookup.dart';
 part 'staff_leave.dart';
 part 'staff_leave_review.dart';
+part 'staff_leave_category_labels.dart';
 part 'staff_time.dart';
 part 'staff_followups.dart';
 part 'staff_followup_completion.dart';

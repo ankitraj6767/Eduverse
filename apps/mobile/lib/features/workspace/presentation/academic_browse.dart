@@ -55,6 +55,7 @@ class _SchoolTools extends StatelessWidget {
     required this.activeHostelInventory,
     required this.staffLeave,
     required this.staffLeaveReview,
+    required this.staffLeaveLabels,
     required this.staffSurveys,
     required this.staffSurveyDrafts,
     required this.staffSurveyResults,
@@ -116,6 +117,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback activeHostelInventory;
   final VoidCallback staffLeave;
   final VoidCallback staffLeaveReview;
+  final VoidCallback staffLeaveLabels;
   final VoidCallback staffSurveys;
   final VoidCallback staffSurveyDrafts;
   final VoidCallback staffSurveyResults;
@@ -369,6 +371,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read the school’s permitted operational counts.',
           allowed: true,
           open: operations,
+        ),
+      if (school.canManageStaffLeaveLabels)
+        _tool(
+          icon: Icons.category_outlined,
+          label: 'Manage leave category labels',
+          description: 'Rename a current leave category for future requests.',
+          allowed: true,
+          open: staffLeaveLabels,
         ),
       if (school.canRequestStaffLeave)
         _tool(
