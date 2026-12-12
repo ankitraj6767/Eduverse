@@ -548,6 +548,46 @@ test('ordinary review loader treats missing pointers, invalid JSON and wrong med
   assert.deepEqual(await complete.reviewApi.reviewedReport(token,reportScope),approved);
 });
 
+test('exact staff report review rejects grade labels on non-scored marks before permitting release', async () => {
+  const captured = {
+    examId: id(34), markVersion: 1, examTitle: 'Synthetic exam', subjectLabel: 'Math', maximumPoints: 10,
+  };
+  const withExam = (exam: unknown) => ({
+    ...approved, current: { ...approved.current, content: {
+      ...approved.current.content, sections: [{ kind: 'EXAM_RESULTS', heading: 'Exam results' }], exams: [exam],
+    } },
+  });
+  const envelope = (payload: unknown) => Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
+
+  for (const status of ['ABSENT', 'EXEMPT']) {
+    const nonScored = { ...captured, status, points: null };
+    const contradictory = withExam({ ...nonScored, gradeLabel: 'Synthetic distinction' });
+    const reader = wire(approved, afterRelease, { readEnvelope: envelope(contradictory) });
+    await assert.rejects(reader.reviewApi.reviewedReport(token, reportScope), reader.reviewApi.isReportReviewReadUnavailable);
+    assert.deepEqual(reader.requests, [['GET', null]]);
+
+    const attempted = wire(approved, afterRelease, { readEnvelope: envelope(contradictory) });
+    const result = await attempted.actions.saveReportReview(reportScope, confirm('RELEASE', 2));
+    assert.equal(result.kind, 'error');
+    assert.match(result.message ?? '', /current report review could not be checked/);
+    assert.deepEqual(attempted.requests, [['GET', null]]);
+    assert.deepEqual(attempted.revalidations, []);
+
+    for (const exam of [nonScored, { ...nonScored, gradeLabel: null }]) {
+      const good = withExam(exam);
+      const readable = wire(approved, afterRelease, { readEnvelope: envelope(good) });
+      assert.deepEqual(await readable.reviewApi.reviewedReport(token, reportScope), good);
+      assert.deepEqual(readable.requests, [['GET', null]]);
+    }
+  }
+  for (const gradeLabel of ['Synthetic distinction', null]) {
+    const good = withExam({ ...captured, status: 'SCORED', points: 8, gradeLabel });
+    const readable = wire(approved, afterRelease, { readEnvelope: envelope(good) });
+    assert.deepEqual(await readable.reviewApi.reviewedReport(token, reportScope), good);
+    assert.deepEqual(readable.requests, [['GET', null]]);
+  }
+});
+
 test('missing review receipt pointers never confirm an approval or withdrawal that should explicitly return null', async () => {
   const previous = {...report, review:{...state,releasedVersion:null}};
   const accepted = {...afterApprove, review:{...afterApprove.review,releasedVersion:null}};

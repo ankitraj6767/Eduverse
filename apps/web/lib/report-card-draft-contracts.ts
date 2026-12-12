@@ -35,8 +35,9 @@ const snapshotExam = z.object({
   points: points.nullish().transform((value) => value ?? null),
   maximumPoints: points.refine((value) => value >= 0.01),
   gradeLabel: z.string().trim().max(80).nullish(),
-}).refine(({ status, points: earned, maximumPoints }) =>
-  status === 'SCORED' ? earned !== null && earned <= maximumPoints : earned === null);
+}).refine(({ status, points: earned, maximumPoints, gradeLabel }) =>
+  status === 'SCORED' ? earned !== null && earned <= maximumPoints :
+    earned === null && (gradeLabel ?? null) === null);
 const snapshotAttendance = z.object({
   status: z.enum(['PRESENT', 'ABSENT', 'LATE', 'EXCUSED']),
   recordedDays: z.number().int().min(1).max(2147483647),
