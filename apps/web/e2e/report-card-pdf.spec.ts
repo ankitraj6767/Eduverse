@@ -21,6 +21,7 @@ test.beforeEach(async ({ request }) => { await resetReportFixture(request); });
 test.afterEach(async ({ request }) => { await resetReportFixture(request); });
 
 test('explicit authorized PDF download returns only a complete bounded private attachment; busy, malformed and unconfirmed results offer print', async ({ page, context, request }) => {
+  await page.addInitScript(() => { window.print = () => { document.documentElement.dataset.printedReport = 'yes'; }; });
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await page.goto('/workspace');
   await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
@@ -62,7 +63,13 @@ test('explicit authorized PDF download returns only a complete bounded private a
     expect(denied.headers()['content-type']).toMatch(/^application\/json/);
     expect(denied.headers()['content-disposition']).toBeUndefined();
     await expect(page.getByRole('alert').filter({ hasText: 'You can print the report instead.' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Print report card' })).toBeVisible();
+    const print = page.getByRole('button', { name: 'Print report card' });
+    await expect(print).toBeVisible();
+    await expect(page.getByRole('article', { name: 'Released report card' })).toBeVisible();
+    if (mode === 'busy') {
+      await print.click();
+      await expect(page.locator('html')).toHaveAttribute('data-printed-report', 'yes');
+    }
     await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
   }
 });
@@ -129,6 +136,8 @@ test('an open guardian PDF control denies the exact download after the link is r
   expect(revoked.headers()['content-type']).toMatch(/^application\/json(?:;|$)/);
   expect(revoked.headers()['content-disposition']).toBeUndefined();
   await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Print report card' })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as Window & { eduverseRevokedPdfBody?: unknown }).eduverseRevokedPdfBody),
     { timeout: 5000 }).toEqual({ message: 'That exact released report is no longer available.' });
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
@@ -227,6 +236,9 @@ test('an open guardian PDF control cannot follow a newer release until the guard
     expect(stale.headers()['content-type']).not.toContain('application/pdf');
     expect(stale.headers()['content-disposition']).toBeUndefined();
     await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Print report card' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Check the released reports list' })).toHaveAttribute('href', list);
     expect(new URL(page.url()).searchParams.get('version')).toBe('2');
     expect(downloadVersions).toEqual(['2', '2']);
     expect(browserDownloads).toBe(1);
@@ -243,6 +255,7 @@ test('an open guardian PDF control cannot follow a newer release until the guard
     await expect(replacement).toHaveAttribute('href', report.replace('version=2', 'version=3'));
     await replacement.click();
     await expect(card).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Print report card' })).toBeEnabled();
     await expect(button).toBeEnabled();
     expect(await pdfUses()).toBe(before + 1);
     expect(downloadVersions).toEqual(['2', '2']);

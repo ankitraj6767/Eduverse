@@ -135,7 +135,8 @@ function scenario(reproof: 403 | 503 | 'timeout' | 'newer' | 'wrong-term' | 'unc
         return { reportAvailabilitySession: async () => { availabilityReads++; return null; } };
       if (path === resolve(web, 'lib/family-report-availability-ticket')) return {};
       if (name === './availability-check') return { ReportAvailabilityCheck: () => createElement('b', null, 'Availability control') };
-      if (name === './pdf-button') return { ReportPdfButton: () => createElement('button', null, 'Download PDF') };
+      if (name === './pdf-button') return { ReportPdfButton: ({ children, printControl }: { children?: ReactNode; printControl?: ReactNode }) =>
+        [createElement('button', { key: 'download' }, 'Download PDF'), createElement('div', { key: 'report' }, printControl, children)] };
       if (name === '../../../mark') return { EduverseMark: () => null };
       return load([path, path + '.ts', path + '.tsx'].find(existsSync) ?? path);
     };

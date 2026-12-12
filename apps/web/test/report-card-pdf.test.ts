@@ -126,8 +126,10 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   });
   return {requests,changes,fired,opened,revoked,removed,timers,deadlines,
     expireAttempt(){const attempt=[...deadlines.entries()];assert.equal(attempt.length,1);deadlines.delete(attempt[0][0]);attempt[0][1]();},
-    render(url:string,listUrl='/workspace/'+id+'/my-report-cards?mode=student'){
-      nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url,listUrl}));},
+    render(url:string,listUrl='/workspace/'+id+'/my-report-cards?mode=student',withReport=false){
+      const printable=withReport ? {printControl:createElement('button',null,'Print report card'),
+        children:createElement('article',null,'Synthetic verified report')} : {};
+      nextRef=0;return renderToStaticMarkup(createElement(exports.ReportPdfButton,{url,listUrl,...printable}));},
     currentHandler(){assert.ok(handler);return handler;},
     pagehide(){history.get('pagehide')?.();},
     unmount(){cleanup?.();cleanup=undefined;},
@@ -409,17 +411,36 @@ test('the unhydrated guardian download control remains natively disabled',()=>{
   assert.deepEqual(f.requests,[]);
 });
 
+test('late 404 from an earlier child does not conceal or disable the current report',async()=>{
+  const late=delayed<ReturnType<typeof pdfReply>>();
+  const f=browser(async()=>late.result);
+  const oldPath=pdfPath.replace('mode=student','mode=children&child='+id);
+  const nextPath=oldPath.replace('child='+id,'child=12f96c77-4e5e-4284-9c34-000000000002');
+  f.render(oldPath,undefined,true);
+  const pending=f.currentHandler()();
+  assert.match(f.render(nextPath,undefined,true),/Synthetic verified report/);
+  assert.equal(f.requests[0].signal?.aborted,true);
+  late.finish({...pdfReply(async()=>assert.fail('late denial has no body')),status:404});
+  await pending;
+  const active=f.render(nextPath,undefined,true);
+  assert.match(active,/Synthetic verified report/);
+  assert.match(active,/Print report card/);
+  assert.doesNotMatch(active,/no longer available|aria-disabled/);
+  assert.equal(f.requests.length,1);
+});
+
 test('a definite stale report stops repeat download and opens the exact released list without reading a body',async()=>{
   const reportListUrl='/workspace/'+id+'/my-report-cards?mode=children&after='+id;
   const failure=(status:number)=>({...pdfReply(async()=>assert.fail('this status must not read any document body')),status});
   let status=404;
   const f=browser(async()=>failure(status));
-  f.render(pdfPath,reportListUrl);
+  assert.match(f.render(pdfPath,reportListUrl,true),/Synthetic verified report/);
   const queued=f.currentHandler();
   await queued();
   await queued();
   assert.equal(f.requests.length,1,'a queued old activation for the definite stale result must not retry');
-  const stale=f.render(pdfPath,reportListUrl);
+  const stale=f.render(pdfPath,reportListUrl,true);
+  assert.doesNotMatch(stale,/Synthetic verified report|Print report card/);
   assert.match(stale, /That released report is no longer available/);
   assert.match(stale,/<button[^>]*aria-disabled="true"/);
   assert.doesNotMatch(stale.match(/<button[^>]*>/)?.[0]??'',/ disabled=|tabindex="-1"/i);
@@ -432,9 +453,11 @@ test('a definite stale report stops repeat download and opens the exact released
   for(const transient of [403,503]){
     status=transient;
     const retry=browser(async()=>failure(status));
-    retry.render(pdfPath,reportListUrl);
+    retry.render(pdfPath,reportListUrl,true);
     await retry.currentHandler()();
-    const retryMarkup=retry.render(pdfPath,reportListUrl);
+    const retryMarkup=retry.render(pdfPath,reportListUrl,true);
+    assert.match(retryMarkup,/Synthetic verified report/);
+    assert.match(retryMarkup,/Print report card/);
     assert.doesNotMatch(retryMarkup,/Check the released reports list|aria-disabled="true"/);
     await retry.currentHandler()();
     assert.equal(retry.requests.length,2);

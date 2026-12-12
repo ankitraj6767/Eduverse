@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
 
 const subscribe = () => () => {};
@@ -11,7 +11,9 @@ const downloadTimeout = 60_000;
 const timeoutMessage = 'The download timed out. Try again or print the report instead.';
 type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'stale' | 'started'; message?: string };
 
-export function ReportPdfButton({ url, listUrl }: { url: string; listUrl: string }) {
+export function ReportPdfButton({ url, listUrl, controlsClassName, backControl, printControl, children }: {
+  url: string; listUrl: string; controlsClassName?: string; backControl?: ReactNode; printControl?: ReactNode; children?: ReactNode;
+}) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [download, setDownload] = useState<DownloadState>({ url, state: 'idle' });
   const result: DownloadState = download.url === url ? download : { url, state: 'idle' };
@@ -124,13 +126,20 @@ export function ReportPdfButton({ url, listUrl }: { url: string; listUrl: string
     }
   }
 
-  return <>
+  const controls = <>
+    {backControl}
     {/* Keep the activated control focusable while the pending attempt is guarded above. */}
     <button type="button" className="button" disabled={!ready} aria-disabled={pending || stale || undefined} onClick={start}>
       {pending ? 'Preparing PDF…' : 'Download PDF'}
     </button>
+    {!stale && printControl}
     {result.message && <p role={result.state === 'error' || stale ? 'alert' : 'status'}
       className={result.state === 'error' || stale ? 'alert' : 'hint'}>{result.message}
       {stale && <> <a href={listUrl}>Check the released reports list</a></>}</p>}
+  </>;
+  return <>
+    {controlsClassName ? <div className={controlsClassName}>{controls}</div> : controls}
+    {/* A definitive same-request denial also retires this document's printable copy. */}
+    {!stale && children}
   </>;
 }

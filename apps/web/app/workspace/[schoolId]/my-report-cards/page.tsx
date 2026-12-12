@@ -139,6 +139,10 @@ export default async function MyReportCardsPage({ params, searchParams }: {
   const route = (values: FamilyReportQuery = {}) => familyReportUrl(school.id, values);
   const inMode = { mode, child, childAfter };
   const reportPage = { ...inMode, after };
+  const exactPdfUrl = details && selected && mode ? base + '/pdf?' + new URLSearchParams({
+    mode, report: selected.cursor, version: String(selected.version),
+    ...(child ? { child } : {}), ...(childAfter ? { childAfter } : {}), ...(after ? { after } : {}),
+  }) : null;
   const retryReportAfterListOutage = temporaryListFailure && report && version !== undefined
     ? route({ ...reportPage, report, version }) : undefined;
   const lastReport = page.at(-1);
@@ -251,17 +255,12 @@ export default async function MyReportCardsPage({ params, searchParams }: {
         <Pagination label="Report card pages" first={after && route(inMode)} next={records.length > FAMILY_REPORT_PAGE && lastReport ?
           route({ ...inMode, after: lastReport.cursor }) : undefined} />
       </section>}
-      {details && selected && mode && <>
-        <div className={styles.controls}>
-          <a className="button secondary" href={route(reportPage)}>Back to released reports</a>
-          <ReportPdfButton listUrl={route(reportPage)} url={base + '/pdf?' + new URLSearchParams({
-            mode, report: selected.cursor, version: String(selected.version),
-            ...(child ? { child } : {}), ...(childAfter ? { childAfter } : {}), ...(after ? { after } : {}),
-          })} />
-          <PrintReport />
-        </div>
+      {details && exactPdfUrl && <ReportPdfButton key={exactPdfUrl} listUrl={route(reportPage)} url={exactPdfUrl}
+        controlsClassName={styles.controls}
+        backControl={<a className="button secondary" href={route(reportPage)}>Back to released reports</a>}
+        printControl={<PrintReport />}>
         <ReportSheet report={details} schoolName={school.displayName} />
-      </>}
+      </ReportPdfButton>}
     </main>
   </div>;
 }
