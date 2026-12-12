@@ -493,6 +493,7 @@ class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
         ),
         if (_expanded)
           _WorkspacePager<LinkedClosureChildrenPage, LinkedChildCursor>(
+            keepPositionOnRefresh: true,
             load: (after, cancel) => widget.runtime.directory
                 .linkedClosureChildren(
                   widget.school,

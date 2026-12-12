@@ -242,6 +242,100 @@ void main() {
     expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
   });
 
+  testWidgets(
+    'linked closure chooses again from the same freshly verified later child page',
+    (tester) async {
+      String precedingId(int i) =>
+          '665a8ad5-5474-4ce3-95a8-${i.toString().padLeft(12, '0')}';
+      final preceding = List.generate(
+        SchoolDirectory.pageSize,
+        (i) => _child(precedingId(i + 1), 'Synthetic preceding child ${i + 1}'),
+      );
+      final after = precedingId(preceding.length);
+      const selectedName = 'Synthetic later-page child';
+      var checks = 0;
+      var stillLinked = true;
+      final adapter = _ClosureAdapter(
+        (r) {
+          if (r.path != _linkedChildren) return standard(r);
+          final cursor = r.queryParameters['after'];
+          if (cursor == null) return (200, preceding);
+          expect(cursor, after);
+          return (200, stillLinked ? [_child(_firstChild, selectedName)] : []);
+        },
+        () => _closureResponse(status: ++checks == 1 ? 503 : 200),
+        pointPath: _linkedClosureRead,
+      );
+      await mountCalendar(tester, adapter);
+      await fillDates(tester, _start, _end);
+      await tapInList(tester, 'Show published calendar');
+      expect(adapter.requests.where((r) => r.path == _linkedChildren), isEmpty);
+      await tapInList(tester, 'Check for a linked child');
+      await tapInList(tester, 'Next page', 280);
+      await tapInList(tester, selectedName);
+      expect(
+        find.textContaining('This does not mean school is open'),
+        findsOneWidget,
+      );
+      expect(find.text(selectedName), findsNothing);
+      final begin = adapter.requests.length;
+      await tapInList(tester, 'Choose a linked child again');
+      expect(find.text(selectedName), findsOneWidget);
+      expect(find.text('Page 2'), findsOneWidget);
+      expect(
+        adapter.requests
+            .skip(begin)
+            .map((r) => (r.path, r.queryParameters['after'])),
+        [(_linkedChildren, after)],
+      );
+      expect(checks, 1);
+
+      final deliberate = adapter.requests.length;
+      await tapInList(tester, selectedName);
+      expect(
+        find.textContaining('still recorded for the selected child'),
+        findsOneWidget,
+      );
+      expect(
+        adapter.requests
+            .skip(deliberate)
+            .map((r) => (r.path, r.queryParameters['after'])),
+        [
+          (_linkedChildren, after),
+          (_membership, null),
+          (_calendar, null),
+          (_linkedClosureRead, null),
+          (_linkedChildren, after),
+        ],
+      );
+      expect(
+        adapter.requests
+            .skip(deliberate)
+            .singleWhere((r) => r.path == _calendar)
+            .queryParameters,
+        {'from': _start, 'to': _end, 'limit': SchoolDirectory.pageSize},
+      );
+      expect(checks, 2);
+      stillLinked = false;
+      final fresh = adapter.requests.length;
+      await tapInList(tester, 'Choose a linked child again');
+      expect(find.text('No linked children on this page.'), findsOneWidget);
+      expect(find.text(selectedName), findsNothing);
+      expect(
+        find.textContaining('still recorded for the selected child'),
+        findsNothing,
+      );
+      expect(
+        adapter.requests
+            .skip(fresh)
+            .map((r) => (r.path, r.queryParameters['after'])),
+        [(_linkedChildren, after)],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('guardian closure 404 stays neutral until a fresh exact check', (
     tester,
   ) async {
