@@ -91,7 +91,7 @@ class _StaffGradeScalesViewState extends State<_StaffGradeScalesView> {
             signOut: runtime.session.signOut,
             errorTitle: 'Grading thresholds could not be loaded',
             content: (bands, page, first, _) => _List(
-              count: bands.length + 2,
+              count: bands.length + 3,
               item: (_, index) {
                 if (index == 0) {
                   return _Heading(
@@ -107,7 +107,15 @@ class _StaffGradeScalesViewState extends State<_StaffGradeScalesView> {
                     label: 'Refresh thresholds',
                   );
                 }
-                final band = bands[index - 2];
+                if (index == 2) {
+                  return _StaffGradeExample(
+                    // Any refreshed list has a new proof identity, even if its
+                    // values are unchanged or its load finishes in one frame.
+                    key: ObjectKey(bands),
+                    bands: bands,
+                  );
+                }
+                final band = bands[index - 3];
                 return Card(
                   child: ListTile(
                     title: Text(band.label),
@@ -119,6 +127,115 @@ class _StaffGradeScalesViewState extends State<_StaffGradeScalesView> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _StaffGradeExample extends StatefulWidget {
+  const _StaffGradeExample({required this.bands, super.key});
+
+  final List<StaffGradeBand> bands;
+
+  @override
+  State<_StaffGradeExample> createState() => _StaffGradeExampleState();
+}
+
+class _StaffGradeExampleState extends State<_StaffGradeExample> {
+  final _earned = TextEditingController();
+  final _maximum = TextEditingController();
+  bool _open = false;
+  bool _invalid = false;
+  StaffGradeBand? _matched;
+
+  @override
+  void dispose() {
+    _earned.dispose();
+    _maximum.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    if (_matched == null && !_invalid) return;
+    setState(() {
+      _matched = null;
+      _invalid = false;
+    });
+  }
+
+  void _check() {
+    final matched = previewStaffGradeBand(
+      widget.bands,
+      _earned.text,
+      _maximum.text,
+    );
+    setState(() {
+      _invalid = matched == null;
+      _matched = matched;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_open) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: () => setState(() => _open = true),
+          child: const Text('Preview an example grade'),
+        ),
+      );
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 10,
+          children: [
+            const Text(
+              'Example only for this scale version. Not an official result or '
+              'a student record. Nothing is saved or sent.',
+            ),
+            TextField(
+              controller: _earned,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Example points earned',
+              ),
+              onChanged: (_) => _clear(),
+            ),
+            TextField(
+              controller: _maximum,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Example maximum points',
+              ),
+              onChanged: (_) => _clear(),
+            ),
+            FilledButton(
+              onPressed: _check,
+              child: const Text('Check example grade'),
+            ),
+            if (_invalid)
+              Semantics(
+                liveRegion: true,
+                child: const Text(
+                  'Enter 0 to 999999.99 with up to two decimal places. '
+                  'Maximum points must be positive and at least the points earned.',
+                ),
+              ),
+            if (_matched case final matched?)
+              Semantics(
+                liveRegion: true,
+                child: Text('Example grade: ${matched.label}'),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

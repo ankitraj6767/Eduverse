@@ -9,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable, TextField;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -286,14 +287,166 @@ void main() {
       expect(find.text('Minimum: 90.01%'), findsOneWidget);
       expect(find.text('Distinction'), findsOneWidget);
       expect(find.text('Edit grading scale'), findsNothing);
+      Future<void> checkExample() async {
+        await tester.tap(find.text('Preview an example grade'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).at(0), '100');
+        await tester.enterText(find.byType(TextField).at(1), '100');
+        final check = find.text('Check example grade');
+        await tester.ensureVisible(check);
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        expect(find.text('Example grade: Distinction'), findsOneWidget);
+      }
+
+      final refresh = find.text('Refresh thresholds');
+      await checkExample();
+      await tester.scrollUntilVisible(
+        refresh,
+        -110,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(find.text('Preview an example grade'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Example grade: Distinction'), findsNothing);
+
+      await checkExample();
       revoked = true;
-      await tester.tap(find.text('Refresh thresholds'));
+      await tester.scrollUntilVisible(
+        refresh,
+        -110,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(refresh);
       await tester.pumpAndSettle();
       expect(find.text('Access no longer available'), findsOneWidget);
       expect(find.text('Distinction'), findsNothing);
-      expect(adapter.requests.where((r) => r.path == _detail), hasLength(1));
+      expect(find.text('Example grade: Distinction'), findsNothing);
+      expect(find.text('Preview an example grade'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _detail), hasLength(2));
     },
   );
+
+  testWidgets(
+    'example grade uses the exact selected scale with no traffic or rounding',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [_a]),
+          _aList => (200, [_row(1)]),
+          _detail => (200, _exact()),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      expect(find.text('Preview an example grade'), findsNothing);
+      await tester.tap(find.text('School scale 1'));
+      await tester.pumpAndSettle();
+      final preview = find.text('Preview an example grade');
+      expect(preview, findsOneWidget);
+      await tester.tap(preview);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Not an official result'), findsOneWidget);
+      final before = List.of(adapter.requests);
+      final earnedField = find.byType(TextField).at(0);
+      final maximumField = find.byType(TextField).at(1);
+      final check = find.text('Check example grade');
+      for (final (earned, maximum, grade) in [
+        ('134', '400', 'Pass'),
+        ('133.99', '400', 'Below pass'),
+        ('90.01', '100', 'Distinction'),
+        ('90.00', '100', 'Pass'),
+        ('0', '999999.99', 'Below pass'),
+        ('999999.99', '999999.99', 'Distinction'),
+        ('0', '0', null),
+        ('-1', '100', null),
+        ('11', '10', null),
+        ('1000000', '1000000', null),
+        ('12.345', '100', null),
+        ('1e1', '100', null),
+      ]) {
+        await tester.ensureVisible(earnedField);
+        await tester.enterText(earnedField, earned);
+        await tester.enterText(maximumField, maximum);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Example grade: '), findsNothing);
+        await tester.ensureVisible(check);
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        if (grade == null) {
+          expect(
+            find.textContaining('Maximum points must be positive'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('Example grade: '), findsNothing);
+        } else {
+          expect(find.text('Example grade: $grade'), findsOneWidget);
+          expect(
+            find.textContaining('Maximum points must be positive'),
+            findsNothing,
+          );
+        }
+      }
+      expect(adapter.requests, before);
+      expect(
+        adapter.requests.every((request) => request.method == 'GET'),
+        isTrue,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Workspace hidden'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining('Example grade: '), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('a ranged scale detail cannot authorize an example preview', (
+    tester,
+  ) async {
+    var ranged = true;
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        membershipPath => (200, [_a]),
+        _aList => (200, [_row(1)]),
+        _detail => (200, _exact()),
+        _ => (404, null),
+      },
+    );
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (ranged && response.requestOptions.path == _detail) {
+            response.headers.set('Content-Range', 'items 0-0/2');
+          }
+          handler.next(response);
+        },
+      ),
+    );
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    await tester.tap(find.text('School scale 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Grading thresholds could not be loaded'), findsOneWidget);
+    expect(find.text('Distinction'), findsNothing);
+    expect(find.text('Preview an example grade'), findsNothing);
+    ranged = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Preview an example grade'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.path == _detail), hasLength(2));
+    expect(
+      adapter.requests.every((request) => request.method == 'GET'),
+      isTrue,
+    );
+  });
 
   testWidgets(
     'changing school while exact detail awaits cancels and ignores late bands',

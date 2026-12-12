@@ -30,6 +30,35 @@ final class StaffGradeBand {
   }
 }
 
+final _exampleGradePoints = RegExp(r'^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$');
+
+int? _exampleGradePointsHundredths(String input) {
+  final value = input.trim();
+  final match = _exampleGradePoints.firstMatch(value);
+  if (match == null || match.end != value.length) return null;
+  final parts = value.split('.');
+  return int.parse(parts.first) * 100 +
+      (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
+}
+
+/// Applies the native minimum-percent rule to example points only.
+StaffGradeBand? previewStaffGradeBand(
+  List<StaffGradeBand> verifiedBands,
+  String earnedPoints,
+  String maximumPoints,
+) {
+  final earned = _exampleGradePointsHundredths(earnedPoints);
+  final maximum = _exampleGradePointsHundredths(maximumPoints);
+  if (earned == null || maximum == null || maximum == 0 || earned > maximum) {
+    return null;
+  }
+  // Match ExamMarks' exact cross multiplication, without rounding a ratio.
+  for (final band in verifiedBands) {
+    if (earned * 10000 >= maximum * band._hundredths) return band;
+  }
+  return null;
+}
+
 final class StaffGradeScalesCursor {
   const StaffGradeScalesCursor._(this._scope, this._id);
   final _StaffGradeScope _scope;
@@ -161,6 +190,13 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
       if (!live()) {
         transport.cancel();
         throw _signedOut;
+      }
+      if (id != null &&
+          response.headers.map.keys.any(
+            (name) => name.toLowerCase() == 'content-range',
+          )) {
+        transport.cancel();
+        throw _invalid;
       }
       final body = response.data;
       if (body == null) throw _invalid;
