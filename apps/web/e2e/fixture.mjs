@@ -661,6 +661,11 @@ const personalCalendarCalls = [];
 // Only this Ordinary Web test opts in; do not change the shared calendar rows otherwise.
 let personalClosureMode = null;
 let personalClosurePointReads = 0;
+let linkedClosureFixtureEnabled = false;
+let linkedClosureChildReads = 0;
+let linkedClosurePointReads = 0;
+const linkedClosureChildA = '13abc421-2590-4820-bb81-000000000001';
+const linkedClosureChildB = '13abc421-2590-4820-bb81-000000000002';
 const personalSchoolClosure = {
   id: '23abc421-2590-4820-bb81-000000000001', tenant: school, scope: 'school', state: 'PUBLISHED',
   title: 'Recorded school-wide closure', kind: 'CLOSURE',
@@ -2012,6 +2017,16 @@ const requestHandler = async (request, response) => {
   if (path.pathname === myTimetableCoverFixture.tracePath) return myTimetableCoverFixture.health(request, read, json);
   if (await myTimetableCoverFixture.api(path, request, read, json, response)) return;
   if (path.pathname === '/health/my-calendar') return json(200, personalCalendarCalls);
+  if (path.pathname === '/health/my-calendar-linked-closure') {
+    if (request.method === 'POST') {
+      const input = JSON.parse(await read(request));
+      if (typeof input.enabled !== 'boolean') return json(400, {});
+      linkedClosureFixtureEnabled = input.enabled;
+      linkedClosureChildReads = 0;
+      linkedClosurePointReads = 0;
+    } else if (request.method !== 'GET') return json(405, {});
+    return json(200, { childReads: linkedClosureChildReads, pointReads: linkedClosurePointReads });
+  }
   if (path.pathname === '/health/my-calendar-closure') {
     if (request.method === 'POST') {
       const { mode } = JSON.parse(await read(request));
@@ -2427,6 +2442,17 @@ const requestHandler = async (request, response) => {
     if (personalClosureMode === 'point-partial') response.setHeader('Content-Range', 'items 0-0/2');
     return json(personalClosureMode === 'point-partial' ? 206 : 200, { id, startsOn, endsOn, scope: 'SCHOOL_WIDE' });
   }
+  const linkedClosurePoint = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar\/children\/([0-9a-f-]+)\/closures\/([0-9a-f-]+)$/);
+  if (linkedClosureFixtureEnabled && linkedClosurePoint) {
+    const [, tenant, child, id] = linkedClosurePoint;
+    const closure = personalCalendarRows.find((row) => row.title === 'Linked class closure');
+    if (request.method !== 'GET') return json(405, {});
+    response.setHeader('Cache-Control', 'no-store');
+    if (!family || tenant !== school || id !== closure.id || path.search) return json(404, {});
+    linkedClosurePointReads++;
+    if (child !== linkedClosureChildA) return json(404, {});
+    return json(200, { id, startsOn: closure.startsOn, endsOn: closure.endsOn, scope: 'RECORDED_CLASS' });
+  }
   const personalCalendarRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-calendar$/);
   if (personalCalendarRoute) {
     const [, tenant] = personalCalendarRoute;
@@ -2685,6 +2711,15 @@ const requestHandler = async (request, response) => {
     return json(200, [{ id: school, slug: 'orchard', displayName: orchard.displayName, permissions: [] }]);
   if (student && path.pathname === '/api/v1/schools/' + school + '/my-children') return json(200, []);
   if (family && path.pathname === '/api/v1/schools/' + school + '/my-children') {
+    if (linkedClosureFixtureEnabled) {
+      if (request.method !== 'GET') return json(405, {});
+      linkedClosureChildReads++;
+      const after = path.searchParams.get('after') || '';
+      return json(200, [
+        { studentId: linkedClosureChildA, displayName: 'Synthetic calendar child A' },
+        { studentId: linkedClosureChildB, displayName: 'Synthetic calendar child B' },
+      ].filter(({ studentId }) => studentId > after).slice(0, Number(path.searchParams.get('limit') || '50')));
+    }
     const selected = { studentId: fixtureStudentId, displayName: 'Synthetic Learner' };
     const sibling = { studentId: 'd36ab583-65cb-4dd6-82fa-afc117433481', displayName: 'Synthetic sibling canary' };
     if (familyReportLinkProof === 'outage') return json(503, { message: 'Synthetic linkage failure canary' });

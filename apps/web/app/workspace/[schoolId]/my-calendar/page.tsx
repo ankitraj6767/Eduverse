@@ -4,6 +4,7 @@ import { ApiError } from '../../../../lib/api';
 import { IncompleteMyCalendarPage, readPersonalCalendarPage } from '../../../../lib/my-calendar-api';
 import { canCheckOwnSchoolClosure, schoolClosureUrl, sealOwnSchoolClosure } from '../../../../lib/member-school-closure';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
+import { linkedClosureOrigin, linkedClosureUrl } from '../../../../lib/linked-school-closure';
 import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
 import { key } from '../../../../lib/auth';
 import { getMemberEventCaps } from '../../../../lib/member-event-registration-api';
@@ -44,6 +45,11 @@ export default async function MyCalendarPage({ params, searchParams }: {
       {kind:'event',event:row.id,range}))] as const)) : []);
   const schoolWideRows = received.kind === 'received' ? received.explicitSchoolWideRows : null;
   const closureRows = rows.filter((row) => row.kind === 'CLOSURE' && schoolWideRows?.has(row.id));
+  const linkedClosureLinks = new Map(range ? await Promise.all(rows.flatMap((row) => {
+    const origin = linkedClosureOrigin(row, schoolWideRows?.has(row.id) === true, range);
+    return origin ? [linkedClosureUrl(key(), token, school.id, { kind: 'children', origin })
+      .then((href) => [row.id, href] as const)] : [];
+  })) : []);
   const ownClosureLinks = new Map(range && closureRows.length && await canCheckOwnSchoolClosure(token, school.id)
     ? await Promise.all(closureRows.map(async (row) => [row.id, schoolClosureUrl(school.id,
         await sealOwnSchoolClosure(key(), token, school.id, {
@@ -87,6 +93,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
               aria-label={'View registration for ' + row.title}>View registration</a>}
             {row.kind === 'CLOSURE' && (row.classLabel !== null || schoolWideRows?.has(row.id)) &&
               <p className="hint">Attendance marking is closed for these dates in the indicated scope.</p>}
+            {linkedClosureLinks.has(row.id) && <a className="button secondary" href={linkedClosureLinks.get(row.id)}
+              referrerPolicy="no-referrer">Check closure for a linked child</a>}
             {ownClosureLinks.has(row.id) && <a className="button secondary" href={ownClosureLinks.get(row.id)}>
               Verify published closure
             </a>}

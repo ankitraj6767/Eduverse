@@ -71,7 +71,7 @@ function fixture(rows: unknown[], status = 200, inSchool = true) {
       if(name.endsWith('.module.css'))return {form:'form',panel:'panel',results:'results',table:'table'};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:()=>Buffer.alloc(32,47)};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(

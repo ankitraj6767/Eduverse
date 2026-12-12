@@ -182,3 +182,46 @@ test.describe('exact own school-wide closure', () => {
     expect((await (await request.get(closureStats)).json()).pointReads).toBe(0);
   });
 });
+
+test('a guardian verifies a recorded closure for one explicitly chosen linked child', async ({ context, page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/my-calendar-linked-closure';
+  const trace = async () => await (await request.get(control)).json();
+  expect((await request.post(control, { data: { enabled: true } })).ok()).toBe(true);
+  try {
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      return url.hostname === '127.0.0.1' && ['3024', '8024'].includes(url.port) ? route.continue() : route.abort();
+    });
+    await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+    await login(page);
+    await page.goto(base + dates);
+    const row = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Linked class closure', exact: true }) });
+    await expect(row).toBeVisible();
+    expect(await trace()).toEqual({ childReads: 0, pointReads: 0 });
+    const action = row.getByRole('link', { name: 'Check closure for a linked child', exact: true });
+    await expect(action).toBeVisible();
+    await action.click();
+    const picker = page.getByRole('region', { name: 'Choose a linked child' });
+    await expect(picker).toBeVisible();
+    await expect(picker.locator('time')).toHaveCount(0);
+    expect(await trace()).toEqual({ childReads: 1, pointReads: 0 });
+    await picker.getByRole('link', { name: /Synthetic calendar child A/ }).click();
+    const confirmed = page.getByRole('region', { name: 'Closure recorded for the selected child' });
+    await expect(confirmed.locator('time')).toHaveText(['2025-09-02', '2025-09-03']);
+    await expect(confirmed).not.toContainText(/Synthetic calendar child|Linked class closure/);
+    expect(await trace()).toEqual({ childReads: 3, pointReads: 1 });
+    await confirmed.getByRole('link', { name: 'Choose a linked child again' }).click();
+    await picker.getByRole('link', { name: /Synthetic calendar child B/ }).click();
+    const unavailable = page.getByRole('region', { name: 'Closure could not be verified for a linked child' });
+    await expect(unavailable).toBeVisible();
+    await expect(unavailable.locator('time')).toHaveCount(0);
+    await expect(unavailable).not.toContainText(/Synthetic calendar child|Linked class closure/);
+    expect(await trace()).toEqual({ childReads: 5, pointReads: 2 });
+    await unavailable.getByRole('link', { name: 'Back to this calendar page' }).click();
+    await expect(row).toBeVisible();
+    expect(new URL(page.url()).search).toBe(dates);
+    expect(await trace()).toEqual({ childReads: 5, pointReads: 2 });
+  } finally {
+    expect((await request.post(control, { data: { enabled: false } })).ok()).toBe(true);
+  }
+});

@@ -30,10 +30,10 @@ const calendarCaps='/api/v1/schools/'+school+'/calendar-event-registration/capab
 const ownSeatPath=calendarPath+'/events/'+calendarEvent.id+'/registration';
 function fixture({
   signedIn = true, session = token, status = 200, calendar, own = () => new Response(null,{status:404}),
-  exact = () => new Response(null,{status:404}), registrationRole,
+  exact = () => new Response(null,{status:404}), registrationRole, linkedChildren, linkedPoint,
 }: {
   signedIn?:boolean; session?:string; status?:number; calendar?:()=>Response; own?:()=>Response; exact?:()=>Response;
-  registrationRole?:'self'|'guardian';
+  registrationRole?:'self'|'guardian'; linkedChildren?:(after:string|null)=>Response; linkedPoint?:(child:string)=>Response;
 } = {}) {
   const requests: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
@@ -54,6 +54,10 @@ function fixture({
       assert.equal(input.search,'');
       return exact();
     }
+    if (linkedChildren && input.pathname === '/api/v1/schools/' + school + '/my-children')
+      return linkedChildren(input.searchParams.get('after'));
+    const linked = /^\/children\/([0-9a-f-]+)\/closures\/([0-9a-f-]+)$/.exec(input.pathname.slice(calendarPath.length));
+    if (linked && linkedPoint) { assert.equal(input.search, ''); return linkedPoint(linked[1]); }
     if (input.pathname === calendarCaps && registrationRole) {
       return Response.json({canReadCapacity:false,canManageCapacity:false,canRegisterSelf:registrationRole==='self',
         canReadLinkedChildren:registrationRole==='guardian',schoolToday:'2025-09-04'});
@@ -116,6 +120,10 @@ function fixture({
     async renderRegistration(query:Query) {
       const registration = load(resolve(web,'app/workspace/[schoolId]/my-calendar/registration/page.tsx')) as typeof route;
       return renderToStaticMarkup(await registration.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
+    },
+    async renderLinkedClosure(query:Query, schoolId = school) {
+      const point = load(resolve(web,'app/workspace/[schoolId]/my-calendar/linked-closure/page.tsx')) as typeof route;
+      return renderToStaticMarkup(await point.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
     },
     async renderClosure(query:Query, schoolId = school) {
       const point = load(resolve(web,'app/workspace/[schoolId]/my-calendar/closure/page.tsx')) as typeof route;
@@ -373,7 +381,7 @@ test('published calendar dates distinguish verified school and class closure sco
   assert.doesNotMatch(cards[titles[1]],/Verify published closure/);
   for(const title of titles.slice(2)){
     assert.match(cards[title],/2025-09-04.*Audience could not be verified/);
-    assert.doesNotMatch(cards[title],/School-wide|Attendance marking is closed|Verify published closure/);
+    assert.doesNotMatch(cards[title],/School-wide|Attendance marking is closed|Verify published closure|Check closure for a linked child/);
   }
   assert.doesNotMatch(html,/Synthetic private learner label/);
   assert.deepEqual(f.requests,[parent,query,ownPath]);
@@ -382,4 +390,137 @@ test('published calendar dates distinguish verified school and class closure sco
   assert.match(body,/Synthetic closure missing both audience fields/);
   assert.doesNotMatch(body,/Verify published closure|Attendance marking is closed/);
   assert.deepEqual(unknown.requests,[parent,query]);
+});
+
+function controlHref(html: string, text: string) {
+  const match = [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>/g)]
+    .find((link) => link[2] === text);
+  assert.ok(match, 'Missing the expected exact calendar action: ' + text);
+  return new URL(match[1].replaceAll('&amp;', '&'), 'http://127.0.0.1:3024');
+}
+function choiceOf(href: URL) {
+  const selection = href.searchParams.get('selection');
+  assert.ok(selection);
+  assert.equal(href.searchParams.size, 1);
+  return { selection };
+}
+const linkedClosureCalendar = (cursor: string) =>
+  calendarPath + '?from=2025-09-03&to=2025-09-30&limit=25&after=' + cursor;
+const classClosure = {...closure, id:'b88ac8bf-6223-4fcf-87ce-000000000004',
+  title:'Synthetic recorded class closure', classLabel:'Fictional 1', section:'R'};
+const earlierClosure = 'b88ac8bf-6223-4fcf-87ce-000000000002';
+const linkedRange = { from: '2025-09-03', to: '2025-09-30', after: earlierClosure };
+const childPath = '/api/v1/schools/' + school + '/my-children';
+const firstChild = 'b88ac8bf-6223-4fcf-87ce-000000000011', secondChild = 'b88ac8bf-6223-4fcf-87ce-000000000099';
+const linkedPoint = (child: string) => calendarPath + '/children/' + child + '/closures/' + classClosure.id;
+const linkedReceipt = (extra: Record<string,unknown> = {}, headers: HeadersInit = {'Cache-Control':'no-store'}) =>
+  Response.json({id:classClosure.id, startsOn:classClosure.startsOn, endsOn:classClosure.endsOn,
+    scope:'RECORDED_CLASS', ...extra}, {headers});
+
+test('guardian can explicitly check a published class closure for exactly one current linked child', async () => {
+  const f = fixture({
+    calendar: () => Response.json([classClosure]),
+    linkedChildren: () => Response.json([{studentId:firstChild,displayName:'Synthetic linked first child'},
+      {studentId:secondChild,displayName:'Synthetic linked second child'}]),
+    linkedPoint: (child) => child === secondChild ? linkedReceipt() : new Response(null,{status:404}),
+  });
+  const base = await f.render(linkedRange);
+  const picker = controlHref(base, 'Check closure for a linked child');
+  assert.equal(picker.pathname, '/workspace/'+school+'/my-calendar/linked-closure');
+  assert.ok(!f.requests.some((url) => url.startsWith(childPath)));
+  assert.doesNotMatch(base, /Synthetic linked (?:first|second) child|Verify published closure/);
+  assert.ok(!picker.href.includes(classClosure.id));
+  f.requests.length = 0;
+  const list = await f.renderLinkedClosure(choiceOf(picker));
+  assert.deepEqual(f.requests, ['/api/v1/me/schools', linkedClosureCalendar(earlierClosure), childPath+'?limit=25']);
+  assert.doesNotMatch(list, /Synthetic recorded class closure|<time/);
+  const selectedHref = controlHref(list, 'Synthetic linked second child');
+  assert.ok(!selectedHref.href.includes(secondChild));
+  assert.ok(!list.includes(firstChild) && !list.includes(secondChild));
+  f.requests.length = 0;
+  const result = await f.renderLinkedClosure(choiceOf(selectedHref));
+  assert.match(result, /Closure recorded for the selected child/);
+  assert.match(result, /2025-09-04/);
+  assert.doesNotMatch(result, /Synthetic linked (?:first|second) child|Synthetic recorded class closure/);
+  assert.deepEqual(f.requests, ['/api/v1/me/schools', linkedClosureCalendar(earlierClosure),
+    childPath+'?limit=25', linkedPoint(secondChild), childPath+'?limit=25']);
+  const back = controlHref(result, 'Back to this calendar page');
+  assert.deepEqual(Object.fromEntries(back.searchParams), linkedRange);
+  const sibling = await f.renderLinkedClosure(choiceOf(controlHref(list,'Synthetic linked first child')));
+  assert.doesNotMatch(sibling, /Closure recorded|<time|Synthetic linked first child/);
+  assert.match(sibling, /This does not tell you whether the school is open/);
+});
+
+test('late revocation and stale or incomplete closure/child proof never disclose dates or fall back to a sibling', async () => {
+  let childReads = 0;
+  let gone = false;
+  let childrenMedia = 'application/json; charset=UTF-8';
+  let point = () => linkedReceipt();
+  const f = fixture({
+    calendar: () => Response.json([gone ? {...classClosure, section:'new actual section'} : classClosure]),
+    linkedChildren: () => ++childReads === 3 ? Response.json([{studentId:secondChild,displayName:'Synthetic sibling'}]) :
+      Response.json([{studentId:firstChild,displayName:'Synthetic selected child'}], {headers:{'Content-Type':childrenMedia}}),
+    linkedPoint: () => point(),
+  });
+  const base = await f.render(linkedRange);
+  const list = await f.renderLinkedClosure(choiceOf(controlHref(base,'Check closure for a linked child')));
+  const selected = choiceOf(controlHref(list,'Synthetic selected child'));
+  const noDisclosure = (html: string) => {
+    assert.match(html, /Closure could not be verified for a linked child/);
+    assert.doesNotMatch(html, /Closure recorded|<time|Synthetic selected child|Synthetic sibling|Synthetic recorded class closure/);
+  };
+  noDisclosure(await f.renderLinkedClosure(selected));
+  assert.equal(f.requests.filter((url) => url === linkedPoint(firstChild)).length, 1);
+  for (const invalid of [
+    () => linkedReceipt({scope:'SCHOOL_WIDE'}),
+    () => linkedReceipt({}, {'Cache-Control':'public, no-store'}),
+    () => linkedReceipt({}, {'Cache-Control':'no-store','Content-Type':'application/json; charset=UTF-8, text/html'}),
+    () => new Response(null,{status:206}),
+    () => linkedReceipt({}, {'Cache-Control':'no-store', 'Content-Range':'bytes 0-0/2'}),
+  ]) {
+    point = invalid;
+    noDisclosure(await f.renderLinkedClosure(selected));
+  }
+  point = () => linkedReceipt({}, {'Cache-Control':'no-store','Content-Type':'application/json; charset=UTF-8'});
+  childrenMedia = 'application/json; charset=UTF-8, text/html';
+  f.requests.length = 0;
+  noDisclosure(await f.renderLinkedClosure(selected));
+  assert.equal(f.requests.some((url) => url === linkedPoint(firstChild)), false);
+  childrenMedia = 'application/json; charset=UTF-8';
+  assert.match(await f.renderLinkedClosure(selected), /Closure recorded for the selected child/);
+  f.requests.length = 0;
+  gone = true;
+  noDisclosure(await f.renderLinkedClosure(selected));
+  assert.deepEqual(f.requests, ['/api/v1/me/schools', linkedClosureCalendar(earlierClosure)]);
+  const later = fixture({session:'synthetic-different-current-session'});
+  await assert.rejects(later.renderLinkedClosure(selected), noSchool);
+  assert.deepEqual(later.requests, ['/api/v1/me/schools']);
+});
+
+test('an explicit school-wide linked check can use the second child page but never its lookahead', async () => {
+  const child = (n: number) => ({
+    studentId: '613b2864-0885-45d7-b3a2-' + String(n).padStart(12, '0'),
+    displayName: 'Fictional child on the list ' + n,
+  });
+  const [page, lookahead] = [Array.from({length:25}, (_,i) => child(i+1)), child(25)];
+  const cursor = child(24).studentId;
+  const f = fixture({
+    calendar: () => Response.json([closure]),
+    linkedChildren: (after) => Response.json(after === cursor ? [lookahead] : page),
+    linkedPoint: (selected) => selected === lookahead.studentId ?
+      Response.json(verifiedClosure,{headers:{'Cache-Control':'no-store'}}) : new Response(null,{status:404}),
+  });
+  const root = await f.render({from:'2025-09-03',to:'2025-09-30'});
+  const first = await f.renderLinkedClosure(choiceOf(controlHref(root,'Check closure for a linked child')));
+  assert.doesNotMatch(first, /Fictional child on the list 25/);
+  const next = controlHref(first,'Next linked children');
+  assert.ok(!next.href.includes(cursor));
+  const second = await f.renderLinkedClosure(choiceOf(next));
+  f.requests.length = 0;
+  const found = await f.renderLinkedClosure(choiceOf(controlHref(second,lookahead.displayName)));
+  assert.match(found,/Closure recorded for the selected child/);
+  assert.doesNotMatch(found,/Fictional child on the list 25/);
+  assert.deepEqual(f.requests,['/api/v1/me/schools', calendarPath+'?from=2025-09-03&to=2025-09-30&limit=25',
+    childPath+'?limit=25&after='+cursor, calendarPath+'/children/'+lookahead.studentId+'/closures/'+closure.id,
+    childPath+'?limit=25&after='+cursor]);
 });
