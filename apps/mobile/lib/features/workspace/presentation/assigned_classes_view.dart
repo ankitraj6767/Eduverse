@@ -39,6 +39,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         runtime: runtime,
       );
     }
+    if (_showCorrectionReview) {
+      return _AttendanceCorrectionReviewView(
+        key: _correctionReview,
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+      );
+    }
     if (_showTimetable) return _assignedTimetablePage(school, assigned);
     return switch (_classTool) {
       _ClassTool.roster => _PagedStudents(
@@ -192,6 +200,10 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         attendanceDeniedMessage: 'Attendance is disabled for this class.',
         open: _selectClassTool,
         openTimetable: _openAssignedTimetable,
+        openCorrectionReview:
+            runtime.directory.canReviewAssignedCorrections(school, assigned)
+            ? _openCorrectionReview
+            : null,
         openAnnouncements: school.canPublishClassNotices
             ? _openStaffClassAnnouncements
             : null,

@@ -78,13 +78,16 @@ extension AssignedClassDirectory on SchoolDirectory {
     SchoolMembership school, {
     CancelToken? cancel,
     bool requireCompleteResponse = false,
+    bool exactReviewProof = false,
   }) async {
     final generation = _session.generation;
     final epoch = _session.protectedReadEpoch;
     final records = await _get(
       '/api/v1/schools/${school.id}/my-classes',
       cancel: cancel,
-      requireCompleteResponse: requireCompleteResponse,
+      requireCompleteResponse: requireCompleteResponse || exactReviewProof,
+      exactPrivateJson: exactReviewProof,
+      retryUnauthorized: !exactReviewProof,
       parse: (item) => AssignedClass._parse(
         _assignmentAuthority,
         school.id,

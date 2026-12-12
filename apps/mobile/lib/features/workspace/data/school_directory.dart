@@ -63,6 +63,7 @@ part 'staff_terminology.dart';
 part 'attendance_batch.dart';
 part 'reviewed_attendance.dart';
 part 'attendance_corrections.dart';
+part 'attendance_correction_review.dart';
 part 'class_attendance.dart';
 part 'family_attendance.dart';
 part 'family_homework.dart';

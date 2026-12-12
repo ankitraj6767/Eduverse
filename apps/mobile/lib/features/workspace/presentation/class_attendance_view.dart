@@ -14,6 +14,7 @@ class _ClassTools extends StatelessWidget {
     this.openAnnouncements,
     this.openHomeworkDraftRelease,
     this.openClosureDraft,
+    this.openCorrectionReview,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -28,6 +29,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openAnnouncements;
   final VoidCallback? openHomeworkDraftRelease;
   final VoidCallback? openClosureDraft;
+  final VoidCallback? openCorrectionReview;
   final String sectionLabel;
 
   int get _announcementPosition =>
@@ -39,9 +41,12 @@ class _ClassTools extends StatelessWidget {
   int get _closurePosition =>
       _homeworkDraftPosition + (openHomeworkDraftRelease == null ? 0 : 1);
 
+  int get _correctionReviewPosition =>
+      _closurePosition + (openClosureDraft == null ? 0 : 1);
+
   @override
   Widget build(BuildContext context) => _List(
-    count: _closurePosition + (openClosureDraft == null ? 0 : 1),
+    count: _correctionReviewPosition + (openCorrectionReview == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -100,6 +105,18 @@ class _ClassTools extends StatelessWidget {
           onTap: openClosureDraft,
         ),
       ),
+      _ when openCorrectionReview != null && i == _correctionReviewPosition =>
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.rule_outlined),
+            title: const Text('Attendance correction review'),
+            subtitle: const Text(
+              'Read requests for this assigned class and school date.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: openCorrectionReview,
+          ),
+        ),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),
