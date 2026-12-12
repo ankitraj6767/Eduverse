@@ -18,6 +18,10 @@ export const metadata:Metadata={
 };
 export const dynamic='force-dynamic';
 
+const temporarilyUnavailable=(cause:unknown)=>
+  (cause instanceof ApiError&&[502,503,504].includes(cause.status))||
+  (cause instanceof DOMException&&cause.name==='TimeoutError');
+
 export default async function MemberRecognition({params,searchParams}:{
   params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
@@ -42,19 +46,21 @@ export default async function MemberRecognition({params,searchParams}:{
   const root=memberRecognitionUrl(school.id), children='/workspace/'+school.id+'/my-children';
   const [own,list,detail]=await Promise.all([
     caps.canReadSelf?link({kind:'list',owner:{kind:'self'}}):null,
-    view?.kind==='list'?academicView(getMemberRecognitionList(token,school.id,view.owner,view.after)):[],
+    view?.kind==='list'?academicView(getMemberRecognitionList(token,school.id,view.owner,view.after)).catch((cause:unknown)=>{
+      if(temporarilyUnavailable(cause))return null;
+      throw cause;
+    }):[],
     view?.kind==='detail'?academicView(getMemberRecognitionDetail(token,school.id,view.owner,view.record)).catch((cause:unknown)=>{
-      if((cause instanceof ApiError&&[502,503,504].includes(cause.status))||
-        (cause instanceof DOMException&&cause.name==='TimeoutError'))return null;
+      if(temporarilyUnavailable(cause))return null;
       throw cause;
     }):null,
   ]);
-  const rows=list.slice(0,MEMBER_RECOGNITION_PAGE);
+  const rows=list?.slice(0,MEMBER_RECOGNITION_PAGE)??[];
   const [entries,first,next,back]=await Promise.all([
     view?.kind==='list'?Promise.all(rows.map(async({id,title,kind,recordedOn,releasedOn})=>({title,kind,recordedOn,releasedOn,
       href:await link({kind:'detail',owner:view.owner,record:id,listAfter:view.after})}))):[],
-    view?.kind==='list'&&view.after?link({kind:'list',owner:view.owner}):null,
-    view?.kind==='list'&&list.length>rows.length?link({kind:'list',owner:view.owner,after:rows.at(-1)!.id}):null,
+    view?.kind==='list'&&list&&view.after?link({kind:'list',owner:view.owner}):null,
+    view?.kind==='list'&&list&&list.length>rows.length?link({kind:'list',owner:view.owner,after:rows.at(-1)!.id}):null,
     view?.kind==='detail'?link({kind:'list',owner:view.owner,after:view.listAfter}):null,
   ]);
   const linked=view?.owner.kind==='child';
@@ -70,7 +76,12 @@ export default async function MemberRecognition({params,searchParams}:{
       </section>}
       {view&&<p className={styles.actions}><a href={root}>Recognition options</a>
         {linked&&<a href={children}>Choose another linked child</a>}</p>}
-      {view?.kind==='list'&&<section className="panel" aria-labelledby="released-recognition">
+      {view?.kind==='list'&&list===null&&selection&&<section className="panel" aria-labelledby="recognition-list-unavailable">
+        <h2 id="recognition-list-unavailable">Released recognition temporarily unavailable</h2>
+        <p role="alert">This page of recognition could not be checked. No records are shown.</p>
+        <a className="button secondary" href={memberRecognitionUrl(school.id,selection)}>Retry this recognition page</a>
+      </section>}
+      {view?.kind==='list'&&list&&<section className="panel" aria-labelledby="released-recognition">
         <h2 id="released-recognition">{linked?'Linked child recognition':'My released recognition'}</h2>
         {entries.length?<ul className="academic-list">{entries.map(({title,kind,recordedOn,releasedOn,href},index)=><li key={href}>
           <div><a href={href} aria-describedby={'recognition-dates-'+index}>{title}</a>

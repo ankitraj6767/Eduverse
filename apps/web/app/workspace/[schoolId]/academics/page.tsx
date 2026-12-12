@@ -151,10 +151,12 @@ export default async function AcademicSetup({ params, searchParams }: {
   const attendanceReturn = canViewAttendance && classQuery && placement && currentClass?.classId === classQuery.class
     ? await sealAttendancePlacementReturn(key(), token, {school:school.id, year:classQuery.year, classId:classQuery.class}, placement)
     : null;
-  const placementReport = admissionReturn && placementStudent && year && currentClassChoice && !viewingDifferentClass &&
+  // Report term discovery rechecks the exact stored placement independently;
+  // it does not depend on that class appearing in the capped class directory.
+  const placementReport = admissionReturn && placementStudent && year && currentClass && !viewingDifferentClass &&
       canPreviewPlacementReport(school.permissions)
     ? placementReportUrl(school.id, await sealPlacementReport(key(), token, {
-      school: school.id, year: year.id, classId: currentClassChoice.id, student: placementStudent.id,
+      school: school.id, year: year.id, classId: currentClass.classId, student: placementStudent.id,
     })) : null;
 
   return <div className="page-shell">

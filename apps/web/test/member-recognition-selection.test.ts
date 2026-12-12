@@ -29,6 +29,7 @@ function fixture(view: 'self' | 'child' = 'child') {
   const honour = view === 'self' ? { ...records[1]!, kind: 'SPORT', title: 'Synthetic relay personal-best award' } : records[1]!;
   let rosterEnvelope: ResponseInit | undefined;
   let detailReply: ((row: typeof honour) => Response) | undefined;
+  let listReply: ((rows: typeof records) => Response) | undefined;
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
@@ -42,7 +43,8 @@ function fixture(view: 'self' | 'child' = 'child') {
     if (url.pathname === roster) return Response.json(activeLink ? [{ studentId: child, displayName: 'Private synthetic learner' }] : [], rosterEnvelope);
     if (url.pathname === exact) {
       const after = url.searchParams.get('after');
-      return Response.json(records.filter(({ id }) => !after || id > after));
+      const rows = records.filter(({ id }) => !after || id > after);
+      return listReply ? listReply(rows) : Response.json(rows);
     }
     assert.equal(url.pathname, detailPath + '/' + honour.id);
     if (detailTimeout) throw new DOMException('Synthetic wait expired', 'TimeoutError');
@@ -75,6 +77,7 @@ function fixture(view: 'self' | 'child' = 'child') {
     returnWrongRecord: () => { wrongRecord = true; },
     setRosterEnvelope: (envelope?: ResponseInit) => { rosterEnvelope = envelope; },
     setDetailReply: (reply?: typeof detailReply) => { detailReply = reply; },
+    setListReply: (reply?: typeof listReply) => { listReply = reply; },
     async render(selection: string) {
       return renderToStaticMarkup(await Page({ params: Promise.resolve({ schoolId: school }), searchParams: Promise.resolve({ selection }) }));
     } };
@@ -233,4 +236,51 @@ test('guardian recognition cannot rely on a partial linked-child page, but the s
   assert.deepEqual(f.calls.splice(0), [...proof, exact + '?limit=25']);
   assert.match(await f.render(detail), /Fictional music honour/);
   assert.deepEqual(f.calls.splice(0), [...proof, exact + '/' + records[1]!.id]);
+});
+
+
+test('a transient later linked recognition page preserves exact scope without reporting an empty list', async () => {
+  const listAfter = records[0]!.id, childAfter = id(0);
+  const linked = { ...owner, childAfter };
+  const selection = await sealMemberRecognition(key, session, school, { kind: 'list', owner: linked, after: listAfter });
+  const proof = [member, caps, roster + '?limit=25&after=' + childAfter];
+  const listRead = [...proof, exact + '?limit=25&after=' + listAfter];
+  for (const problem of [502, 503, 504, 'timeout'] as const) {
+    const f = fixture();
+    f.setListReply(() => {
+      if (problem === 'timeout') throw new DOMException('Synthetic transport detail', 'TimeoutError');
+      return new Response('Synthetic transport detail', { status: problem });
+    });
+    const unavailable = await f.render(selection);
+    assert.match(unavailable, /Released recognition temporarily unavailable/);
+    assert.match(unavailable, /role="alert">This page of recognition could not be checked/);
+    assert.doesNotMatch(unavailable, /Fictional music honour|Private synthetic learner|2026-11-17|2026-11-28|No recognition is released|First page|Next page|Synthetic transport detail/);
+    assert.ok(!unavailable.includes(child) && !unavailable.includes(childAfter) && !unavailable.includes(listAfter));
+    const retry = follow(unavailable, 'Retry this recognition page');
+    assert.equal(retry, selection);
+    assert.deepEqual(f.calls.splice(0), listRead);
+
+    f.setListReply(rows => Response.json(rows.map(row => ({ ...row, kind: 'SPORT', title: 'Fictional school sports recognition' }))));
+    const current = await f.render(retry);
+    assert.match(current, /Fictional school sports recognition/);
+    assert.match(current, /Sport · Recorded <time dateTime="2026-11-17">2026-11-17/);
+    assert.match(current, /Released <time dateTime="2026-11-28">2026-11-28/);
+    assert.doesNotMatch(current, /Retry this recognition page|Private synthetic learner/);
+    assert.deepEqual(f.calls.splice(0), listRead);
+
+    f.unlink();
+    await assert.rejects(f.render(retry), denied);
+    assert.deepEqual(f.calls.splice(0), proof);
+  }
+
+  for (const status of [401, 403, 404]) {
+    const f = fixture();
+    f.setListReply(() => new Response(null, { status }));
+    await assert.rejects(f.render(selection), denied);
+    assert.deepEqual(f.calls.splice(0), listRead);
+  }
+  const partialProof = fixture();
+  partialProof.setRosterEnvelope({ status: 206 });
+  await assert.rejects(partialProof.render(selection), { status: 502 });
+  assert.deepEqual(partialProof.calls.splice(0), proof);
 });

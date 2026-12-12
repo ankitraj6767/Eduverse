@@ -1478,6 +1478,49 @@ test('admission placement opens its own report-term choices and verifies one exa
     {path:reportPreviewPath,query:{cohort:reportCohort().cursor}});
 });
 
+test('a recorded class outside the capped directory can still open its exact read-only report context',async()=>{
+  const listedElsewhere={...assignedElsewhere,label:'Earlier class'};
+  const classOptions=[...Array.from({length:399},(_,index)=>({...classroom,id:id(1000+index),
+    label:'Class '+String(index).padStart(3,'0')})),listedElsewhere];
+  const recorded=fixture({permissions:reportGrants,classOptions,existingPlacements:[placed()]});
+  const fromCase=extract(await recorded.admission(),'Continue to class placement');
+  const yearChoice=extract(await recorded.academics(fromCase.query),'View classes');
+  const beforeYear=recorded.calls.length;
+  const yearPage=await recorded.academics(yearChoice.query);
+  assert.match(yearPage,/The recorded class is not in the available class list/);
+  assert.doesNotMatch(yearPage,/Open recorded class roster|Open recorded class attendance|data-kind="placement"/);
+  assert.deepEqual(recorded.paths().slice(beforeYear),[member,detail,years,classes,placements]);
+  const preview=extract(yearPage,'Check report-card terms for this placement');
+  assert.equal(preview.path,reportPreviewPath);
+  assert.deepEqual(Object.keys(preview.query),['reportPlacement']);
+  const beforePreview=recorded.calls.length;
+  const chooser=await recorded.reports(preview.query);
+  const context=extract(chooser,'Check report context');
+  assert.deepEqual(context.query,{cohort:reportCohort().cursor,reportPlacement:preview.query.reportPlacement});
+  assert.deepEqual(recorded.paths().slice(beforePreview),[member,placements,reportCohortsPath]);
+  const beforeContext=recorded.calls.length;
+  const inspected=await recorded.reports(context.query);
+  assert.match(inspected,/Verified report context/);
+  assert.match(inspected,/No draft was opened, saved, or published/);
+  assert.deepEqual(recorded.paths().slice(beforeContext),[member,placements,reportCohortsPath,reportContextPath]);
+  assert.ok(recorded.calls.every(({method})=>method==='GET'));
+
+  const otherSelected=await recorded.academics({...yearChoice.query,class:listedElsewhere.id});
+  assert.doesNotMatch(otherSelected,/Check report-card terms for this placement/);
+  for(const options of [
+    {permissions:admissionGrants,existingPlacements:[placed()]},
+    {permissions:reportGrants,existingPlacements:[placed()],placementStatus:206},
+  ]){
+    const unverified=fixture({...options,classOptions});
+    const link=extract(await unverified.admission(),'Continue to class placement');
+    assert.doesNotMatch(await unverified.academics({...link.query,year:year.id}),/Check report-card terms for this placement/);
+    assert.ok(!unverified.paths().includes(reportCohortsPath));
+  }
+  const shifted=fixture({permissions:reportGrants,classOptions,existingPlacements:[placed(assignedElsewhere)]});
+  await assert.rejects(shifted.reports(preview.query),denied);
+  assert.deepEqual(shifted.paths(),[member,placements]);
+});
+
 test('report preview requires origin grants and exact school/session placement before term reads',async()=>{
   const base=fixture({permissions:reportGrants,existingPlacements:[placed()]});
   const link=await reportPlacementLink(base);
