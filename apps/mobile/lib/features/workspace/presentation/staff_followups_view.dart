@@ -13,26 +13,521 @@ class _OwnStaffFollowupsView extends StatefulWidget {
   State<_OwnStaffFollowupsView> createState() => _OwnStaffFollowupsViewState();
 }
 
+enum _FollowupCreationStage {
+  preparing,
+  editor,
+  review,
+  sending,
+  unknown,
+  exactRetry,
+  checking,
+  recorded,
+  notSent,
+  stale,
+  denied,
+  unconfirmed,
+}
+
 class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
   StaffFollowupState? _filter;
   StaffFollowupRecord? _selected;
 
+  _FollowupCreationStage? _stage;
+  CancelToken? _creation;
+  int? _generation;
+  int? _epoch;
+  StaffFollowupCreateWindow? _window;
+  ReviewedStaffFollowupCreate? _review;
+  StaffFollowupCreateResult? _recorded;
+  StaffFollowupKind? _kind;
+  StaffFollowupPriority? _priority;
+  final _due = TextEditingController();
+  final _dueFocus = FocusNode();
+  String? _validation;
+  bool _leaveWarning = false;
+  bool _attemptMayHaveSent = false;
+  bool _abandoned = false;
+
+  void _forgetCreation({bool clearInput = true}) {
+    _creation?.cancel();
+    _creation = null;
+    _stage = null;
+    _generation = null;
+    _epoch = null;
+    _window = null;
+    _review = null;
+    _recorded = null;
+    _kind = null;
+    _priority = null;
+    _validation = null;
+    _leaveWarning = false;
+    _attemptMayHaveSent = false;
+    if (clearInput) _due.clear();
+  }
+
+  bool _createCurrent(CancelToken lifetime) {
+    final session = widget.runtime.session;
+    return mounted &&
+        identical(_creation, lifetime) &&
+        !lifetime.isCancelled &&
+        widget.school.canReadOwnStaffFollowups &&
+        session.phase == SessionPhase.signedIn &&
+        !session.protectedReadsSuspended &&
+        session.generation == _generation &&
+        session.protectedReadEpoch == _epoch;
+  }
+
   bool _back() {
+    if (_stage != null) {
+      if (_leaveWarning) {
+        setState(() => _leaveWarning = false);
+      } else if (_attemptMayHaveSent) {
+        setState(() => _leaveWarning = true);
+      } else {
+        setState(_forgetCreation);
+      }
+      return true;
+    }
     if (_selected == null) return false;
     setState(() => _selected = null);
     return true;
   }
 
   @override
+  void didUpdateWidget(covariant _OwnStaffFollowupsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.runtime != widget.runtime ||
+        oldWidget.school.id != widget.school.id ||
+        oldWidget.school.canReadOwnStaffFollowups !=
+            widget.school.canReadOwnStaffFollowups) {
+      _selected = null;
+      _abandoned = false;
+      _forgetCreation();
+    }
+  }
+
+  @override
   void dispose() {
+    // WorkspaceLifecycle discards the protected subtree on relock/resume.
     _selected = null;
+    _forgetCreation(clearInput: false);
+    _due.dispose();
+    _dueFocus.dispose();
     super.dispose();
+  }
+
+  Future<void> _startCreation() async {
+    if (_stage != null ||
+        _abandoned ||
+        !widget.school.canReadOwnStaffFollowups) {
+      return;
+    }
+    final session = widget.runtime.session;
+    if (session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended) {
+      return;
+    }
+    final lifetime = CancelToken();
+    setState(() {
+      _creation = lifetime;
+      _generation = session.generation;
+      _epoch = session.protectedReadEpoch;
+      _stage = _FollowupCreationStage.preparing;
+    });
+    try {
+      final window = await widget.runtime.directory
+          .prepareOwnStaffFollowupCreate(widget.school, lifetime: lifetime);
+      if (!_createCurrent(lifetime)) return;
+      setState(() {
+        _window = window;
+        _stage = _FollowupCreationStage.editor;
+      });
+    } on DirectoryFailure catch (error) {
+      if (!_createCurrent(lifetime)) return;
+      setState(() {
+        _stage = switch (error.kind) {
+          DirectoryFailureKind.forbidden ||
+          DirectoryFailureKind.signInRequired => _FollowupCreationStage.denied,
+          _ => _FollowupCreationStage.notSent,
+        };
+      });
+    } catch (_) {
+      if (!_createCurrent(lifetime)) return;
+      setState(() => _stage = _FollowupCreationStage.notSent);
+    }
+  }
+
+  void _reviewCreation() {
+    final token = _creation;
+    final window = _window;
+    if (_stage != _FollowupCreationStage.editor ||
+        token == null ||
+        !_createCurrent(token) ||
+        window == null) {
+      return;
+    }
+    final kind = _kind;
+    final priority = _priority;
+    if (kind == null || priority == null) {
+      setState(
+        () => _validation = 'Choose a category and priority before reviewing.',
+      );
+      return;
+    }
+    final review = ReviewedStaffFollowupCreate.review(
+      window,
+      kind: kind,
+      priority: priority,
+      dueOn: _due.text,
+    );
+    if (review == null) {
+      setState(
+        () => _validation =
+            'Enter a valid school date in the displayed range (YYYY-MM-DD).',
+      );
+      _dueFocus.requestFocus();
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _review = review;
+      _validation = null;
+      _stage = _FollowupCreationStage.review;
+    });
+  }
+
+  Future<void> _confirmCreation(_FollowupCreationStage from) async {
+    final token = _creation;
+    final review = _review;
+    if (_stage != from ||
+        _leaveWarning ||
+        token == null ||
+        !_createCurrent(token) ||
+        review == null) {
+      return;
+    }
+    final school = widget.school;
+    final directory = widget.runtime.directory;
+    setState(() {
+      _recorded = null;
+      // A denial can arrive either before dispatch or after the write.
+      // The presentation stage alone cannot distinguish those outcomes.
+      if (from != _FollowupCreationStage.exactRetry) _attemptMayHaveSent = true;
+      _stage = from == _FollowupCreationStage.exactRetry
+          ? _FollowupCreationStage.checking
+          : _FollowupCreationStage.sending;
+    });
+    try {
+      final verified = await (switch (from) {
+        _FollowupCreationStage.review =>
+          directory.createReviewedOwnStaffFollowup(school, review),
+        _FollowupCreationStage.unknown =>
+          directory.retryReviewedOwnStaffFollowup(school, review),
+        _FollowupCreationStage.exactRetry =>
+          directory.checkReviewedOwnStaffFollowup(school, review),
+        _ => throw StateError('Unsupported follow-up action'),
+      });
+      if (!_createCurrent(token)) return;
+      setState(() {
+        _stage = _FollowupCreationStage.recorded;
+        _attemptMayHaveSent = false;
+        _leaveWarning = false;
+        _recorded = verified;
+        _review = null;
+        _window = null;
+        _kind = null;
+        _priority = null;
+        _due.clear();
+      });
+    } on StaffFollowupCreateIssue catch (error) {
+      if (!_createCurrent(token)) return;
+      setState(() {
+        if (error == StaffFollowupCreateIssue.notSent &&
+            from == _FollowupCreationStage.review) {
+          _attemptMayHaveSent = false;
+          _leaveWarning = false;
+        }
+        _stage = switch (error) {
+          StaffFollowupCreateIssue.denied => _FollowupCreationStage.denied,
+          StaffFollowupCreateIssue.stale => _FollowupCreationStage.stale,
+          StaffFollowupCreateIssue.notSent => _FollowupCreationStage.notSent,
+          StaffFollowupCreateIssue.retrySameRequest =>
+            _FollowupCreationStage.unknown,
+          StaffFollowupCreateIssue.checkExactFollowup =>
+            _FollowupCreationStage.exactRetry,
+          StaffFollowupCreateIssue.unconfirmed =>
+            _FollowupCreationStage.unconfirmed,
+        };
+        if (_stage != _FollowupCreationStage.unknown &&
+            _stage != _FollowupCreationStage.exactRetry) {
+          _review = null;
+          _window = null;
+          _kind = null;
+          _priority = null;
+          _due.clear();
+        }
+        if (_stage == _FollowupCreationStage.denied) _leaveWarning = false;
+      });
+    } catch (_) {
+      if (!_createCurrent(token)) return;
+      setState(() {
+        _stage = _FollowupCreationStage.unconfirmed;
+        _review = null;
+        _window = null;
+        _kind = null;
+        _priority = null;
+        _due.clear();
+      });
+    }
+  }
+
+  String _day(DateTime day) => day.toIso8601String().substring(0, 10);
+
+  Widget _createContent(_FollowupCreationStage stage) {
+    final token = _creation;
+    if (token == null || !_createCurrent(token)) {
+      return const _Heading(
+        'Follow-up unavailable',
+        'Current access could not be verified.',
+      );
+    }
+    final school = widget.school;
+    final window = _window;
+    final review = _review;
+    final receipt = _recorded;
+    final items = <Widget>[
+      if (_leaveWarning) ...[
+        _Heading(
+          'Leave this follow-up?',
+          school.displayName,
+          announceTitle: true,
+        ),
+        const Text(
+          'The follow-up may already be recorded. Leaving does not undo the request. Check your existing follow-ups before starting another.',
+        ),
+        OutlinedButton(
+          onPressed: () {
+            if (_createCurrent(token) && _leaveWarning) {
+              setState(() => _leaveWarning = false);
+            }
+          },
+          child: const Text('Stay here'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_createCurrent(token) ||
+                !_leaveWarning ||
+                !_attemptMayHaveSent) {
+              return;
+            }
+            setState(() {
+              _abandoned = true;
+              _filter = null;
+              _forgetCreation();
+            });
+          },
+          child: const Text('Leave and check my follow-ups'),
+        ),
+      ] else ...[
+        _Heading(
+          switch (stage) {
+            _FollowupCreationStage.editor => 'New private follow-up',
+            _FollowupCreationStage.review => 'Review private follow-up',
+            _FollowupCreationStage.recorded =>
+              receipt!.disposition == StaffFollowupCreateDisposition.recorded
+                  ? 'Follow-up recorded'
+                  : 'This follow-up was already recorded',
+            _FollowupCreationStage.denied => 'Follow-up unavailable',
+            _ => 'Private follow-up',
+          },
+          school.displayName,
+          announceTitle: true,
+        ),
+        if (stage == _FollowupCreationStage.preparing)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Checking the school date and access.'),
+          ),
+        if (stage == _FollowupCreationStage.editor && window != null) ...[
+          Text(
+            'School date: ${_day(window.schoolToday)}. School time zone: ${window.timezone}.',
+          ),
+          const Text('Category'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final choice in StaffFollowupKind.values)
+                ChoiceChip(
+                  label: Text(choice.label),
+                  selected: _kind == choice,
+                  onSelected: (selected) => setState(() {
+                    _kind = selected ? choice : null;
+                    _validation = null;
+                  }),
+                ),
+            ],
+          ),
+          const Text('Priority'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final choice in StaffFollowupPriority.values)
+                ChoiceChip(
+                  label: Text(choice.label),
+                  selected: _priority == choice,
+                  onSelected: (selected) => setState(() {
+                    _priority = selected ? choice : null;
+                    _validation = null;
+                  }),
+                ),
+            ],
+          ),
+          Text(
+            'Choose a due date from ${_day(window.schoolToday)} through ${_day(window.latestDueOn)}, inclusive.',
+          ),
+          TextField(
+            controller: _due,
+            focusNode: _dueFocus,
+            maxLength: 10,
+            decoration: const InputDecoration(
+              labelText: 'Due school date',
+              hintText: 'YYYY-MM-DD',
+            ),
+            keyboardType: TextInputType.datetime,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _reviewCreation(),
+            autocorrect: false,
+            enableSuggestions: false,
+            autofillHints: null,
+          ),
+          if (_validation case final error?)
+            Semantics(liveRegion: true, child: Text(error)),
+          FilledButton(
+            onPressed: _reviewCreation,
+            child: const Text('Review follow-up'),
+          ),
+        ],
+        if (stage == _FollowupCreationStage.review && review != null) ...[
+          Text('Category: ${review.kind.label}'),
+          Text('Priority: ${review.priority.label}'),
+          Text('Due school date: ${_day(review.dueOn)}'),
+          Text('School date: ${_day(review.window.schoolToday)}'),
+          Text('School time zone: ${review.window.timezone}'),
+          FilledButton(
+            onPressed: () => _confirmCreation(_FollowupCreationStage.review),
+            child: const Text('Create follow-up'),
+          ),
+          OutlinedButton(
+            onPressed: () {
+              if (_stage != _FollowupCreationStage.review ||
+                  !_createCurrent(token)) {
+                return;
+              }
+              setState(() {
+                _review = null;
+                _stage = _FollowupCreationStage.editor;
+              });
+            },
+            child: const Text('Edit choices'),
+          ),
+        ],
+        if (stage == _FollowupCreationStage.sending)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Saving and checking the follow-up.'),
+          ),
+        if (stage == _FollowupCreationStage.checking)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Checking this exact follow-up.'),
+          ),
+        if (stage == _FollowupCreationStage.unknown ||
+            stage == _FollowupCreationStage.unconfirmed)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'We could not confirm whether this follow-up was recorded.',
+            ),
+          ),
+        if (stage == _FollowupCreationStage.unknown) ...[
+          const Text(
+            'This can record your original request if it did not arrive the first time.',
+          ),
+          FilledButton(
+            onPressed: () => _confirmCreation(_FollowupCreationStage.unknown),
+            child: const Text('Retry this same reviewed request'),
+          ),
+        ],
+        if (stage == _FollowupCreationStage.exactRetry) ...[
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'The exact follow-up could not yet be verified. Checking again does not send it again.',
+            ),
+          ),
+          FilledButton(
+            onPressed: () =>
+                _confirmCreation(_FollowupCreationStage.exactRetry),
+            child: const Text('Check this exact follow-up'),
+          ),
+        ],
+        if (stage == _FollowupCreationStage.denied)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Current access could not be verified. No follow-up will be shown here.',
+            ),
+          ),
+        if (stage == _FollowupCreationStage.notSent)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'This request was not sent. Check the current school dates and access before reviewing again.',
+            ),
+          ),
+        if (stage == _FollowupCreationStage.stale)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'The reviewed school information could not be accepted. This follow-up was not confirmed. Check your existing follow-ups before reviewing again.',
+            ),
+          ),
+        if (stage == _FollowupCreationStage.recorded && receipt != null)
+          _FollowupCard(receipt.record),
+        OutlinedButton(
+          onPressed: _back,
+          child: const Text('Back to my follow-ups'),
+        ),
+      ],
+    ];
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: ListView(
+          key: ValueKey((stage, _leaveWarning)),
+          padding: const EdgeInsets.all(20),
+          children: [
+            for (final item in items)
+              Padding(padding: const EdgeInsets.only(bottom: 8), child: item),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final school = widget.school;
     final runtime = widget.runtime;
+    if (!school.canReadOwnStaffFollowups) {
+      return const _Heading(
+        'Follow-up unavailable',
+        'Current access could not be verified.',
+      );
+    }
+    if (_stage case final stage?) return _createContent(stage);
     final selected = _selected;
     if (selected != null) {
       return _WorkspacePager<StaffFollowupRecord, Never>(
@@ -98,7 +593,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
               signOut: runtime.session.signOut,
               errorTitle: 'My follow-ups could not be verified',
               content: (data, page, first, next) => _List(
-                count: data.records.length + 3,
+                count: data.records.length + 4,
                 item: (context, index) {
                   if (index == 0) {
                     return _Heading(
@@ -113,7 +608,23 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
                       label: 'Refresh my follow-ups',
                     );
                   }
-                  if (index == data.records.length + 2) {
+                  if (index == 2) {
+                    return _abandoned
+                        ? Semantics(
+                            liveRegion: true,
+                            child: const Text(
+                              'The previous request may already be recorded. Check these follow-ups before starting another.',
+                            ),
+                          )
+                        : Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: FilledButton(
+                              onPressed: _startCreation,
+                              child: const Text('New follow-up'),
+                            ),
+                          );
+                  }
+                  if (index == data.records.length + 3) {
                     return _WorkspacePageEnd(
                       page: page,
                       empty: data.records.isEmpty
@@ -124,7 +635,7 @@ class _OwnStaffFollowupsViewState extends State<_OwnStaffFollowupsView> {
                       onNext: data.next == null ? null : () => next(data.next!),
                     );
                   }
-                  final row = data.records[index - 2];
+                  final row = data.records[index - 3];
                   return _FollowupCard(
                     row,
                     open: () => setState(() => _selected = row),
