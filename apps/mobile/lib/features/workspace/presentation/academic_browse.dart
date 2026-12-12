@@ -33,6 +33,7 @@ class _SchoolTools extends StatelessWidget {
     required this.campusCatalogue,
     required this.notices,
     required this.schoolNoticeDraft,
+    required this.privateAcademicProgramsDraft,
     required this.hostel,
     required this.conferences,
     required this.operations,
@@ -91,6 +92,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback campusCatalogue;
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
+  final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback hostel;
   final VoidCallback conferences;
   final VoidCallback operations;
@@ -200,6 +202,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review and edit an existing private notice by its exact reference.',
           allowed: true,
           open: schoolNoticeDraft,
+        ),
+      if (school.canReadPrivateAcademicProgramsDraft)
+        _tool(
+          icon: Icons.school_outlined,
+          label: 'Read private Academic Programs draft',
+          description: 'Check the saved school website program text.',
+          allowed: true,
+          open: privateAcademicProgramsDraft,
         ),
       _tool(
         icon: Icons.edit_note_outlined,

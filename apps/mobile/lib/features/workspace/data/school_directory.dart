@@ -85,6 +85,7 @@ part 'linked_children.dart';
 part 'member_announcements.dart';
 part 'staff_class_announcements.dart';
 part 'staff_school_notice_draft.dart';
+part 'private_academic_programs_draft.dart';
 part 'member_canteen.dart';
 part 'staff_canteen.dart';
 part 'staff_canteen_archive.dart';
