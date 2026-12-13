@@ -36,12 +36,16 @@ final _classOnlyManager = {
   'permissions': ['announcements.manage', 'academics.manage'],
 };
 
+const _recordedPublicationTime =
+    'Recorded publication time: 2028-02-29 06:00:00.000 UTC.';
+final _publicationTime = find.textContaining('Recorded publication time:');
+
 class _SchoolDraftWire extends DirectoryAdapter {
   _SchoolDraftWire() : super((_) => (404, null));
   bool granted = true, schoolWide = true, open = true;
   bool foreign = false, classScoped = false, published = false, updated = false;
   bool deniedAfterWrite = false, commitLost = false, drop = false;
-  bool ranged = false, wrongReceipt = false;
+  bool ranged = false, wrongReceipt = false, wrongPublicationTime = false;
   int revision = 4;
   Completer<void>? pending;
 
@@ -59,7 +63,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
     'body': changed ? _newBody : 'Synthetic original body',
     'state': published ? 'PUBLISHED' : 'DRAFT',
     'revision': revision,
-    'publishedAt': published ? '2028-02-29T06:00:00Z' : null,
+    'publishedAt': published ? '2028-02-29T11:30:00+05:30' : null,
   };
 
   @override
@@ -98,6 +102,12 @@ class _SchoolDraftWire extends DirectoryAdapter {
       status = commitLost || drop ? 503 : 200;
       if (status == 200) {
         body = draft(changed: updated, mismatched: wrongReceipt);
+      }
+      if (status == 200 && wrongPublicationTime) {
+        body = {
+          ...draft(changed: updated),
+          'publishedAt': '2028-02-29T11:35:00+05:30',
+        };
       }
     } else if (path == _edit && request.method == 'PUT') {
       await pending?.future;
@@ -216,7 +226,10 @@ void main() {
       await tap(tester, 'Review school-wide publication');
       await tap(tester, 'Publish in Eduverse');
       expect(find.text('Published in Eduverse'), findsOneWidget);
+      expect(find.textContaining(_recordedPublicationTime), findsOneWidget);
       expect(find.textContaining('No notification was sent.'), findsOneWidget);
+      expect(find.textContaining(_id), findsNothing);
+      expect(find.textContaining('11:30'), findsNothing);
       final put = fixture.writes.single;
       expect(put.method, 'PUT');
       expect(put.path, _publication);
@@ -258,19 +271,21 @@ void main() {
     expect(fixture.writes, isEmpty);
   });
 
-  for (final mode in ['lost', 'ranged', 'wrong']) {
+  for (final mode in ['lost', 'ranged', 'wrong', 'wrong publication time']) {
     testWidgets(
       'school-wide publication $mode receipt only uses exact read-back',
       (tester) async {
         final fixture = _SchoolDraftWire()
           ..commitLost = mode == 'lost'
           ..ranged = mode == 'ranged'
-          ..wrongReceipt = mode == 'wrong';
+          ..wrongReceipt = mode == 'wrong'
+          ..wrongPublicationTime = mode == 'wrong publication time';
         await workspace(tester, fixture);
         await openDraft(tester);
         await tap(tester, 'Review school-wide publication');
         await tap(tester, 'Publish in Eduverse');
         expect(find.text('Publication could not be confirmed'), findsOneWidget);
+        expect(_publicationTime, findsNothing);
         expect(find.text('Published in Eduverse'), findsNothing);
         expect(find.text('Publish in Eduverse'), findsNothing);
         await tap(tester, 'Check this exact notice');
@@ -282,6 +297,9 @@ void main() {
           find.textContaining('does not identify which request'),
           findsOneWidget,
         );
+        expect(find.textContaining(_recordedPublicationTime), findsOneWidget);
+        expect(find.textContaining('No notification was sent.'), findsNothing);
+        expect(find.textContaining('06:05:00'), findsNothing);
         expect(fixture.writes.single.path, _publication);
       },
     );
@@ -302,6 +320,7 @@ void main() {
       expect(find.text('Synthetic original title'), findsNothing);
       expect(find.text('Synthetic original body'), findsNothing);
       expect(find.text('Check this exact notice'), findsNothing);
+      expect(_publicationTime, findsNothing);
       expect(fixture.writes.single.path, _publication);
     },
   );
@@ -316,6 +335,7 @@ void main() {
     fixture.revision++;
     await tap(tester, 'Publish in Eduverse');
     expect(find.text('No new publication request was sent'), findsOneWidget);
+    expect(_publicationTime, findsNothing);
     expect(fixture.writes, isEmpty);
   });
 
@@ -347,19 +367,21 @@ void main() {
         directory.publishReviewedSchoolNotice(actor, b, cancel: life),
       ]);
       expect(
-        outcomes,
+        outcomes.map((result) => result.outcome),
         unorderedEquals([
           SchoolNoticePublicationOutcome.unconfirmed,
           SchoolNoticePublicationOutcome.notSent,
         ]),
       );
+      expect(outcomes.every((result) => result.publishedAt == null), isTrue);
       final reopen = await prepare();
       final result = await directory.publishReviewedSchoolNotice(
         actor,
         reopen,
         cancel: life,
       );
-      expect(result, SchoolNoticePublicationOutcome.notSent);
+      expect(result.outcome, SchoolNoticePublicationOutcome.notSent);
+      expect(result.publishedAt, isNull);
       expect(fixture.writes.single.path, _publication);
       expect(fixture.published, isFalse);
     },

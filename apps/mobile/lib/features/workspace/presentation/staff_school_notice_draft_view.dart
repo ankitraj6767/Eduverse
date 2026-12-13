@@ -29,7 +29,7 @@ class _StaffSchoolNoticeDraftViewState
   ReviewedSchoolNoticeDraft? _review;
   SchoolNoticeDraftOutcome? _outcome;
   ReviewedSchoolNoticePublication? _publication;
-  SchoolNoticePublicationOutcome? _publicationOutcome;
+  SchoolNoticePublicationResult? _publicationResult;
   bool _cannotReviewPublication = false;
 
   bool get _isSavedText {
@@ -170,7 +170,10 @@ class _StaffSchoolNoticeDraftViewState
       setState(() {
         if (error.kind == DirectoryFailureKind.forbidden ||
             error.kind == DirectoryFailureKind.signInRequired) {
-          _publicationOutcome = SchoolNoticePublicationOutcome.denied;
+          _publicationResult = (
+            outcome: SchoolNoticePublicationOutcome.denied,
+            publishedAt: null,
+          );
         } else {
           _cannotReviewPublication = true;
         }
@@ -188,8 +191,9 @@ class _StaffSchoolNoticeDraftViewState
         _busy ||
         reviewed == null ||
         (check
-            ? _publicationOutcome != SchoolNoticePublicationOutcome.unconfirmed
-            : _publicationOutcome != null || !_isSavedText)) {
+            ? _publicationResult?.outcome !=
+                  SchoolNoticePublicationOutcome.unconfirmed
+            : _publicationResult != null || !_isSavedText)) {
       return;
     }
     setState(() => _busy = true);
@@ -208,12 +212,13 @@ class _StaffSchoolNoticeDraftViewState
     if (!_current) return;
     setState(() {
       _busy = false;
-      _publicationOutcome = outcome;
+      _publicationResult = outcome;
     });
   }
 
   Widget? _publicationView() {
-    final outcome = _publicationOutcome;
+    final result = _publicationResult;
+    final outcome = result?.outcome;
     final reviewed = _publication;
     if (outcome != null) {
       final (heading, detail) = switch (outcome) {
@@ -238,9 +243,19 @@ class _StaffSchoolNoticeDraftViewState
           'The reviewed draft changed or this revision was already attempted.',
         ),
       };
+      final publishedAt = result?.publishedAt;
+      final utc = publishedAt
+          ?.toUtc()
+          .toIso8601String()
+          .replaceFirst('T', ' ')
+          .replaceFirst('Z', ' UTC');
       return _Notice(
         heading,
-        detail,
+        utc != null &&
+                (outcome == SchoolNoticePublicationOutcome.published ||
+                    outcome == SchoolNoticePublicationOutcome.observed)
+            ? '$detail\nRecorded publication time: $utc.'
+            : detail,
         actions: [
           if (outcome == SchoolNoticePublicationOutcome.unconfirmed &&
               reviewed != null)

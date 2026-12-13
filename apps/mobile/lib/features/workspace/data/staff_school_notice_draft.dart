@@ -66,6 +66,15 @@ enum SchoolNoticePublicationOutcome {
   observed,
 }
 
+typedef SchoolNoticePublicationResult = ({
+  SchoolNoticePublicationOutcome outcome,
+  DateTime? publishedAt,
+});
+
+SchoolNoticePublicationResult _noSchoolNoticePublicationTime(
+  SchoolNoticePublicationOutcome outcome,
+) => (outcome: outcome, publishedAt: null);
+
 final _schoolNoticePublicationAttempts = Expando<_SchoolNoticeDraftAttempts>();
 
 final _schoolNoticeDraftAttempts = Expando<_SchoolNoticeDraftAttempts>();
@@ -456,123 +465,157 @@ extension StaffSchoolNoticeDraftDirectory on SchoolDirectory {
     return timestamp;
   }
 
-  Future<SchoolNoticePublicationOutcome> publishReviewedSchoolNotice(
+  Future<SchoolNoticePublicationResult> publishReviewedSchoolNotice(
     SchoolMembership school,
     ReviewedSchoolNoticePublication reviewed, {
     required CancelToken cancel,
   }) async {
-    if (reviewed._started) return SchoolNoticePublicationOutcome.notSent;
+    if (reviewed._started) {
+      return _noSchoolNoticePublicationTime(
+        SchoolNoticePublicationOutcome.notSent,
+      );
+    }
     reviewed._started = true;
     final target = reviewed._draft;
     try {
-      return await _withStaffFollowupTransport(cancel, (request) async {
-        final current = await _readSchoolNoticeDraft(
-          school,
-          target._scope,
-          target._id,
-          request,
-        );
-        if (!current._same(target)) {
-          return SchoolNoticePublicationOutcome.notSent;
-        }
-        final lease = await _session.access();
-        void live() {
-          _assertSchoolNoticeDraft(school, target._scope, cancel);
-          _assertSchoolNoticeDraft(school, target._scope, request);
-          if (!_session.isCurrent(lease)) throw _signedOut;
-        }
+      return await _withStaffFollowupTransport<SchoolNoticePublicationResult>(
+        cancel,
+        (request) async {
+          final current = await _readSchoolNoticeDraft(
+            school,
+            target._scope,
+            target._id,
+            request,
+          );
+          if (!current._same(target)) {
+            return _noSchoolNoticePublicationTime(
+              SchoolNoticePublicationOutcome.notSent,
+            );
+          }
+          final lease = await _session.access();
+          void live() {
+            _assertSchoolNoticeDraft(school, target._scope, cancel);
+            _assertSchoolNoticeDraft(school, target._scope, request);
+            if (!_session.isCurrent(lease)) throw _signedOut;
+          }
 
-        live();
-        var attempts = _schoolNoticePublicationAttempts[this];
-        if (attempts == null || attempts.generation != _session.generation) {
-          attempts = _SchoolNoticeDraftAttempts(_session.generation);
-          _schoolNoticePublicationAttempts[this] = attempts;
-        }
-        if (!attempts.keys.add((school.id, target._id, target._revision))) {
-          return SchoolNoticePublicationOutcome.notSent;
-        }
-        reviewed._sent = true;
-        final reply = await _dio.put<ResponseBody>(
-          '${_schoolNoticeDraftRoot(school)}/${target._id}/publication',
-          data: {'state': 'PUBLISHED', 'expectedRevision': target._revision},
-          cancelToken: request,
-          options: Options(
-            followRedirects: false,
-            responseType: ResponseType.stream,
-            receiveDataWhenStatusError: false,
-            validateStatus: (status) => status == 200,
-            contentType: Headers.jsonContentType,
-            headers: {
-              'Authorization': 'Bearer ${lease.token}',
-              'Accept': 'application/json',
-              'Cache-Control': 'no-store',
-            },
-          ),
-        );
-        live();
-        final body = reply.data;
-        if (body == null || !_staffFollowupPrivateReceipt(reply.headers)) {
-          request.cancel();
-          throw _invalid;
-        }
-        final raw = await readBoundedUtf8Body(
-          body.stream,
-          maxBytes: 64 * 1024,
-          ensureCurrent: live,
-          abort: request.cancel,
-        );
-        final wire = _StaffCategoryWire(raw);
-        final receipt = _parseSchoolNoticePublication(wire, target);
-        wire._end();
-        final fresh = await _readSchoolNoticePublication(
-          school,
-          target,
-          request,
-        );
-        live();
-        if (fresh != receipt) throw _invalid;
-        return SchoolNoticePublicationOutcome.published;
-      });
+          live();
+          var attempts = _schoolNoticePublicationAttempts[this];
+          if (attempts == null || attempts.generation != _session.generation) {
+            attempts = _SchoolNoticeDraftAttempts(_session.generation);
+            _schoolNoticePublicationAttempts[this] = attempts;
+          }
+          if (!attempts.keys.add((school.id, target._id, target._revision))) {
+            return _noSchoolNoticePublicationTime(
+              SchoolNoticePublicationOutcome.notSent,
+            );
+          }
+          reviewed._sent = true;
+          final reply = await _dio.put<ResponseBody>(
+            '${_schoolNoticeDraftRoot(school)}/${target._id}/publication',
+            data: {'state': 'PUBLISHED', 'expectedRevision': target._revision},
+            cancelToken: request,
+            options: Options(
+              followRedirects: false,
+              responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false,
+              validateStatus: (status) => status == 200,
+              contentType: Headers.jsonContentType,
+              headers: {
+                'Authorization': 'Bearer ${lease.token}',
+                'Accept': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            ),
+          );
+          live();
+          final body = reply.data;
+          if (body == null || !_staffFollowupPrivateReceipt(reply.headers)) {
+            request.cancel();
+            throw _invalid;
+          }
+          final raw = await readBoundedUtf8Body(
+            body.stream,
+            maxBytes: 64 * 1024,
+            ensureCurrent: live,
+            abort: request.cancel,
+          );
+          final wire = _StaffCategoryWire(raw);
+          final receipt = _parseSchoolNoticePublication(wire, target);
+          wire._end();
+          final fresh = await _readSchoolNoticePublication(
+            school,
+            target,
+            request,
+          );
+          live();
+          if (fresh != receipt) throw _invalid;
+          return (
+            outcome: SchoolNoticePublicationOutcome.published,
+            publishedAt: _directoryInstant({
+              'publishedAt': fresh,
+            }, 'publishedAt'),
+          );
+        },
+      );
     } on DirectoryFailure catch (error) {
       if (error.kind == DirectoryFailureKind.forbidden ||
           error.kind == DirectoryFailureKind.signInRequired) {
-        return SchoolNoticePublicationOutcome.denied;
+        return _noSchoolNoticePublicationTime(
+          SchoolNoticePublicationOutcome.denied,
+        );
       }
     } on DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 401 || status == 403 || status == 404) {
-        return SchoolNoticePublicationOutcome.denied;
+        return _noSchoolNoticePublicationTime(
+          SchoolNoticePublicationOutcome.denied,
+        );
       }
     } catch (_) {
       // Only the reviewed dispatch boundary can make this ambiguous.
     }
-    return reviewed._sent
-        ? SchoolNoticePublicationOutcome.unconfirmed
-        : SchoolNoticePublicationOutcome.notSent;
+    return (
+      outcome: reviewed._sent
+          ? SchoolNoticePublicationOutcome.unconfirmed
+          : SchoolNoticePublicationOutcome.notSent,
+      publishedAt: null,
+    );
   }
 
-  Future<SchoolNoticePublicationOutcome> checkReviewedSchoolNoticePublication(
+  Future<SchoolNoticePublicationResult> checkReviewedSchoolNoticePublication(
     SchoolMembership school,
     ReviewedSchoolNoticePublication reviewed, {
     required CancelToken cancel,
   }) async {
-    if (!reviewed._sent) return SchoolNoticePublicationOutcome.notSent;
+    if (!reviewed._sent) {
+      return _noSchoolNoticePublicationTime(
+        SchoolNoticePublicationOutcome.notSent,
+      );
+    }
     final target = reviewed._draft;
     try {
-      await _withStaffFollowupTransport(
+      final fresh = await _withStaffFollowupTransport(
         cancel,
         (request) => _readSchoolNoticePublication(school, target, request),
       );
       _assertSchoolNoticeDraft(school, target._scope, cancel);
-      return SchoolNoticePublicationOutcome.observed;
+      return (
+        outcome: SchoolNoticePublicationOutcome.observed,
+        publishedAt: _directoryInstant({'publishedAt': fresh}, 'publishedAt'),
+      );
     } on DirectoryFailure catch (error) {
       if (error.kind == DirectoryFailureKind.forbidden ||
           error.kind == DirectoryFailureKind.signInRequired) {
-        return SchoolNoticePublicationOutcome.denied;
+        return _noSchoolNoticePublicationTime(
+          SchoolNoticePublicationOutcome.denied,
+        );
       }
     } catch (_) {
       // Do not interpret a missing, incomplete or different state as success.
     }
-    return SchoolNoticePublicationOutcome.unconfirmed;
+    return _noSchoolNoticePublicationTime(
+      SchoolNoticePublicationOutcome.unconfirmed,
+    );
   }
 }
