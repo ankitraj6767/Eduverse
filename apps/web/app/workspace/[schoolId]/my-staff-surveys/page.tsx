@@ -3,8 +3,10 @@ import { notFound } from 'next/navigation';
 import { academicView,signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { getStaffSurveyCapabilities } from '../../../../lib/staff-survey-capability-api';
-import { getMySurveyBallot,getMySurveyInvitations } from '../../../../lib/my-staff-survey-api';
+import { getMySurveyInvitations,readMySurveyBallot } from '../../../../lib/my-staff-survey-api';
 import { MY_STAFF_SURVEY_PAGE,mySurveyQuery,mySurveyUrl,type MySurveyChoice } from '../../../../lib/my-staff-survey-contracts';
+import { staffSurveyResultsPath } from '../../../../lib/staff-survey-admin-contracts';
+import { staffSurveyGrants } from '../../../../lib/staff-survey-capability-contracts';
 import { openMySurvey,sealMySurvey,staffBallotDigest } from '../../../../lib/my-staff-survey-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
@@ -28,11 +30,23 @@ export default async function MyStaffSurveys({params,searchParams}:{
   if(selection&&(!view||view.kind==='prepare'||view.kind==='review'))notFound();
   const sign=(selected:MySurveyChoice)=>sealMySurvey(key(),token,school.id,selected);
   const link=async(selected:MySurveyChoice)=>mySurveyUrl(school.id,await sign(selected));
-  const [listLink,loaded,ballot]=await Promise.all([
+  const [listLink,loaded,ballotRead]=await Promise.all([
     link({kind:'list'}),
     view?.kind==='list'?academicView(getMySurveyInvitations(token,school.id,view.after)):[],
-    view?.kind==='ballot'?academicView(getMySurveyBallot(token,school.id,view.survey)):null,
+    view?.kind==='ballot'?academicView(readMySurveyBallot(token,school.id,view.survey)):null,
   ]);
+  const ballot=ballotRead?.ballot;
+  const grants=staffSurveyGrants(school.permissions,capability);
+  let closedResults:string|null=null;
+  if(ballotRead?.privateClosed&&grants.canRespond&&grants.canReadResults){
+    // Do not disclose the canonical result URL using a grant that may have changed during the ballot read.
+    const current=await signedSchool(school.id);
+    if(current.token!==token)notFound();
+    const currentCaps=await academicView(getStaffSurveyCapabilities(current.token,current.school.id));
+    const currentGrants=staffSurveyGrants(current.school.permissions,currentCaps);
+    if(!currentGrants.canRespond)notFound();
+    if(currentGrants.canReadResults)closedResults=staffSurveyResultsPath(current.school.id,ballotRead.ballot.id);
+  }
   const list=loaded.slice(0,MY_STAFF_SURVEY_PAGE);
   const [entries,next,prepare,statusUrl]=await Promise.all([
     Promise.all(list.map(async({id,title})=>({title,url:await link({kind:'ballot',survey:id})}))),
@@ -59,6 +73,7 @@ export default async function MyStaffSurveys({params,searchParams}:{
           ballot.state==='CLOSED'?<p>This survey is closed. No response is recorded for this account.</p>:
           prepare&&statusUrl?<ConfidentialBallot school={school.id} key={prepare} selection={prepare} statusUrl={statusUrl} questions={ballot.questions}/>:null}
         {ballot.state==='CLOSED'&&ballot.submitted&&<p>This survey is closed.</p>}
+        {closedResults&&<p><a href={closedResults}>View closed survey results</a></p>}
       </section>}
     </div>
   </HomeworkFrame>;

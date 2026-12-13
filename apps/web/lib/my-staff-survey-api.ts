@@ -10,7 +10,7 @@ export async function getMySurveyInvitations(token:string,school:string,after?:s
   if(!orderedMySurveys(list,after))throw new Error('Unexpected invitation page');
   return list;
 }
-export async function getMySurveyBallot(token:string,school:string,survey:string){
+export async function readMySurveyBallot(token:string,school:string,survey:string){
   const res=await response(exact(school,survey),token);
   if(res.status!==200||res.headers.has('content-range')){
     void res.body?.cancel().catch(()=>{});
@@ -18,7 +18,13 @@ export async function getMySurveyBallot(token:string,school:string,survey:string
   }
   const ballot=mySurveyBallot.parse(await res.json());
   if(ballot.id!==survey)throw new Error('Unexpected exact ballot');
-  return ballot;
+  const contentType=res.headers.get('content-type');
+  const privateClosed=ballot.state==='CLOSED'&&res.headers.get('cache-control')?.trim().toLowerCase()==='no-store'&&
+    !!contentType&&!contentType.includes(',')&&contentType.split(';',1)[0].trim().toLowerCase()==='application/json';
+  return {ballot,privateClosed};
+}
+export async function getMySurveyBallot(token:string,school:string,survey:string){
+  return (await readMySurveyBallot(token,school,survey)).ballot;
 }
 export async function submitMySurvey(token:string,school:string,review:MySurveyReview){
   const res=await response(exact(school,review.survey)+'/responses',token,{operationId:review.operation,picks:review.picks},'POST');
