@@ -60,6 +60,23 @@ class FeeIssuedReferenceLookupTest {
             .andExpect(jsonPath("$.issuedAt").isNotEmpty()).andReturn().getResponse();
         assertThat(json.readTree(exact.getContentAsString()).size()).isEqualTo(3);
         assertThat(exact.getContentAsString()).doesNotContain(ISSUED,STUDENT.toString(),"student","amount","receipt","line","balance");
+        // Independent ordinary staff detail must bind this opaque locator to a
+        // sole issued record, with a private complete response and no write.
+        var detail=readDetail(CEDAR,READER,id(11))
+            .andExpect(status().isOk()).andExpect(header().doesNotExist("Content-Range"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(jsonPath("$.invoice.id").value(id(11).toString()))
+            .andExpect(jsonPath("$.invoice.studentId").value(STUDENT.toString()))
+            .andExpect(jsonPath("$.invoice.state").value("ISSUED"))
+            .andExpect(jsonPath("$.invoice.reference").value(ISSUED))
+            .andExpect(jsonPath("$.totalMinor").value(100))
+            .andReturn().getResponse();
+        assertThat(detail.getHeader("Cache-Control")).contains("no-store").doesNotContain("public");
+        assertThat(json.readTree(detail.getContentAsString()).path("invoice").path("issuedAt"))
+            .isEqualTo(json.readTree(exact.getContentAsString()).path("issuedAt"));
+        readDetail(WILLOW,READER,id(11)).andExpect(status().isNotFound());
+        for(String role:List.of(ISSUE_ONLY,MANAGE_ONLY))
+            readDetail(CEDAR,role,id(11)).andExpect(status().isForbidden());
         call(WILLOW,READER,input(ISSUED)).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(id(13).toString()));
         for(String missing:List.of(DRAFT,OTHER,MISSING)) {
             call(CEDAR,READER,input(missing)).andExpect(status().isNotFound())
@@ -73,10 +90,15 @@ class FeeIssuedReferenceLookupTest {
         }
         execute("update school_membership set active=false where school_id='%s' and subject='%s'".formatted(CEDAR,READER));
         call(CEDAR,READER,input(ISSUED)).andExpect(status().isForbidden());
+        readDetail(CEDAR,READER,id(11)).andExpect(status().isForbidden());
         call(WILLOW,READER,input(ISSUED)).andExpect(status().isOk());
         assertThat(countAudit()).isEqualTo(before);
     }
 
+    private ResultActions readDetail(UUID school,String actor,UUID invoice)throws Exception {
+        return mvc.perform(get("/api/v1/schools/"+school+"/fee-invoices/"+invoice)
+            .with(jwt().jwt(j->j.subject(actor))));
+    }
     private ResultActions call(UUID school,String actor,String body)throws Exception {
         return mvc.perform(post(path(school)).with(jwt().jwt(j->j.subject(actor)))
             .contentType(MediaType.APPLICATION_JSON).content(body));
