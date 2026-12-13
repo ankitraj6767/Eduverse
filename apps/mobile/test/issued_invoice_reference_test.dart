@@ -34,6 +34,24 @@ const _confirmed =
 const _unverified = 'No issued invoice could be verified.';
 const _invalid = 'Enter FEE- followed by the full 32 hexadecimal characters.';
 const _locator = {'id': _invoice, 'planId': _plan, 'issuedAt': _issued};
+const _integrity =
+    '/api/v1/schools/$schoolId/fee-invoices/$_invoice/recorded-payments/integrity';
+const _reviewEvidence = 'Review internal recorded amounts';
+const _refreshEvidence = 'Refresh internal recorded amounts';
+const _evidenceUnavailable = 'Internal recorded amounts could not be verified.';
+const _healthyEvidence = {
+  'currency': 'INR',
+  'currencyMinorDigits': 2,
+  'schoolToday': '2026-12-12',
+  'invoiceMinor': '100000',
+  'scheduledThroughTodayMinor': '60000',
+  'grossRecordedMinor': '40500',
+  'reversedMinor': '500',
+  'activeRecordedMinor': '40000',
+  'remainingMinor': '60000',
+  'status': 'PARTIALLY_RECORDED',
+  'discrepancies': <String>[],
+};
 
 ResponseBody _response(
   Object? data, {
@@ -62,6 +80,9 @@ class _ReferenceFake implements HttpClientAdapter {
   var calls = <RequestOptions>[];
   int lookups = 0;
   FutureOr<ResponseBody> Function(RequestOptions)? reply;
+  FutureOr<ResponseBody> Function(RequestOptions)? evidenceReply;
+  int evidenceReads = 0;
+  bool denyEvidenceAfter = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -75,7 +96,11 @@ class _ReferenceFake implements HttpClientAdapter {
         [
           {
             ...allowedSchool,
-            'permissions': denyAfter && lookups > 0 ? ['fees.manage'] : first,
+            'permissions':
+                (denyAfter && lookups > 0) ||
+                    (denyEvidenceAfter && evidenceReads > 0)
+                ? ['fees.manage']
+                : first,
           },
           if (includeOther)
             {
@@ -91,6 +116,11 @@ class _ReferenceFake implements HttpClientAdapter {
       lookups++;
       final fn = reply;
       return fn == null ? _response(_locator) : await fn(r);
+    }
+    if (r.path == _integrity && r.method == 'GET') {
+      evidenceReads++;
+      final fn = evidenceReply;
+      return fn == null ? _response(_healthyEvidence) : await fn(r);
     }
     return _response(null, status: 404);
   }
@@ -227,6 +257,241 @@ void main() {
       expect(posted.responseType, ResponseType.stream);
       expect(posted.followRedirects, isFalse);
       expect(posted.headers['Cache-Control'], 'no-store');
+    },
+  );
+
+  testWidgets(
+    'verified reference only opens exact private recorded evidence after a tap',
+    (t) async {
+      final api = _ReferenceFake();
+      await openSchool(t, api);
+      await tap(t, _entry);
+      await submit(t, _candidate);
+      expect(find.text(_confirmed), findsOneWidget);
+      expect(api.evidenceReads, 0);
+      expect(find.textContaining('INR'), findsNothing);
+      api.calls.clear();
+
+      await tap(t, _reviewEvidence);
+      expect(api.calls.map((r) => (r.method, r.path)), [
+        ('GET', _membership),
+        ('GET', _integrity),
+        ('GET', _membership),
+      ]);
+      expect(api.lookups, 1);
+      final read = api.calls[1];
+      expect(read.uri.query, isEmpty);
+      expect(read.data, isNull);
+      expect(read.followRedirects, isFalse);
+      expect(read.headers['Cache-Control'], 'no-store');
+      expect(
+        find.text('Active internally recorded: INR 400.00'),
+        findsOneWidget,
+      );
+      expect(find.text('Internally reversed: INR 5.00'), findsOneWidget);
+      expect(
+        find.text(
+          'Invoice remainder after active internal records: INR 600.00',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('does not confirm payment, bank settlement'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_candidate), findsNothing);
+      expect(find.textContaining(_invoice), findsNothing);
+      expect(find.textContaining(_plan), findsNothing);
+
+      api.evidenceReply = (_) => _response(_healthyEvidence, ranged: true);
+      await tap(t, _refreshEvidence);
+      expect(find.text(_evidenceUnavailable), findsOneWidget);
+      expect(find.textContaining('INR'), findsNothing);
+      api.evidenceReply = (_) => _response({
+        ..._healthyEvidence,
+        'activeRecordedMinor': '120000',
+        'grossRecordedMinor': '120500',
+        'remainingMinor': null,
+        'status': 'NEEDS_REVIEW',
+        'discrepancies': ['ACTIVE_EXCEEDS_INVOICE'],
+      });
+      await tap(t, _refreshEvidence);
+      expect(find.text('Needs review'), findsOneWidget);
+      expect(find.textContaining('No totals are shown'), findsOneWidget);
+      expect(find.textContaining('INR'), findsNothing);
+      expect(api.evidenceReads, 3);
+      expect(api.lookups, 1);
+    },
+  );
+
+  for (final loseBefore in [true, false]) {
+    testWidgets(
+      'current fees.read still required around exact recorded evidence: $loseBefore',
+      (t) async {
+        final api = _ReferenceFake();
+        await openSchool(t, api);
+        await tap(t, _entry);
+        await submit(t, _candidate);
+        expect(find.text(_confirmed), findsOneWidget);
+        if (loseBefore) {
+          api.first = ['fees.manage'];
+        } else {
+          api.denyEvidenceAfter = true;
+        }
+        api.calls.clear();
+        await tap(t, _reviewEvidence);
+        expect(find.text(_evidenceUnavailable), findsOneWidget);
+        expect(find.text(_confirmed), findsNothing);
+        expect(find.textContaining('INR'), findsNothing);
+        expect(find.text(_reviewEvidence), findsNothing);
+        expect(find.text(_refreshEvidence), findsNothing);
+        expect(api.calls.map((r) => (r.method, r.path)), [
+          ('GET', _membership),
+          if (!loseBefore) ...[('GET', _integrity), ('GET', _membership)],
+        ]);
+        expect(api.lookups, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'malformed or contradictory exact recorded evidence is never shown; explicit refresh can recover',
+    (t) async {
+      final api = _ReferenceFake();
+      await openSchool(t, api);
+      await tap(t, _entry);
+      await submit(t, _candidate);
+      final original = jsonEncode(_healthyEvidence);
+      final invalid = <ResponseBody Function()>[
+        () => _response(_healthyEvidence, status: 206),
+        () => _response(_healthyEvidence, private: false),
+        () => _response(_healthyEvidence, type: 'application/json, text/plain'),
+        () => _response({..._healthyEvidence, 'remainingMinor': '59999'}),
+        () => _response({..._healthyEvidence, 'grossRecordedMinor': '40501'}),
+        () => _response({..._healthyEvidence, 'status': 'FULLY_RECORDED'}),
+        () => _response({..._healthyEvidence, 'remainingMinor': '060000'}),
+        () => _response({..._healthyEvidence, 'schoolToday': '2026-02-30'}),
+        () => _response({..._healthyEvidence, 'currencyMinorDigits': 4}),
+        () => _response({..._healthyEvidence, 'studentName': 'PRIVATE-CANARY'}),
+        () => _response(
+          null,
+          raw: original.replaceFirst(
+            '"currency":',
+            r'"curr\u0065ncy":"USD","currency":',
+          ),
+        ),
+        () => _response(null, raw: original.padRight(3073)),
+      ];
+      for (var i = 0; i < invalid.length; i++) {
+        api.evidenceReply = (_) => invalid[i]();
+        api.calls.clear();
+        await tap(t, i == 0 ? _reviewEvidence : _refreshEvidence);
+        expect(
+          find.text(_evidenceUnavailable),
+          findsOneWidget,
+          reason: 'control $i',
+        );
+        expect(find.textContaining('INR'), findsNothing);
+        expect(find.textContaining('PRIVATE-CANARY'), findsNothing);
+        expect(api.calls.map((r) => (r.method, r.path)), [
+          ('GET', _membership),
+          ('GET', _integrity),
+        ]);
+      }
+      api.evidenceReply = null;
+      api.calls.clear();
+      await tap(t, _refreshEvidence);
+      expect(
+        find.text('Active internally recorded: INR 400.00'),
+        findsOneWidget,
+      );
+      expect(api.calls.map((r) => (r.method, r.path)), [
+        ('GET', _membership),
+        ('GET', _integrity),
+        ('GET', _membership),
+      ]);
+      expect(api.lookups, 1);
+    },
+  );
+
+  for (final relock in [true, false]) {
+    testWidgets(
+      'late internal evidence is ignored after leaving scope (relock: $relock)',
+      (t) async {
+        final api = _ReferenceFake()..includeOther = true;
+        final pending = Completer<ResponseBody>();
+        api.evidenceReply = (_) => pending.future;
+        await openSchool(t, api, narrow: relock);
+        await tap(t, _entry);
+        await submit(t, _candidate);
+        expect(api.evidenceReads, 0);
+        await tap(t, _reviewEvidence, settle: false);
+        for (var i = 0; i < 30 && api.evidenceReads == 0; i++) {
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(api.evidenceReads, 1);
+        final request = api.calls.last;
+        expect(request.path, _integrity);
+        if (relock) {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          await t.pump();
+        } else {
+          await t.tap(find.byTooltip('Back'));
+          await t.pumpAndSettle();
+          await t.tap(find.byTooltip('Back'));
+          await t.pumpAndSettle();
+          await tap(t, 'Stone Slide');
+          await tap(t, _entry);
+        }
+        expect(request.cancelToken?.isCancelled, isTrue);
+        final readsBeforeLateResponse = api.calls.length;
+        pending.complete(_response(_healthyEvidence));
+        await t.pumpAndSettle();
+        expect(api.calls.length, readsBeforeLateResponse);
+        if (relock) {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await t.pumpAndSettle();
+        }
+        expect(find.text(_confirmed), findsNothing);
+        expect(find.textContaining('INR'), findsNothing);
+        expect(find.text(_reviewEvidence), findsNothing);
+        expect(find.text(_refreshEvidence), findsNothing);
+        expect(api.evidenceReads, 1);
+        expect(api.lookups, 1);
+        expect(
+          api.calls
+              .skip(readsBeforeLateResponse)
+              .map((r) => (r.method, r.path)),
+          [if (relock) ('GET', _membership)],
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'healthy internal amounts and disclaimer remain reachable at narrow large-text size',
+    (t) async {
+      final api = _ReferenceFake();
+      await openSchool(t, api, narrow: true);
+      await tap(t, _entry);
+      await submit(t, _candidate);
+      await tap(t, _reviewEvidence);
+      final scrollable = find.byType(Scrollable).first;
+      for (final text in [
+        'Internal records only. This does not confirm payment, bank settlement or accounting entries.',
+        'Invoice remainder after active internal records: INR 600.00',
+      ]) {
+        final visible = find.text(text).hitTestable();
+        for (var i = 0; i < 12 && visible.evaluate().isEmpty; i++) {
+          await t.drag(scrollable, const Offset(0, -110));
+          await t.pumpAndSettle();
+        }
+        expect(visible, findsOneWidget);
+      }
+      expect(t.takeException(), isNull);
+      expect(api.evidenceReads, 1);
+      expect(api.lookups, 1);
     },
   );
 

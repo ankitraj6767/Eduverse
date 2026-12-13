@@ -13,23 +13,21 @@ String? normalizeIssuedInvoiceReference(String input) {
 
 extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
   /// The existing POST is a read-only exact lookup; the reference stays in its
-  /// body. No identifiers are returned to the view and no invoice is opened.
-  Future<DateTime> readIssuedInvoiceReferenceTime(
+  /// body. No invoice is opened; its exact identity stays in an opaque handle.
+  Future<IssuedInvoiceReferenceMatch> readIssuedInvoiceReference(
     SchoolMembership school,
     String reference, {
     required CancelToken cancel,
   }) async {
     final normalized = normalizeIssuedInvoiceReference(reference);
     if (normalized == null) throw _invalid;
-    final generation = _session.generation;
-    final epoch = _session.protectedReadEpoch;
+    final scope = _invoiceEvidenceScope(school);
     return _withStaffFollowupTransport(cancel, (request) async {
       void requireCurrent() {
         if (request.isCancelled) throw _unavailable;
         if (_session.phase != SessionPhase.signedIn ||
             _session.protectedReadsSuspended ||
-            _session.generation != generation ||
-            _session.protectedReadEpoch != epoch ||
+            scope != _invoiceEvidenceScope(school) ||
             !school.canLookupIssuedInvoiceReference) {
           throw _forbidden;
         }
@@ -44,9 +42,9 @@ extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
           exactPrivateJson: true,
         );
         requireCurrent();
-        if (!rows.any(
-          (row) => row.id == school.id && row.canLookupIssuedInvoiceReference,
-        )) {
+        final exact = rows.where((row) => row.id == school.id);
+        if (exact.length != 1 ||
+            !exact.single.canLookupIssuedInvoiceReference) {
           throw _forbidden;
         }
       }
@@ -67,6 +65,7 @@ extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
       }
 
       final DateTime time;
+      final String invoice;
       try {
         verifyLease();
         final response = await _dio.post<ResponseBody>(
@@ -108,7 +107,7 @@ extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
           },
         );
         wire._end();
-        _id(fields);
+        invoice = _id(fields);
         _id(fields, 'planId');
         time = _directoryInstant(fields, 'issuedAt').toUtc();
       } on DioException catch (error) {
@@ -125,7 +124,7 @@ extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
       verifyLease();
       await proveMembership();
       verifyLease();
-      return time;
+      return IssuedInvoiceReferenceMatch._(scope, invoice, time);
     });
   }
 }
