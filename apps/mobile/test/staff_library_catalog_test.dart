@@ -48,6 +48,72 @@ Map<String, Object?> _copy(int n) => {
   'revision': 1,
 };
 
+const _inventoryRoot = '/api/v1/schools/$schoolId/library/inventory-summary';
+const _inventoryCheck = 'Check school library inventory counts';
+const _inventoryHeading = 'Whole-school library inventory counts';
+const _inventoryUnavailable = 'Library inventory counts could not be verified.';
+const _summaryWire =
+    '{"draftTitles":0,"publishedTitles":24,"archivedTitles":1,'
+    '"activeCopies":9223372036854775807,"retiredCopies":8}';
+
+ResponseBody _inventoryBody({
+  String raw = _summaryWire,
+  int code = 200,
+  bool ranged = false,
+  String? cache = 'no-store',
+  String media = 'application/json',
+}) => ResponseBody.fromString(
+  raw,
+  code,
+  headers: {
+    'content-type': [media],
+    if (cache != null) 'cache-control': [cache],
+    if (ranged) 'content-range': ['bytes 0-11/12'],
+  },
+);
+
+class _StaffInventoryWire extends DirectoryAdapter {
+  _StaffInventoryWire({this.grant = 'library.read'})
+    : super((_) => (404, null));
+
+  final String grant;
+  bool granted = true;
+  FutureOr<ResponseBody> Function()? onInventory;
+  int summaryReads = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    if (request.path == _inventoryRoot && request.method == 'GET') {
+      summaryReads++;
+      return onInventory == null ? _inventoryBody() : await onInventory!();
+    }
+    final body = switch (request.path) {
+      membershipPath => [
+        granted
+            ? {
+                ..._staff,
+                'permissions': [grant],
+              }
+            : activeMember,
+        _other,
+      ],
+      _member => {'enabled': true},
+      _books when request.queryParameters['after'] == _id(16) => [_book(17)],
+      _books => List.generate(16, (index) => _book(index + 1)),
+      _ => null,
+    };
+    return _inventoryBody(
+      raw: jsonEncode(body),
+      code: body == null ? 404 : 200,
+    );
+  }
+}
+
 class _PartialCopies extends DirectoryAdapter {
   _PartialCopies(this.status, super.reply);
   final int status;
@@ -289,6 +355,294 @@ void main() {
     );
     await tester.tap(target);
     if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> openInventoryRegister(
+    WidgetTester tester,
+    _StaffInventoryWire api, {
+    bool openRegister = true,
+  }) async {
+    await signIn(api);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(
+              session,
+              directory,
+              libraryNavigation: LibraryNavigationCapabilityGateway(
+                dio,
+                session,
+              ),
+            ),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await queueTap(tester, 'Oak Grove');
+    await queueTap(tester, 'Library catalog');
+    expect(find.text(_inventoryCheck), findsNothing);
+    expect(api.summaryReads, 0);
+    if (openRegister) {
+      await queueTap(tester, _review);
+      expect(api.summaryReads, 0);
+    }
+  }
+
+  testWidgets(
+    'authorized library staff can explicitly check whole-school counts without changing their catalogue page',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 680);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = _StaffInventoryWire();
+      await openInventoryRegister(tester, api);
+      expect(find.text(_inventoryCheck), findsOneWidget);
+      await queueTap(tester, 'Next page');
+      expect(find.text('Synthetic staff title 17'), findsOneWidget);
+      api.requests.clear();
+      await queueTap(tester, _inventoryCheck);
+      expect(find.text(_inventoryHeading), findsOneWidget);
+      expect(find.text('Draft titles: 0'), findsOneWidget);
+      expect(find.text('Published titles: 24'), findsOneWidget);
+      expect(find.text('Archived titles: 1'), findsOneWidget);
+      expect(
+        find.text('Active copy records: 9223372036854775807'),
+        findsOneWidget,
+      );
+      expect(find.text('Retired copies: 8'), findsOneWidget);
+      expect(
+        find.textContaining('not necessarily available to borrow'),
+        findsOneWidget,
+      );
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', _inventoryRoot),
+        ('GET', membershipPath),
+      ]);
+      final request = api.requests[1];
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.followRedirects, isFalse);
+      expect(request.queryParameters, isEmpty);
+      expect(request.data, isNull);
+      final before = api.requests.length;
+      await queueTap(tester, 'Hide inventory counts');
+      expect(find.text(_inventoryHeading), findsNothing);
+      expect(find.text('Synthetic staff title 17'), findsOneWidget);
+      expect(find.text('Synthetic staff title 1'), findsNothing);
+      expect(api.requests.length, before);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('a circulation-only actor cannot open the staff inventory', (
+    tester,
+  ) async {
+    final api = _StaffInventoryWire(grant: 'library.loans.read');
+    await openInventoryRegister(tester, api, openRegister: false);
+    expect(find.text(_review), findsNothing);
+    expect(find.text(_inventoryCheck), findsNothing);
+    expect(api.summaryReads, 0);
+  });
+
+  testWidgets(
+    'existing library.manage can check the same read-only complete counts',
+    (tester) async {
+      final api = _StaffInventoryWire(grant: 'library.manage');
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, _inventoryCheck);
+      expect(find.text(_inventoryHeading), findsOneWidget);
+      expect(api.summaryReads, 1);
+      expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'unverified envelopes remove previous counts and permit only manual fresh retry',
+    (tester) async {
+      final api = _StaffInventoryWire();
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, _inventoryCheck);
+      expect(find.text('Draft titles: 0'), findsOneWidget);
+      final controls = <ResponseBody Function()>[
+        () => _inventoryBody(code: 206),
+        () => _inventoryBody(ranged: true),
+        () => _inventoryBody(cache: null),
+        () => _inventoryBody(cache: 'public, no-store'),
+        () => _inventoryBody(media: 'application/json, text/plain'),
+        () => _inventoryBody(
+          raw: _summaryWire.replaceFirst('"draftTitles":0', '"draftTitles":-1'),
+        ),
+        () => _inventoryBody(
+          raw: _summaryWire.replaceFirst(
+            '9223372036854775807',
+            '9223372036854775808',
+          ),
+        ),
+        () => _inventoryBody(
+          raw: _summaryWire.replaceFirst(
+            '"retiredCopies":8',
+            '"borrower":"SYNTHETIC-CANARY"',
+          ),
+        ),
+        () => _inventoryBody(
+          raw: _summaryWire.replaceFirst(
+            '"retiredCopies":8',
+            r'"retiredCopi\u0065s":9,"retiredCopies":8',
+          ),
+        ),
+        () => _inventoryBody(raw: '${' ' * 1025}$_summaryWire'),
+      ];
+      for (var i = 0; i < controls.length; i++) {
+        api.onInventory = controls[i];
+        api.requests.clear();
+        await queueTap(
+          tester,
+          i == 0 ? 'Refresh inventory counts' : 'Check inventory counts again',
+        );
+        expect(
+          find.text(_inventoryUnavailable),
+          findsOneWidget,
+          reason: 'case $i',
+        );
+        expect(find.text('Draft titles: 0'), findsNothing);
+        expect(find.text(_inventoryHeading), findsNothing);
+        expect(find.textContaining('SYNTHETIC-CANARY'), findsNothing);
+        expect(api.requests.map((r) => (r.method, r.path)), [
+          ('GET', membershipPath),
+          ('GET', _inventoryRoot),
+        ]);
+      }
+      api.onInventory = null;
+      await queueTap(tester, 'Check inventory counts again');
+      expect(find.text('Draft titles: 0'), findsOneWidget);
+    },
+  );
+
+  for (final phase in ['before', 'after', 'module']) {
+    testWidgets(
+      'inventory counts never appear after losing current exact scope: $phase',
+      (tester) async {
+        final api = _StaffInventoryWire();
+        await openInventoryRegister(tester, api);
+        api.requests.clear();
+        if (phase == 'before') api.granted = false;
+        api.onInventory = () {
+          if (phase == 'after') api.granted = false;
+          return _inventoryBody(code: phase == 'module' ? 403 : 200);
+        };
+        await queueTap(tester, _inventoryCheck);
+        expect(find.text(_inventoryUnavailable), findsOneWidget);
+        expect(find.text(_inventoryHeading), findsNothing);
+        expect(find.text('Draft titles: 0'), findsNothing);
+        // The other school still has library.read. It is never borrowed for this school.
+        expect(api.requests.map((r) => (r.method, r.path)), [
+          ('GET', membershipPath),
+          if (phase != 'before') ('GET', _inventoryRoot),
+          if (phase == 'after') ('GET', membershipPath),
+        ]);
+      },
+    );
+  }
+
+  for (final ranged in [true, false]) {
+    testWidgets(
+      'invalid inventory clears while response stream cleanup is still pending: $ranged',
+      (tester) async {
+        final api = _StaffInventoryWire();
+        await openInventoryRegister(tester, api);
+        await queueTap(tester, _inventoryCheck);
+        expect(find.text('Draft titles: 0'), findsOneWidget);
+
+        final release = Completer<void>();
+        final body = StreamController<Uint8List>(
+          onCancel: () => release.future,
+        );
+        api.onInventory = () => ResponseBody(
+          body.stream,
+          200,
+          headers: {
+            'content-type': ['application/json'],
+            'cache-control': ['no-store'],
+            if (ranged) 'content-range': ['bytes 0-11/12'],
+          },
+        );
+        try {
+          await queueTap(tester, 'Refresh inventory counts', settle: false);
+          // A ranged envelope must fail without consuming any body. A valid
+          // envelope with an over-limit chunk must fail without waiting for
+          // the test stream's deliberately delayed onCancel to complete.
+          if (!ranged) body.add(Uint8List(1025));
+          for (
+            var i = 0;
+            i < 30 && find.text(_inventoryUnavailable).evaluate().isEmpty;
+            i++
+          ) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          expect(release.isCompleted, isFalse);
+          expect(find.text(_inventoryUnavailable), findsOneWidget);
+          expect(find.text('Draft titles: 0'), findsNothing);
+          final attempt = api.requests.last;
+          expect(attempt.path, _inventoryRoot);
+          expect(attempt.cancelToken?.isCancelled, isTrue);
+        } finally {
+          release.complete();
+          unawaited(body.close());
+        }
+        await tester.pumpAndSettle();
+        api.onInventory = null;
+        await queueTap(tester, 'Check inventory counts again');
+        expect(find.text('Draft titles: 0'), findsOneWidget);
+      },
+    );
+  }
+
+  for (final relock in [true, false]) {
+    testWidgets(
+      'pending library inventory is discarded on ${relock ? 'relock' : 'hide'}',
+      (tester) async {
+        final api = _StaffInventoryWire();
+        await openInventoryRegister(tester, api);
+        final response = Completer<ResponseBody>();
+        api.onInventory = () => response.future;
+        await queueTap(tester, _inventoryCheck, settle: false);
+        for (var i = 0; i < 30 && api.summaryReads == 0; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(api.summaryReads, 1);
+        final request = api.requests.last;
+        expect(request.path, _inventoryRoot);
+        if (relock) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await tester.pump();
+        } else {
+          await queueTap(tester, 'Hide inventory counts');
+        }
+        expect(request.cancelToken?.isCancelled, isTrue);
+        final before = api.requests.length;
+        response.complete(_inventoryBody());
+        await tester.pumpAndSettle();
+        expect(api.requests.length, before);
+        if (relock) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+        } else {
+          expect(find.text(_inventoryCheck), findsOneWidget);
+        }
+        expect(find.text(_inventoryHeading), findsNothing);
+        expect(api.summaryReads, 1);
+      },
+    );
   }
 
   Future<void> openKnownQueueBook(

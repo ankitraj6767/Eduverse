@@ -439,6 +439,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _StaffLibraryInventorySection(
+                key: ValueKey((school, runtime, number)),
+                school: school,
+                runtime: runtime,
+              ),
               const Text('Choose an exact book to review its record.'),
               for (final book in page.rows)
                 ListTile(
@@ -581,6 +586,149 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
             child: Text(_showCopies ? 'Back to exact book' : 'Back to books'),
           ),
         Expanded(child: content),
+      ],
+    );
+  }
+}
+
+class _StaffLibraryInventorySection extends StatefulWidget {
+  const _StaffLibraryInventorySection({
+    required this.school,
+    required this.runtime,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffLibraryInventorySection> createState() =>
+      _StaffLibraryInventorySectionState();
+}
+
+class _StaffLibraryInventorySectionState
+    extends State<_StaffLibraryInventorySection> {
+  late final WorkspaceSession _session;
+  late final SchoolMembership _school;
+  late final WorkspaceRuntime _runtime;
+  late final int _account;
+  late final int _epoch;
+  CancelToken? _pending;
+  StaffLibraryInventorySummary? _summary;
+  bool _unavailable = false;
+
+  bool get _current =>
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      _school.canReadStaffLibraryCatalog &&
+      _session.phase == SessionPhase.signedIn &&
+      _session.generation == _account &&
+      _session.protectedReadEpoch == _epoch &&
+      !_session.protectedReadsSuspended;
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _runtime = widget.runtime;
+    _session = _runtime.session;
+    _account = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSession);
+  }
+
+  void _onSession() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _summary = null;
+    _unavailable = false;
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current || _pending != null) return;
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _pending = request;
+    });
+    StaffLibraryInventorySummary? summary;
+    try {
+      summary = await _runtime.directory.staffLibraryInventorySummary(
+        _school,
+        cancel: request,
+      );
+    } on DirectoryFailure {
+      // A missing or uncertain snapshot is not five zero counts.
+    }
+    if (!mounted || !_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _summary = summary;
+      _unavailable = summary == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final summary = _summary;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        OutlinedButton(
+          onPressed: _pending == null ? _check : null,
+          child: Text(
+            _unavailable
+                ? 'Check inventory counts again'
+                : summary != null
+                ? 'Refresh inventory counts'
+                : 'Check school library inventory counts',
+          ),
+        ),
+        if (_pending != null)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Checking school library inventory counts…'),
+          ),
+        if (_unavailable)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Library inventory counts could not be verified.',
+            ),
+          ),
+        if (summary != null) ...[
+          Semantics(
+            header: true,
+            child: const Text('Whole-school library inventory counts'),
+          ),
+          const Text(
+            'Includes all catalogue pages and title states. Active copies are '
+            'recorded in inventory, not necessarily available to borrow.',
+          ),
+          Text('Draft titles: ${summary.draftTitles}'),
+          Text('Published titles: ${summary.publishedTitles}'),
+          Text('Archived titles: ${summary.archivedTitles}'),
+          Text('Active copy records: ${summary.activeCopies}'),
+          Text('Retired copies: ${summary.retiredCopies}'),
+        ],
+        if (summary != null || _pending != null || _unavailable)
+          TextButton(
+            onPressed: () => setState(_clear),
+            child: const Text('Hide inventory counts'),
+          ),
       ],
     );
   }

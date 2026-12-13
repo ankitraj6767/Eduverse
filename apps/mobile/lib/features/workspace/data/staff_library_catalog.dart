@@ -11,6 +11,55 @@ extension StaffLibraryCatalogGrant on SchoolMembership {
       permissions.contains('library.read') || permissions.contains('library.manage');
 }
 
+typedef StaffLibraryInventorySummary = ({
+  BigInt draftTitles,
+  BigInt publishedTitles,
+  BigInt archivedTitles,
+  BigInt activeCopies,
+  BigInt retiredCopies,
+});
+
+const _staffLibraryInventoryFields = {
+  'draftTitles',
+  'publishedTitles',
+  'archivedTitles',
+  'activeCopies',
+  'retiredCopies',
+};
+final _staffLibraryInventoryMax = BigInt.parse('9223372036854775807');
+
+BigInt _readLibraryInventoryCount(_StaffCategoryWire wire) {
+  wire._space();
+  final start = wire._at;
+  while (wire._at < wire._wire.length) {
+    final unit = wire._wire.codeUnitAt(wire._at);
+    if (unit < 0x30 || unit > 0x39) break;
+    if (++wire._at - start > 19) throw _invalid;
+  }
+  final raw = wire._wire.substring(start, wire._at);
+  if (raw.isEmpty || (raw.length > 1 && raw.startsWith('0'))) throw _invalid;
+  final count = BigInt.parse(raw);
+  if (count > _staffLibraryInventoryMax) throw _invalid;
+  return count;
+}
+
+StaffLibraryInventorySummary _parseStaffLibraryInventorySummary(Object? raw) {
+  if (raw is! String) throw _invalid;
+  final wire = _StaffCategoryWire(raw);
+  final counts = wire._object(_staffLibraryInventoryFields.length, (field) {
+    if (!_staffLibraryInventoryFields.contains(field)) throw _invalid;
+    return _readLibraryInventoryCount(wire);
+  });
+  wire._end();
+  return (
+    draftTitles: counts['draftTitles']! as BigInt,
+    publishedTitles: counts['publishedTitles']! as BigInt,
+    archivedTitles: counts['archivedTitles']! as BigInt,
+    activeCopies: counts['activeCopies']! as BigInt,
+    retiredCopies: counts['retiredCopies']! as BigInt,
+  );
+}
+
 final class StaffCatalogCursor {
   const StaffCatalogCursor._(this._scope, this._book, this._last);
 
@@ -143,6 +192,44 @@ extension StaffLibraryCatalogDirectory on SchoolDirectory {
       throw _forbidden;
     }
   }
+
+  /// A separate whole-school read; never infer counts from a register page.
+  Future<StaffLibraryInventorySummary> staffLibraryInventorySummary(
+    SchoolMembership school, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _staffCatalogScope(school);
+
+    Future<void> proveMembership() async {
+      _assertStaffCatalogScope(school, scope, request);
+      final memberships = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      _assertStaffCatalogScope(school, scope, request);
+      if (!memberships.any(
+        (member) => member.id == school.id && member.canReadStaffLibraryCatalog,
+      )) {
+        throw _forbidden;
+      }
+    }
+
+    await proveMembership();
+    final summary = await _read(
+      '/api/v1/schools/${school.id}/library/inventory-summary',
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 1024,
+      parse: _parseStaffLibraryInventorySummary,
+    );
+    await proveMembership();
+    return summary;
+  });
 
   Future<StaffCatalogPage<StaffCatalogBook>> staffLibraryBooks(
     SchoolMembership school, {
