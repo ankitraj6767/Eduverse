@@ -3947,8 +3947,17 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(copies).with(member)).andExpect(status().isForbidden());
             verifyLibraryLoanLifecycle(school,book,first,librarian,member);
-            mvc.perform(put(copies+"/"+first+"/retire").with(librarian).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"expectedRevision\":0}")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("RETIRED"));
+            String retirement=copies+"/"+first+"/retire", revision="{\"expectedRevision\":0}";
+            mvc.perform(put(retirement).with(member).contentType(MediaType.APPLICATION_JSON).content(revision))
+                .andExpect(status().isForbidden());
+            mvc.perform(post(copies+"/lookup").with(librarian).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"accessionCode\":\"QA-REF-1\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.bookId").value(book)).andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.revision").value(0));
+            mvc.perform(put(retirement).with(librarian).contentType(MediaType.APPLICATION_JSON).content(revision))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.id").value(first)).andExpect(jsonPath("$.accessionCode").value("QA-REF-1"))
+                .andExpect(jsonPath("$.status").value("RETIRED")).andExpect(jsonPath("$.revision").value(1));
             mvc.perform(get(catalog).with(member)).andExpect(status().isOk()).andExpect(jsonPath("$[0].activeCopies").value(1));
             mvc.perform(put(state).with(librarian).contentType(MediaType.APPLICATION_JSON)
                 .content(publish.replace("PUBLISHED","ARCHIVED"))).andExpect(status().isConflict());

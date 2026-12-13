@@ -262,6 +262,7 @@ class SchoolLibraryService {
         if(SchoolLibraryReservationService.lockEnabled(db,school))SchoolLibraryReservationService.bookLock(db,school,book,true);
         key("select status from library_copy where school_id=:school and book_id=:book and id=:copy for update",school,book)
             .param("copy",copy).query(String.class).optional().orElseThrow(SchoolLibraryService::notFound);
+        schools.require(actor,school,MANAGE);
         if(db.sql("""
             select exists(select 1 from library_loan where school_id=:school and copy_id=:copy and returned_at is null)
             """).param("school",school).param("copy",copy).query(Boolean.class).single()) throw conflict();
