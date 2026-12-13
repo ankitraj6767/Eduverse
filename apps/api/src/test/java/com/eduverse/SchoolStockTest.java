@@ -236,6 +236,40 @@ class SchoolStockTest {
         assertThat(count("select count(*) from audit_event"+tenants)).isEqualTo(audits);
         assertThat(count("select count(*) from school_stock_movement"+tenants)).isEqualTo(movements);
         assertThat(count("select count(*) from school_stock_item"+tenants)).isEqualTo(items);
+
+        // Only after the untouched lookup assertions: record received units for the exact reviewed item.
+        String selected=own.path("id").asText();
+        long reviewed=own.path("revision").asLong(-1);
+        String selectedLedger=firstRoot+"/items/"+selected+"/movements";
+        UUID operation=UUID.randomUUID();
+        String receiptInput=movement("RECEIPT",2,reviewed,operation);
+        act(post(selectedLedger),READ,receiptInput).andExpect(status().isForbidden());
+        var receipt=parse(act(post(selectedLedger),MANAGE,receiptInput).andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.itemRevision").value(2))
+            .andExpect(jsonPath("$.previousQuantity").doesNotExist()).andExpect(jsonPath("$.resultingQuantity").doesNotExist()));
+        assertThat(receipt.size()).isEqualTo(2);
+        String movementId=receipt.path("id").asText();
+        act(post(selectedLedger),MANAGE,receiptInput).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.id").value(movementId))
+            .andExpect(jsonPath("$.itemRevision").value(2));
+        act(post(selectedLedger),MANAGE,movement("RECEIPT",2,reviewed,UUID.randomUUID())).andExpect(status().isConflict());
+
+        act(get(selectedLedger).param("after",Long.toString(reviewed)).param("limit","1"),MANAGE,null)
+            .andExpect(status().isForbidden());
+        var matched=parse(act(get(selectedLedger).param("after",Long.toString(reviewed)).param("limit","1"),READ,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(movementId))
+            .andExpect(jsonPath("$[0].itemRevision").value(2)).andExpect(jsonPath("$[0].direction").value("RECEIPT"))
+            .andExpect(jsonPath("$[0].amount").value(2)).andExpect(jsonPath("$[0].previousQuantity").value(7))
+            .andExpect(jsonPath("$[0].resultingQuantity").value(9)));
+        assertThat(matched.toString()).doesNotContain(READ,MANAGE,operation.toString(),"actorSubject","operationId");
+        act(post(route),READ,body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(selected))
+            .andExpect(jsonPath("$.quantity").value(9)).andExpect(jsonPath("$.revision").value(2));
+        act(post(other),READ,body).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(second))
+            .andExpect(jsonPath("$.quantity").value(0)).andExpect(jsonPath("$.revision").value(0));
+        assertThat(count("select count(*) from school_stock_movement"+tenants)).isEqualTo(movements+1);
+        assertThat(count("select count(*) from audit_event"+tenants)).isEqualTo(audits+1);
+        assertThat(count("select count(*) from school_stock_item"+tenants)).isEqualTo(items);
     }
     private String lookupCode(String code)throws Exception {return json.writeValueAsString(Map.of("code",code));}
     private int concurrent(String item,CountDownLatch ready,CountDownLatch go)throws Exception{

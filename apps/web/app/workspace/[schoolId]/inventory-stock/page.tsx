@@ -5,7 +5,7 @@ import { ApiError } from '../../../../lib/api';
 import { key, sessionToken } from '../../../../lib/auth';
 import { schoolStockAlertCapability } from '../../../../lib/stock-alert-api';
 import { STOCK_ALERT_MANAGE, stockAlertPath } from '../../../../lib/stock-alert-contracts';
-import { getExactStockMovement, getStockCapability, getStockCodeLookupCapability, getStockItem, getStockItems, getStockLedger, getVerifiedStockCodeDetail, StockMovementReadUnavailable } from '../../../../lib/stock-register-api';
+import { canReceiveKnownStock, getExactStockMovement, getStockCapability, getStockCodeLookupCapability, getStockItem, getStockItems, getStockLedger, getVerifiedStockCodeDetail, StockMovementReadUnavailable } from '../../../../lib/stock-register-api';
 import { STOCK_REGISTER_PAGE, stockDirectionLabels, stockRegisterQuery, stockRegisterUrl, type StockRegisterChoice } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 import { HomeworkFrame } from '../homework/frame';
@@ -61,11 +61,23 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const item = view?.kind === 'ledger'
     ? await academicView(getStockItem(token, school.id, view.item).catch(ledgerItemReadUnavailable))
     : view?.kind === 'item' ? await academicView(getStockItem(token, school.id, view.item)) : null;
-  const codeItem = view?.kind === 'code-item' ? await (async () => {
-    const read = () => getStockCodeLookupCapability(token, school.id).then(({ canRead }) => canRead);
-    if (!await read() || await sessionToken() !== token) return null;
+  const codeResult = view?.kind === 'code-item' ? await (async () => {
+    const read = () => getStockCodeLookupCapability(token, school.id);
+    if (!(await read()).canRead || await sessionToken() !== token) return null;
     const exact = await getVerifiedStockCodeDetail(token, school.id, view.item);
-    return await read() && await sessionToken() === token ? exact : null;
+    const current = await read();
+    return current.canRead && await sessionToken() === token ? { exact, canManage: current.canManage } : null;
+  })().catch(() => null) : null;
+  const codeItem = codeResult?.exact ?? null;
+  const verifyReceive = async () => await canReceiveKnownStock(token, school.id) && await sessionToken() === token;
+  const codeReceive = codeItem?.active && codeItem.revision < Number.MAX_SAFE_INTEGER &&
+    codeItem.quantity < 1_000_000_000 && permissions.canManage && codeResult?.canManage &&
+    school.permissions.includes('inventory.stock.manage')
+    ? await link({ kind: 'receive', item: codeItem.id, expectedRevision: codeItem.revision }) : null;
+  const receiveItem = view?.kind === 'receive' ? await (async () => {
+    if (!permissions.canRead || !permissions.canManage || !await verifyReceive()) return null;
+    const exact = await getVerifiedStockCodeDetail(token, school.id, view.item);
+    return exact.active && exact.revision === view.expectedRevision && await verifyReceive() ? exact : null;
   })().catch(() => null) : null;
   const shownItem = codeItem ?? item;
   const alertCutoffUrl = item && view?.kind === 'item' && school.permissions.includes(STOCK_ALERT_MANAGE)
@@ -113,6 +125,13 @@ export default async function StockRegisterPage({ params, searchParams }: {
       {view?.kind === 'code-item' && !codeItem && <section className="panel">
         <p role="alert">Could not verify this exact stock item. No record was shown.</p>
       </section>}
+      {view?.kind === 'receive' && (receiveItem && selection ? <section className="panel" aria-labelledby="stock-receive">
+        <h2 id="stock-receive">Record received units</h2>
+        <p>{receiveItem.label} · Units: {receiveItem.unitLabel}</p>
+        <p>Use this only for units already physically received. It does not place an order or record a payment.</p>
+        <StockWriteForm key={selection} school={school.id} mode="receive"
+          target={{ item: receiveItem.id, revision: receiveItem.revision, retirementAvailable: false, selection }} />
+      </section> : <p role="alert">This exact item cannot be reviewed for receipt. Find the current item again before recording any change.</p>)}
       {view?.kind === 'write' && <section className="panel" aria-labelledby="stock-write">
         <h2 id="stock-write">{view.mode === 'create' ? 'New stock item' : 'Change a known stock item'}</h2>
         <StockWriteForm key={selection} school={school.id} mode={view.mode} />
@@ -135,6 +154,7 @@ export default async function StockRegisterPage({ params, searchParams }: {
         {alertCutoffUrl && <p><a className="button secondary" href={alertCutoffUrl}>
           {shownItem.active ? 'Configure low-stock cutoff' : 'View retired item cutoff'}
         </a></p>}
+        {codeReceive && <p><a className="button secondary" href={codeReceive}>Record received units</a></p>}
         {history && <p><a className="button secondary" href={history}>View movement history</a></p>}
         {target && item && <StockWriteForm key={selection} school={school.id} mode="known"
           target={{ item: item.id, revision: item.revision, retirementAvailable: item.quantity === 0, selection: target }} />}

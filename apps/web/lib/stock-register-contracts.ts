@@ -47,7 +47,7 @@ export const stockReview = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('create'), ...newItem }),
   z.object({ kind: z.literal('rename'), ...target, label: text(120) }),
   z.object({ kind: z.literal('retire'), ...target }),
-  z.object({ kind: z.literal('movement'), ...target, direction, amount, operationId: id }),
+  z.object({ kind: z.literal('movement'), ...target, direction, amount, operationId: id, knownReceiptBalance: quantity.optional() }),
 ]);
 export const stockReviewInput = z.strictObject({ school: id, draft: stockDraft, exact: opaque.optional() });
 export const stockConfirmation = z.strictObject({ school: id, selection: opaque, confirmed: z.literal(true) });
@@ -55,6 +55,7 @@ export const stockRegisterSelection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list'), after: id.optional() }),
   z.object({ kind: z.literal('item'), item: id }),
   z.strictObject({ kind: z.literal('code-item'), item: id }),
+  z.strictObject({ kind: z.literal('receive'), ...target }),
   z.object({ kind: z.literal('ledger'), item: id, after: revision.optional() }),
   z.strictObject({ kind: z.literal('movement-receipt'), item: id, movement: id, itemRevision: changedRevision, direction, amount }),
   z.strictObject({

@@ -27,7 +27,7 @@ function Detail({ draft, movementBalance }: { draft: StockDraft; movementBalance
   </dl>;
 }
 
-export function StockWriteForm({ school, mode, target }: { school: string; mode: 'create' | 'known'; target?: ExactStockTarget }) {
+export function StockWriteForm({ school, mode, target }: { school: string; mode: 'create' | 'known' | 'receive'; target?: ExactStockTarget }) {
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [action, setAction] = useState<ActionKind>('');
   const [direction, setDirection] = useState('');
@@ -45,6 +45,9 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
   const heading = useRef<HTMLHeadingElement>(null);
   const inReview = prepared?.kind === 'ready';
   useEffect(() => { if (inReview) heading.current?.focus(); }, [inReview]);
+  const received = mode === 'receive';
+  if (received && !target) return null;
+  if (received && outcome?.kind === 'denied') return <p className="alert" role="alert">{outcome.message}</p>;
   if (prepared?.kind === 'ready') {
     const movement = prepared.draft.kind === 'movement';
     return <section aria-labelledby="stock-change-review">
@@ -58,8 +61,9 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
         inFlight.current = true;
         start(async () => {
           try { setOutcome(await confirmStockChange({ school, selection: prepared.selection, confirmed: true })); }
-          catch { setOutcome(movement
-            ? { kind: 'error', message: 'We could not verify this movement. Retry this same review, not a duplicate.' }
+          catch { setOutcome(received
+            ? { kind: 'denied', message: 'This receipt could not be verified. Check the recorded movement before trying again. Do not resubmit this receipt.' }
+            : movement ? { kind: 'error', message: 'We could not verify this movement. Retry this same review, not a duplicate.' }
             : { kind: 'denied', message: 'We could not verify this change. Do not resubmit it until an authorized stock reader checks whether it took effect.' }); }
           finally { inFlight.current = false; }
         });
@@ -92,11 +96,12 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
     if (mode === 'create') return { kind: 'create', code, label, unitLabel: unit };
     const item = target?.item ?? inputItem.toLowerCase().trim();
     const expectedRevision = target?.revision ?? exactInteger(revision, 0, Number.MAX_SAFE_INTEGER - 1);
+    if (received) return { kind: 'movement', item, expectedRevision, direction: 'RECEIPT', amount: exactInteger(amount, 1, 1_000_000) };
     if (action === 'rename') return { kind: action, item, expectedRevision, label };
     if (action === 'retire') return { kind: action, item, expectedRevision };
     return { kind: action, item, expectedRevision, direction, amount: exactInteger(amount, 1, 1_000_000) };
   };
-  return <form aria-label={mode === 'create' ? 'Draft a new stock item' : 'Draft an exact item change'} onSubmit={(event) => {
+  return <form aria-label={mode === 'create' ? 'Draft a new stock item' : received ? 'Draft received units' : 'Draft an exact item change'} onSubmit={(event) => {
     event.preventDefault();
     if (!hydrated || inFlight.current || prepared?.kind === 'denied') return;
     inFlight.current = true;
@@ -122,7 +127,7 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
           <p><label htmlFor="stock-revision">Expected revision</label><br /><input id="stock-revision" value={revision} required maxLength={16}
             inputMode="numeric" pattern="(0|[1-9][0-9]{0,15})" onChange={(event) => setRevision(event.target.value)} /></p>
         </>}
-        <p><label htmlFor="stock-action">Change to review</label><br />
+        {!received && <p><label htmlFor="stock-action">Change to review</label><br />
           <select id="stock-action" required value={action} onChange={(event) => {
             const value = event.target.value;
             if (['', 'rename', 'retire', 'movement'].includes(value)) setAction(value as ActionKind);
@@ -132,16 +137,16 @@ export function StockWriteForm({ school, mode, target }: { school: string; mode:
             <option value="movement">Record stock movement</option>
             {(!target || target.retirementAvailable) && <option value="retire">Permanently retire item</option>}
           </select>
-        </p>
+        </p>}
       </>}
       {(mode === 'create' || action === 'rename') && <p><label htmlFor="stock-label">{mode === 'create' ? 'Item label' : 'New label'}</label><br />
         <input id="stock-label" value={label} required maxLength={120} onChange={(event) => setLabel(event.target.value)} /></p>}
-      {action === 'movement' && <>
-        <p><label htmlFor="stock-direction">Direction</label><br /><select id="stock-direction" required value={direction}
+      {(received || action === 'movement') && <>
+        {!received && <p><label htmlFor="stock-direction">Direction</label><br /><select id="stock-direction" required value={direction}
           onChange={(event) => setDirection(event.target.value)}>
           <option value="">Choose direction</option><option value="RECEIPT">Receipt</option><option value="USED">Use</option>
-        </select></p>
-        <p><label htmlFor="stock-amount">Whole units</label><br /><input id="stock-amount" value={amount} required inputMode="numeric"
+        </select></p>}
+        <p><label htmlFor="stock-amount">{received ? 'Whole units received' : 'Whole units'}</label><br /><input id="stock-amount" value={amount} required inputMode="numeric"
           pattern="[1-9][0-9]{0,6}" maxLength={7} onChange={(event) => setAmount(event.target.value)} /></p>
       </>}
       <button className="button" type="submit">{pending ? 'Preparing…' : 'Review change'}</button>

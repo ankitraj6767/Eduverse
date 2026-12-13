@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { response } from './api';
+import { memberships, response } from './api';
 import {
   STOCK_REGISTER_PAGE, exactStockCodeItem, stockCodeLookupInput, orderedStockItems, orderedStockLedger, stockCapability, stockItem, stockItemReceipt,
   stockMovement, stockMovementReceipt, type StockRegisterChoice, type StockReview,
@@ -25,9 +25,9 @@ export async function getStockItem(token: string, school: string, reference: str
   return item;
 }
 export class StockCodeLookupUnavailable extends Error {}
-async function wholePrivateStockCodeJson(reply: Response): Promise<unknown> {
+async function wholePrivateStockCodeJson(reply: Response, expectedStatus = 200): Promise<unknown> {
   const unavailable = () => new StockCodeLookupUnavailable('Exact stock item could not be verified');
-  if (reply.status !== 200 || reply.redirected || !reply.body || reply.headers.has('Content-Range') ||
+  if (reply.status !== expectedStatus || reply.redirected || !reply.body || reply.headers.has('Content-Range') ||
       reply.headers.get('Cache-Control')?.trim().toLowerCase() !== 'no-store' ||
       reply.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
     void reply.body?.cancel().catch(() => {});
@@ -55,6 +55,13 @@ async function wholePrivateStockCodeJson(reply: Response): Promise<unknown> {
 }
 export async function getStockCodeLookupCapability(token: string, school: string) {
   return stockCapability.parse(await wholePrivateStockCodeJson(await response(root(school) + '/capabilities', token)));
+}
+export async function canReceiveKnownStock(token: string, school: string) {
+  const member = (await memberships(token)).find(({ id }) => id === school);
+  if (!member?.permissions.includes('inventory.stock.read') ||
+      !member.permissions.includes('inventory.stock.manage')) return false;
+  const { canRead, canManage } = await getStockCodeLookupCapability(token, school);
+  return canRead && canManage;
 }
 export async function getExactStockCodeItem(token: string, school: string, code: string) {
   const expected = stockCodeLookupInput.parse(code);
@@ -107,6 +114,16 @@ function requireExactStockReceipt(reply: Response, expected: readonly number[]) 
   }
 }
 
+export async function verifyKnownStockReceipt(token: string, school: string, review: Extract<StockReview, { kind: 'movement' }>,
+    movement: string) {
+  const after = String(review.expectedRevision);
+  const params = new URLSearchParams({ limit: '1', after });
+  const reply = await response(itemPath(school, review.item) + '/movements?' + params, token);
+  const [row] = z.tuple([stockMovement]).parse(await wholePrivateStockCodeJson(reply));
+  return row.id === movement && row.itemRevision === review.expectedRevision + 1 &&
+    row.direction === 'RECEIPT' && row.amount === review.amount && row.previousQuantity === review.knownReceiptBalance;
+}
+
 export async function submitStockReview(token: string, school: string, review: StockReview) {
   if (review.kind === 'create') {
     const reply = await response(root(school) + '/items', token,
@@ -122,7 +139,9 @@ export async function submitStockReview(token: string, school: string, review: S
     const reply = await response(path + '/movements', token,
       { direction: review.direction, amount: review.amount, expectedRevision, operationId: review.operationId }, 'POST');
     requireExactStockReceipt(reply, [200, 201]);
-    const receipt = stockMovementReceipt.parse(await reply.json());
+    const receipt = review.knownReceiptBalance === undefined
+      ? stockMovementReceipt.parse(await reply.json())
+      : stockMovementReceipt.strict().parse(await wholePrivateStockCodeJson(reply, reply.status));
     if (receipt.itemRevision !== expectedRevision + 1) throw new Error('Unexpected stock movement receipt');
     return { item: review.item, revision: receipt.itemRevision, movement: receipt.id };
   }

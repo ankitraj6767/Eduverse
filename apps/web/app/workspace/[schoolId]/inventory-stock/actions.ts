@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { getStockCapability, getStockItem, submitStockReview } from '../../../../lib/stock-register-api';
+import { canReceiveKnownStock, getStockCapability, getStockItem, getVerifiedStockCodeDetail, submitStockReview, verifyKnownStockReceipt } from '../../../../lib/stock-register-api';
 import { projectStockMovement, stockConfirmation, stockRegisterUrl, stockReviewInput, type StockDraft, type StockMovementBalance } from '../../../../lib/stock-register-contracts';
 import { openStockRegister, sealStockRegister } from '../../../../lib/stock-register-ticket';
 
@@ -38,11 +38,21 @@ export async function prepareStockChange(raw: unknown): Promise<ReviewedStockCha
     const capabilities = await manager(token, school);
     if (!capabilities) return unavailable();
     let movementBalance: StockMovementBalance | undefined;
+    let knownReceiptBalance: number | undefined;
     if (exact) {
       if (!capabilities.canRead || draft.kind === 'create') return unavailable();
       const bound = await openStockRegister(key(), exact, token, school);
-      if (bound?.kind !== 'exact' || bound.item !== draft.item || bound.expectedRevision !== draft.expectedRevision) return unavailable();
-      const item = await getStockItem(token, school, bound.item);
+      if ((bound?.kind !== 'exact' && bound?.kind !== 'receive') || bound.item !== draft.item ||
+          bound.expectedRevision !== draft.expectedRevision) return unavailable();
+      if (bound.kind === 'receive' && (draft.kind !== 'movement' || draft.direction !== 'RECEIPT' ||
+          !await canReceiveKnownStock(token, school) || await sessionToken() !== token)) return unavailable();
+      const item = bound.kind === 'receive'
+        ? await getVerifiedStockCodeDetail(token, school, bound.item)
+        : await getStockItem(token, school, bound.item);
+      if (bound.kind === 'receive') {
+        if (!await canReceiveKnownStock(token, school) || await sessionToken() !== token) return unavailable();
+        knownReceiptBalance = item.quantity;
+      }
       if (!item.active || item.revision !== bound.expectedRevision) return denied('This item changed before review. Reopen its current details.');
       if (draft.kind === 'retire' && item.quantity !== 0) return denied('Only an active item with zero stock can be retired.');
       if (draft.kind === 'movement') {
@@ -53,7 +63,7 @@ export async function prepareStockChange(raw: unknown): Promise<ReviewedStockCha
         movementBalance = projection;
       }
     }
-    const value = draft.kind === 'movement' ? { ...draft, operationId: randomUUID() } : draft;
+    const value = draft.kind === 'movement' ? { ...draft, operationId: randomUUID(), knownReceiptBalance } : draft;
     return { kind: 'ready', draft, ...(movementBalance ? { movementBalance } : {}),
       selection: await sealStockRegister(key(), token, school, { kind: 'review', value }) };
   } catch (cause) {
@@ -74,10 +84,25 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
   const reviewed = await openStockRegister(key(), selection, token, school);
   if (reviewed?.kind !== 'review') return denied('This review expired. Verify whether it was recorded before starting another.');
   const { kind } = reviewed.value;
+  const knownReceive = reviewed.value.kind === 'movement' && reviewed.value.knownReceiptBalance !== undefined;
+  const unconfirmed = () => denied('This receipt could not be verified. Check the recorded movement before trying again. Do not resubmit this receipt.');
+  let dispatched = false;
   try {
     const capabilities = await manager(token, school);
     if (!capabilities) return unavailable();
+    if (knownReceive && (reviewed.value.kind !== 'movement' || reviewed.value.direction !== 'RECEIPT' ||
+        !await canReceiveKnownStock(token, school) || await sessionToken() !== token)) return unavailable();
+    dispatched = true;
     const receipt = await submitStockReview(token, school, reviewed.value);
+    if (knownReceive) {
+      try {
+        if (reviewed.value.kind !== 'movement' || !receipt.movement ||
+            !await verifyKnownStockReceipt(token, school, reviewed.value, receipt.movement) ||
+            !await canReceiveKnownStock(token, school) || await sessionToken() !== token) return unconfirmed();
+      } catch {
+        return unconfirmed();
+      }
+    }
     const url = capabilities.canRead ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, { kind: 'item', item: receipt.item })) : undefined;
     const movementUrl = capabilities.canRead && reviewed.value.kind === 'movement' && receipt.movement
       ? stockRegisterUrl(school, await sealStockRegister(key(), token, school, {
@@ -94,6 +119,7 @@ export async function confirmStockChange(raw: unknown): Promise<StockChangeOutco
         : 'The school rejected this exact revision or change. Verify the current item through an authorized stock reader before attempting another change.');
       if (cause.status === 400) return denied('The school did not accept the reviewed values. Return to verify them.');
     }
+    if (knownReceive) return dispatched ? unconfirmed() : unavailable();
     return kind === 'movement'
       ? failure('We could not verify this movement. Retry this same review or ask an authorized stock reader to check it. Do not start a duplicate.')
       : denied('We could not verify this change. Do not resubmit it until an authorized stock reader checks whether it took effect.');

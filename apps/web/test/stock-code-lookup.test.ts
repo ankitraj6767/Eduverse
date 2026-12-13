@@ -25,7 +25,10 @@ const memberships = '/api/v1/me/schools';
 const capabilities = api + '/capabilities';
 const lookup = api + '/code-lookup';
 const detail = api + '/items/' + id;
+const movements = detail + '/movements';
 const exact = { id, code: 'PART-7', label: 'Synthetic part', unitLabel: 'boxes', quantity: 3, active: true, revision: 7 };
+const movement = { id: otherId, itemRevision: 8, direction: 'RECEIPT', amount: 2, previousQuantity: 3,
+  resultingQuantity: 5, movedOn: '2026-11-07', movedAt: '2026-11-07T09:00:00Z' };
 const unavailable = { kind: 'unavailable' };
 const gone = new Error('Synthetic not found');
 const noStore = { 'Cache-Control': 'no-store' };
@@ -44,10 +47,12 @@ function fixture({
   const calls: { method: string; path: string; body?: unknown }[] = [];
   let lostRead = false;
   let lostSession = false;
+  let movementRead = () => json([movement]);
+  let movementWrite = () => json({ id: otherId, itemRevision: 8 }, 201);
   const fetchFixture: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, origin);
-    assert.equal(url.search, '');
+    if (url.pathname !== movements || options?.method !== 'GET') assert.equal(url.search, '');
     assert.equal(options?.cache, 'no-store');
     assert.equal(options?.redirect, 'error');
     assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer ' + token);
@@ -73,6 +78,11 @@ function fixture({
     if (path === detail && method === 'GET') {
       if (loseReadAfterDetail) lostRead = true;
       return detailReply?.() ?? json(exact);
+    }
+    if (path === movements && method === 'POST') return movementWrite();
+    if (path === movements && method === 'GET') {
+      assert.deepEqual(Object.fromEntries(url.searchParams), { limit: '1', after: '7' });
+      return movementRead();
     }
     assert.fail('Unexpected private stock request: ' + method + ' ' + path);
   };
@@ -116,7 +126,13 @@ function fixture({
   const openTicket = (sealed: string, who = token, selectedSchool = school) =>
     (load(resolve(web, 'lib/stock-register-ticket.ts')) as typeof import('../lib/stock-register-ticket.ts'))
       .openStockRegister(key, sealed, who, selectedSchool);
-  return { calls, submit, page, openTicket };
+  const actions = () => load(resolve(folder, 'actions.ts')) as typeof import('../app/workspace/[schoolId]/inventory-stock/actions');
+  const prepare = (selection: string, direction: 'RECEIPT' | 'USED' = 'RECEIPT') =>
+    actions().prepareStockChange({ school, exact: selection, draft: { kind: 'movement', item: id, expectedRevision: 7, direction, amount: 2 } });
+  const confirm = (selection: string) => actions().confirmStockChange({ school, selection, confirmed: true });
+  return { calls, submit, page, openTicket, prepare, confirm, withdrawRead() { lostRead = true; },
+    movementRead(read: typeof movementRead) { movementRead = read; },
+    movementWrite(write: typeof movementWrite) { movementWrite = write; } };
 }
 
 test('typed stock code uses native ASCII and edge normalization without truncation', () => {
@@ -240,4 +256,89 @@ test('the destination suppresses partial details and denies a now management-onl
   const manager = fixture({ canRead: false, canManage: true });
   await assert.rejects(manager.page(selected), gone);
   assert.equal(manager.calls.some(call => call.path === detail), false);
+});
+
+function selectFrom(html: string, label: string) {
+  const href = [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)]
+    .find((match) => match[2] === label)?.[1];
+  assert.ok(href, label);
+  const url = new URL(href.replaceAll('&amp;', '&'), origin);
+  assert.equal(url.origin, origin);
+  assert.ok(!href.includes('PART-7') && !href.includes(id));
+  assert.equal(url.pathname, '/workspace/' + school + '/inventory-stock');
+  assert.deepEqual([...url.searchParams.keys()], ['selection']);
+  return url.searchParams.get('selection')!;
+}
+async function chooseReceipt(f: ReturnType<typeof fixture>) {
+  const found = await f.submit();
+  assert.equal(found.kind, 'found');
+  if (found.kind !== 'found') throw gone;
+  const codeSelection = new URL(found.url, origin).searchParams.get('selection')!;
+  const details = await f.page(codeSelection);
+  assert.doesNotMatch(details, /Draft received units|Whole units received/);
+  return selectFrom(details, 'Record received units');
+}
+
+test('dual-granted stock clerk can review received units for the exact code result without re-entering references', async () => {
+  const f = fixture({ canManage: true });
+  const receive = await chooseReceipt(f);
+  assert.deepEqual(await f.openTicket(receive), { kind: 'receive', item: id, expectedRevision: 7 });
+  assert.equal(await f.openTicket(receive, token, foreign), null);
+  const page = await f.page(receive);
+  assert.match(page, /Synthetic part/);
+  assert.match(page, /Whole units received/);
+  assert.doesNotMatch(page, /Change to review|Choose direction|Expected revision.*<input[^>]+stock-revision/);
+  assert.ok(!f.calls.some(({ path }) => path === movements));
+  assert.equal((await f.prepare(receive, 'USED')).kind, 'denied');
+  const prepared = await f.prepare(receive);
+  assert.equal(prepared.kind, 'ready');
+  if (prepared.kind !== 'ready') throw gone;
+  assert.deepEqual(prepared.movementBalance, { before: 3, after: 5, unitLabel: 'boxes' });
+  assert.ok(!f.calls.some(({ path }) => path === movements));
+  const result = await f.confirm(prepared.selection);
+  assert.equal(result.kind, 'success');
+  const effects = f.calls.filter(({ path }) => path === movements);
+  assert.deepEqual(effects.map(({ method }) => method), ['POST', 'GET']);
+  const body = effects[0]?.body as { operationId: string };
+  assert.match(body.operationId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(body, { direction: 'RECEIPT', amount: 2, expectedRevision: 7, operationId: body.operationId });
+});
+
+test('known-code receipt selection withholds a draft for stale, wrong, incomplete or no longer granted rows', async () => {
+  const receive = await chooseReceipt(fixture({ canManage: true }));
+  for (const settings of [
+    { canManage: false }, { canRead: false, canManage: true },
+    { canManage: true, detailReply: () => json({ ...exact, revision: 9 }) },
+    { canManage: true, detailReply: () => json({ ...exact, id: otherId }) },
+    { canManage: true, detailReply: () => json(exact, 206) },
+    { canManage: true, loseReadAfterDetail: true },
+  ]) {
+    const f = fixture(settings);
+    const page = await f.page(receive);
+    assert.doesNotMatch(page, /Synthetic part|Draft received units|Whole units received|3 boxes/);
+    assert.ok(!f.calls.some(({ path }) => path === movements));
+    assert.notEqual((await f.prepare(receive)).kind, 'ready');
+  }
+});
+
+test('a scoped known-code receipt needs a matching exact record and current dual grants; never resends', async () => {
+  for (const kind of ['receipt-fragment', 'wrong-movement', 'late-read-loss', 'unknown', 'stale', 'early-read-loss']) {
+    const f = fixture({ canManage: true });
+    const receive = await chooseReceipt(f);
+    const prepared = await f.prepare(receive);
+    assert.equal(prepared.kind, 'ready');
+    if (prepared.kind !== 'ready') throw gone;
+    if (kind === 'receipt-fragment') f.movementWrite(() => json({ id: otherId, itemRevision: 8 }, 201,
+      { ...noStore, 'Content-Range': 'bytes 0-9/10' }));
+    if (kind === 'wrong-movement') f.movementRead(() => json([{ ...movement, id }]));
+    if (kind === 'late-read-loss') f.movementRead(() => { f.withdrawRead(); return json([movement]); });
+    if (kind === 'unknown') f.movementWrite(() => new Response(null, { status: 503 }));
+    if (kind === 'stale') f.movementWrite(() => new Response(null, { status: 409 }));
+    if (kind === 'early-read-loss') f.withdrawRead();
+    const outcome = await f.confirm(prepared.selection);
+    assert.equal(outcome.kind, 'denied');
+    assert.doesNotMatch(JSON.stringify(outcome), new RegExp([id, otherId, 'Stock movement recorded', 'movementUrl'].join('|')));
+    assert.deepEqual(f.calls.filter(({ path }) => path === movements).map(({ method }) => method),
+      kind === 'early-read-loss' ? [] : ['wrong-movement', 'late-read-loss'].includes(kind) ? ['POST', 'GET'] : ['POST']);
+  }
 });
