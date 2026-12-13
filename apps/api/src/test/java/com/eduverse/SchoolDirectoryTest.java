@@ -1175,6 +1175,16 @@ class SchoolDirectoryTest {
                     mapper.createObjectNode().put("subject",subject).toString(),204);
             }
 
+            // A verified child link is not ownership of the original application or a staff grant.
+            void guardianCannotReadAdmission(
+                    org.springframework.test.web.servlet.request.RequestPostProcessor guardian,
+                    String applicantStatus,String admissionCase) throws Exception {
+                mvc.perform(get(applicantStatus).with(guardian)).andExpect(status().isNotFound());
+                mvc.perform(get(school+"/admission-cases").with(guardian)).andExpect(status().isForbidden());
+                mvc.perform(get(admissionCase).with(guardian)).andExpect(status().isForbidden());
+                mvc.perform(get(admissionCase+"/enrollment").with(guardian)).andExpect(status().isForbidden());
+            }
+
             void verifyRole(org.springframework.test.web.servlet.request.RequestPostProcessor actor,
                     String... expected) throws Exception {
                 var memberships=read("/api/v1/me/schools",actor);
@@ -1378,6 +1388,14 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].studentId").value(child))
                 .andExpect(jsonPath("$[0].displayName").value("Ordinary Cohort Learner"))
                 .andReturn().getResponse();
+            f.guardianCannotReadAdmission(guardian,applicantStatus,admitted);
+            var admittedApplicantStatus=mapper.createObjectNode().put("outcome","ADMITTED")
+                .put("submittedAt",submitted.path("submittedAt").asText());
+            var applicantStatusBefore=mvc.perform(get(applicantStatus).with(applicant))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse();
+            assertThat(mapper.readTree(applicantStatusBefore.getContentAsString())).isEqualTo(admittedApplicantStatus);
+            assertThat(f.read(admitted+"/enrollment",registrar)).isEqualTo(enrolled);
             String linkedChild=mapper.readTree(linked.getContentAsString()).get(0).path("studentId").asText();
             String familyAttendance=school+"/my-attendance/children/"+linkedChild;
             String localDay=day.toString();
@@ -1620,6 +1638,13 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].studentId").value(sibling));
             mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
                 .andExpect(status().isNotFound());
+
+            f.guardianCannotReadAdmission(guardian,applicantStatus,admitted);
+            var applicantStatusAfter=mvc.perform(get(applicantStatus).with(applicant))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse();
+            assertThat(mapper.readTree(applicantStatusAfter.getContentAsString())).isEqualTo(admittedApplicantStatus);
+            assertThat(f.read(admitted+"/enrollment",registrar)).isEqualTo(enrolled);
 
             // v1 was already refused while linked because v2 superseded it.
             // Now reuse the *current* v2 selection after only the verified link was revoked.
