@@ -22,11 +22,25 @@ test('guardian workspace shows only linked names and denies access to school-wid
   await expect(page.getByRole('heading', { name: 'My children' })).toBeVisible();
   await expect(page.getByText('Linked Fixture Student 24', { exact: true })).toBeVisible();
   await expect(page.getByText('Linked Fixture Student 25', { exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Next page' }).click();
-  await expect(page.getByText('Linked Fixture Student 25', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: /Linked Fixture Student/ })).toHaveCount(0);
-  await expect(page.getByText('omitted')).toHaveCount(0);
+  const previousChild = 'a9c491b1-c320-46bd-940b-000000000024';
   const childId = 'a9c491b1-c320-46bd-940b-000000000025';
+  await page.getByRole('link', { name: 'Next page' }).click();
+  const linked = page.getByRole('region', { name: 'Linked students', exact: true });
+  await expect(linked.getByRole('listitem')).toHaveCount(1);
+  const child = linked.getByRole('listitem').filter({ hasText: 'Linked Fixture Student 25' });
+  await expect(child.getByText('Linked Fixture Student 25', { exact: true })).toBeVisible();
+  await expect(linked.getByText('Linked Fixture Student 24', { exact: true })).toHaveCount(0);
+  // A name-bearing link is allowed only for the separately guarded release list,
+  // not the student's private record, staff directory, or another child's page.
+  await expect(page.getByRole('link', { name: /Linked Fixture Student/ })).toHaveCount(1);
+  await expect(child.getByRole('link')).toHaveCount(1);
+  const reports = child.getByRole('link', { name: 'View released reports for Linked Fixture Student 25', exact: true });
+  await expect(reports).toHaveAttribute('href', guardianSchool + '/my-report-cards?' + new URLSearchParams({
+    mode: 'children', child: childId, childAfter: previousChild,
+  }));
+  await expect(reports).toHaveAttribute('referrerpolicy', 'no-referrer');
+  await expect(page.locator('a[href*="/students"]')).toHaveCount(0);
+  await expect(page.getByText('omitted')).toHaveCount(0);
   expect((await page.goto(guardianSchool + '/students/' + childId))?.status()).toBe(404);
   expect((await page.goto(guardianSchool + '/academics'))?.status()).toBe(404);
   expect((await page.goto(unauthorizedSchool + '/my-children'))?.status()).toBe(404);
