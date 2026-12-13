@@ -28,6 +28,17 @@ class _StaffSchoolNoticeDraftViewState
   StaffSchoolNoticeDraft? _draft;
   ReviewedSchoolNoticeDraft? _review;
   SchoolNoticeDraftOutcome? _outcome;
+  ReviewedSchoolNoticePublication? _publication;
+  SchoolNoticePublicationOutcome? _publicationOutcome;
+  bool _cannotReviewPublication = false;
+
+  bool get _isSavedText {
+    final draft = _draft;
+    return draft != null &&
+        _title.text == draft.title &&
+        _body.text == draft.body;
+  }
+
   bool _lookupFailed = false, _cannotReview = false, _busy = false;
 
   bool get _current =>
@@ -140,10 +151,131 @@ class _StaffSchoolNoticeDraftViewState
     });
   }
 
+  Future<void> _preparePublication() async {
+    final draft = _draft;
+    if (!_current || _busy || !_isSavedText || draft == null) return;
+    setState(() {
+      _busy = true;
+      _cannotReviewPublication = false;
+    });
+    try {
+      final fresh = await _runtime.directory.reviewSchoolNoticePublication(
+        _school,
+        draft,
+        cancel: _life,
+      );
+      if (_current && _isSavedText) setState(() => _publication = fresh);
+    } on DirectoryFailure catch (error) {
+      if (!_current) return;
+      setState(() {
+        if (error.kind == DirectoryFailureKind.forbidden ||
+            error.kind == DirectoryFailureKind.signInRequired) {
+          _publicationOutcome = SchoolNoticePublicationOutcome.denied;
+        } else {
+          _cannotReviewPublication = true;
+        }
+      });
+    } catch (_) {
+      if (_current) setState(() => _cannotReviewPublication = true);
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _applyPublication({required bool check}) async {
+    final reviewed = _publication;
+    if (!_current ||
+        _busy ||
+        reviewed == null ||
+        (check
+            ? _publicationOutcome != SchoolNoticePublicationOutcome.unconfirmed
+            : _publicationOutcome != null || !_isSavedText)) {
+      return;
+    }
+    setState(() => _busy = true);
+    final directory = _runtime.directory;
+    final outcome = await (check
+        ? directory.checkReviewedSchoolNoticePublication(
+            _school,
+            reviewed,
+            cancel: _life,
+          )
+        : directory.publishReviewedSchoolNotice(
+            _school,
+            reviewed,
+            cancel: _life,
+          ));
+    if (!_current) return;
+    setState(() {
+      _busy = false;
+      _publicationOutcome = outcome;
+    });
+  }
+
+  Widget? _publicationView() {
+    final outcome = _publicationOutcome;
+    final reviewed = _publication;
+    if (outcome != null) {
+      final (heading, detail) = switch (outcome) {
+        SchoolNoticePublicationOutcome.published => (
+          'Published in Eduverse',
+          'This announcement was published to the school-wide audience. No notification was sent.',
+        ),
+        SchoolNoticePublicationOutcome.observed => (
+          'This exact school-wide notice is published',
+          'This was a read-only check. It does not identify which request published the notice.',
+        ),
+        SchoolNoticePublicationOutcome.unconfirmed => (
+          'Publication could not be confirmed',
+          'Check the same school-wide notice without sending another publication request.',
+        ),
+        SchoolNoticePublicationOutcome.denied => (
+          'This exact school-wide notice is unavailable',
+          'Current access could not be verified. No text or result is shown.',
+        ),
+        SchoolNoticePublicationOutcome.notSent => (
+          'No new publication request was sent',
+          'The reviewed draft changed or this revision was already attempted.',
+        ),
+      };
+      return _Notice(
+        heading,
+        detail,
+        actions: [
+          if (outcome == SchoolNoticePublicationOutcome.unconfirmed &&
+              reviewed != null)
+            ('Check this exact notice', () => _applyPublication(check: true)),
+        ],
+      );
+    }
+    if (reviewed == null) return null;
+    return _List(
+      count: 5,
+      item: (_, index) => switch (index) {
+        0 => const _Heading(
+          'Review school-wide publication',
+          'Audience: school-wide. This publishes the exact saved text in Eduverse only. No notification will be sent.',
+        ),
+        1 => Text(reviewed.title),
+        2 => Text(reviewed.body),
+        3 => FilledButton(
+          onPressed: () => _applyPublication(check: false),
+          child: const Text('Publish in Eduverse'),
+        ),
+        _ => OutlinedButton(
+          onPressed: () => setState(() => _publication = null),
+          child: const Text('Cancel publication review'),
+        ),
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
     if (_busy) return const _Busy();
+    final publication = _publicationView();
+    if (publication != null) return publication;
     final outcome = _outcome;
     final reviewed = _review;
     if (outcome != null) {
@@ -234,7 +366,7 @@ class _StaffSchoolNoticeDraftViewState
       );
     }
     return _List(
-      count: 5,
+      count: 6,
       item: (_, index) => switch (index) {
         0 => const _Heading(
           'Edit private draft text',
@@ -242,6 +374,7 @@ class _StaffSchoolNoticeDraftViewState
         ),
         1 => TextField(
           controller: _title,
+          onChanged: (_) => setState(() {}),
           maxLength: 160,
           autocorrect: false,
           enableSuggestions: false,
@@ -249,6 +382,7 @@ class _StaffSchoolNoticeDraftViewState
         ),
         2 => TextField(
           controller: _body,
+          onChanged: (_) => setState(() {}),
           maxLength: 8000,
           minLines: 3,
           maxLines: 8,
@@ -260,8 +394,16 @@ class _StaffSchoolNoticeDraftViewState
           onPressed: _prepare,
           child: const Text('Review draft edit'),
         ),
+        4 => OutlinedButton(
+          onPressed: _isSavedText ? _preparePublication : null,
+          child: const Text('Review school-wide publication'),
+        ),
         _ =>
-          _cannotReview
+          _cannotReviewPublication
+              ? const Text(
+                  'The exact saved school-wide draft could not be verified. No publication request was sent.',
+                )
+              : _cannotReview
               ? const Text(
                   'The exact draft or proposed plain text could not be verified. No edit was sent.',
                 )

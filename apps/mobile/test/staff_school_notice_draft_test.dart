@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, TextField;
+    show AppLifecycleState, OutlinedButton, Scrollable, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, schoolId;
@@ -22,6 +22,7 @@ const _root = '/api/v1/schools/$schoolId/announcements';
 const _caps = '$_root/capabilities';
 const _detail = '$_root/$_id';
 const _edit = '$_detail/draft';
+const _publication = '$_detail/publication';
 const _entry = 'Edit a known school-wide draft';
 const _newTitle = 'Synthetic replacement title';
 const _newBody = 'Synthetic replacement text only.';
@@ -73,7 +74,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
     Object? body;
     if (path == membershipPath) {
       body = [
-        granted && !(updated && deniedAfterWrite)
+        granted && !((updated || published) && deniedAfterWrite)
             ? _manager
             : _classOnlyManager,
       ];
@@ -88,6 +89,16 @@ class _SchoolDraftWire extends DirectoryAdapter {
       }
     } else if (path == _detail) {
       body = draft(changed: updated);
+    } else if (path == _publication && request.method == 'PUT') {
+      await pending?.future;
+      if (!drop) {
+        published = true;
+        revision++;
+      }
+      status = commitLost || drop ? 503 : 200;
+      if (status == 200) {
+        body = draft(changed: updated, mismatched: wrongReceipt);
+      }
     } else if (path == _edit && request.method == 'PUT') {
       await pending?.future;
       if (!drop) {
@@ -107,7 +118,8 @@ class _SchoolDraftWire extends DirectoryAdapter {
       headers: {
         'content-type': ['application/json'],
         'cache-control': ['no-store'],
-        if (ranged && path == _edit) 'content-range': ['bytes 0-15/256'],
+        if (ranged && (path == _edit || path == _publication))
+          'content-range': ['bytes 0-15/256'],
       },
     );
   }
@@ -181,6 +193,177 @@ void main() {
     expect(find.text('Review private school-wide draft'), findsOneWidget);
     expect(fixture.writes, isEmpty);
   }
+
+  testWidgets(
+    'authorized staff explicitly publish one saved school-wide notice without delivery',
+    (tester) async {
+      final fixture = _SchoolDraftWire();
+      await workspace(tester, fixture);
+      await openDraft(tester);
+      final reviewPublication = find.widgetWithText(
+        OutlinedButton,
+        'Review school-wide publication',
+      );
+      expect(reviewPublication, findsOneWidget);
+      await tap(tester, 'Review school-wide publication');
+      expect(find.text('Synthetic original title'), findsOneWidget);
+      expect(find.text('Synthetic original body'), findsOneWidget);
+      expect(find.textContaining('Audience: school-wide'), findsOneWidget);
+      expect(fixture.writes, isEmpty);
+      await tap(tester, 'Cancel publication review');
+      expect(fixture.writes, isEmpty);
+      expect(find.text('Publish in Eduverse'), findsNothing);
+      await tap(tester, 'Review school-wide publication');
+      await tap(tester, 'Publish in Eduverse');
+      expect(find.text('Published in Eduverse'), findsOneWidget);
+      expect(find.textContaining('No notification was sent.'), findsOneWidget);
+      final put = fixture.writes.single;
+      expect(put.method, 'PUT');
+      expect(put.path, _publication);
+      expect(put.queryParameters, isEmpty);
+      expect(put.data, {'state': 'PUBLISHED', 'expectedRevision': 4});
+      expect(fixture.requests.where((r) => r.path == _root), isEmpty);
+    },
+  );
+
+  testWidgets('unsaved text cannot enter school-wide publication review', (
+    tester,
+  ) async {
+    final fixture = _SchoolDraftWire();
+    await workspace(tester, fixture);
+    await openDraft(tester);
+    final reviewPublication = find.widgetWithText(
+      OutlinedButton,
+      'Review school-wide publication',
+    );
+    final title = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField && widget.decoration?.labelText == 'Draft title',
+    );
+    expect(
+      tester.widget<OutlinedButton>(reviewPublication).onPressed,
+      isNotNull,
+    );
+    await tester.enterText(title, 'Unsaved test text');
+    await tester.pump();
+    expect(tester.widget<OutlinedButton>(reviewPublication).onPressed, isNull);
+    expect(find.text('Publish in Eduverse'), findsNothing);
+    expect(fixture.writes, isEmpty);
+    await tester.enterText(title, 'Synthetic original title');
+    await tester.pump();
+    expect(
+      tester.widget<OutlinedButton>(reviewPublication).onPressed,
+      isNotNull,
+    );
+    expect(fixture.writes, isEmpty);
+  });
+
+  for (final mode in ['lost', 'ranged', 'wrong']) {
+    testWidgets(
+      'school-wide publication $mode receipt only uses exact read-back',
+      (tester) async {
+        final fixture = _SchoolDraftWire()
+          ..commitLost = mode == 'lost'
+          ..ranged = mode == 'ranged'
+          ..wrongReceipt = mode == 'wrong';
+        await workspace(tester, fixture);
+        await openDraft(tester);
+        await tap(tester, 'Review school-wide publication');
+        await tap(tester, 'Publish in Eduverse');
+        expect(find.text('Publication could not be confirmed'), findsOneWidget);
+        expect(find.text('Published in Eduverse'), findsNothing);
+        expect(find.text('Publish in Eduverse'), findsNothing);
+        await tap(tester, 'Check this exact notice');
+        expect(
+          find.text('This exact school-wide notice is published'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('does not identify which request'),
+          findsOneWidget,
+        );
+        expect(fixture.writes.single.path, _publication);
+      },
+    );
+  }
+
+  testWidgets(
+    'school-wide publication conceals result after a late lost grant',
+    (tester) async {
+      final fixture = _SchoolDraftWire()..deniedAfterWrite = true;
+      await workspace(tester, fixture);
+      await openDraft(tester);
+      await tap(tester, 'Review school-wide publication');
+      await tap(tester, 'Publish in Eduverse');
+      expect(
+        find.text('This exact school-wide notice is unavailable'),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic original title'), findsNothing);
+      expect(find.text('Synthetic original body'), findsNothing);
+      expect(find.text('Check this exact notice'), findsNothing);
+      expect(fixture.writes.single.path, _publication);
+    },
+  );
+
+  testWidgets('school-wide publication will not send a stale saved revision', (
+    tester,
+  ) async {
+    final fixture = _SchoolDraftWire();
+    await workspace(tester, fixture);
+    await openDraft(tester);
+    await tap(tester, 'Review school-wide publication');
+    fixture.revision++;
+    await tap(tester, 'Publish in Eduverse');
+    expect(find.text('No new publication request was sent'), findsOneWidget);
+    expect(fixture.writes, isEmpty);
+  });
+
+  test(
+    'unknown attempted publication cannot send again after reopening',
+    () async {
+      final fixture = _SchoolDraftWire()..drop = true;
+      await signIn(fixture);
+      final actor = SchoolMembership.fromJson(_manager);
+      final life = CancelToken();
+
+      Future<ReviewedSchoolNoticePublication> prepare() async {
+        final draft = await directory.openKnownSchoolNoticeDraft(
+          actor,
+          _id,
+          cancel: life,
+        );
+        return directory.reviewSchoolNoticePublication(
+          actor,
+          draft,
+          cancel: life,
+        );
+      }
+
+      final a = await prepare();
+      final b = await prepare();
+      final outcomes = await Future.wait([
+        directory.publishReviewedSchoolNotice(actor, a, cancel: life),
+        directory.publishReviewedSchoolNotice(actor, b, cancel: life),
+      ]);
+      expect(
+        outcomes,
+        unorderedEquals([
+          SchoolNoticePublicationOutcome.unconfirmed,
+          SchoolNoticePublicationOutcome.notSent,
+        ]),
+      );
+      final reopen = await prepare();
+      final result = await directory.publishReviewedSchoolNotice(
+        actor,
+        reopen,
+        cancel: life,
+      );
+      expect(result, SchoolNoticePublicationOutcome.notSent);
+      expect(fixture.writes.single.path, _publication);
+      expect(fixture.published, isFalse);
+    },
+  );
 
   testWidgets(
     'authorized staff edit one exact known private school-wide draft',
@@ -368,4 +551,30 @@ void main() {
     expect(find.text(_newBody), findsNothing);
     expect(fixture.writes, hasLength(1));
   });
+
+  testWidgets(
+    'relock drops exact pending school-wide publication and late body',
+    (tester) async {
+      final pending = Completer<void>();
+      final fixture = _SchoolDraftWire()..pending = pending;
+      await workspace(tester, fixture);
+      await openDraft(tester);
+      await tap(tester, 'Review school-wide publication');
+      await tap(tester, 'Publish in Eduverse', settle: false);
+      for (var i = 0; i < 45 && fixture.writes.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final sent = fixture.writes.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(sent.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Published in Eduverse'), findsNothing);
+      expect(find.text('Synthetic original body'), findsNothing);
+      expect(fixture.writes, hasLength(1));
+    },
+  );
 }
