@@ -146,6 +146,7 @@ extension StaffLibraryReturnDirectory on SchoolDirectory {
     SchoolMembership school,
     StaffLibraryReturnReview review, {
     required CancelToken cancel,
+    void Function(StaffLibraryReturnFence)? onDispatch,
   }) async {
     const notSent = StaffLibraryReturnResult._(
       StaffLibraryReturnOutcome.notSent,
@@ -187,6 +188,7 @@ extension StaffLibraryReturnDirectory on SchoolDirectory {
               throw _forbidden;
             }
             review._mayHaveSent = true;
+            onDispatch?.call(review.fence);
           },
           parse: (wire) => StaffCirculationLoan._parse(scope, wire),
         ),

@@ -98,6 +98,7 @@ class _PrivateCopyLoan extends DirectoryAdapter {
   Map<String, Object?>? detail;
   void Function()? onPointer;
   void Function()? onDetail;
+  void Function(RequestOptions)? beforePrivateDispatch;
 
   @override
   Future<ResponseBody> fetch(
@@ -106,6 +107,24 @@ class _PrivateCopyLoan extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     if (request.path != _pointerFor(1, 47) && request.path != _exactLoan(70)) {
+      final before = beforePrivateDispatch;
+      if (before != null) {
+        before(request);
+        if (request.path.startsWith(_loanRoot) ||
+            request.path.endsWith('/loan-capabilities') ||
+            request.path == membershipPath) {
+          requests.add(request);
+          final (status, body) = await reply(request);
+          return ResponseBody.fromString(
+            body == null ? '' : jsonEncode(body),
+            status,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+              'cache-control': ['no-store'],
+            },
+          );
+        }
+      }
       return super.fetch(request, data, cancel);
     }
     requests.add(request);
@@ -739,6 +758,193 @@ void main() {
     expect(find.text('Review physical return'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  for (final scenario in [
+    'returned',
+    'denied',
+    'ambiguous',
+    'denied-after-send',
+  ]) {
+    testWidgets(
+      'catalogue hands the exact copy loan to circulation: $scenario',
+      (tester) async {
+        const openInCirculation = 'Open in staff circulation';
+        final exact = _exactLoan(70);
+        final returnPath = '$exact/return';
+        final dualManager = {
+          ...activeMember,
+          'permissions': ['library.read', 'library.loans.manage'],
+        };
+        var loseCirculation = false;
+        var sent = false;
+        var returned = false;
+        late final _PrivateCopyLoan adapter;
+        adapter = _PrivateCopyLoan(
+          (request) => switch (request.path) {
+            membershipPath => (200, [loseCirculation ? _staff : dualManager]),
+            _member => (200, {'enabled': true}),
+            _books => (200, [_book(1)]),
+            _loanRoot => (200, [_copyLoan(70, 1, 47)]),
+            '/api/v1/schools/$schoolId/library/loan-capabilities' => (
+              200,
+              {'canIssue': true, 'canRead': true, 'schoolToday': '2026-11-09'},
+            ),
+            _ when request.path == _detail(1) => (200, _book(1)),
+            _ when request.path == _copies(1) => (200, [_copy(47)]),
+            _ when request.path == returnPath => (
+              scenario == 'ambiguous' ? 503 : 200,
+              scenario == 'ambiguous'
+                  ? null
+                  : {..._copyLoan(70, 1, 47), 'returnedOn': '2026-11-09'},
+            ),
+            _ => (404, null),
+          },
+        );
+        adapter.onDetail = () {
+          if (sent && scenario == 'returned') {
+            adapter.detail = {
+              ..._copyLoan(70, 1, 47),
+              'returnedOn': '2026-11-09',
+            };
+            returned = true;
+          }
+        };
+        adapter.beforePrivateDispatch = (request) {
+          if (request.path == returnPath) {
+            expect(request.method, 'PUT');
+            expect(request.data, isNull);
+            sent = true;
+            if (scenario == 'denied-after-send') loseCirculation = true;
+          }
+        };
+        final runtime = WorkspaceRuntime(
+          session,
+          directory,
+          libraryNavigation: LibraryNavigationCapabilityGateway(dio, session),
+        );
+        await signIn(adapter);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [workspaceProvider.overrideWithValue(runtime)],
+            child: const EduverseApp(initialLocation: '/workspace'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> tap(String text) async {
+          final item = find.text(text).hitTestable();
+          if (item.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              item,
+              130,
+              maxScrolls: 100,
+              scrollable: find.byType(Scrollable).first,
+            );
+          }
+          await tester.tap(item);
+          await tester.pumpAndSettle();
+        }
+
+        for (final label in [
+          'Oak Grove',
+          'Library catalog',
+          _review,
+          'Synthetic staff title 1',
+          _reviewCopies,
+          'Check recorded loan for COPY-47',
+          'Open this exact loan record',
+        ]) {
+          await tap(label);
+        }
+        expect(find.text('Review physical return'), findsNothing);
+        expect(find.text('Accession code: COPY-47'), findsOneWidget);
+        expect(adapter.requests.where((r) => r.path == exact), hasLength(1));
+        expect(find.text(openInCirculation), findsOneWidget);
+        if (scenario == 'denied') loseCirculation = true;
+
+        await tap(openInCirculation);
+        expect(adapter.requests.where((r) => r.path == _loanRoot), isEmpty);
+        expect(
+          adapter.requests.where((r) => r.path.endsWith('/borrowers')),
+          isEmpty,
+        );
+        expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+        if (scenario == 'denied') {
+          expect(find.text('Review physical return'), findsNothing);
+          expect(find.text('Borrower: Synthetic exact borrower'), findsNothing);
+          expect(adapter.requests.where((r) => r.path == exact), hasLength(1));
+          return;
+        }
+
+        expect(find.text('Staff library circulation'), findsOneWidget);
+        expect(find.text('Accession code: COPY-47'), findsOneWidget);
+        expect(adapter.requests.where((r) => r.path == exact), hasLength(2));
+        await tap('Review physical return');
+        expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+        await tap('I have received this physical copy.');
+        await tap('Record physical return');
+        expect(
+          adapter.requests.where((r) => r.method == 'PUT').map((r) => r.path),
+          [returnPath],
+        );
+        if (scenario == 'returned') {
+          expect(returned, isTrue);
+          expect(find.text('The return is recorded.'), findsOneWidget);
+          adapter.pointerStatus = 404;
+          await tap('Back to library loan');
+          expect(find.text('Review physical return'), findsNothing);
+          await tap('Back to this physical copy');
+          expect(
+            find.text('Recorded loan could not be checked'),
+            findsOneWidget,
+          );
+          expect(find.text('Open this exact loan record'), findsNothing);
+          expect(adapter.requests.where((r) => r.path == _loanRoot), isEmpty);
+          expect(
+            adapter.requests.where((r) => r.method == 'PUT'),
+            hasLength(1),
+          );
+          return;
+        }
+
+        if (scenario == 'denied-after-send') {
+          expect(
+            find.textContaining('earlier request may already be recorded'),
+            findsOneWidget,
+          );
+          expect(find.text('The return is recorded.'), findsNothing);
+          expect(find.text('Check exact loan status'), findsNothing);
+          expect(find.text('Synthetic exact borrower'), findsNothing);
+          loseCirculation = false;
+        }
+        await tap('Back to library loan');
+        await tap('Leave without confirming');
+        if (scenario == 'ambiguous') {
+          expect(
+            find.textContaining('This visit will not send it again.'),
+            findsOneWidget,
+          );
+        } else {
+          expect(
+            find.text('This exact library loan could not be verified'),
+            findsOneWidget,
+          );
+        }
+        for (var i = 0; i < 6; i++) {
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+        }
+        await tap('Staff library circulation');
+        await tap('Synthetic staff title 1');
+        expect(find.text('Accession code: COPY-47'), findsOneWidget);
+        expect(find.text('Review physical return'), findsNothing);
+        expect(
+          find.textContaining('This visit will not send it again.'),
+          findsOneWidget,
+        );
+        expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      },
+    );
+  }
 
   for (final allowed in [false, true]) {
     testWidgets('small-screen Library keeps member entry and scrollable staff pages: $allowed', (tester) async {

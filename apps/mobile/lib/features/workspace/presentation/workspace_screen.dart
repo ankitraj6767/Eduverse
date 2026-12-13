@@ -366,6 +366,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffFollowups = GlobalKey<_OwnStaffFollowupsViewState>();
   final _campusCatalogue = GlobalKey<_CampusCatalogueViewState>();
   final _staffCirculation = GlobalKey<_StaffCirculationViewState>();
+  final _libraryReturnFences = <StaffLibraryReturnFence>[];
   final _assignedTransportRoutes =
       GlobalKey<_AssignedTransportRoutesViewState>();
   final _assignedTripClosure = GlobalKey<_AssignedTripClosureViewState>();
@@ -384,6 +385,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   CancelToken? _request;
   late Future<List<SchoolMembership>> _memberships;
 
+  // Share only opaque same-visit return fences, never review bodies or tokens.
+  void _clearLibraryReturnsOnLock() {
+    final session = widget.runtime.session;
+    if (session.protectedReadsSuspended ||
+        session.phase != SessionPhase.signedIn) {
+      _libraryReturnFences.clear();
+    }
+  }
+
   void _load() {
     _request?.cancel();
     final request = _request = CancelToken();
@@ -393,11 +403,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   @override
   void initState() {
     super.initState();
+    widget.runtime.session.addListener(_clearLibraryReturnsOnLock);
     _load();
   }
 
   @override
   void dispose() {
+    widget.runtime.session.removeListener(_clearLibraryReturnsOnLock);
+    _libraryReturnFences.clear();
     _request?.cancel();
     super.dispose();
   }
@@ -834,6 +847,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   key: _staffCirculation,
                   school: school,
                   runtime: widget.runtime,
+                  returnFences: _libraryReturnFences,
                 ),
                 _WorkspaceArea.learning => _learningPage(school),
                 _WorkspaceArea.transport => _transportPage(school),
@@ -1414,6 +1428,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         key: _memberLibrary,
         school: school,
         runtime: widget.runtime,
+        returnFences: _libraryReturnFences,
         openReservations: (access) =>
             setState(() => _libraryReservationsAccess = access),
         openLoans: (access, {required guardian}) => setState(

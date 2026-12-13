@@ -22,11 +22,18 @@ class _StaffCirculationView extends StatefulWidget {
   const _StaffCirculationView({
     required this.school,
     required this.runtime,
+    required this.returnFences,
+    this.catalogueSelection,
+    this.onCatalogueExit,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final List<StaffLibraryReturnFence> returnFences;
+  final ({StaffCatalogCopyLoan pointer, StaffCirculationLoan loan})?
+  catalogueSelection;
+  final VoidCallback? onCatalogueExit;
 
   @override
   State<_StaffCirculationView> createState() => _StaffCirculationViewState();
@@ -37,13 +44,13 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
   StaffCirculationLoan? _latest;
   StaffCirculationLoan? _returnLoan;
   final _returnForm = GlobalKey<_PhysicalLibraryReturnViewState>();
-  final _returnFences = <StaffLibraryReturnFence>[];
+  bool _catalogueDenied = false;
   DateTime? _issueSchoolDay;
   final _issueForm = GlobalKey<_PhysicalLibraryIssueViewState>();
   final _issueFences = <StaffLibraryIssueCopy>[];
 
   bool _returnFenced(StaffCirculationLoan loan) =>
-      _returnFences.any((fence) => fence.matches(loan));
+      widget.returnFences.any((fence) => fence.matches(loan));
 
   void _openReturn(StaffCirculationLoan loan) {
     if (!mounted ||
@@ -70,6 +77,10 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
       }
       return true;
     }
+    if (widget.onCatalogueExit case final leave?) {
+      leave();
+      return true;
+    }
     if (_selected == null) return false;
     setState(() {
       _selected = null;
@@ -83,7 +94,6 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
     _selected = null;
     _latest = null;
     _returnLoan = null;
-    _returnFences.clear();
     _issueFences.clear();
     super.dispose();
   }
@@ -99,7 +109,8 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
   Widget build(BuildContext context) {
     final school = widget.school;
     final runtime = widget.runtime;
-    final selected = _selected;
+    final origin = widget.catalogueSelection;
+    final selected = origin?.loan ?? _selected;
     final date = MaterialLocalizations.of(context).formatFullDate;
     if (_issueSchoolDay case final day?) {
       return _PhysicalLibraryIssueView(
@@ -124,7 +135,8 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
         school: school,
         runtime: runtime,
         selected: returnLoan,
-        close: (fence, known, denied) {
+        rememberDispatch: widget.returnFences.add,
+        close: (known, denied) {
           if (!mounted ||
               !identical(_returnLoan, returnLoan) ||
               !identical(widget.school, school) ||
@@ -132,9 +144,9 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
             return;
           }
           setState(() {
-            if (fence != null) _returnFences.add(fence);
             _returnLoan = null;
             if (denied) {
+              _catalogueDenied = origin != null;
               _selected = null;
               _latest = null;
             } else if (known?.returnedOn != null) {
@@ -142,6 +154,12 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
             }
           });
         },
+      );
+    }
+    if (_catalogueDenied) {
+      return const _Notice(
+        'This exact library loan could not be verified',
+        'Go back to the selected physical copy to start a new check.',
       );
     }
     if (selected != null) {
@@ -154,10 +172,14 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
             school,
             _latest ?? selected,
             cancel: cancel,
+            fromCatalog: origin?.pointer,
           );
           if (mounted &&
               !cancel.isCancelled &&
-              identical(_selected, selected) &&
+              identical(
+                widget.catalogueSelection?.loan ?? _selected,
+                selected,
+              ) &&
               identical(widget.school, school) &&
               identical(widget.runtime, runtime)) {
             // Keep a returned loan from reverting to open on stale refresh.
@@ -177,11 +199,23 @@ class _StaffCirculationViewState extends State<_StaffCirculationView> {
             date,
             status: _status(loan, record.schoolToday),
           );
+          if (origin != null) {
+            details.insertAll(1, [
+              const Text('Staff library circulation'),
+              OutlinedButton(
+                onPressed: _back,
+                child: const Text('Back to this physical copy'),
+              ),
+            ]);
+          }
           return _List(
-            count: mayReview || (fenced && returned == null) ? 9 : 8,
+            count:
+                details.length +
+                1 +
+                (mayReview || (fenced && returned == null) ? 1 : 0),
             item: (_, index) => switch (index) {
-              < 7 => details[index],
-              7 => Align(
+              _ when index < details.length => details[index],
+              _ when index == details.length => Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(
                   onPressed: refresh,

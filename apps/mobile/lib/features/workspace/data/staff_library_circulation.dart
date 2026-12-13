@@ -128,6 +128,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
     _StaffCirculationScope scope,
     CancelToken cancel, {
     bool requireReturnAuthority = false,
+    bool strictEnvelope = false,
   }) async {
     bool current() => _currentStaffCirculation(school, scope, cancel);
 
@@ -135,7 +136,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
     final member = (await _readMemberships(
       cancel: cancel,
       retryUnauthorized: false,
-      requireCompleteResponse: requireReturnAuthority,
+      requireCompleteResponse: requireReturnAuthority || strictEnvelope,
     )).where((row) => row.id == school.id).firstOrNull;
     if (!current() ||
         member?.canReadStaffCirculation != true ||
@@ -150,7 +151,7 @@ extension StaffCirculationDirectory on SchoolDirectory {
       scope,
       _StaffCirculationWire.capability,
       cancel: cancel,
-      exactPrivateEnvelope: requireReturnAuthority,
+      exactPrivateEnvelope: requireReturnAuthority || strictEnvelope,
       parse: (raw) {
         if (raw is! Map<String, Object?> ||
             raw.length != 3 ||
@@ -224,19 +225,43 @@ extension StaffCirculationDirectory on SchoolDirectory {
     SchoolMembership school,
     StaffCirculationLoan selected, {
     required CancelToken cancel,
+    StaffCatalogCopyLoan? fromCatalog,
   }) async {
     final scope = _staffCirculationScope(school);
     if (selected._scope != scope) throw _forbidden;
-    final before = await _proveStaffCirculation(school, scope, cancel);
+    final origin = fromCatalog;
+    if (origin != null) {
+      final (loan, book, copy, _) = selected._identity;
+      if (origin._loan != loan ||
+          origin._copy._book != book ||
+          origin._copy._id != copy ||
+          origin._copy.accession != selected.accessionCode) {
+        throw _forbidden;
+      }
+      await _proveStaffCatalogCopyLoanScope(
+        school,
+        origin._copy,
+        scope,
+        cancel,
+      );
+    }
+    final before = await _proveStaffCirculation(
+      school,
+      scope,
+      cancel,
+      strictEnvelope: origin != null,
+    );
     final detail = await _readStaffCirculationWire<StaffCirculationLoan>(
       '${_staffCirculationRoot(school)}/loans/${selected._identity.$1}',
       school,
       scope,
       _StaffCirculationWire.detail,
       cancel: cancel,
+      exactPrivateEnvelope: origin != null,
       parse: (raw) {
         final next = StaffCirculationLoan._parse(scope, raw);
         if (next._identity != selected._identity ||
+            (origin != null && next.accessionCode != selected.accessionCode) ||
             next.issuedOn != selected.issuedOn ||
             next.dueOn != selected.dueOn ||
             (selected.returnedOn != null &&
@@ -246,7 +271,20 @@ extension StaffCirculationDirectory on SchoolDirectory {
         return next;
       },
     );
-    final after = await _proveStaffCirculation(school, scope, cancel);
+    final after = await _proveStaffCirculation(
+      school,
+      scope,
+      cancel,
+      strictEnvelope: origin != null,
+    );
+    if (origin != null) {
+      await _proveStaffCatalogCopyLoanScope(
+        school,
+        origin._copy,
+        scope,
+        cancel,
+      );
+    }
     return (
       loan: detail.returnedOn == null && before.canManage && after.canManage
           ? detail._withReturnReview()

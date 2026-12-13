@@ -20,18 +20,15 @@ class _PhysicalLibraryReturnView extends StatefulWidget {
     required this.school,
     required this.runtime,
     required this.selected,
+    required this.rememberDispatch,
     required this.close,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final StaffCirculationLoan selected;
-  final void Function(
-    StaffLibraryReturnFence? fence,
-    StaffCirculationLoan? known,
-    bool denied,
-  )
-  close;
+  final ValueChanged<StaffLibraryReturnFence> rememberDispatch;
+  final void Function(StaffCirculationLoan? known, bool denied) close;
 
   @override
   State<_PhysicalLibraryReturnView> createState() =>
@@ -148,6 +145,7 @@ class _PhysicalLibraryReturnViewState
             widget.school,
             review,
             cancel: request,
+            onDispatch: widget.rememberDispatch,
           );
     if (!_current(request) || !identical(_review, review)) return;
     setState(() {
@@ -190,7 +188,6 @@ class _PhysicalLibraryReturnViewState
     _request?.cancel();
     _request = null;
     widget.close(
-      _unresolved ? _review!.fence : null,
       _known?.returnedOn == null ? null : _known,
       _stage == _PhysicalLibraryReturnStage.denied,
     );

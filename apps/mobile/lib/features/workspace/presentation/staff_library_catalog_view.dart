@@ -7,12 +7,14 @@ class _LibraryWorkspaceEntry extends StatefulWidget {
     required this.runtime,
     required this.openLoans,
     required this.openReservations,
+    required this.returnFences,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final void Function(LibraryCatalogAccess, {required bool guardian}) openLoans;
   final ValueChanged<LibraryCatalogAccess> openReservations;
+  final List<StaffLibraryReturnFence> returnFences;
 
   @override
   State<_LibraryWorkspaceEntry> createState() => _LibraryWorkspaceEntryState();
@@ -49,6 +51,7 @@ class _LibraryWorkspaceEntryState extends State<_LibraryWorkspaceEntry> {
         key: _staff,
         school: school,
         runtime: runtime,
+        returnFences: widget.returnFences,
       );
     }
     final member = _MemberLibraryView(
@@ -77,10 +80,12 @@ class _StaffLibraryCatalogView extends StatefulWidget {
     super.key,
     required this.school,
     required this.runtime,
+    required this.returnFences,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final List<StaffLibraryReturnFence> returnFences;
 
   @override
   State<_StaffLibraryCatalogView> createState() =>
@@ -102,11 +107,15 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   ({StaffCatalogCursor after, int page})? _copyPosition;
   StaffCatalogCopy? _checkedCopy;
   StaffCatalogCopyLoan? _openPointer;
+  ({StaffCatalogCopyLoan pointer, StaffCirculationLoan loan})?
+  _circulationSelection;
+  final _circulation = GlobalKey<_StaffCirculationViewState>();
   (int, int)? _checkEpoch;
 
   void _forgetCopyLoan() {
     _checkedCopy = null;
     _openPointer = null;
+    _circulationSelection = null;
     _checkEpoch = null;
   }
 
@@ -148,13 +157,15 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     StaffCatalogCopy copy,
   ) {
     final session = runtime.session;
+    final selection = _circulationSelection;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        OutlinedButton(
-          onPressed: _back,
-          child: const Text('Back to physical copies'),
-        ),
+        if (selection == null)
+          OutlinedButton(
+            onPressed: _back,
+            child: const Text('Back to physical copies'),
+          ),
         Expanded(
           child: ListenableBuilder(
             listenable: session,
@@ -167,6 +178,24 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                 return const _Notice(
                   'Recorded loan could not be checked',
                   'Go back to the copy register to start a new check.',
+                );
+              }
+              if (selection != null) {
+                return _StaffCirculationView(
+                  key: _circulation,
+                  school: school,
+                  runtime: runtime,
+                  returnFences: widget.returnFences,
+                  catalogueSelection: selection,
+                  onCatalogueExit: () {
+                    if (mounted &&
+                        identical(_circulationSelection, selection)) {
+                      setState(() {
+                        _circulationSelection = null;
+                        _openPointer = null;
+                      });
+                    }
+                  },
                 );
               }
               if (_openPointer case final pointer?) {
@@ -197,6 +226,27 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                         OutlinedButton(
                           onPressed: refresh,
                           child: const Text('Refresh this exact loan'),
+                        ),
+                        OutlinedButton(
+                          onPressed: () {
+                            if (mounted &&
+                                identical(_openPointer, pointer) &&
+                                _checkEpoch ==
+                                    (
+                                      session.generation,
+                                      session.protectedReadEpoch,
+                                    ) &&
+                                session.phase == SessionPhase.signedIn &&
+                                !session.protectedReadsSuspended) {
+                              setState(() {
+                                _circulationSelection = (
+                                  pointer: pointer,
+                                  loan: loan,
+                                );
+                              });
+                            }
+                          },
+                          child: const Text('Open in staff circulation'),
                         ),
                       ],
                     );
@@ -340,7 +390,10 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   bool _back() {
-    if (_queueBook != null) {
+    if (_circulationSelection != null) {
+      if (_circulation.currentState?._back() ?? false) return true;
+      setState(_forgetCopyLoan);
+    } else if (_queueBook != null) {
       setState(_forgetQueue);
     } else if (_checkedCopy != null) {
       setState(_forgetCopyLoan);
