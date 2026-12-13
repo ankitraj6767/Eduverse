@@ -294,6 +294,13 @@ class FacilitySchedulePage {
   final FacilityScheduleCursor? next;
 }
 
+extension OwnFacilityCancellationGrant on SchoolMembership {
+  bool get canCheckOwnFacilityCancellation =>
+      canReadFacilityCatalogue &&
+      canReadFacilitySchedule &&
+      permissions.contains('facilities.reservations.book');
+}
+
 extension SchoolFacilityDirectory on SchoolDirectory {
   _FacilityScope _facilityScope(SchoolMembership school) => (
     _facilitiesAuthority,
@@ -308,31 +315,61 @@ extension SchoolFacilityDirectory on SchoolDirectory {
   String _facilityPath(SchoolMembership school, _FacilityId exact) =>
       '${_facilityRoot(school)}/categories/${exact.$1}/items/${exact.$2}';
 
-  Future<({bool schedule, _FacilityClock clock})> _facilityCapability(
+  Future<({bool schedule, bool book, _FacilityClock clock})>
+  _facilityCapability(
     SchoolMembership school,
     _FacilityScope scope,
-    CancelToken? cancel,
-  ) async {
+    CancelToken? cancel, {
+    bool exactPrivate = false,
+  }) async {
     if (!school.canReadFacilityCatalogue || scope != _facilityScope(school)) {
       throw _forbidden;
     }
-    final (catalogue, calendar, clock) = await _getObject(
+    final (catalogue, calendar, book, clock) = await _read(
       '${_facilityRoot(school)}/capabilities',
       cancel: cancel,
-      parse: (json) {
+      retryUnauthorized: !exactPrivate,
+      requireCompleteResponse: exactPrivate,
+      requirePrivateNoStore: exactPrivate,
+      requireExactUtf8JsonMediaType: exactPrivate,
+      rawJsonByteLimit: exactPrivate ? 1024 : null,
+      parse: (raw) {
+        final Object? json;
+        if (exactPrivate) {
+          if (raw is! String) throw _invalid;
+          final wire = _StaffCategoryWire(raw);
+          json = wire._object(
+            7,
+            (key) => switch (key) {
+              'canReadCatalogue' ||
+              'canManageCatalogue' ||
+              'canReadReservations' ||
+              'canBook' ||
+              'canManageReservations' => wire._boolean(),
+              'schoolToday' || 'timezone' => wire._string(),
+              _ => throw _invalid,
+            },
+          );
+          wire._end();
+        } else {
+          json = raw;
+        }
+        if (json is! Map<String, Object?>) throw _invalid;
         final catalogue = json['canReadCatalogue'];
         final calendar = json['canReadReservations'];
+        final book = json['canBook'];
         if (json.length != 7 ||
             catalogue is! bool ||
             calendar is! bool ||
             json['canManageCatalogue'] is! bool ||
-            json['canBook'] is! bool ||
+            book is! bool ||
             json['canManageReservations'] is! bool) {
           throw _invalid;
         }
         return (
           catalogue,
           calendar,
+          book,
           (
             schoolToday: _date(json, 'schoolToday'),
             timezone: _facilityZone(json),
@@ -341,7 +378,11 @@ extension SchoolFacilityDirectory on SchoolDirectory {
       },
     );
     if (!catalogue || scope != _facilityScope(school)) throw _forbidden;
-    return (schedule: calendar && school.canReadFacilitySchedule, clock: clock);
+    return (
+      schedule: calendar && school.canReadFacilitySchedule,
+      book: book,
+      clock: clock,
+    );
   }
 
   Future<FacilityCataloguePage<FacilityCategory>> facilityCategories(
@@ -500,6 +541,96 @@ extension SchoolFacilityDirectory on SchoolDirectory {
               rows.last._key,
             )
           : null,
+    );
+  }
+
+  /// Check only the already selected cancelled row, not anyone's booking history.
+  Future<bool> checkOwnFacilityCancellation(
+    SchoolMembership school,
+    FacilitySchedulePage page,
+    FacilityReservation row, {
+    required CancelToken cancel,
+  }) async {
+    final room = page.record;
+    final scope = room._scope;
+    void current() {
+      if (cancel.isCancelled ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          scope != _facilityScope(school) ||
+          !school.canCheckOwnFacilityCancellation ||
+          row.state != FacilityReservationState.cancelled ||
+          !page.reservations.any((candidate) => identical(candidate, row))) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> proveAuthority() async {
+      current();
+      final memberships = await _readMemberships(
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      current();
+      final matching = memberships.where((member) => member.id == school.id);
+      if (matching.length != 1 ||
+          !matching.single.canCheckOwnFacilityCancellation) {
+        throw _forbidden;
+      }
+      final allowed = await _facilityCapability(
+        school,
+        scope,
+        cancel,
+        exactPrivate: true,
+      );
+      current();
+      if (!allowed.schedule || !allowed.book) throw _forbidden;
+    }
+
+    Future<bool> verify() async {
+      await proveAuthority();
+      final recorded = await _read<bool>(
+        '${_facilityPath(school, room._exact)}/reservations/${row._key}/own-cancellation',
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 512,
+        parse: (raw) {
+          if (raw is! String) throw _invalid;
+          final wire = _StaffCategoryWire(raw);
+          final exact = wire._object(
+            3,
+            (key) => switch (key) {
+              'id' || 'state' => wire._string(),
+              'revision' => wire._revision(),
+              _ => throw _invalid,
+            },
+          );
+          wire._end();
+          if (_id(exact) != row._key ||
+              exact['state'] != 'CANCELLED' ||
+              exact['revision'] != 1) {
+            throw _invalid;
+          }
+          return true;
+        },
+      );
+      await proveAuthority();
+      return recorded;
+    }
+
+    // A response can stop sending chunks without closing. Do not keep the
+    // row busy or await transport cleanup past this one explicit observation.
+    return verify().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        if (!cancel.isCancelled) cancel.cancel();
+        throw _unavailable;
+      },
     );
   }
 }

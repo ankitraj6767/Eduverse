@@ -346,7 +346,9 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                 ? _FacilityScreen.maintenance
                 : _FacilityScreen.staffTriage;
           }),
-          child: Text(own ? 'My maintenance requests' : 'Staff maintenance queue'),
+          child: Text(
+            own ? 'My maintenance requests' : 'Staff maintenance queue',
+          ),
         ),
       );
 
@@ -461,7 +463,21 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
               onNext: data.next == null ? null : () => next(data.next!),
             );
           }
-          return _FacilityReservationCard(data.reservations[index - 3]);
+          final row = data.reservations[index - 3];
+          return _FacilityReservationCard(
+            row,
+            ownCancellation:
+                row.state == FacilityReservationState.cancelled &&
+                    widget.school.canCheckOwnFacilityCancellation
+                ? _FacilityOwnCancellationCheck(
+                    key: ObjectKey(row),
+                    school: widget.school,
+                    runtime: widget.runtime,
+                    page: data,
+                    row: row,
+                  )
+                : null,
+          );
         },
       );
     },
@@ -469,8 +485,9 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
 }
 
 class _FacilityReservationCard extends StatelessWidget {
-  const _FacilityReservationCard(this.reservation);
+  const _FacilityReservationCard(this.reservation, {this.ownCancellation});
   final FacilityReservation reservation;
+  final Widget? ownCancellation;
 
   @override
   Widget build(BuildContext context) {
@@ -496,9 +513,128 @@ class _FacilityReservationCard extends StatelessWidget {
             Text('Starts: ${describe(reservation.starts)}'),
             Text('Ends: ${describe(reservation.ends)}'),
             Text('Booking time zone: ${reservation.bookingTimezone}'),
+            ?ownCancellation,
           ],
         ),
       ),
     );
   }
+}
+
+class _FacilityOwnCancellationCheck extends StatefulWidget {
+  const _FacilityOwnCancellationCheck({
+    super.key,
+    required this.school,
+    required this.runtime,
+    required this.page,
+    required this.row,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final FacilitySchedulePage page;
+  final FacilityReservation row;
+
+  @override
+  State<_FacilityOwnCancellationCheck> createState() =>
+      _FacilityOwnCancellationCheckState();
+}
+
+class _FacilityOwnCancellationCheckState
+    extends State<_FacilityOwnCancellationCheck> {
+  late final _session = widget.runtime.session;
+  late final _account = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _request;
+  String? _status;
+
+  bool get _current =>
+      mounted &&
+      identical(_session, widget.runtime.session) &&
+      _account == _session.generation &&
+      _epoch == _session.protectedReadEpoch &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      widget.school.canCheckOwnFacilityCancellation;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_discardExpired);
+  }
+
+  void _discardExpired() {
+    if (_current) return;
+    _request?.cancel();
+    _request = null;
+    _status = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _FacilityOwnCancellationCheck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.school, oldWidget.school) ||
+        !identical(widget.runtime, oldWidget.runtime) ||
+        !identical(widget.page, oldWidget.page) ||
+        !identical(widget.row, oldWidget.row)) {
+      _request?.cancel();
+      _request = null;
+      _status = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_discardExpired);
+    _request?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current || _request != null) return;
+    final cancel = CancelToken();
+    setState(() {
+      _request = cancel;
+      _status = null;
+    });
+    var matched = false;
+    try {
+      matched = await widget.runtime.directory.checkOwnFacilityCancellation(
+        widget.school,
+        widget.page,
+        widget.row,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // A denied or incomplete record has the same private neutral outcome.
+    } finally {
+      if (!cancel.isCancelled) cancel.cancel();
+    }
+    if (!_current || !identical(_request, cancel)) return;
+    setState(() {
+      _request = null;
+      _status = matched
+          ? 'A cancellation is recorded for your reservation.'
+          : 'A cancellation for your reservation could not be verified.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _session,
+    builder: (context, _) => !_current
+        ? const SizedBox.shrink()
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 6,
+            children: [
+              OutlinedButton(
+                onPressed: _request == null ? _check : null,
+                child: const Text('Check if this was my reservation'),
+              ),
+              if (_request != null) const Text('Checking this reservation…'),
+              if (_status case final text?)
+                Semantics(liveRegion: true, child: Text(text)),
+            ],
+          ),
+  );
 }

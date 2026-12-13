@@ -96,6 +96,109 @@ Map<String, Object?> _standardSlot(int n) => {
   _ => (404, null),
 };
 
+const _book = 'facilities.reservations.book';
+final _ownCancellation = '$_calendar/${_slotId(2)}/own-cancellation';
+
+class _OwnCancellationAdapter extends DirectoryAdapter {
+  _OwnCancellationAdapter(this.fault) : super(_standard);
+  final String? fault;
+  bool attempted = false;
+  bool exactCheckStarted = false;
+  Completer<void>? hold;
+  StreamController<Uint8List>? stalledBody;
+  final stalledCleanup = Completer<void>();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    int status;
+    Object? value;
+    if (path == membershipPath) {
+      status = 200;
+      value = [
+        {
+          ..._member,
+          'permissions': [
+            _readCat,
+            _readSchedule,
+            if (fault != 'no grant' && !(attempted && fault == 'late revoke'))
+              _book,
+          ],
+        },
+      ];
+    } else if (path == _cap && fault == 'capability denied') {
+      status = 200;
+      value = {..._capability(), 'canBook': false};
+    } else if (path == _ownCancellation) {
+      attempted = true;
+      await hold?.future;
+      if (fault == 'stalled body') {
+        final stream = StreamController<Uint8List>(
+          onCancel: () => stalledCleanup.future,
+        );
+        stalledBody = stream;
+        stream.add(Uint8List.fromList(utf8.encode('{"id":')));
+        return ResponseBody(
+          stream.stream,
+          200,
+          headers: {
+            'cache-control': ['no-store'],
+            'content-type': ['application/json'],
+          },
+        );
+      }
+      status = switch (fault) {
+        'other owner' => 404,
+        'partial status' => 206,
+        'no content' => 204,
+        _ => 200,
+      };
+      value = {
+        'id': _slotId(fault == 'wrong reference' ? 1 : 2),
+        'state': 'CANCELLED',
+        'revision': 1,
+      };
+    } else {
+      (status, value) = _standard(request);
+    }
+    final point = path == _ownCancellation;
+    final encoded = jsonEncode(value);
+    final body =
+        path == _cap && fault == 'duplicate capability' && exactCheckStarted
+        ? encoded.replaceFirst(
+            '"canBook":true',
+            '"canBook":false,"canBook":true',
+          )
+        : encoded;
+    return ResponseBody.fromString(
+      status == 404 || status == 204
+          ? ''
+          : point && fault == 'oversize'
+          ? body.padRight(513)
+          : body,
+      status,
+      headers: {
+        'content-type': [
+          point && fault == 'combined media'
+              ? 'application/json, text/html'
+              : point
+              ? 'Application/JSON; Charset=UTF-8'
+              : 'application/json',
+        ],
+        'cache-control': [
+          if (point && fault == 'cacheable') 'public, no-store' else 'no-store',
+        ],
+        if (point && fault == 'ranged') 'content-range': ['bytes 0-40/100'],
+      },
+    );
+  }
+}
+
 final _roomStatePath = '$_exact/state';
 const _manageCat = 'facilities.catalog.manage';
 
@@ -261,6 +364,155 @@ void main() {
     await tester.enterText(fields.at(1), end);
     await tester.pump();
   }
+
+  for (final fault in [
+    null,
+    'no grant',
+    'capability denied',
+    'other owner',
+    'wrong reference',
+    'late revoke',
+    'ranged',
+    'partial status',
+    'no content',
+    'oversize',
+    'cacheable',
+    'combined media',
+    'duplicate capability',
+  ]) {
+    testWidgets(
+      'check only the selected recorded own cancellation: ${fault ?? 'healthy'}',
+      (tester) async {
+        final adapter = _OwnCancellationAdapter(fault);
+        await showRoom(tester, adapter);
+        await tap(tester, 'Choose reservation dates');
+        await fillDates(tester, _date, _date);
+        await tap(tester, 'Show recorded reservations');
+        expect(
+          adapter.requests.where((r) => r.path.endsWith('/own-cancellation')),
+          isEmpty,
+        );
+        await tester.scrollUntilVisible(
+          find.text('Cancelled').hitTestable(),
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        final check = find.text('Check if this was my reservation');
+        if (fault == 'no grant') {
+          expect(check, findsNothing);
+          return;
+        }
+        const positive = 'A cancellation is recorded for your reservation.';
+        const neutral =
+            'A cancellation for your reservation could not be verified.';
+        expect(check, findsOneWidget);
+        adapter.exactCheckStarted = true;
+        await tap(tester, 'Check if this was my reservation');
+        expect(
+          find.text(positive),
+          fault == null ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text(neutral),
+          fault == null ? findsNothing : findsOneWidget,
+        );
+        final points = adapter.requests.where(
+          (r) => r.path.endsWith('/own-cancellation'),
+        );
+        if (fault == 'capability denied' || fault == 'duplicate capability') {
+          expect(points, isEmpty);
+        } else {
+          final exact = points.single;
+          expect(exact.path, _ownCancellation);
+          expect(exact.queryParameters, isEmpty);
+          expect(exact.headers['Cache-Control'], 'no-store');
+        }
+        expect(
+          adapter.requests.where((r) => r.path == _calendar),
+          hasLength(1),
+        );
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        expect(find.text(_slotId(2), skipOffstage: false), findsNothing);
+        expect(find.textContaining('cancelled by'), findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'a stalled private body clears busy without replay or waiting for cleanup',
+    (tester) async {
+      final adapter = _OwnCancellationAdapter('stalled body');
+      addTearDown(() {
+        adapter.stalledCleanup.complete();
+        if (adapter.stalledBody case final stream?) unawaited(stream.close());
+      });
+      await showRoom(tester, adapter);
+      await tap(tester, 'Choose reservation dates');
+      await fillDates(tester, _date, _date);
+      await tap(tester, 'Show recorded reservations');
+      final check = find.text('Check if this was my reservation').hitTestable();
+      await tester.scrollUntilVisible(
+        check,
+        135,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(check);
+      await tester.tap(check);
+      for (var i = 0; i < 30 && adapter.stalledBody == null; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.stalledBody, isNotNull);
+      expect(find.text('Checking this reservation…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pump();
+      expect(find.text('Checking this reservation…'), findsNothing);
+      expect(
+        find.text('A cancellation for your reservation could not be verified.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('A cancellation is recorded for your reservation.'),
+        findsNothing,
+      );
+      expect(
+        adapter.requests.where((r) => r.path == _ownCancellation),
+        hasLength(1),
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'relock during exact cancellation check discards the result and selection',
+    (tester) async {
+      final pending = Completer<void>();
+      final adapter = _OwnCancellationAdapter(null)..hold = pending;
+      await showRoom(tester, adapter);
+      await tap(tester, 'Choose reservation dates');
+      await fillDates(tester, _date, _date);
+      await tap(tester, 'Show recorded reservations');
+      await tap(tester, 'Check if this was my reservation', settle: false);
+      for (var i = 0; i < 30 && !adapter.attempted; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.attempted, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      pending.complete();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('A cancellation is recorded for your reservation.'),
+        findsNothing,
+      );
+      expect(find.text('Check if this was my reservation'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _ownCancellation),
+        hasLength(1),
+      );
+    },
+  );
 
   testWidgets(
     'authorized exact room can be made unavailable without touching reservations',
