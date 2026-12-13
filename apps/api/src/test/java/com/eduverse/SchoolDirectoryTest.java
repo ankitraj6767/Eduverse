@@ -1520,6 +1520,20 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
                 .andExpect(jsonPath("$.attendance[0].recordedDays").value(1));
 
+            // Use the same admitted learner, current released selection and separately linked guardian.
+            String exactPdf=years+"/terms/"+term+"/my-report-card/children/"+linkedChild+"/pdf";
+            expectExactReportPdf(mvc.perform(get(exactPdf).with(guardian).param("version",selected.path("version").asText())
+                .header("X-Eduverse-Report-Cursor",selected.path("cursor").asText())
+                .header("X-Eduverse-Report-Version",selected.path("version").asText()).accept(MediaType.APPLICATION_PDF)));
+            for(var unrelated:java.util.List.of(applicant,teacher)) {
+                var denied=mvc.perform(get(exactPdf).with(unrelated).param("version","1")
+                    .header("X-Eduverse-Report-Cursor",cardId)
+                    .header("X-Eduverse-Report-Version","1").accept(MediaType.APPLICATION_PDF))
+                    .andExpect(status().isNotFound()).andExpect(header().doesNotExist("Content-Disposition"))
+                    .andExpect(header().doesNotExist("X-Eduverse-Report-Selection")).andReturn().getResponse();
+                assertThat(denied.getContentType()).isNotEqualTo(MediaType.APPLICATION_PDF_VALUE);
+            }
+
             // The original template has no remarks section; append a new native template version.
             var firstSnapshot=mapper.readTree(drafted.getContentAsString()).path("content");
             var updatedTemplate=f.write("POST",school+"/report-card-templates",owner,"""
@@ -1548,11 +1562,24 @@ class SchoolDirectoryTest {
             assertThat(secondApproval.path("review").path("releasedVersion").asLong(-1)).isEqualTo(1);
             String exactReport=years+"/terms/"+term+"/my-report-card/children/"+linkedChild+"/exact";
             String firstCursor=selected.path("cursor").asText(), firstVersion=selected.path("version").asText();
+            // Keep V1 released while correcting the active source after V2 was frozen for review.
+            var revisedMark=f.write("PUT",attendance,teacher,"{\"status\":\"ABSENT\",\"expectedRevision\":1}",200);
+            assertThat(revisedMark.path("studentId").asText()).isEqualTo(child);
+            assertThat(revisedMark.path("revision").asLong(-1)).isEqualTo(2);
+            mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].status").value("ABSENT"));
             mvc.perform(get(exactReport).with(guardian).header("X-Eduverse-Report-Cursor",firstCursor)
                 .header("X-Eduverse-Report-Version",firstVersion))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1))
                 .andExpect(jsonPath("$.templateLabel").value("Ordinary Cohort Report"))
-                .andExpect(jsonPath("$.teacherRemarks").doesNotExist());
+                .andExpect(jsonPath("$.teacherRemarks").doesNotExist())
+                .andExpect(jsonPath("$.exams[0].points").value(77))
+                .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"));
+            assertThat(f.read(report+"?version=1",author).path("content")).isEqualTo(firstSnapshot);
+            expectExactReportPdf(mvc.perform(get(exactPdf).with(guardian).param("version",firstVersion)
+                .header("X-Eduverse-Report-Cursor",firstCursor)
+                .header("X-Eduverse-Report-Version",firstVersion).accept(MediaType.APPLICATION_PDF)));
 
             var secondRelease=f.write("PUT",reviewPath,publisher,"{\"action\":\"RELEASE\",\"version\":2,\"expectedReviewRevision\":3}",200);
             assertThat(secondRelease.path("review").path("reviewRevision").asLong(-1)).isEqualTo(4);
@@ -1568,6 +1595,12 @@ class SchoolDirectoryTest {
             // With the same guardian link active, reject only the superseded exact version.
             mvc.perform(get(exactReport).with(guardian).header("X-Eduverse-Report-Cursor",firstCursor)
                 .header("X-Eduverse-Report-Version",firstVersion)).andExpect(status().isNotFound());
+            var supersededPdf=mvc.perform(get(exactPdf).with(guardian).param("version",firstVersion)
+                .header("X-Eduverse-Report-Cursor",firstCursor)
+                .header("X-Eduverse-Report-Version",firstVersion).accept(MediaType.APPLICATION_PDF))
+                .andExpect(status().isNotFound()).andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(header().doesNotExist("X-Eduverse-Report-Selection")).andReturn().getResponse();
+            assertThat(supersededPdf.getContentType()).isNotEqualTo(MediaType.APPLICATION_PDF_VALUE);
             var currentFamily=mvc.perform(get(familyList).with(guardian)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control","no-store"))
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(cardId))
@@ -1659,7 +1692,6 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist());
             // The native PDF route must deny this selection before invoking the renderer;
             // trusted fonts and successful PDF generation are not prerequisites for this denial.
-            String exactPdf=years+"/terms/"+term+"/my-report-card/children/"+linkedChild+"/pdf";
             var deniedPdf=mvc.perform(get(exactPdf).with(guardian).param("version",currentVersion)
                 .header("X-Eduverse-Report-Cursor",currentCursor)
                 .header("X-Eduverse-Report-Version",currentVersion).accept(MediaType.APPLICATION_PDF))
@@ -1680,6 +1712,27 @@ class SchoolDirectoryTest {
         }
     }
 
+
+    private static void expectExactReportPdf(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
+        if(fonts==null||fonts.isBlank()) {
+            var unavailable=result.andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(header().doesNotExist("X-Eduverse-Report-Selection")).andReturn().getResponse();
+            assertThat(unavailable.getContentType()).isNotEqualTo(MediaType.APPLICATION_PDF_VALUE);
+            return;
+        }
+        var response=result.andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().string("X-Eduverse-Report-Selection","exact-v1"))
+            .andExpect(header().string("Content-Disposition","attachment; filename=\"Eduverse-Report-Card.pdf\""))
+            .andExpect(header().string("X-Content-Type-Options","nosniff"))
+            .andExpect(content().contentType(MediaType.APPLICATION_PDF)).andReturn().getResponse();
+        byte[] data=response.getContentAsByteArray();
+        assertThat(data.length).isBetween(1_000,1_000_000);
+        String container=new String(data,java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertThat(container.startsWith("%PDF-") && container.contains("/StructTreeRoot") && container.contains("/Type /Pages")
+            && container.endsWith("%%EOF\n")).isTrue();
+    }
 
     @Test
     void academicTermsAndSubjectCodesAreSchoolAndYearScoped() throws Exception {
