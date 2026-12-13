@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { attendanceCursor, attendanceDate, ids, labels, placementControl, placementCookie, placementHealth, reportTerm } from './admission-placement-fixture.mjs';
 
 const origin = 'http://127.0.0.1:3024';
@@ -162,18 +163,33 @@ test('temporary attendance scope ambiguity keeps the exact admitted learner’s 
   }
 });
 
-test('exact release readback keeps the same admitted learner’s reviewed exam snapshot after a lost acknowledgement', async ({page,context,request}) => {
+test('same-case staff release and linked guardian Web selection keep the original learner and exact PDF version', async ({page,context,browser,request}) => {
+  test.setTimeout(120_000);
   const headers={ [placementControl]:'1' };
-  const set=async(action:'start-report'|'report-exact'|'finish') =>
+  const set=async(action:'start-linked-report'|'report-exact'|'finish') =>
     expect((await request.post(health,{headers,data:{action}})).ok()).toBe(true);
   const observed=async()=>(await request.get(health,{headers})).json();
-  await set('start-report');
+  await set('start-linked-report');
+  let guardian: BrowserContext|undefined;
   try {
+    guardian=await browser.newContext({baseURL:origin,acceptDownloads:true});
     const [name,value]=placementCookie.split('=');
     await context.addCookies([{name:name!,value:value!,domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
     await page.goto('/workspace');
     await page.getByRole('button',{name:'Continue to school sign-in'}).click();
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    await page.goto(admission);
+    await page.getByRole('link',{name:'Continue to class placement',exact:true}).click();
+    await page.getByRole('link',{name:'View classes for '+labels.year,exact:true}).click();
+    await page.getByRole('link',{name:'Open recorded class attendance',exact:true}).click();
+    await page.getByLabel('Attendance date',{exact:true}).fill(attendanceDate);
+    await page.getByRole('button',{name:'View attendance',exact:true}).click();
+    await page.getByRole('link',{name:'Next roster page',exact:true}).click();
+    await expect(page.locator('#student-from-placement')).toContainText(labels.name);
+    await expect(page.locator('#student-from-placement')).toContainText('Present');
+    expect((await observed()).attendanceReads).toEqual([
+      {date:attendanceDate,after:'',limit:'25'},{date:attendanceDate,after:attendanceCursor,limit:'25'},
+    ]);
     await page.goto(admission);
     await page.getByRole('link',{name:'Continue to class placement',exact:true}).click();
     await page.getByRole('link',{name:'View classes for '+labels.year,exact:true}).click();
@@ -188,6 +204,24 @@ test('exact release readback keeps the same admitted learner’s reviewed exam s
     await expect(snapshot).toContainText(labels.name);
     await expect(snapshot).toContainText('Captured mark version 1');
     await expect(snapshot).toContainText('82.50 out of 100.00');
+    await expect(snapshot).toContainText('Captured attendance');
+
+    const family=await guardian.newPage();
+    const familyBase=base+'/my-report-cards';
+    let browserPdfRequests=0;
+    family.on('request',request=>{
+      const target=new URL(request.url());
+      if(target.origin===origin&&target.pathname===familyBase+'/pdf')browserPdfRequests++;
+    });
+    await guardian.addCookies([{name:'fixture-family',value:'enabled',domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
+    await family.goto('/workspace');
+    await family.getByRole('button',{name:'Continue to school sign-in'}).click();
+    await expect(family.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    await family.goto(familyBase+'?mode=children');
+    await family.getByRole('link',{name:'View reports for '+labels.name,exact:true}).click();
+    await expect(family.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
+    await expect(family.getByRole('button',{name:'Download PDF'})).toHaveCount(0);
+    expect((await observed()).linkedPdfReads).toEqual([]);
     const form=page.getByRole('form',{name:'Review actions',exact:true});
     await form.getByRole('radio',{name:'Release version 1',exact:true}).check();
     await form.getByRole('checkbox').check();
@@ -217,8 +251,60 @@ test('exact release readback keeps the same admitted learner’s reviewed exam s
     expect(final.reportReads).toBe(beforeCheck.reportReads+2);
     expect(final.reportWrites).toEqual(beforeCheck.reportWrites);
     expect(final.writesAttempted).toBe(1);
+
+    await family.reload();
+    const card=family.getByRole('link',{name:'Open report card for '+reportTerm+', Synthetic exam report, version 1',exact:true});
+    const target=new URL((await card.getAttribute('href'))!,origin);
+    const cursor=target.searchParams.get('report');
+    expect(target.searchParams.get('child')).toBe(ids.student);
+    expect(target.searchParams.get('version')).toBe('1');
+    expect(cursor).toBeTruthy();
+    await card.click();
+    await expect(family.getByRole('main')).toContainText(labels.name);
+    await expect(family.getByRole('main')).toContainText(labels.original);
+    await expect(family.getByRole('main')).toContainText(/82\.5/);
+    await expect(family.getByRole('main')).toContainText('Present');
+    const selected={child:ids.student,cursor,version:1};
+    expect((await observed()).linkedReportReads).toEqual([selected]);
+    expect((await observed()).linkedPdfReads).toEqual([]);
+    expect(browserPdfRequests).toBe(0);
+    expect((await observed()).linkedPdfAttempts).toBe(0);
+
+    const response=family.waitForResponse(item=>{
+      const requested=new URL(item.url());
+      return requested.origin===origin&&requested.pathname===familyBase+'/pdf'&&
+        requested.searchParams.get('child')===ids.student&&requested.searchParams.get('report')===cursor&&
+        requested.searchParams.get('version')==='1';
+    });
+    const download=family.waitForEvent('download');
+    await family.getByRole('button',{name:'Download PDF',exact:true}).click();
+    const received=await response;
+    expect(received.status()).toBe(200);
+    expect(received.headers()['cache-control']).toContain('no-store');
+    expect(received.headers()['content-type']).toBe('application/pdf');
+    const file=await download;
+    expect(file.suggestedFilename()).toBe('Eduverse-Report-Card.pdf');
+    const bytes=await received.body();
+    expect(bytes.subarray(0,8).toString()).toBe('%PDF-1.4');
+    expect(await readFile(await file.path())).toEqual(bytes);
+
+    const pdf=new URL(received.url());
+    const wrongChild=new URL(pdf), wrongVersion=new URL(pdf), wrongSchool=new URL(pdf);
+    wrongChild.searchParams.set('child',ids.unlinked);
+    wrongVersion.searchParams.set('version','2');
+    wrongSchool.pathname=pdf.pathname.replace(ids.school,ids.foreign);
+    for(const refused of [wrongChild,wrongVersion,wrongSchool]){
+      expect((await guardian.request.get(refused.href,{headers:{'Sec-Fetch-Site':'same-origin'}})).status()).toBe(404);
+    }
+    const completed=await observed();
+    expect(browserPdfRequests).toBe(1);
+    expect(completed.linkedPdfAttempts).toBe(1);
+    expect(completed.linkedPdfReads).toEqual([selected]);
+    expect(completed.reportWrites).toEqual(beforeCheck.reportWrites);
+    expect(completed.writesAttempted).toBe(1);
   } finally {
-    await set('finish');
+    try { await guardian?.close(); }
+    finally { await set('finish'); }
   }
 });
 

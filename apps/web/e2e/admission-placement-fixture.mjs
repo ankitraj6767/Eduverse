@@ -7,7 +7,7 @@ export const placementHealth = '/health/enrolled-placement';
 export const placementControl = 'x-eduverse-synthetic-enrolled-placement';
 const id = (n) => '9de6005c-7acc-4711-bd10-' + String(n).padStart(12, '0');
 export const ids = Object.freeze({ school: id(1), foreign: id(2), caseId: id(3), pipeline: id(4),
-  student: id(5), year: id(6), original: id(7), other: id(8), term: id(9), exam: id(10) });
+  student: id(5), year: id(6), original: id(7), other: id(8), term: id(9), exam: id(10), unlinked: id(13) });
 export const labels = Object.freeze({ name: 'Synthetic Enrolled Placement Learner', number: 'FIX-PLACED-1',
   year: 'Fixture enrollment school year', original: 'Fixture enrolled original class', other: 'Fixture enrolled other class' });
 
@@ -50,12 +50,20 @@ const attendanceRows = Array.from({ length: 24 }, (_, index) => ({
 })).concat([{ studentId: student.id, displayName: student.displayName, studentNumber: student.studentNumber,
   status: 'PRESENT', revision: 1 }]);
 const initial = () => ({ enrollment: 0, student: 0, placement: 0, roster: 0, scopedAttempts: 0, writesAttempted: 0,
-  attendanceReads: [], reportReads: 0, reportWrites: [], reportCohorts: 0, reportContexts: 0 });
+  attendanceReads: [], reportReads: 0, reportWrites: [], reportCohorts: 0, reportContexts: 0,
+  linkedReportReads: [], linkedPdfReads: [], linkedPdfAttempts: 0 });
 
-export function createAdmissionPlacementFixture() {
+export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
   let token, active = false, member = false, ambiguousScope = false, counts = initial();
-  let reportEnabled = false, reportReleased = false, contradictoryRead = false;
+  let reportEnabled = false, reportReleased = false, contradictoryRead = false, linkedReport = false;
   let placementEnvelope = 'recorded';
+  const linkedList = school + '/my-report-cards/children/' + ids.student;
+  const linkedReportRead = academics + '/' + ids.year + '/terms/' + ids.term + '/my-report-card/children/' + ids.student;
+  const exactAttendance = attendanceRows.find(row => row.studentId === receipt.studentId);
+  const draft = () => !linkedReport ? reportDraft : {...reportDraft,content:{...reportDraft.content,
+    sections:[...reportDraft.content.sections,{kind:'ATTENDANCE_SUMMARY',heading:'Captured attendance'}],
+    attendance:exactAttendance?.status ? [{status:exactAttendance.status,recordedDays:1}] : [],
+  }};
   return {
     selected(request) {
       const candidates = (request.headers.cookie ?? '').split(';').map((entry) => entry.trim()).filter((entry) =>
@@ -70,7 +78,9 @@ export function createAdmissionPlacementFixture() {
       const trusted = token !== undefined && request.headers.authorization === 'Bearer ' + token;
       const inSchool = target === school || target.startsWith(school + '/');
       const inForeign = target === foreign || target.startsWith(foreign + '/');
-      if (!controlled && !trusted && !inSchool && !inForeign) return false;
+      const familyBearer = linkedReport && active ? familyToken() : undefined;
+      const linked = familyBearer !== undefined && request.headers.authorization === 'Bearer ' + familyBearer;
+      if (!controlled && !trusted && !inSchool && !inForeign && !(linked && target === '/api/v1/me/schools')) return false;
       response.setHeader('Cache-Control', 'no-store');
       if (controlled) {
         if (request.headers[placementControl] !== '1') { json(404, {}); return true; }
@@ -83,12 +93,14 @@ export function createAdmissionPlacementFixture() {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'start-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'placement-outage', 'placement-denied', 'finish'].includes(change.action)) { json(400, {}); return true; }
-        if (change.action === 'start' || change.action === 'start-report') {
+            !['start', 'start-report', 'start-linked-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'placement-outage', 'placement-denied', 'finish'].includes(change.action)) { json(400, {}); return true; }
+        if (['start', 'start-report', 'start-linked-report'].includes(change.action)) {
           if (active) { json(409, {}); return true; }
           token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
           placementEnvelope = 'recorded';
-          reportEnabled = change.action === 'start-report'; reportReleased = false; contradictoryRead = reportEnabled;
+          linkedReport = change.action === 'start-linked-report';
+          reportEnabled = change.action === 'start-report' || linkedReport;
+          reportReleased = false; contradictoryRead = reportEnabled;
         } else {
           if (!active) { json(404, {}); return true; }
           if (change.action === 'revoke') member = false;
@@ -105,6 +117,48 @@ export function createAdmissionPlacementFixture() {
         }
         json(200, {});
         return true;
+      }
+      // Reuse the ordinary already-authenticated family test bearer, scoped
+      // only within this active case fixture; no identity issuer changes.
+      if (linked) {
+        if (request.method !== 'GET') { json(405, {}); return true; }
+        if (target === '/api/v1/me/schools') {
+          json(200, [{...memberships[0],permissions:[]}]); return true;
+        }
+        if (target === school + '/my-children') {
+          json(200, (path.searchParams.get('after') ?? '') >= ids.student ? [] :
+            [{studentId:ids.student,displayName:labels.name}]);
+          return true;
+        }
+        if (target === linkedList) {
+          const visible = reportReleased && (path.searchParams.get('after') ?? '') < reportDraft.id;
+          json(200, visible ? [{cursor:reportDraft.id,yearId:ids.year,termId:ids.term,
+            termLabel:reportTerm,templateLabel:template.label,version:reportDraft.version}] : []);
+          return true;
+        }
+        const exact = request.headersDistinct['x-eduverse-report-cursor']?.length === 1 &&
+          request.headersDistinct['x-eduverse-report-cursor'][0] === reportDraft.id &&
+          request.headersDistinct['x-eduverse-report-version']?.length === 1 &&
+          request.headersDistinct['x-eduverse-report-version'][0] === String(reportDraft.version);
+        const selection = {child:ids.student,cursor:reportDraft.id,version:reportDraft.version};
+        if (reportReleased && exact && target === linkedReportRead + '/exact' && !path.search) {
+          counts.linkedReportReads.push(selection);
+          const {content} = draft();
+          json(200, {...content,version:reportDraft.version,
+            exams:content.exams.map(({examId:_exam,markVersion:_markVersion,...exam})=>exam)});
+          return true;
+        }
+        if (target.startsWith(academics + '/') && target.includes('/my-report-card/') && target.endsWith('/pdf'))
+          counts.linkedPdfAttempts++;
+        if (reportReleased && exact && target === linkedReportRead + '/pdf' &&
+            path.search === '?version=1' && request.headers.accept === 'application/pdf') {
+          counts.linkedPdfReads.push(selection);
+          const body = reportPdf();
+          response.writeHead(200, {'Content-Type':'application/pdf','Content-Length':body.length,
+            'Cache-Control':'no-store','X-Eduverse-Report-Selection':'exact-v1'});
+          response.end(body); return true;
+        }
+        json(404, {}); return true;
       }
       if (!trusted || !active) { json(401, {}); return true; }
       if (inSchool || inForeign) counts.scopedAttempts++;
@@ -130,13 +184,14 @@ export function createAdmissionPlacementFixture() {
       if (reportEnabled && target === school+'/report-card-cohorts') { counts.reportCohorts++; json(200, [cohort]); }
       else if (reportEnabled && target === reportRoster) json(200, [{studentId:ids.student,studentName:student.displayName}]);
       else if (reportEnabled && target === reportPath+'/context') { counts.reportContexts++; json(200, reportContext); }
-      else if (reportEnabled && target === reportPath) json(200, reportDraft);
+      else if (reportEnabled && target === reportPath) json(200, draft());
       else if (reportEnabled && target === school+'/report-card-templates') json(200, [template]);
       else if (reportEnabled && target === school+'/report-card-templates/'+template.id) json(200, template);
       else if (reportEnabled && target === reportPath+'/review') {
         counts.reportReads++;
-        const current=reportReleased && contradictoryRead ? {...reportDraft,content:{...reportDraft.content,
-          exams:[{...reportDraft.content.exams[0], points:73}]}} : reportDraft;
+        const snapshot=draft();
+        const current=reportReleased && contradictoryRead ? {...snapshot,content:{...snapshot.content,
+          exams:[{...snapshot.content.exams[0], points:73}]}} : snapshot;
         json(200, {current,review:{reviewRevision:reportReleased?4:3,approvedVersion:1,releasedVersion:reportReleased?1:null}});
       }
       else if (target === admission) json(200, { id: ids.caseId, pipelineId: ids.pipeline, reference: 'FIX-ADMITTED-1',

@@ -83,7 +83,9 @@ const applicantSubmissionFocusFixture = createApplicantSubmissionFocusFixture();
 const homeworkLifecycle = process.env.EDUVERSE_HOMEWORK_ACCEPTANCE === '1';
 const staffCanteenArchive = homeworkLifecycle ? null : createStaffCanteenArchiveFixture();
 const operationalChecklistHistoryFixture = homeworkLifecycle ? null : createOperationalChecklistHistoryFixture();
-const admissionPlacementFixture = homeworkLifecycle ? null : createAdmissionPlacementFixture();
+const admissionPlacementFixture = homeworkLifecycle ? null : createAdmissionPlacementFixture({
+  familyToken: () => familyAccessToken, reportPdf: exampleReportPdf,
+});
 const port = homeworkLifecycle ? 8347 : 8024;
 const issuer = 'http://127.0.0.1:' + port;
 const origin = 'http://127.0.0.1:' + (homeworkLifecycle ? 3347 : 3024);
