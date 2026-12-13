@@ -692,6 +692,80 @@ void main() {
     },
   );
 
+  for (final removeSelected in [false, true]) {
+    testWidgets(
+      removeSelected
+          ? 'same-label sibling cannot replace a selected leave category'
+          : 'same-label leave categories show distinct codes through exact review',
+      (tester) async {
+        const shared = 'Synthetic shared leave label';
+        var selectedRemoved = false;
+        var submitted = false;
+        final selectedRequest = {
+          ..._request(1),
+          'categoryId': _categoryId(2),
+          'categoryLabel': shared,
+        };
+        final adapter = DirectoryAdapter((request) {
+          if (request.path == _categories) {
+            return (
+              200,
+              [
+                {..._category(1), 'label': shared},
+                if (!selectedRemoved) {..._category(2), 'label': shared},
+              ],
+            );
+          }
+          if (request.path == _requests && request.method == 'POST') {
+            submitted = true;
+            return (201, selectedRequest);
+          }
+          if (request.path == _detail && submitted) {
+            return (200, selectedRequest);
+          }
+          return _standard(request);
+        });
+        await open(tester, adapter);
+        await tapList(tester, 'Request staff leave');
+        expect(find.text(shared), findsNWidgets(2));
+        expect(find.text('Category code: CATEGORY_1'), findsOneWidget);
+        await tapList(tester, 'Category code: CATEGORY_2');
+        expect(find.text('$shared (CATEGORY_2) · Oak Grove'), findsOneWidget);
+        final fields = find.byType(TextField);
+        await tester.enterText(fields.at(0), _firstDay);
+        await tester.enterText(fields.at(1), _lastDay);
+        await tester.pump();
+        await tapList(tester, 'Review staff leave');
+        expect(find.text('Oak Grove · $shared (CATEGORY_2)'), findsOneWidget);
+        expect(find.textContaining('CATEGORY_1'), findsNothing);
+        expect(find.text(_categoryId(2)), findsNothing);
+        expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
+
+        selectedRemoved = removeSelected;
+        await tapList(tester, 'Confirm leave request');
+        final posts = adapter.requests.where((r) => r.method == 'POST');
+        if (removeSelected) {
+          expect(posts, isEmpty);
+          expect(
+            find.text('The leave change was not accepted'),
+            findsOneWidget,
+          );
+          expect(
+            find.text('The school confirmed your leave request.'),
+            findsNothing,
+          );
+        } else {
+          expect(posts, hasLength(1));
+          expect((posts.single.data as Map)['categoryId'], _categoryId(2));
+          expect(
+            find.text('The school confirmed your leave request.'),
+            findsOneWidget,
+          );
+        }
+      },
+    );
+  }
+
   testWidgets(
     'review is mandatory; uncertain submit checks history then reuses exact wire body',
     (tester) async {

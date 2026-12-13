@@ -362,6 +362,7 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
           return Card(
             child: ListTile(
               title: Text(category.label),
+              subtitle: Text('Category code: ${category.code}'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => setState(() {
                 _category = category;
@@ -395,7 +396,8 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
     item: (context, index) => index == 0
         ? _Heading(
             'Enter school calendar dates',
-            '${_category!.label} · ${widget.school.displayName}',
+            '${_category!.label} (${_category!.code}) · '
+                '${widget.school.displayName}',
           )
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -430,7 +432,8 @@ class _StaffLeaveViewState extends State<_StaffLeaveView> {
       item: (context, index) => switch (index) {
         0 => _Heading(
           _retrying ? 'Review unchanged leave request' : 'Review staff leave',
-          '${widget.school.displayName} · ${review.category.label}',
+          '${widget.school.displayName} · ${review.category.label} '
+          '(${review.category.code})',
         ),
         1 => _LeaveDates(review.startsOn, review.endsOn),
         2 => Text(
