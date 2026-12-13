@@ -1,5 +1,8 @@
 """Synthetic tests only. No packaged artifacts, tools or devices required."""
 
+import copy
+import json
+from pathlib import Path
 import plistlib
 import unittest
 
@@ -93,6 +96,76 @@ class CallbackMetadataTest(unittest.TestCase):
         ]:
             with self.assertRaises(InvalidMetadata):
                 check_ios(broken, "debug")
+
+
+class DevelopmentMobileClientContractTest(unittest.TestCase):
+    def load_development_realm(self):
+        fixture = Path(__file__).resolve().parents[1] / "infra/keycloak/eduverse-realm.json"
+        # A repeated JSON key must not silently choose the last configured scope.
+        def unique_fields(pairs):
+            value = {}
+            for key, item in pairs:
+                self.assertTrue(key not in value, "duplicate development fixture field")
+                value[key] = item
+            return value
+
+        return json.loads(fixture.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+
+    def assert_debug_mobile_client(self, realm):
+        clients = realm["clients"]
+        mobile = [client for client in clients if client["clientId"] == "eduverse-mobile"]
+        web = [client for client in clients if client["clientId"] == "eduverse-web"]
+        self.assertEqual(len(mobile), 1, "expected one separate development mobile client")
+        self.assertEqual(len(web), 1, "expected one development web client")
+        client = mobile[0]
+        self.assertTrue(web[0].get("publicClient") is False, "development web client posture changed")
+        self.assertTrue(client.get("protocol") == "openid-connect", "unexpected development mobile protocol")
+        for flag, expected in (
+            ("enabled", True), ("publicClient", True), ("standardFlowEnabled", True),
+            ("implicitFlowEnabled", False), ("directAccessGrantsEnabled", False),
+            ("serviceAccountsEnabled", False),
+        ):
+            self.assertTrue(client.get(flag) is expected, f"development mobile {flag} changed")
+        self.assertTrue("secret" not in client, "development mobile must not have a client secret")
+        redirect = _SCHEME + ":/oauth2redirect"
+        self.assertTrue(client.get("redirectUris") == [redirect], "unexpected development mobile callback")
+        attrs = client["attributes"]
+        self.assertTrue(attrs.get("pkce.code.challenge.method") == "S256", "development mobile PKCE changed")
+        self.assertTrue(attrs.get("post.logout.redirect.uris") == redirect, "unexpected development mobile logout callback")
+        mappings = client["protocolMappers"]
+        self.assertEqual(len(mappings), 1, "development mobile mapper count changed")
+        mapper = mappings[0]
+        self.assertTrue(mapper.get("protocol") == "openid-connect" and
+                        mapper.get("protocolMapper") == "oidc-audience-mapper",
+                        "unexpected development mobile mapper")
+        self.assertTrue(mapper.get("config") == {
+            "included.custom.audience": "eduverse-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+        }, "development mobile access-token audience mapping changed")
+
+    def test_checked_in_development_mobile_client_stays_debug_only(self):
+        self.assert_debug_mobile_client(self.load_development_realm())
+
+    def test_development_client_contract_rejects_redirect_and_audience_drift(self):
+        for variant in ("broad-login", "broad-logout", "pkce", "audience", "id-token", "duplicate-client"):
+            with self.subTest(variant=variant):
+                realm = self.load_development_realm()
+                client = next(item for item in realm["clients"] if item["clientId"] == "eduverse-mobile")
+                if variant == "broad-login":
+                    client["redirectUris"].append("https://synthetic.invalid/*")
+                elif variant == "broad-logout":
+                    client["attributes"]["post.logout.redirect.uris"] = "https://synthetic.invalid/*"
+                elif variant == "pkce":
+                    client["attributes"]["pkce.code.challenge.method"] = "plain"
+                elif variant == "audience":
+                    client["protocolMappers"][0]["config"]["included.custom.audience"] = "wrong-synthetic-audience"
+                elif variant == "id-token":
+                    client["protocolMappers"][0]["config"]["id.token.claim"] = "true"
+                else:
+                    realm["clients"].append(copy.deepcopy(client))
+                with self.assertRaises(AssertionError):
+                    self.assert_debug_mobile_client(realm)
 
 
 if __name__ == "__main__":
