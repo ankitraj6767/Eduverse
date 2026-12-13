@@ -301,6 +301,7 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
     SchoolMembership school,
     StaffHostelRoom selected, {
     CancelToken? cancel,
+    bool fromVerifiedInventory = false,
   }) async {
     final scope = _staffHostelScope(school);
     if (!school.canBrowseHostelAttendance || selected._scope != scope) {
@@ -311,6 +312,7 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
     final room = await _getObject(
       _staffHostelRoomPath(school, selected._room),
       cancel: cancel,
+      exactPrivateResponse: fromVerifiedInventory,
       parse: (json) => StaffHostelRoom._parse(scope, selected._room.$1, json),
     );
     if (scope != _staffHostelScope(school) ||
@@ -318,19 +320,26 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
         room.code != selected.code) {
       throw _forbidden;
     }
-    return _staffHostelClock(school, room, cancel);
+    return _staffHostelClock(
+      school,
+      room,
+      cancel,
+      exactPrivateResponse: fromVerifiedInventory,
+    );
   }
 
   Future<StaffHostelAttendanceWindow> _staffHostelClock(
     SchoolMembership school,
     StaffHostelRoom room,
-    CancelToken? cancel,
-  ) async {
+    CancelToken? cancel, {
+    bool exactPrivateResponse = false,
+  }) async {
     final scope = _staffHostelScope(school);
     if (room._scope != scope) throw _forbidden;
     final (canRead, window) = await _getObject(
       '${_staffHostelRoomPath(school, room._room)}/attendance/capabilities',
       cancel: cancel,
+      exactPrivateResponse: exactPrivateResponse,
       parse: (json) {
         final read = json['canRead'];
         final today = _date(json, 'schoolToday');
@@ -359,6 +368,7 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
     DateTime? historyDay,
     StaffHostelAttendanceCursor? after,
     CancelToken? cancel,
+    bool fromVerifiedInventory = false,
   }) async {
     final scope = _staffHostelScope(school);
     final todayMode = historyDay == null;
@@ -375,6 +385,7 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
       school,
       room,
       cancel: cancel,
+      fromVerifiedInventory: fromVerifiedInventory,
     );
     final day = historyDay ?? window.schoolToday;
     if (!window._contains(day) ||
@@ -397,14 +408,24 @@ extension StaffHostelAttendanceDirectory on SchoolDirectory {
       },
       cancel: cancel,
       badRequest: _invalidDate,
+      retryUnauthorized: !fromVerifiedInventory,
+      requireCompleteResponse: fromVerifiedInventory,
+      exactPrivateJson: fromVerifiedInventory,
       parse: (json) => StaffHostelAttendanceEntry._parse(json, historyDay),
     );
     if (scope != _staffHostelScope(school)) throw _forbidden;
     _validateStaffHostelPage(rows, after?._last, (row) => row._allocation);
-    if (todayMode) {
-      // Roster rows themselves have no date. Do not stamp them with a stale
-      // school day if the date/timezone changed while the GET was in flight.
-      final afterRead = await _staffHostelClock(school, window.room, cancel);
+    if (todayMode || fromVerifiedInventory) {
+      // Roster rows have no date. Inventory handoff also needs the exact
+      // active room and attendance grant to remain current after either read.
+      final afterRead = fromVerifiedInventory
+          ? await staffHostelAttendanceWindow(
+              school,
+              room,
+              cancel: cancel,
+              fromVerifiedInventory: true,
+            )
+          : await _staffHostelClock(school, window.room, cancel);
       if (!window._sameClock(afterRead)) throw _invalidDate;
     }
     return StaffHostelAttendancePage._(

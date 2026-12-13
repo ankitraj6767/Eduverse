@@ -103,6 +103,9 @@ Map<String, Object?> _mark(int n, String day, {String status = 'PRESENT'}) => {
 
 final _inventoryRoom = '$_rooms/${_roomId(51)}';
 final _inventoryBeds = '$_inventoryRoom/beds';
+final _selectedAttendance = '$_inventoryRoom/attendance';
+final _selectedRoster = '$_selectedAttendance/roster';
+final _selectedCap = '$_selectedAttendance/capabilities';
 
 class _ActiveRoomInventoryAdapter extends DirectoryAdapter {
   _ActiveRoomInventoryAdapter() : super(_standard);
@@ -110,6 +113,9 @@ class _ActiveRoomInventoryAdapter extends DirectoryAdapter {
   String? bad;
   int exactReads = 0;
   bool observedBeds = false;
+  bool observedRollCall = false;
+  String? attendanceFault;
+  Completer<void>? waitForRollCall, rollCallSent;
 
   @override
   Future<ResponseBody> fetch(
@@ -119,6 +125,10 @@ class _ActiveRoomInventoryAdapter extends DirectoryAdapter {
   ) async {
     requests.add(options);
     final path = options.path;
+    if (path == _selectedRoster && waitForRollCall != null) {
+      rollCallSent?.complete();
+      await waitForRollCall!.future;
+    }
     final (status, body) = switch (path) {
       membershipPath => (
         200,
@@ -160,9 +170,26 @@ class _ActiveRoomInventoryAdapter extends DirectoryAdapter {
           },
         ],
       ),
+      _ when path == _selectedCap => (
+        200,
+        _window(
+          read:
+              attendanceFault != 'denied' &&
+              !(observedRollCall && attendanceFault == 'late-denied'),
+        ),
+      ),
+      _ when path == _selectedRoster => (
+        attendanceFault == 'partial' ? 206 : 200,
+        [_bed(51, 'PRESENT')],
+      ),
+      _ when path == _selectedAttendance => (
+        200,
+        [_mark(51, options.queryParameters['day']!.toString())],
+      ),
       _ => _standard(options),
     };
     if (path == _inventoryBeds) observedBeds = true;
+    if (path == _selectedRoster) observedRollCall = true;
     return ResponseBody.fromString(
       jsonEncode(body),
       status,
@@ -293,6 +320,7 @@ void main() {
       expect(find.text('Configured room capacity: 30'), findsOneWidget);
       expect(find.text('Bed code: INV-BED-1'), findsOneWidget);
       expect(find.textContaining('does not show vacancies'), findsOneWidget);
+      expect(find.text('Check roll call for this room'), findsNothing);
       expect(find.text(_roomId(51), skipOffstage: false), findsNothing);
       expect(
         adapter.requests
@@ -321,6 +349,143 @@ void main() {
           (r) => r.method == 'GET' && !r.path.contains('/attendance'),
         ),
         isTrue,
+      );
+    },
+  );
+
+  for (final fault in [null, 'denied', 'late-denied', 'partial']) {
+    testWidgets(
+      'verified inventory opens only same-room read-only roll call: ${fault ?? 'healthy'}',
+      (tester) async {
+        final adapter = _ActiveRoomInventoryAdapter()
+          ..permissions = _memberPermissions
+          ..attendanceFault = fault;
+        await openInventorySchool(tester, adapter);
+        await tap(tester, 'Hostel room inventory');
+        await tap(tester, _main);
+        await tap(tester, 'Next page');
+        await tap(tester, 'Synthetic extra room 51');
+        expect(find.text('Configured room capacity: 30'), findsOneWidget);
+        expect(
+          adapter.requests.where((r) => r.path.contains('/attendance')),
+          isEmpty,
+        );
+        final before = adapter.requests.length;
+        expect(find.text('Check roll call for this room'), findsOneWidget);
+        await tap(tester, 'Check roll call for this room');
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          _inventoryRoom,
+          _selectedCap,
+        ]);
+        expect(
+          adapter.requests.where((r) => r.path == _selectedRoster),
+          isEmpty,
+        );
+        if (fault == 'denied') {
+          expect(find.text('Room roll call'), findsNothing);
+          expect(find.text('Today’s roll call'), findsNothing);
+        } else {
+          await tap(tester, 'Today’s roll call');
+          expect(
+            adapter.requests.where((r) => r.path == _selectedRoster),
+            hasLength(1),
+          );
+          expect(
+            find.text('Bed BED-51'),
+            fault == null ? findsOneWidget : findsNothing,
+          );
+          expect(
+            find.text(_allocationId(51), skipOffstage: false),
+            findsNothing,
+          );
+          await tester.tap(find.byTooltip('Back'));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text('Configured room capacity: 30'), findsOneWidget);
+        expect(find.text('Bed BED-51'), findsNothing);
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        final returned = adapter.requests.where((r) => r.path == _rooms).last;
+        expect(returned.queryParameters, {'limit': 50, 'after': _roomId(50)});
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        expect(
+          adapter.requests.where(
+            (r) =>
+                r.path.contains('/attendance') &&
+                !r.path.startsWith(_selectedAttendance),
+          ),
+          isEmpty,
+        );
+      },
+    );
+  }
+
+  Future<void> openExactInventoryAttendance(
+    WidgetTester tester,
+    _ActiveRoomInventoryAdapter adapter,
+  ) async {
+    await openInventorySchool(tester, adapter);
+    await tap(tester, 'Hostel room inventory');
+    await tap(tester, _main);
+    await tap(tester, 'Next page');
+    await tap(tester, 'Synthetic extra room 51');
+    await tap(tester, 'Check roll call for this room');
+  }
+
+  testWidgets(
+    'inventory handoff uses the explicitly selected historical school date',
+    (tester) async {
+      final adapter = _ActiveRoomInventoryAdapter()
+        ..permissions = _memberPermissions;
+      await openExactInventoryAttendance(tester, adapter);
+      await tap(tester, 'Recorded attendance history');
+      expect(
+        adapter.requests.where((r) => r.path == _selectedAttendance),
+        isEmpty,
+      );
+      await tap(tester, 'Wednesday, March 29, 2028');
+      final row = adapter.requests.singleWhere(
+        (r) => r.path == _selectedAttendance,
+      );
+      expect(row.queryParameters['day'], '2028-03-29');
+      expect(find.text('Bed BED-51'), findsOneWidget);
+      expect(find.text(_allocationId(51), skipOffstage: false), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _selectedRoster), isEmpty);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'inactive inventory handoff discards a pending exact roster and room',
+    (tester) async {
+      final pending = Completer<void>();
+      final sent = Completer<void>();
+      final adapter = _ActiveRoomInventoryAdapter()
+        ..permissions = _memberPermissions
+        ..waitForRollCall = pending
+        ..rollCallSent = sent;
+      await openExactInventoryAttendance(tester, adapter);
+      await tap(tester, 'Today’s roll call', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 30 && !sent.isCompleted; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(sent.isCompleted, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      pending.complete();
+      await tester.pump();
+      expect(find.text('Bed BED-51'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Oak Grove'), findsOneWidget);
+      expect(find.text('Synthetic extra room 51'), findsNothing);
+      expect(find.text('Bed BED-51'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.path == _selectedRoster),
+        hasLength(1),
       );
     },
   );

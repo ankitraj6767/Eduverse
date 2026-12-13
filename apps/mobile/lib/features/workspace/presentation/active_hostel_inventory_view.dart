@@ -18,9 +18,16 @@ class _ActiveHostelInventoryViewState
     extends State<_ActiveHostelInventoryView> {
   StaffHostelBuilding? _building;
   StaffHostelRoom? _room;
+  StaffHostelRoom? _attendanceRoom;
+  final _roomAttendance = GlobalKey<_StaffHostelAttendanceViewState>();
   ({ActiveHostelInventoryCursor after, int page})? _buildingPage, _roomPage;
 
   bool _back() {
+    if (_attendanceRoom != null) {
+      if (_roomAttendance.currentState?._back() ?? false) return true;
+      setState(() => _attendanceRoom = null);
+      return true;
+    }
     if (_room != null) {
       setState(() => _room = null);
       return true;
@@ -36,10 +43,28 @@ class _ActiveHostelInventoryViewState
   }
 
   @override
+  void didUpdateWidget(covariant _ActiveHostelInventoryView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.school, widget.school)) {
+      _attendanceRoom = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final school = widget.school;
     final runtime = widget.runtime;
     if (!school.canReadActiveHostelInventory) return const SizedBox.shrink();
+    if (_attendanceRoom case final selected?
+        when school.canBrowseHostelAttendance) {
+      return _StaffHostelAttendanceView(
+        key: _roomAttendance,
+        school: school,
+        runtime: runtime,
+        verifiedInventoryRoom: selected,
+      );
+    }
     final building = _building;
     final room = _room;
     final directory = runtime.directory;
@@ -122,33 +147,42 @@ class _ActiveHostelInventoryViewState
       ),
       signOut: runtime.session.signOut,
       errorTitle: 'The exact room inventory could not be verified',
-      content: (data, _, refresh, _) => _List(
-        count: data.bedCodes.length + 5,
-        item: (_, i) => switch (i) {
-          0 => _Heading(
-            data.room.label,
-            '${data.room.code} · ${data.room.floorLabel}',
-          ),
-          1 => Text('Configured room capacity: ${data.configuredCapacity}'),
-          2 => const Text(
-            'Active bed register only. This does not show vacancies, assignments or occupancy.',
-          ),
-          3 => _WorkspacePageStart(
-            page: 1,
-            first: refresh,
-            label: 'Refresh this room inventory',
-          ),
-          4 => Semantics(
-            liveRegion: true,
-            child: Text(
-              data.bedCodes.isEmpty
-                  ? 'No active bed records are listed.'
-                  : 'Active bed codes',
+      content: (data, _, refresh, _) {
+        final canOpenAttendance = school.canBrowseHostelAttendance;
+        return _List(
+          count: data.bedCodes.length + 5 + (canOpenAttendance ? 1 : 0),
+          item: (_, i) => switch (i) {
+            0 => _Heading(
+              data.room.label,
+              '${data.room.code} · ${data.room.floorLabel}',
             ),
-          ),
-          _ => Text('Bed code: ${data.bedCodes[i - 5]}'),
-        },
-      ),
+            1 => Text('Configured room capacity: ${data.configuredCapacity}'),
+            2 => const Text(
+              'Active bed register only. This does not show vacancies, assignments or occupancy.',
+            ),
+            3 => _WorkspacePageStart(
+              page: 1,
+              first: refresh,
+              label: 'Refresh this room inventory',
+            ),
+            4 => Semantics(
+              liveRegion: true,
+              child: Text(
+                data.bedCodes.isEmpty
+                    ? 'No active bed records are listed.'
+                    : 'Active bed codes',
+              ),
+            ),
+            5 when canOpenAttendance => OutlinedButton(
+              onPressed: () => setState(() => _attendanceRoom = data.room),
+              child: const Text('Check roll call for this room'),
+            ),
+            _ => Text(
+              'Bed code: ${data.bedCodes[i - (canOpenAttendance ? 6 : 5)]}',
+            ),
+          },
+        );
+      },
     );
   }
 

@@ -6,10 +6,12 @@ class _StaffHostelAttendanceView extends StatefulWidget {
   const _StaffHostelAttendanceView({
     required this.school,
     required this.runtime,
+    this.verifiedInventoryRoom,
     super.key,
   });
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final StaffHostelRoom? verifiedInventoryRoom;
 
   @override
   State<_StaffHostelAttendanceView> createState() =>
@@ -23,8 +25,21 @@ class _StaffHostelAttendanceViewState
   StaffHostelRoom? _room;
   DateTime? _chosen;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.verifiedInventoryRoom case final room?) {
+      _room = room;
+      _screen = _StaffHostelScreen.room;
+    }
+  }
+
   bool _back() {
-    if (_screen == _StaffHostelScreen.buildings) return false;
+    if (_screen == _StaffHostelScreen.buildings ||
+        (_screen == _StaffHostelScreen.room &&
+            widget.verifiedInventoryRoom != null)) {
+      return false;
+    }
     setState(() {
       switch (_screen) {
         case _StaffHostelScreen.buildings:
@@ -166,6 +181,7 @@ class _StaffHostelAttendanceViewState
       widget.school,
       selected,
       cancel: cancel,
+      fromVerifiedInventory: widget.verifiedInventoryRoom != null,
     ),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Room attendance access could not be verified',
@@ -236,6 +252,7 @@ class _StaffHostelAttendanceViewState
             room,
             historyDay: history,
             after: after,
+            fromVerifiedInventory: widget.verifiedInventoryRoom != null,
             cancel: cancel,
           );
           return (page: data);
