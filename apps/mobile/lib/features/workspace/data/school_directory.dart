@@ -47,6 +47,7 @@ part 'academic_rollover_preview.dart';
 part 'academic_catalogue.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
+part 'subject_group_order.dart';
 part 'admissions_cases.dart';
 part 'admission_enrollment.dart';
 part 'admission_bonafide_review.dart';
@@ -297,6 +298,11 @@ class SchoolMembership {
       permissions.contains('lesson_plans.assigned');
   bool get canReadSubjectGroups =>
       canReadAcademics && permissions.contains('subject_groups.read');
+
+  bool get canConfigureSubjectGroupOrder =>
+      canReadSubjectGroups &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('subject_groups.manage');
   bool get canReadCurriculumObjectives =>
       canReadAcademics && permissions.contains('curriculum_objectives.read');
   bool get canReadRosters => canReadAcademics && canReadStudents;

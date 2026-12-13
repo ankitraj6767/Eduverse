@@ -59,7 +59,8 @@ String _groupSubjectCode(Map<String, Object?> raw) {
 }
 
 class GroupCatalogSubject {
-  const GroupCatalogSubject._(this.code, this.label);
+  const GroupCatalogSubject._(this._id, this.code, this.label);
+  final String _id;
   final String code;
   final String label;
 }
@@ -168,34 +169,43 @@ extension SubjectGroupsDirectory on SchoolDirectory {
       retryUnauthorized: false,
       parse: (raw) {
         if (raw is! Map<String, Object?>) throw _invalid;
-        final header = SubjectGroupHeader._parse(year, raw, detail: true);
-        final entries = raw['subjects'];
-        if (header.code != selected.code ||
-            header._revision < selected._revision ||
-            ((selected.retired || header._revision == selected._revision) &&
-                (header._revision != selected._revision ||
-                    header.retired != selected.retired ||
-                    header.label != selected.label)) ||
-            entries is! List ||
-            entries.isEmpty ||
-            entries.length > 16) {
-          throw _invalid;
-        }
-        final ids = <String>{};
-        final codes = <String>{};
-        final result = <GroupCatalogSubject>[];
-        for (final item in entries) {
-          if (item is! Map<String, Object?> || item.length != 3) throw _invalid;
-          final code = _groupSubjectCode(item);
-          if (!ids.add(_id(item)) || !codes.add(code)) throw _invalid;
-          result.add(
-            GroupCatalogSubject._(code, _curriculumLabel(item['label'], 100)),
-          );
-        }
-        return SubjectGroupDetail._(header, List.unmodifiable(result));
+        return _parseSubjectGroupDetail(year, selected, raw);
       },
     );
     await _proveSubjectGroups(school, year, cancel);
     return result;
   }
+}
+
+SubjectGroupDetail _parseSubjectGroupDetail(
+  SubjectGroupYear year,
+  SubjectGroupHeader selected,
+  Map<String, Object?> raw,
+) {
+  final header = SubjectGroupHeader._parse(year, raw, detail: true);
+  final entries = raw['subjects'];
+  if (header.code != selected.code ||
+      header._revision < selected._revision ||
+      ((selected.retired || header._revision == selected._revision) &&
+          (header._revision != selected._revision ||
+              header.retired != selected.retired ||
+              header.label != selected.label)) ||
+      entries is! List ||
+      entries.isEmpty ||
+      entries.length > 16) {
+    throw _invalid;
+  }
+  final ids = <String>{};
+  final codes = <String>{};
+  final result = <GroupCatalogSubject>[];
+  for (final item in entries) {
+    if (item is! Map<String, Object?> || item.length != 3) throw _invalid;
+    final code = _groupSubjectCode(item);
+    final id = _id(item);
+    if (!ids.add(id) || !codes.add(code)) throw _invalid;
+    result.add(
+      GroupCatalogSubject._(id, code, _curriculumLabel(item['label'], 100)),
+    );
+  }
+  return SubjectGroupDetail._(header, List.unmodifiable(result));
 }

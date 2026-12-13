@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -8,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, FilledButton, Scrollable, Size;
 
 import 'academic_browse_test.dart'
     show
@@ -66,6 +68,32 @@ Map<String, Object?> _detail({
   _exact => (200, _detail()),
   _ => (404, null),
 };
+
+class _PrivateSubjectOrderAdapter extends DirectoryAdapter {
+  _PrivateSubjectOrderAdapter(super.reply, {this.rangedReceipt = false});
+
+  final bool rangedReceipt;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final (status, body) = await reply(request);
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if (rangedReceipt && request.method == 'PUT')
+          'content-range': ['bytes 0-19/49'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -381,6 +409,7 @@ void main() {
       }
       expect(find.text(_id(5)), findsNothing);
       expect(find.text('Edit group'), findsNothing);
+      expect(find.text('Review subject order'), findsNothing);
       expect(
         adapter.requests.where(
           (r) => r.path.endsWith('/students') || r.path.endsWith('/subjects'),
@@ -411,6 +440,183 @@ void main() {
       expect(adapter.requests.where((r) => r.path.startsWith(_root)), isEmpty);
     },
   );
+
+  for (final result in [
+    'saved',
+    'unknown',
+    'unknown-still-open',
+    'ranged-receipt',
+    'stale',
+    'revoked',
+    'relocked',
+  ]) {
+    testWidgets('exact existing subject order: $result', (tester) async {
+      var granted = true;
+      var saved = false;
+      var stale = false;
+      final pending = Completer<(int, Object?)>();
+      final adapter = _PrivateSubjectOrderAdapter((request) {
+        if (request.path == membershipPath) {
+          return (
+            200,
+            [
+              _member([
+                _academic,
+                _grant,
+                if (granted) 'academics.manage',
+                if (granted) 'subject_groups.manage',
+              ]),
+            ],
+          );
+        }
+        if (request.path == _exact && request.method == 'PUT') {
+          expect(request.data, {
+            'expectedRevision': 1,
+            'label': _label,
+            'subjectIds': [_id(4), _id(5)],
+          });
+          saved = result != 'unknown-still-open';
+          if (result == 'revoked') granted = false;
+          if (result == 'relocked') return pending.future;
+          return result == 'unknown' || result == 'unknown-still-open'
+              ? (503, null)
+              : (200, _group(rev: 2));
+        }
+        if (request.path == _exact && stale) {
+          return (200, _detail(header: _group(rev: 2)));
+        }
+        if (request.path == _exact && saved) {
+          return (
+            200,
+            _detail(
+              header: _group(rev: 2),
+              subjects: _subjects().reversed.toList(),
+            ),
+          );
+        }
+        return _standard(request);
+      }, rangedReceipt: result == 'ranged-receipt');
+      await open(tester, adapter);
+      await tap(tester, _label);
+      expect(find.text('1. $_physics'), findsOneWidget);
+      expect(find.text('Review subject order'), findsOneWidget);
+      await tap(tester, 'Review subject order');
+      final reviewChanged = find.widgetWithText(
+        FilledButton,
+        'Review changed subject order',
+      );
+      expect(tester.widget<FilledButton>(reviewChanged).onPressed, isNull);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      await tester.tap(find.byTooltip('Move BOT up'));
+      await tester.pumpAndSettle();
+      expect(find.text('1. $_biology'), findsOneWidget);
+      await tap(tester, 'Review changed subject order');
+      expect(find.text('Previously recorded order'), findsOneWidget);
+      expect(find.text('Order to record'), findsOneWidget);
+      expect(find.text(_id(4)), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+
+      if (result == 'stale') stale = true;
+      await tap(
+        tester,
+        'Record reviewed subject order',
+        settle: result != 'relocked',
+      );
+      if (result == 'stale') {
+        expect(
+          find.textContaining('This review sent no change'),
+          findsOneWidget,
+        );
+        expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+        expect(
+          find.text('The reviewed subject order is recorded.'),
+          findsNothing,
+        );
+        return;
+      }
+      if (result == 'relocked') {
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        final sent = adapter.requests.singleWhere((r) => r.method == 'PUT');
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pumpAndSettle();
+        expect(sent.cancelToken?.isCancelled, isTrue);
+        pending.complete((200, _group(rev: 2)));
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Order to record'), findsNothing);
+        expect(
+          find.text('The reviewed subject order is recorded.'),
+          findsNothing,
+        );
+        expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+        return;
+      }
+      expect(
+        adapter.requests.where((r) => r.method == 'PUT').map((r) => r.path),
+        [_exact],
+      );
+      expect(
+        adapter.requests.where(
+          (r) => r.path.endsWith('/students') || r.path.endsWith('/subjects'),
+        ),
+        isEmpty,
+      );
+      if (result == 'saved') {
+        expect(
+          find.text('The reviewed subject order is recorded.'),
+          findsOneWidget,
+        );
+      } else if (result == 'unknown' ||
+          result == 'ranged-receipt' ||
+          result == 'unknown-still-open') {
+        expect(find.textContaining('may already be recorded'), findsOneWidget);
+        expect(find.text('Record reviewed subject order'), findsNothing);
+        final afterPut = adapter.requests.indexWhere((r) => r.method == 'PUT');
+        expect(adapter.requests.skip(afterPut + 1), isEmpty);
+        await tap(tester, 'Check exact recorded order');
+        if (result == 'unknown-still-open') {
+          expect(
+            find.textContaining('does not prove which attempt'),
+            findsNothing,
+          );
+          await tap(tester, 'Back to subject group');
+          await tap(tester, 'Leave review');
+          await tap(tester, 'Review subject order');
+          await tester.tap(find.byTooltip('Move BOT up'));
+          await tester.pumpAndSettle();
+          await tap(tester, 'Review changed subject order');
+          await tap(tester, 'Record reviewed subject order');
+          expect(
+            find.textContaining('This review sent no change'),
+            findsOneWidget,
+          );
+        } else {
+          expect(
+            find.textContaining('does not prove which attempt'),
+            findsOneWidget,
+          );
+        }
+        expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
+      } else {
+        expect(
+          find.textContaining('Access could not be verified'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('The reviewed subject order is recorded.'),
+          findsNothing,
+        );
+        expect(find.text('Order to record'), findsNothing);
+      }
+    });
+  }
 
   testWidgets('app lock cancels exact detail and suppresses a late response', (
     tester,

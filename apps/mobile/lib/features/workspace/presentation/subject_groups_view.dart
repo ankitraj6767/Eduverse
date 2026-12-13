@@ -17,11 +17,26 @@ class _SubjectGroupsView extends StatefulWidget {
 
 class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   SubjectGroupHeader? _selected;
+  SubjectGroupDetail? _ordering;
+  final _order = GlobalKey<_PreparedSubjectGroupOrderState>();
 
   static const _qualification =
       'Configured grouping only. It does not record learner choices, enrollment, teacher assignments or teaching.';
 
+  void _closeOrder() {
+    if (mounted && _ordering != null) setState(() => _ordering = null);
+  }
+
   bool _back() {
+    if (_ordering != null) {
+      final order = _order.currentState;
+      if (order == null) {
+        _closeOrder();
+      } else {
+        order._back();
+      }
+      return true;
+    }
     if (_selected == null) return false;
     setState(() => _selected = null);
     return true;
@@ -30,6 +45,7 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   @override
   void dispose() {
     _selected = null;
+    _ordering = null;
     super.dispose();
   }
 
@@ -39,6 +55,26 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     final year = widget.year;
     final runtime = widget.runtime;
     final selected = _selected;
+    final ordering = _ordering;
+    if (ordering != null) {
+      return _WorkspacePager<SubjectGroupDetail, Never>(
+        key: ValueKey(ordering),
+        load: (_, cancel) => runtime.directory.openSubjectGroupOrder(
+          school,
+          ordering,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'The exact subject order could not be verified',
+        content: (fresh, _, _, _) => _PreparedSubjectGroupOrder(
+          key: _order,
+          school: school,
+          runtime: runtime,
+          base: fresh,
+          close: _closeOrder,
+        ),
+      );
+    }
     if (selected != null) {
       return _WorkspacePager<SubjectGroupDetail, Never>(
         load: (_, cancel) => runtime.directory.subjectGroupDetail(
@@ -49,41 +85,54 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
         ),
         signOut: runtime.session.signOut,
         errorTitle: 'The exact subject group could not be verified',
-        content: (result, _, first, _) => _List(
-          count: result.subjects.length + 5,
-          item: (context, index) {
-            if (index == 0) return _Heading(result.header.label, year.label);
-            if (index == 1) {
-              return Text(
-                '${result.header.code} · '
-                '${result.header.retired ? 'Retired' : 'Active'}',
-              );
-            }
-            if (index == 2) return const Text(_qualification);
-            if (index == 3) {
-              return Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton(
-                  onPressed: first,
-                  child: const Text('Refresh exact subject group'),
+        content: (result, _, first, _) {
+          final canReview =
+              school.canConfigureSubjectGroupOrder &&
+              !result.header.retired &&
+              result.subjects.length > 1;
+          final start = canReview ? 6 : 5;
+          return _List(
+            count: result.subjects.length + start,
+            item: (context, index) {
+              if (index == 0) return _Heading(result.header.label, year.label);
+              if (index == 1) {
+                return Text(
+                  '${result.header.code} · '
+                  '${result.header.retired ? 'Retired' : 'Active'}',
+                );
+              }
+              if (index == 2) return const Text(_qualification);
+              if (index == 3) {
+                return Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: first,
+                    child: const Text('Refresh exact subject group'),
+                  ),
+                );
+              }
+              if (index == 4) {
+                return Semantics(
+                  header: true,
+                  child: const Text('Subjects in configured order'),
+                );
+              }
+              if (canReview && index == 5) {
+                return OutlinedButton(
+                  onPressed: () => setState(() => _ordering = result),
+                  child: const Text('Review subject order'),
+                );
+              }
+              final item = result.subjects[index - start];
+              return Card(
+                child: ListTile(
+                  title: Text('${index - start + 1}. ${item.label}'),
+                  subtitle: Text(item.code),
                 ),
               );
-            }
-            if (index == 4) {
-              return Semantics(
-                header: true,
-                child: const Text('Subjects in configured order'),
-              );
-            }
-            final item = result.subjects[index - 5];
-            return Card(
-              child: ListTile(
-                title: Text('${index - 4}. ${item.label}'),
-                subtitle: Text(item.code),
-              ),
-            );
-          },
-        ),
+            },
+          );
+        },
       );
     }
     return _WorkspacePager<SubjectGroupPage, SubjectGroupCursor>(
