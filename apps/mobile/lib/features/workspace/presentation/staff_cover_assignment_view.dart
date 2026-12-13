@@ -34,6 +34,7 @@ class _StaffCoverAssignmentActionState
   ReviewedStaffCoverAssignment? _review, _readback;
   String? _notice;
   bool _done = false;
+  bool _confirmedOnly = false;
 
   bool get _current =>
       mounted &&
@@ -82,9 +83,13 @@ class _StaffCoverAssignmentActionState
     _readback = null;
     _notice = null;
     _done = false;
+    _confirmedOnly = false;
   }
 
-  Future<void> _browse([StaffCoverAssignmentPage? next]) async {
+  Future<void> _browse({
+    StaffCoverAssignmentPage? next,
+    bool? confirmedOnly,
+  }) async {
     if (!_current ||
         _pending != null ||
         _review != null ||
@@ -97,6 +102,7 @@ class _StaffCoverAssignmentActionState
       _pending = token;
       _page = null;
       _notice = null;
+      _confirmedOnly = confirmedOnly ?? _confirmedOnly;
     });
     StaffCoverAssignmentPage? page;
     try {
@@ -116,15 +122,18 @@ class _StaffCoverAssignmentActionState
       _pending = null;
       _page = page;
       if (page == null) {
-        _notice = 'Could not verify cover drafts for this period and date.';
+        _notice = _confirmedOnly
+            ? 'Could not verify confirmed cover for this period and date.'
+            : 'Could not verify cover drafts for this period and date.';
       }
     });
   }
 
   Future<void> _prepare(
     StaffCoverAssignmentPage page,
-    StaffCoverDraft proposed,
-  ) async {
+    StaffCoverDraft proposed, {
+    bool cancelAssignment = false,
+  }) async {
     if (!_current || _pending != null || !identical(_page, page)) return;
     final token = CancelToken();
     setState(() {
@@ -134,14 +143,24 @@ class _StaffCoverAssignmentActionState
     });
     ReviewedStaffCoverAssignment? review;
     try {
-      review = await _runtime.directory.reviewStaffCoverDraft(
-        _school,
-        _assigned,
-        _period,
-        page,
-        proposed,
-        cancel: token,
-      );
+      final directory = _runtime.directory;
+      review = await (cancelAssignment
+          ? directory.reviewStaffCoverCancellation(
+              _school,
+              _assigned,
+              _period,
+              page,
+              proposed,
+              cancel: token,
+            )
+          : directory.reviewStaffCoverDraft(
+              _school,
+              _assigned,
+              _period,
+              page,
+              proposed,
+              cancel: token,
+            ));
     } on DirectoryFailure {
       // No review or action without exact row, occurrence and fresh native eligibility.
     }
@@ -150,8 +169,9 @@ class _StaffCoverAssignmentActionState
       _pending = null;
       _review = review;
       if (review == null) {
-        _notice =
-            'Assignment could not be reviewed for that draft. Nothing was sent.';
+        _notice = cancelAssignment
+            ? 'Cancellation could not be reviewed for that confirmed cover. Nothing was sent.'
+            : 'Assignment could not be reviewed for that draft. Nothing was sent.';
       }
     });
   }
@@ -164,29 +184,50 @@ class _StaffCoverAssignmentActionState
       _review = null;
       _notice = null;
     });
-    final outcome = await _runtime.directory.assignReviewedStaffCover(
-      _school,
-      _assigned,
-      _period,
-      review,
-      cancel: token,
-    );
+    final directory = _runtime.directory;
+    final outcome = await (review.cancelsAssignment
+        ? directory.cancelReviewedStaffCover(
+            _school,
+            _assigned,
+            _period,
+            review,
+            cancel: token,
+          )
+        : directory.assignReviewedStaffCover(
+            _school,
+            _assigned,
+            _period,
+            review,
+            cancel: token,
+          ));
     if (!_accept(token)) return;
     setState(() {
       _pending = null;
       _done = outcome == StaffCoverWriteOutcome.recorded;
       _readback = outcome == StaffCoverWriteOutcome.uncertain ? review : null;
-      _notice = switch (outcome) {
-        StaffCoverWriteOutcome.recorded =>
-          'The reviewed teacher was assigned to this exact occurrence. No notice was sent.',
-        StaffCoverWriteOutcome.uncertain =>
-          'The assignment could not be confirmed. Check the exact record without resending.',
-        StaffCoverWriteOutcome.conflict =>
-          'The reviewed assignment is no longer current. No assignment was confirmed.',
-        StaffCoverWriteOutcome.denied =>
-          'This cover assignment is no longer available to review.',
-        _ => 'No new assignment was sent from this review.',
-      };
+      _notice = review.cancelsAssignment
+          ? switch (outcome) {
+              StaffCoverWriteOutcome.recorded =>
+                'Confirmed cover was cancelled for this exact occurrence. The base timetable has not changed. No notice was sent.',
+              StaffCoverWriteOutcome.uncertain =>
+                'The cancellation could not be confirmed. Check the exact record without resending.',
+              StaffCoverWriteOutcome.conflict =>
+                'The reviewed cover is no longer current. No cancellation was confirmed.',
+              StaffCoverWriteOutcome.denied =>
+                'This cover cancellation is no longer available to review.',
+              _ => 'No new cancellation was sent from this review.',
+            }
+          : switch (outcome) {
+              StaffCoverWriteOutcome.recorded =>
+                'The reviewed teacher was assigned to this exact occurrence. No notice was sent.',
+              StaffCoverWriteOutcome.uncertain =>
+                'The assignment could not be confirmed. Check the exact record without resending.',
+              StaffCoverWriteOutcome.conflict =>
+                'The reviewed assignment is no longer current. No assignment was confirmed.',
+              StaffCoverWriteOutcome.denied =>
+                'This cover assignment is no longer available to review.',
+              _ => 'No new assignment was sent from this review.',
+            };
     });
   }
 
@@ -197,25 +238,44 @@ class _StaffCoverAssignmentActionState
       _pending = token;
       _notice = null;
     });
-    final outcome = await _runtime.directory.checkStaffCoverAssignment(
-      _school,
-      _assigned,
-      _period,
-      review,
-      cancel: token,
-    );
+    final directory = _runtime.directory;
+    final outcome = await (review.cancelsAssignment
+        ? directory.checkStaffCoverCancellation(
+            _school,
+            _assigned,
+            _period,
+            review,
+            cancel: token,
+          )
+        : directory.checkStaffCoverAssignment(
+            _school,
+            _assigned,
+            _period,
+            review,
+            cancel: token,
+          ));
     if (!_accept(token)) return;
     setState(() {
       _pending = null;
       _done = outcome == StaffCoverWriteOutcome.observed;
       if (_done || outcome == StaffCoverWriteOutcome.denied) _readback = null;
-      _notice = switch (outcome) {
-        StaffCoverWriteOutcome.observed =>
-          'The exact assignment is recorded. This check cannot tell which request assigned it.',
-        StaffCoverWriteOutcome.denied =>
-          'This cover assignment is no longer available to review.',
-        _ => 'The assignment still could not be verified. Nothing was resent.',
-      };
+      _notice = review.cancelsAssignment
+          ? switch (outcome) {
+              StaffCoverWriteOutcome.observed =>
+                'Cancellation is recorded for this exact occurrence. This check cannot tell which request cancelled it.',
+              StaffCoverWriteOutcome.denied =>
+                'This cover cancellation is no longer available to review.',
+              _ =>
+                'The cancellation still could not be verified. Nothing was resent.',
+            }
+          : switch (outcome) {
+              StaffCoverWriteOutcome.observed =>
+                'The exact assignment is recorded. This check cannot tell which request assigned it.',
+              StaffCoverWriteOutcome.denied =>
+                'This cover assignment is no longer available to review.',
+              _ =>
+                'The assignment still could not be verified. Nothing was resent.',
+            };
     });
   }
 
@@ -236,46 +296,78 @@ class _StaffCoverAssignmentActionState
         else if (readback != null)
           OutlinedButton(
             onPressed: () => _check(readback),
-            child: const Text('Check recorded cover assignment'),
+            child: Text(
+              readback.cancelsAssignment
+                  ? 'Check recorded cover cancellation'
+                  : 'Check recorded cover assignment',
+            ),
           )
         else if (review != null) ...[
           Text(review.teacher),
+          if (review.cancelsAssignment)
+            Text('${_assigned.label} · ${_period.subjectLabel}'),
           Text(
             '$date · ${_period.startsAt} to ${_period.endsAt} · School zone: ${review.timezone}',
           ),
-          const Text(
-            'Assigns the proposed teacher for this occurrence only. It does not change the weekly timetable or send a notice.',
+          Text(
+            review.cancelsAssignment
+                ? 'Cancels this confirmed cover for this occurrence only. It does not appoint a replacement, change the weekly timetable, or send a notice.'
+                : 'Assigns the proposed teacher for this occurrence only. It does not change the weekly timetable or send a notice.',
           ),
           FilledButton(
             onPressed: () => _send(review),
-            child: const Text('Confirm this cover assignment'),
+            child: Text(
+              review.cancelsAssignment
+                  ? 'Confirm this cover cancellation'
+                  : 'Confirm this cover assignment',
+            ),
           ),
           TextButton(
             onPressed: () => setState(_clear),
             child: const Text('Leave cover review'),
           ),
         ] else if (page != null) ...[
-          if (page.drafts.isEmpty)
-            const Text('No assignment drafts on this page.'),
-          for (final proposed in page.drafts)
-            OutlinedButton(
-              onPressed: () => _prepare(page, proposed),
-              child: Text('Review cover for ${proposed.teacher}'),
-            ),
+          if (_confirmedOnly) ...[
+            if (page.assigned.isEmpty)
+              const Text('No confirmed cover on this page.'),
+            for (final confirmed in page.assigned)
+              OutlinedButton(
+                onPressed: () =>
+                    _prepare(page, confirmed, cancelAssignment: true),
+                child: Text('Review cancellation for ${confirmed.teacher}'),
+              ),
+          ] else ...[
+            if (page.drafts.isEmpty)
+              const Text('No assignment drafts on this page.'),
+            for (final proposed in page.drafts)
+              OutlinedButton(
+                onPressed: () => _prepare(page, proposed),
+                child: Text('Review cover for ${proposed.teacher}'),
+              ),
+          ],
           if (page.hasNext)
             OutlinedButton(
-              onPressed: () => _browse(page),
-              child: const Text('Next cover drafts'),
+              onPressed: () => _browse(next: page),
+              child: Text(
+                _confirmedOnly ? 'Next confirmed cover' : 'Next cover drafts',
+              ),
             ),
           TextButton(
             onPressed: () => setState(_clear),
-            child: const Text('Close cover drafts'),
+            child: Text(
+              _confirmedOnly ? 'Close confirmed cover' : 'Close cover drafts',
+            ),
           ),
-        ] else if (!_done)
+        ] else if (!_done) ...[
           OutlinedButton(
-            onPressed: _browse,
+            onPressed: () => _browse(confirmedOnly: false),
             child: const Text('Check drafts for this dated period'),
           ),
+          TextButton(
+            onPressed: () => _browse(confirmedOnly: true),
+            child: const Text('Check confirmed cover for this dated period'),
+          ),
+        ],
       ],
     );
   }

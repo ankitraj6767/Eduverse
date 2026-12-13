@@ -17,7 +17,7 @@ enum StaffCoverWriteOutcome {
 final class _StaffCoverAttempts {
   _StaffCoverAttempts(this.generation);
   final int generation;
-  final keys = <(String, String)>{};
+  final keys = <(String, String, String)>{};
 }
 
 final class StaffCoverDraft {
@@ -43,19 +43,28 @@ final class StaffCoverAssignmentPage {
     this._zone,
     this._cursor,
     this.drafts,
+    this.assigned,
   );
   final _StaffCoverOccurrence _scope;
   final String _zone;
   final String? _cursor;
   final List<StaffCoverDraft> drafts;
+  final List<StaffCoverDraft> assigned;
   bool get hasNext => _cursor != null;
 }
 
 final class ReviewedStaffCoverAssignment {
-  ReviewedStaffCoverAssignment._(this._scope, this._zone, this._original);
+  ReviewedStaffCoverAssignment._(
+    this._scope,
+    this._zone,
+    this._original, {
+    this.cancelsAssignment = false,
+  });
   final _StaffCoverOccurrence _scope;
   final String _zone;
   final StaffCoverDraft _original;
+  final bool cancelsAssignment;
+  String get _target => cancelsAssignment ? 'CANCELLED' : 'ASSIGNED';
   bool _started = false, _sent = false;
   String get teacher => _original.teacher;
   String get timezone => _zone;
@@ -250,14 +259,13 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       bytes: 32768,
     );
     await _proveStaffCover(school, course, period, scope, request);
-    final visible = rows
-        .take(_staffCoverPage)
-        .where((row) => row._state == 'DRAFT');
+    final visible = rows.take(_staffCoverPage);
     return StaffCoverAssignmentPage._(
       scope,
       zone,
       rows.length > _staffCoverPage ? rows[_staffCoverPage - 1]._id : null,
-      List.unmodifiable(visible),
+      List.unmodifiable(visible.where((row) => row._state == 'DRAFT')),
+      List.unmodifiable(visible.where((row) => row._state == 'ASSIGNED')),
     );
   });
 
@@ -274,6 +282,25 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       page._scope,
       page._zone,
       selected,
+    );
+    await _proveReviewableStaffCover(school, course, period, review, request);
+    return review;
+  });
+
+  Future<ReviewedStaffCoverAssignment> reviewStaffCoverCancellation(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    StaffCoverAssignmentPage page,
+    StaffCoverDraft selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    if (!page.assigned.any((row) => identical(row, selected))) throw _forbidden;
+    final review = ReviewedStaffCoverAssignment._(
+      page._scope,
+      page._zone,
+      selected,
+      cancelsAssignment: true,
     );
     await _proveReviewableStaffCover(school, course, period, review, request);
     return review;
@@ -297,8 +324,9 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       (wire) => _parseStaffCoverRow(wire, scope.$4, zone),
     );
     if (!review._original._sameCandidate(row) ||
-        row._state != 'DRAFT' ||
-        row._revision != 0) {
+        row._state != (review.cancelsAssignment ? 'ASSIGNED' : 'DRAFT') ||
+        row._revision != (review.cancelsAssignment ? 1 : 0) ||
+        row._revision != review._original._revision) {
       throw _invalid;
     }
     await _staffCoverGet<void>('$path/${row._id}/actions', cancel, (wire) {
@@ -309,12 +337,15 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
           _ => throw _invalid,
         },
       );
-      if (actions['canAssign'] != true) throw _forbidden;
+      if (actions[review.cancelsAssignment ? 'canCancel' : 'canAssign'] !=
+          true) {
+        throw _forbidden;
+      }
     });
     await _proveStaffCover(school, course, period, scope, cancel);
   }
 
-  Future<bool> _readStaffCoverAssignment(
+  Future<bool> _readReviewedCoverState(
     SchoolMembership school,
     AssignedClass course,
     TimetablePeriod period,
@@ -333,8 +364,8 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
     );
     await _proveStaffCover(school, course, period, scope, cancel);
     return review._original._sameCandidate(row) &&
-        row._state == 'ASSIGNED' &&
-        row._revision == 1;
+        row._state == review._target &&
+        row._revision == review._original._revision + 1;
   }
 
   Future<StaffCoverWriteOutcome> assignReviewedStaffCover(
@@ -344,6 +375,28 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
     ReviewedStaffCoverAssignment review, {
     required CancelToken cancel,
   }) async {
+    if (review.cancelsAssignment) return StaffCoverWriteOutcome.notSent;
+    return _changeReviewedStaffCover(school, course, period, review, cancel);
+  }
+
+  Future<StaffCoverWriteOutcome> cancelReviewedStaffCover(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    ReviewedStaffCoverAssignment review, {
+    required CancelToken cancel,
+  }) async {
+    if (!review.cancelsAssignment) return StaffCoverWriteOutcome.notSent;
+    return _changeReviewedStaffCover(school, course, period, review, cancel);
+  }
+
+  Future<StaffCoverWriteOutcome> _changeReviewedStaffCover(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    ReviewedStaffCoverAssignment review,
+    CancelToken cancel,
+  ) async {
     if (review._started) {
       return review._sent
           ? StaffCoverWriteOutcome.uncertain
@@ -382,14 +435,21 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
         }
         // A lost receipt cannot create a retry, including when the pane reopens.
         if (attempts.keys.length >= 512 ||
-            !attempts.keys.add((school.id, review._original._id))) {
+            !attempts.keys.add((
+              school.id,
+              review._original._id,
+              review._target,
+            ))) {
           return StaffCoverWriteOutcome.notSent;
         }
         review._sent = true;
         final path = _staffCoverPath(school, course, review._scope);
         final reply = await _dio.put<ResponseBody>(
           '$path/${review._original._id}/state',
-          data: {'state': 'ASSIGNED', 'expectedRevision': 0},
+          data: {
+            'state': review._target,
+            'expectedRevision': review._original._revision,
+          },
           cancelToken: request,
           options: Options(
             followRedirects: false,
@@ -427,11 +487,11 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
         );
         wire._end();
         if (_id(receipt) != review._original._id ||
-            receipt['state'] != 'ASSIGNED' ||
-            receipt['revision'] != 1) {
+            receipt['state'] != review._target ||
+            receipt['revision'] != review._original._revision + 1) {
           throw _invalid;
         }
-        if (!await _readStaffCoverAssignment(
+        if (!await _readReviewedCoverState(
           school,
           course,
           period,
@@ -474,12 +534,34 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
     ReviewedStaffCoverAssignment review, {
     required CancelToken cancel,
   }) async {
+    if (review.cancelsAssignment) return StaffCoverWriteOutcome.notSent;
+    return _checkReviewedStaffCover(school, course, period, review, cancel);
+  }
+
+  Future<StaffCoverWriteOutcome> checkStaffCoverCancellation(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    ReviewedStaffCoverAssignment review, {
+    required CancelToken cancel,
+  }) async {
+    if (!review.cancelsAssignment) return StaffCoverWriteOutcome.notSent;
+    return _checkReviewedStaffCover(school, course, period, review, cancel);
+  }
+
+  Future<StaffCoverWriteOutcome> _checkReviewedStaffCover(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    ReviewedStaffCoverAssignment review,
+    CancelToken cancel,
+  ) async {
     if (!review._sent) return StaffCoverWriteOutcome.notSent;
     try {
       final observed = await _withStaffFollowupTransport(
         cancel,
         (request) =>
-            _readStaffCoverAssignment(school, course, period, review, request),
+            _readReviewedCoverState(school, course, period, review, request),
       );
       return observed
           ? StaffCoverWriteOutcome.observed

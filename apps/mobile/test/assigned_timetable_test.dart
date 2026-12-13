@@ -76,7 +76,11 @@ class _CoverManagerFixture {
       recorded = false,
       partial = false;
   bool badReceipt = false, malformedPage = false;
+  bool cancelled = false, canCancel = true, conflictCancellation = false;
+  bool refuseCancellationReceipt = false, revokeAfterCancellation = false;
+  bool dropCancellation = false;
   Completer<(int, Object?)>? delayedRow;
+  Completer<void>? holdCancellation;
   late final adapter = DirectoryAdapter(reply);
   Map<String, Object> get row => {
     'id': _coverDraft,
@@ -84,8 +88,16 @@ class _CoverManagerFixture {
     'candidateLabel': _coverTeacher,
     'coverOn': _coverDay,
     'timezone': 'Asia/Kathmandu',
-    'state': recorded ? 'ASSIGNED' : 'DRAFT',
-    'revision': recorded ? 1 : 0,
+    'state': cancelled
+        ? 'CANCELLED'
+        : recorded
+        ? 'ASSIGNED'
+        : 'DRAFT',
+    'revision': cancelled
+        ? 2
+        : recorded
+        ? 1
+        : 0,
   };
   FutureOr<(int, Object?)> reply(RequestOptions r) => switch ((
     r.method,
@@ -94,7 +106,7 @@ class _CoverManagerFixture {
     ('GET', '/api/v1/me/schools') => (
       200,
       [
-        publish
+        publish && !(cancelled && revokeAfterCancellation)
             ? _coverMember
             : {
                 ...staffMember,
@@ -131,13 +143,34 @@ class _CoverManagerFixture {
     ('GET', final key) when key == '$_coverPath/$_coverDraft' => (200, row),
     ('GET', final key) when key == '$_coverPath/$_coverDraft/actions' => (
       200,
-      {'canAssign': canAssign && !recorded, 'canCancel': false},
+      {
+        'canAssign': canAssign && !recorded,
+        'canCancel': recorded && !cancelled && canCancel,
+      },
     ),
     ('PUT', final key) when key == '$_coverPath/$_coverDraft/state' => save(r),
     _ => (404, null),
   };
 
-  (int, Object?) save(RequestOptions r) {
+  FutureOr<(int, Object?)> save(RequestOptions r) {
+    if ((r.data as Map<String, Object?>)['state'] == 'CANCELLED') {
+      expect(r.data, {'state': 'CANCELLED', 'expectedRevision': 1});
+      expect(recorded && !cancelled, isTrue);
+      if (conflictCancellation) return (409, null);
+      if (dropCancellation) return (503, null);
+      cancelled = true;
+      final reply = (
+        200,
+        {
+          'id': refuseCancellationReceipt ? _coverCandidate : _coverDraft,
+          'state': 'CANCELLED',
+          'revision': 2,
+        },
+      );
+      final hold = holdCancellation;
+      if (hold != null) return hold.future.then((_) => reply);
+      return reply;
+    }
     expect(r.data, {'state': 'ASSIGNED', 'expectedRevision': 0});
     expect(recorded, isFalse);
     recorded = true;
@@ -220,10 +253,15 @@ void main() {
     int offset,
   ) async {
     for (var i = 0; i < 10; i++) {
-      if (adapter.requests.skip(offset).any((r) => r.path == firstTable)) return;
+      if (adapter.requests.skip(offset).any((r) => r.path == firstTable)) {
+        return;
+      }
       await tester.pump(const Duration(milliseconds: 30));
     }
-    expect(adapter.requests.skip(offset).any((r) => r.path == firstTable), isTrue);
+    expect(
+      adapter.requests.skip(offset).any((r) => r.path == firstTable),
+      isTrue,
+    );
   }
 
   test(
@@ -505,7 +543,13 @@ void main() {
           firstTable => (200, [mathematics, literature]),
           nextTable => (
             200,
-            [{...literature, 'subjectLabel': 'Later term subject', 'weekday': 2}],
+            [
+              {
+                ...literature,
+                'subjectLabel': 'Later term subject',
+                'weekday': 2,
+              },
+            ],
           ),
           _ => (404, null),
         };
@@ -542,7 +586,11 @@ void main() {
       expect(find.text('Literature'), findsNothing);
       expect(find.text('Check own lesson plan'), findsNothing);
       final reads = adapter.requests.skip(before).toList();
-      expect(reads.map((r) => r.path), [myClassesPath, firstTable, myClassesPath]);
+      expect(reads.map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+        myClassesPath,
+      ]);
       final read = reads[1];
       expect((read.method, read.path), ('GET', firstTable));
       expect(read.queryParameters, isEmpty);
@@ -664,156 +712,177 @@ void main() {
     },
   );
 
-  test('My Classes timetable proves its exact assignment on complete pages', () async {
-    final offered = {
-      ...firstAssignment,
-      'attendanceAvailable': false,
-      'canMarkAttendance': false,
-    };
-    var assignments = [offered];
-    var status = 200;
-    var rangeHeader = false;
-    final adapter = DirectoryAdapter(
-      (r) => switch (r.path) {
-        myClassesPath => (status, assignments),
-        termsPath => (200, [earlyTerm]),
-        firstTable => (200, [mathematics]),
-        _ => (404, null),
-      },
-    );
-    dio.httpClientAdapter = adapter;
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onResponse: (response, handler) {
-          if (rangeHeader && response.requestOptions.path == myClassesPath) {
-            response.headers.set('Content-Range', 'items 0-0/2');
-          }
-          handler.next(response);
+  test(
+    'My Classes timetable proves its exact assignment on complete pages',
+    () async {
+      final offered = {
+        ...firstAssignment,
+        'attendanceAvailable': false,
+        'canMarkAttendance': false,
+      };
+      var assignments = [offered];
+      var status = 200;
+      var rangeHeader = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          myClassesPath => (status, assignments),
+          termsPath => (200, [earlyTerm]),
+          firstTable => (200, [mathematics]),
+          _ => (404, null),
         },
-      ),
-    );
-    await signIn();
-    final course = (await directory.myClasses(school)).single;
-    final term = (await directory.currentAssignedTimetableTerms(
-      school,
-      course,
-      cancel: CancelToken(),
-    )).single;
-    expect(adapter.requests.map((r) => r.path), [
-      myClassesPath,
-      myClassesPath,
-      termsPath,
-      myClassesPath,
-    ]);
-    Future<List<TimetablePeriod>> read() =>
-        directory.currentAssignedWeeklyTimetable(
-          school,
-          course,
-          term,
-          weeklyPlanDay: DateTime.utc(2028, 2, 28),
-          cancel: CancelToken(),
-        );
-
-    final before = adapter.requests.length;
-    expect((await read()).single.subjectCode, 'MATH1');
-    expect(adapter.requests.skip(before).map((r) => r.path), [
-      myClassesPath,
-      firstTable,
-      myClassesPath,
-    ]);
-    final invalid = failure(DirectoryFailureKind.invalidResponse);
-    final refused = adapter.requests.length;
-    status = 206;
-    await expectLater(read(), invalid);
-    status = 200;
-    rangeHeader = true;
-    await expectLater(read(), invalid);
-    rangeHeader = false;
-    assignments = [secondAssignment];
-    await expectLater(read(), failure(DirectoryFailureKind.forbidden));
-    expect(adapter.requests.skip(refused).map((r) => r.path), [
-      myClassesPath,
-      myClassesPath,
-      myClassesPath,
-    ]);
-
-    final stopped = CancelToken()..cancel();
-    final beforeStopped = adapter.requests.length;
-    await expectLater(
-      directory.currentAssignedTimetableTerms(
+      );
+      dio.httpClientAdapter = adapter;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (rangeHeader && response.requestOptions.path == myClassesPath) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await signIn();
+      final course = (await directory.myClasses(school)).single;
+      final term = (await directory.currentAssignedTimetableTerms(
         school,
         course,
-        cancel: stopped,
-      ),
-      failure(DirectoryFailureKind.unavailable),
-    );
-    expect(adapter.requests, hasLength(beforeStopped));
-  });
+        cancel: CancelToken(),
+      )).single;
+      expect(adapter.requests.map((r) => r.path), [
+        myClassesPath,
+        myClassesPath,
+        termsPath,
+        myClassesPath,
+      ]);
+      Future<List<TimetablePeriod>> read() =>
+          directory.currentAssignedWeeklyTimetable(
+            school,
+            course,
+            term,
+            weeklyPlanDay: DateTime.utc(2028, 2, 28),
+            cancel: CancelToken(),
+          );
 
-  test('partial timetable packets cannot support a weekly day projection', () async {
-    var status = 200;
-    var rangeHeader = false;
-    var rows = [mathematics, literature];
-    final adapter = DirectoryAdapter(
-      (r) => switch (r.path) {
-        myClassesPath => (200, [firstAssignment]),
-        termsPath => (200, [earlyTerm]),
-        firstTable => (status, rows),
-        _ => (404, null),
-      },
-    );
-    dio.httpClientAdapter = adapter;
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onResponse: (response, handler) {
-          if (rangeHeader && response.requestOptions.path == firstTable) {
-            response.headers.set('Content-Range', 'items 0-0/2');
-          }
-          handler.next(response);
-        },
-      ),
-    );
-    await signIn();
-    final course = (await directory.myClasses(school)).single;
-    final term = (await directory.assignedTimetableTerms(school, course)).single;
-    Future<List<TimetablePeriod>> read(DateTime date) =>
-        directory.currentAssignedWeeklyTimetable(
+      final before = adapter.requests.length;
+      expect((await read()).single.subjectCode, 'MATH1');
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        myClassesPath,
+        firstTable,
+        myClassesPath,
+      ]);
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      final refused = adapter.requests.length;
+      status = 206;
+      await expectLater(read(), invalid);
+      status = 200;
+      rangeHeader = true;
+      await expectLater(read(), invalid);
+      rangeHeader = false;
+      assignments = [secondAssignment];
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.skip(refused).map((r) => r.path), [
+        myClassesPath,
+        myClassesPath,
+        myClassesPath,
+      ]);
+
+      final stopped = CancelToken()..cancel();
+      final beforeStopped = adapter.requests.length;
+      await expectLater(
+        directory.currentAssignedTimetableTerms(
           school,
           course,
-          term,
-          weeklyPlanDay: date,
-          cancel: CancelToken(),
-        );
-    final day = DateTime.utc(2028, 2, 28);
+          cancel: stopped,
+        ),
+        failure(DirectoryFailureKind.unavailable),
+      );
+      expect(adapter.requests, hasLength(beforeStopped));
+    },
+  );
 
-    await expectLater(
-      read(DateTime.utc(2028, 2, 29)),
-      failure(DirectoryFailureKind.invalidDate),
-    );
-    expect(adapter.requests.map((r) => r.path), [myClassesPath, termsPath]);
-    status = 206;
-    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
-    status = 200;
-    rangeHeader = true;
-    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
-    rangeHeader = false;
-    expect((await read(day)).map((row) => row.subjectCode), ['MATH1']);
+  test(
+    'partial timetable packets cannot support a weekly day projection',
+    () async {
+      var status = 200;
+      var rangeHeader = false;
+      var rows = [mathematics, literature];
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          myClassesPath => (200, [firstAssignment]),
+          termsPath => (200, [earlyTerm]),
+          firstTable => (status, rows),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (rangeHeader && response.requestOptions.path == firstTable) {
+              response.headers.set('Content-Range', 'items 0-0/2');
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      await signIn();
+      final course = (await directory.myClasses(school)).single;
+      final term = (await directory.assignedTimetableTerms(
+        school,
+        course,
+      )).single;
+      Future<List<TimetablePeriod>> read(DateTime date) =>
+          directory.currentAssignedWeeklyTimetable(
+            school,
+            course,
+            term,
+            weeklyPlanDay: date,
+            cancel: CancelToken(),
+          );
+      final day = DateTime.utc(2028, 2, 28);
 
-    String clock(int minute) =>
-        '${(minute ~/ 60).toString().padLeft(2, '0')}:'
-        '${(minute % 60).toString().padLeft(2, '0')}';
-    rows = List.generate(500, (index) => {
-      ...mathematics,
-      'id': '29c75a92-959c-4f9b-ac30-${index.toString().padLeft(12, '0')}',
-      'startsAt': clock(480 + index),
-      'endsAt': clock(481 + index),
-    });
-    expect(
-      await directory.assignedWeeklyTimetable(school, course, term),
-      hasLength(500),
-    );
-    await expectLater(read(day), failure(DirectoryFailureKind.invalidResponse));
-  });
+      await expectLater(
+        read(DateTime.utc(2028, 2, 29)),
+        failure(DirectoryFailureKind.invalidDate),
+      );
+      expect(adapter.requests.map((r) => r.path), [myClassesPath, termsPath]);
+      status = 206;
+      await expectLater(
+        read(day),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      status = 200;
+      rangeHeader = true;
+      await expectLater(
+        read(day),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      rangeHeader = false;
+      expect((await read(day)).map((row) => row.subjectCode), ['MATH1']);
+
+      String clock(int minute) =>
+          '${(minute ~/ 60).toString().padLeft(2, '0')}:'
+          '${(minute % 60).toString().padLeft(2, '0')}';
+      rows = List.generate(
+        500,
+        (index) => {
+          ...mathematics,
+          'id': '29c75a92-959c-4f9b-ac30-${index.toString().padLeft(12, '0')}',
+          'startsAt': clock(480 + index),
+          'endsAt': clock(481 + index),
+        },
+      );
+      expect(
+        await directory.assignedWeeklyTimetable(school, course, term),
+        hasLength(500),
+      );
+      await expectLater(
+        read(day),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+    },
+  );
 
   testWidgets(
     'changing term cancels late requests; current revocation displays no private rows',
@@ -922,7 +991,10 @@ void main() {
       await tester.tap(proposed);
       await tester.pumpAndSettle();
       expect(find.text(_coverTeacher), findsOneWidget);
-      expect(find.textContaining('09:00 to 09:45 · School zone: Asia/Kathmandu'), findsOneWidget);
+      expect(
+        find.textContaining('09:00 to 09:45 · School zone: Asia/Kathmandu'),
+        findsOneWidget,
+      );
       expect(fixture.adapter.requests.where((r) => r.method != 'GET'), isEmpty);
       final confirm = find.text('Confirm this cover assignment');
       final visibleConfirm = confirm.hitTestable();
@@ -948,6 +1020,165 @@ void main() {
       );
     },
   );
+
+  for (final mode in [
+    'confirmed',
+    'wrong receipt',
+    'late grant loss',
+    'stale',
+    'elapsed',
+    'relock',
+  ]) {
+    testWidgets('exact manager cover cancellation: $mode', (tester) async {
+      final fixture = _CoverManagerFixture()
+        ..recorded = true
+        ..canCancel = mode != 'elapsed'
+        ..refuseCancellationReceipt = mode == 'wrong receipt'
+        ..revokeAfterCancellation = mode == 'late grant loss'
+        ..conflictCancellation = mode == 'stale'
+        ..holdCancellation = mode == 'relock' ? Completer<void>() : null;
+      addTearDown(() {
+        final pending = fixture.holdCancellation;
+        if (pending != null && !pending.isCompleted) pending.complete();
+      });
+      _coverPrivateFixture(dio);
+      await openTimetable(tester, fixture.adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _coverDay);
+      final show = find.text('Show weekly plan for date');
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+
+      Future<void> tapCover(String label) async {
+        final control = find.text(label).hitTestable();
+        if (control.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(control, 95);
+        }
+        await tester.tap(control);
+        await tester.pumpAndSettle();
+      }
+
+      Iterable<RequestOptions> writes() =>
+          fixture.adapter.requests.where((r) => r.method != 'GET');
+      expect(
+        fixture.adapter.requests.where((r) => r.path.startsWith(_coverPath)),
+        isEmpty,
+      );
+      const confirmedCover = 'Check confirmed cover for this dated period';
+      expect(find.text(confirmedCover), findsOneWidget);
+      if (mode == 'confirmed') {
+        await tapCover('Check drafts for this dated period');
+        expect(
+          find.text('Review cancellation for $_coverTeacher'),
+          findsNothing,
+        );
+        await tapCover('Close cover drafts');
+      }
+      await tapCover(confirmedCover);
+      final review = find.text('Review cancellation for $_coverTeacher');
+      expect(review, findsOneWidget);
+      await tapCover('Review cancellation for $_coverTeacher');
+      expect(writes(), isEmpty);
+      const commit = 'Confirm this cover cancellation';
+      if (mode == 'elapsed') {
+        expect(find.text(commit), findsNothing);
+        expect(find.textContaining('Nothing was sent.'), findsOneWidget);
+        return;
+      }
+      if (mode == 'confirmed') {
+        await tapCover('Leave cover review');
+        expect(writes(), isEmpty);
+        await tapCover('Check confirmed cover for this dated period');
+        await tapCover('Review cancellation for $_coverTeacher');
+      }
+      expect(
+        find.textContaining('does not appoint a replacement'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('09:00 to 09:45 · School zone: Asia/Kathmandu'),
+        findsOneWidget,
+      );
+      if (mode == 'relock') {
+        final control = find.text(commit).hitTestable();
+        if (control.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(control, 95);
+        }
+        await tester.tap(control);
+        for (var i = 0; i < 30 && writes().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final sent = writes().single;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(sent.cancelToken?.isCancelled, isTrue);
+        fixture.holdCancellation!.complete();
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Confirmed cover was cancelled'),
+          findsNothing,
+        );
+        expect(find.text('Check recorded cover cancellation'), findsNothing);
+        expect(writes(), hasLength(1));
+        return;
+      }
+      await tapCover(commit);
+      expect(writes().single.path, '$_coverPath/$_coverDraft/state');
+      expect(writes().single.data, {
+        'state': 'CANCELLED',
+        'expectedRevision': 1,
+      });
+      final recorded = find.textContaining(
+        'Confirmed cover was cancelled for this exact occurrence',
+      );
+      expect(recorded, mode == 'confirmed' ? findsOneWidget : findsNothing);
+      if (mode == 'wrong receipt') {
+        final offset = fixture.adapter.requests.length;
+        await tapCover('Check recorded cover cancellation');
+        expect(
+          find.textContaining('cannot tell which request cancelled it'),
+          findsOneWidget,
+        );
+        expect(
+          fixture.adapter.requests
+              .skip(offset)
+              .where((r) => r.path.startsWith(_coverPath))
+              .map((r) => r.path),
+          ['$_coverPath/context', '$_coverPath/$_coverDraft'],
+        );
+      }
+      if (mode == 'late grant loss') {
+        expect(
+          find.textContaining('no longer available to review'),
+          findsOneWidget,
+        );
+        expect(find.text('Check recorded cover cancellation'), findsNothing);
+      }
+      if (mode == 'stale') {
+        expect(
+          find.textContaining('No cancellation was confirmed'),
+          findsOneWidget,
+        );
+      }
+      expect(writes(), hasLength(1));
+      expect(find.text(commit), findsNothing);
+      expect(find.text(_coverDraft), findsNothing);
+      expect(
+        fixture.adapter.requests.where((r) => r.path.contains('/candidates')),
+        isEmpty,
+      );
+    });
+  }
 
   testWidgets(
     'relock clears a pending exact cover draft review and forbids a late decision',
@@ -1079,6 +1310,71 @@ void main() {
       );
     },
   );
+
+  test('uncertain cover cancellation cannot write again on reopen', () async {
+    final fixture = _CoverManagerFixture()
+      ..recorded = true
+      ..dropCancellation = true;
+    dio.httpClientAdapter = fixture.adapter;
+    _coverPrivateFixture(dio);
+    await signIn();
+    final member = SchoolMembership.fromJson(_coverMember);
+    final course = (await directory.myClasses(member)).single;
+    final term = (await directory.assignedTimetableTerms(
+      member,
+      course,
+    )).single;
+    final slot = (await directory.assignedWeeklyTimetable(
+      member,
+      course,
+      term,
+    )).single;
+    Future<ReviewedStaffCoverAssignment> review() async {
+      final page = await directory.staffCoverDrafts(
+        member,
+        course,
+        slot,
+        DateTime.utc(2028, 2, 28),
+        cancel: CancelToken(),
+      );
+      return directory.reviewStaffCoverCancellation(
+        member,
+        course,
+        slot,
+        page,
+        page.assigned.single,
+        cancel: CancelToken(),
+      );
+    }
+
+    Future<StaffCoverWriteOutcome> send(
+      ReviewedStaffCoverAssignment reviewed,
+    ) => directory.cancelReviewedStaffCover(
+      member,
+      course,
+      slot,
+      reviewed,
+      cancel: CancelToken(),
+    );
+    final original = await review();
+    expect(await send(original), StaffCoverWriteOutcome.uncertain);
+    expect(
+      await directory.checkStaffCoverCancellation(
+        member,
+        course,
+        slot,
+        original,
+        cancel: CancelToken(),
+      ),
+      StaffCoverWriteOutcome.uncertain,
+    );
+    expect(await send(await review()), StaffCoverWriteOutcome.notSent);
+    expect(
+      fixture.adapter.requests.where((r) => r.method == 'PUT'),
+      hasLength(1),
+    );
+    expect(fixture.cancelled, isFalse);
+  });
 
   test(
     'partial/contradictory cover list, denied independent author and stale draft cannot assign',
