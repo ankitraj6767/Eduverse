@@ -1565,6 +1565,47 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
                 .andExpect(jsonPath("$.attendance[0].recordedDays").value(1));
 
+            // Control: same guardian, school, year and class, but a genuinely
+            // distinct child, link and released card. No additional grants.
+            var siblingStudent=f.write("POST",school+"/students",registrar,
+                "{\"studentNumber\":\"ORDINARY-COHORT-SIBLING\",\"displayName\":\"Synthetic Linked Sibling\"}",201);
+            String sibling=UUID.fromString(siblingStudent.path("id").asText()).toString();
+            assertThat(sibling).isNotEqualTo(child);
+            var siblingPlacement=f.write("PUT",years+"/students/"+sibling+"/placement",registrar,placementBody,200);
+            assertThat(siblingPlacement.path("classId").asText()).isEqualTo(cls);
+            assertThat(siblingPlacement.path("studentId").asText()).isEqualTo(sibling);
+            var siblingInvite=f.write("POST",school+"/students/"+sibling+"/guardian-invites",owner,
+                mapper.createObjectNode().put("email",guardianEmail).toString(),201);
+            String siblingToken=siblingInvite.path("token").asText();
+            assertThat(siblingToken.matches("[A-Za-z0-9_-]{43}")).isTrue();
+            f.write("POST",school+"/member-invites/redeem",guardian,
+                mapper.createObjectNode().put("token",siblingToken).toString(),204);
+            var twoLinks=f.read(school+"/my-children",guardian);
+            assertThat(twoLinks.size()).isEqualTo(2);
+            assertThat(java.util.Set.of(twoLinks.get(0).path("studentId").asText(),
+                twoLinks.get(1).path("studentId").asText())).containsExactlyInAnyOrder(child,sibling);
+
+            String siblingReport=years+"/terms/"+term+"/students/"+sibling+"/report-card";
+            String siblingRemark="Synthetic distinct sibling report";
+            var siblingDraft=f.write("PUT",siblingReport,author,mapper.createObjectNode().put("templateId",updatedTemplateId)
+                .put("expectedRevision",0).put("teacherRemarks",siblingRemark).toString(),200);
+            String siblingCard=UUID.fromString(siblingDraft.path("id").asText()).toString();
+            assertThat(siblingCard).isNotEqualTo(cardId);
+            f.write("PUT",siblingReport+"/review",reviewer,"{\"action\":\"APPROVE\",\"version\":1,\"expectedReviewRevision\":0}",200);
+            f.write("PUT",siblingReport+"/review",publisher,release,200);
+            String siblingList=school+"/my-report-cards/children/"+sibling;
+            String siblingExact=years+"/terms/"+term+"/my-report-card/children/"+sibling+"/exact";
+            var siblingListBefore=f.read(siblingList,guardian);
+            assertThat(siblingListBefore.size()).isEqualTo(1);
+            assertThat(siblingListBefore.get(0).path("cursor").asText()).isEqualTo(siblingCard);
+            assertThat(siblingListBefore.get(0).path("version").asInt()).isEqualTo(1);
+            var siblingExactBefore=mvc.perform(get(siblingExact).with(guardian)
+                .header("X-Eduverse-Report-Cursor",siblingCard).header("X-Eduverse-Report-Version","1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.version").value(1))
+                .andExpect(jsonPath("$.studentName").value("Synthetic Linked Sibling"))
+                .andExpect(jsonPath("$.teacherRemarks").value(siblingRemark)).andReturn().getResponse();
+
             mvc.perform(delete(school+"/students/"+child+"/guardians").with(owner)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\"ordinary-cohort-first-guardian\"}"))
                 .andExpect(status().isNoContent());
@@ -1575,7 +1616,8 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$[0].id").value(school.substring(school.lastIndexOf('/')+1)))
                 .andExpect(jsonPath("$[0].permissions.length()").value(0));
             mvc.perform(get(school+"/my-children").with(guardian)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].studentId").value(sibling));
             mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
                 .andExpect(status().isNotFound());
 
@@ -1599,8 +1641,17 @@ class SchoolDirectoryTest {
                 .andExpect(status().isNotFound()).andExpect(header().doesNotExist("Content-Disposition"))
                 .andExpect(header().doesNotExist("X-Eduverse-Report-Selection")).andReturn().getResponse();
             assertThat(deniedPdf.getContentType()).isNotEqualTo(MediaType.APPLICATION_PDF_VALUE);
+            // The same signed-in principal still has the other exact child and report.
+            assertThat(f.read(siblingList,guardian)).isEqualTo(siblingListBefore);
+            var siblingExactAfter=mvc.perform(get(siblingExact).with(guardian)
+                .header("X-Eduverse-Report-Cursor",siblingCard).header("X-Eduverse-Report-Version","1"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse();
+            assertThat(mapper.readTree(siblingExactAfter.getContentAsString()))
+                .isEqualTo(mapper.readTree(siblingExactBefore.getContentAsString()));
             // Revoking one guardian is not an unrelease or any revision edit.
             assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
+            assertThat(f.read(report+"?version=1",author).path("content")).isEqualTo(firstSnapshot);
         }
     }
 
