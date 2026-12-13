@@ -19,11 +19,16 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   final _end = TextEditingController();
   SchoolCalendarRange? _range;
   PublishedCalendarEvent? _registrationEvent;
-  ({SchoolCalendarCursor after, int page})? _registrationReturn;
+  PublishedCalendarEvent? _capacityEvent;
+  ({SchoolCalendarCursor after, int page})? _eventReturn;
   final _registration = GlobalKey<_EventRegistrationViewState>();
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_capacityEvent != null) {
+      setState(() => _capacityEvent = null);
+      return true;
+    }
     if (_registrationEvent != null) {
       if (_registration.currentState?._back() ?? false) return true;
       setState(() => _registrationEvent = null);
@@ -32,7 +37,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     if (_range == null) return false;
     setState(() {
       _range = null;
-      _registrationReturn = null;
+      _eventReturn = null;
     });
     return true;
   }
@@ -50,8 +55,18 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     setState(() {
       _invalidRange = null;
       _range = range;
-      _registrationReturn = null;
+      _eventReturn = null;
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant _SchoolCalendarView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      if (_capacityEvent != null) _eventReturn = null;
+      _capacityEvent = null;
+    }
   }
 
   @override
@@ -63,6 +78,57 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
 
   @override
   Widget build(BuildContext context) {
+    if (_capacityEvent case final event?) {
+      final school = widget.school;
+      final runtime = widget.runtime;
+      return _WorkspacePager<PublishedEventCapacitySummary, Never>(
+        key: ObjectKey(event),
+        load: (_, cancel) => runtime.directory.publishedEventCapacity(
+          school,
+          event,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        errorTitle: 'This event’s capacity could not be verified',
+        content: (data, _, refresh, _) {
+          final local = MaterialLocalizations.of(context);
+          final items = [
+            _Heading('Published event capacity', event.title),
+            Text(
+              'Event starts ${local.formatFullDate(event.startsOn)} (school date).',
+            ),
+            Text(
+              'Checked on ${local.formatFullDate(data.checkedSchoolDay)} (school date).',
+            ),
+            if (data.seats == null)
+              const Text(
+                'No registration capacity is configured for this event.',
+              )
+            else ...[
+              Text('Configured capacity: ${data.seats}'),
+              Text('Registered seats: ${data.reserved}'),
+              Text(
+                data.enabled
+                    ? 'Registration settings are enabled.'
+                    : 'Registration settings are disabled.',
+              ),
+              Text(
+                'Configured dates: ${_labelDateRange(context, data.opensOn!, data.closesOn!)}.',
+              ),
+            ],
+            OutlinedButton(
+              onPressed: refresh,
+              child: const Text('Check this capacity again'),
+            ),
+            OutlinedButton(
+              onPressed: _returnToRange,
+              child: const Text('Back to the published calendar'),
+            ),
+          ];
+          return _List(count: items.length, item: (_, index) => items[index]);
+        },
+      );
+    }
     if (_registrationEvent case final event?) {
       return _EventRegistrationView(
         key: _registration,
@@ -107,7 +173,7 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     final runtime = widget.runtime;
     final school = widget.school;
     return _WorkspacePager<SchoolCalendarPage, SchoolCalendarCursor>(
-      initialPosition: _registrationReturn,
+      initialPosition: _eventReturn,
       load: (after, cancel) => runtime.directory.myCalendar(
         school,
         range,
@@ -185,11 +251,22 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
                     event: event,
                   )
                 : null,
+            openCapacity:
+                event.kind == PublishedCalendarKind.event &&
+                    school.canReadStaffEventCapacity
+                ? () => setState(() {
+                    _capacityEvent = event;
+                    final after = event.sourcePageCursor;
+                    _eventReturn = after == null
+                        ? null
+                        : (after: after, page: page);
+                  })
+                : null,
             openRegistration: event.kind == PublishedCalendarKind.event
                 ? () => setState(() {
                     _registrationEvent = event;
                     final after = event.sourcePageCursor;
-                    _registrationReturn = after == null
+                    _eventReturn = after == null
                         ? null
                         : (after: after, page: page);
                   })
@@ -237,11 +314,13 @@ class _CalendarEventCard extends StatelessWidget {
   const _CalendarEventCard(
     this.event, {
     this.openRegistration,
+    this.openCapacity,
     this.closureCheck,
     this.linkedClosureCheck,
   });
   final PublishedCalendarEvent event;
   final VoidCallback? openRegistration;
+  final VoidCallback? openCapacity;
   final Widget? closureCheck;
   final Widget? linkedClosureCheck;
 
@@ -273,6 +352,11 @@ class _CalendarEventCard extends StatelessWidget {
               OutlinedButton(
                 onPressed: open,
                 child: const Text('View event registration'),
+              ),
+            if (openCapacity case final open?)
+              OutlinedButton(
+                onPressed: open,
+                child: const Text('Check event capacity'),
               ),
             ?closureCheck,
             ?linkedClosureCheck,
@@ -494,8 +578,8 @@ class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
         if (_expanded)
           _WorkspacePager<LinkedClosureChildrenPage, LinkedChildCursor>(
             keepPositionOnRefresh: true,
-            load: (after, cancel) => widget.runtime.directory
-                .linkedClosureChildren(
+            load: (after, cancel) =>
+                widget.runtime.directory.linkedClosureChildren(
                   widget.school,
                   widget.range,
                   widget.page,
@@ -509,7 +593,9 @@ class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
               if (_pending != null) {
                 return Semantics(
                   liveRegion: true,
-                  child: const Text('Checking this closure for the selected child…'),
+                  child: const Text(
+                    'Checking this closure for the selected child…',
+                  ),
                 );
               }
               if (_verified case final result?) {
@@ -537,7 +623,9 @@ class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Choose the child whose closure you want to check.'),
+                  const Text(
+                    'Choose the child whose closure you want to check.',
+                  ),
                   for (final child in data.children)
                     TextButton(
                       onPressed: () => _verify(data, child),

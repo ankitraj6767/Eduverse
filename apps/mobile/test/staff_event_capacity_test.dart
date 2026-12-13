@@ -20,6 +20,7 @@ const _manage = 'event_registration.capacity.manage';
 const _event = 'ca02400c-7a20-41a0-8dc1-88ac07076902';
 const _other = 'ca02400c-7a20-41a0-8dc1-88ac07076903';
 const _root = '/api/v1/schools/$schoolId';
+const _calendar = '$_root/my-calendar';
 const _caps = '$_root/calendar-event-registration/capabilities';
 const _exact = '$_root/calendar-events/$_event/registration-capacity';
 const _title = 'Synthetic published event';
@@ -38,6 +39,8 @@ class _CapacityWire extends DirectoryAdapter {
 
   bool canRead = true, canManage = true, saved = false;
   bool cached = false, ranged = false, mismatchContext = false;
+  bool cancelAfterCapacity = false, revokeReadAfterCapacity = false;
+  bool _capacityObserved = false;
   bool loseWriteReply = false, noCommit = false, badReceipt = false;
   bool retainCurrentRevision = false,
       revokeAfter = false,
@@ -76,15 +79,31 @@ class _CapacityWire extends DirectoryAdapter {
         {
           ...member,
           'permissions': [
-            if (canRead) _read,
+            if (canRead && !(_capacityObserved && revokeReadAfterCapacity))
+              _read,
             if (canManage && !(saved && revokeAfter)) _manage,
           ],
         },
       ]);
     }
+    if (request.method == 'GET' && request.path == _calendar) {
+      return _answer([
+        for (final id in [_event, _other])
+          {
+            'id': id,
+            'title': _title,
+            'kind': 'EVENT',
+            'startsOn': _starts,
+            'endsOn': _starts,
+            'classLabel': null,
+            'section': null,
+          },
+      ]);
+    }
     if (request.method == 'GET' && request.path == _caps) {
       return _answer({
-        'canReadCapacity': canRead,
+        'canReadCapacity':
+            canRead && !(_capacityObserved && revokeReadAfterCapacity),
         'canManageCapacity': canManage && !(saved && revokeAfter),
         'canRegisterSelf': false,
         'canReadLinkedChildren': false,
@@ -92,6 +111,9 @@ class _CapacityWire extends DirectoryAdapter {
       });
     }
     if (request.method == 'GET' && request.path == '$_exact/context') {
+      if (_capacityObserved && cancelAfterCapacity) {
+        return _answer({}, status: 404);
+      }
       return _answer({
         'eventId': mismatchContext ? _other : _event,
         'title': _title,
@@ -99,6 +121,7 @@ class _CapacityWire extends DirectoryAdapter {
       });
     }
     if (request.method == 'GET' && request.path == _exact) {
+      _capacityObserved = true;
       return _answer(
         {
           'enabled': enabled,
@@ -189,26 +212,199 @@ void main() {
         cancel: CancelToken(),
       );
 
-  test('dual authorized staff review exact input; one PUT then exact private readback', () async {
-    await signIn();
-    final pending = await review();
-    expect(pending.before.schoolDay, DateTime.utc(2028, 2, 29));
-    expect(pending.before.title, _title);
-    expect(wire.writes, isEmpty);
-    expect(await save(pending), StaffEventCapacityResult.recorded);
-    final request = wire.writes.single;
-    expect(request.path, _exact);
-    expect(request.data, {
-      'capacity': 5,
-      'opensOn': _opens,
-      'closesOn': _newCloses,
-      'enabled': true,
-      'expectedRevision': 6,
-    });
-    expect(wire.requests.last.path, _caps);
-    await save(pending);
-    expect(wire.writes, hasLength(1));
+  final readOnlySchool = SchoolMembership.fromJson({
+    ...member,
+    'permissions': [_read],
   });
+  final calendarRange = SchoolCalendarRange.tryParse(_starts, _starts)!;
+
+  test('published event does not grant seat-reader authority', () async {
+    await signIn();
+    wire.canRead = false;
+    final ordinarySchool = SchoolMembership.fromJson({
+      ...member,
+      'permissions': <String>[],
+    });
+    final event = (await directory.myCalendar(
+      ordinarySchool,
+      calendarRange,
+    )).events.first;
+    final before = wire.requests.length;
+    expect(
+      () => directory.publishedEventCapacity(
+        ordinarySchool,
+        event,
+        cancel: CancelToken(),
+      ),
+      throwsA(isA<DirectoryFailure>()),
+    );
+    expect(wire.requests, hasLength(before));
+  });
+
+  test(
+    'valid unconfigured capacity is not a measured zero participant count',
+    () async {
+      await signIn();
+      wire
+        ..canManage = false
+        ..revision = 0
+        ..occupied = 0
+        ..enabled = false;
+      final event = (await directory.myCalendar(
+        readOnlySchool,
+        calendarRange,
+      )).events.first;
+      final status = await directory.publishedEventCapacity(
+        readOnlySchool,
+        event,
+        cancel: CancelToken(),
+      );
+      expect(status.seats, isNull);
+      expect(status.reserved, isNull);
+      expect(wire.writes, isEmpty);
+    },
+  );
+
+  for (final failure in [
+    'same-title other ID',
+    'ranged',
+    'late cancellation',
+    'late scope loss',
+  ]) {
+    test(
+      'calendar capacity refuses $failure without another event or write',
+      () async {
+        await signIn();
+        wire.canManage = false;
+        final selected = (await directory.myCalendar(
+          readOnlySchool,
+          calendarRange,
+        )).events.first;
+        wire.mismatchContext = failure == 'same-title other ID';
+        wire.ranged = failure == 'ranged';
+        wire.cancelAfterCapacity = failure == 'late cancellation';
+        wire.revokeReadAfterCapacity = failure == 'late scope loss';
+        final before = wire.requests.length;
+        await expectLater(
+          directory.publishedEventCapacity(
+            readOnlySchool,
+            selected,
+            cancel: CancelToken(),
+          ),
+          throwsA(isA<DirectoryFailure>()),
+        );
+        final trace = wire.requests.skip(before);
+        expect(
+          trace.every((r) => r.method == 'GET' && !r.path.contains(_other)),
+          isTrue,
+        );
+        expect(trace.where((r) => r.path == _calendar), isEmpty);
+        expect(
+          trace.where((r) => r.path == _exact),
+          hasLength(failure == 'same-title other ID' ? 0 : 1),
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'staff seat-read grant opens only the explicitly selected published event',
+    (tester) async {
+      wire.canManage = false;
+      await signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder target) async {
+        await tester.scrollUntilVisible(
+          target,
+          110,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('School calendar').hitTestable());
+      await tester.enterText(find.byType(TextField).at(0), _starts);
+      await tester.enterText(find.byType(TextField).at(1), _starts);
+      await tap(find.text('Show published calendar').hitTestable());
+      expect(
+        wire.requests.where(
+          (r) => r.path == _caps || r.path.contains('registration-capacity'),
+        ),
+        isEmpty,
+      );
+      final before = wire.requests.length;
+      await tap(find.text('Check event capacity').first.hitTestable());
+      expect(find.text('Published event capacity'), findsOneWidget);
+      expect(find.text('Configured capacity: 3'), findsOneWidget);
+      expect(find.text('Registered seats: 2'), findsOneWidget);
+      expect(find.text('Save these registration settings'), findsNothing);
+      expect(find.text(_event), findsNothing);
+      expect(wire.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        _caps,
+        '$_exact/context',
+        _exact,
+        '$_exact/context',
+        membershipPath,
+        _caps,
+      ]);
+      await tap(find.text('Back to the published calendar').hitTestable());
+      expect(wire.requests.where((r) => r.path == _exact), hasLength(1));
+      expect(
+        wire.requests
+            .where((r) => r.path == _calendar)
+            .last
+            .queryParameters['from'],
+        _starts,
+      );
+      expect(
+        wire.requests
+            .where((r) => r.path == _calendar)
+            .last
+            .queryParameters['to'],
+        _starts,
+      );
+      expect(wire.writes, isEmpty);
+    },
+  );
+
+  test(
+    'dual authorized staff review exact input; one PUT then exact private readback',
+    () async {
+      await signIn();
+      final pending = await review();
+      expect(pending.before.schoolDay, DateTime.utc(2028, 2, 29));
+      expect(pending.before.title, _title);
+      expect(wire.writes, isEmpty);
+      expect(await save(pending), StaffEventCapacityResult.recorded);
+      final request = wire.writes.single;
+      expect(request.path, _exact);
+      expect(request.data, {
+        'capacity': 5,
+        'opensOn': _opens,
+        'closesOn': _newCloses,
+        'enabled': true,
+        'expectedRevision': 6,
+      });
+      expect(wire.requests.last.path, _caps);
+      await save(pending);
+      expect(wire.writes, hasLength(1));
+    },
+  );
 
   for (final fault in [
     'read only',
@@ -321,13 +517,16 @@ void main() {
     expect(wire.writes, isEmpty);
   });
 
-  test('uncertain revision is never resubmitted even after independently reopening', () async {
-    await signIn();
-    wire.noCommit = wire.loseWriteReply = true;
-    expect(await save(await review()), StaffEventCapacityResult.unconfirmed);
-    expect(await save(await review()), StaffEventCapacityResult.notSent);
-    expect(wire.writes, hasLength(1));
-  });
+  test(
+    'uncertain revision is never resubmitted even after independently reopening',
+    () async {
+      await signIn();
+      wire.noCommit = wire.loseWriteReply = true;
+      expect(await save(await review()), StaffEventCapacityResult.unconfirmed);
+      expect(await save(await review()), StaffEventCapacityResult.notSent);
+      expect(wire.writes, hasLength(1));
+    },
+  );
 
   testWidgets(
     'ordinary staff tool exposes one known-event review before writes',

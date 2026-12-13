@@ -1,10 +1,22 @@
 part of 'school_directory.dart';
 
 extension StaffEventCapacityGrants on SchoolMembership {
+  bool get canReadStaffEventCapacity =>
+      permissions.contains('event_registration.capacity.read');
+
   bool get canConfigureStaffEventCapacity =>
-      permissions.contains('event_registration.capacity.read') &&
+      canReadStaffEventCapacity &&
       permissions.contains('event_registration.capacity.manage');
 }
+
+typedef PublishedEventCapacitySummary = ({
+  int? seats,
+  int? reserved,
+  bool enabled,
+  DateTime? opensOn,
+  DateTime? closesOn,
+  DateTime checkedSchoolDay,
+});
 
 typedef _StaffEventCapacityScope = (
   Object authority,
@@ -123,12 +135,15 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
   void _requireStaffCapacity(
     SchoolMembership school,
     _StaffEventCapacityScope scope,
-    CancelToken cancel,
-  ) {
+    CancelToken cancel, {
+    bool readOnly = false,
+  }) {
     if (cancel.isCancelled) throw _unavailable;
     if (_session.phase != SessionPhase.signedIn ||
         _session.protectedReadsSuspended ||
-        !school.canConfigureStaffEventCapacity ||
+        !(readOnly
+            ? school.canReadStaffEventCapacity
+            : school.canConfigureStaffEventCapacity) ||
         scope != _staffCapacityScope(school)) {
       throw _forbidden;
     }
@@ -157,9 +172,10 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
   Future<DateTime> _staffCapacityAuthority(
     SchoolMembership school,
     _StaffEventCapacityScope scope,
-    CancelToken cancel,
-  ) async {
-    _requireStaffCapacity(school, scope, cancel);
+    CancelToken cancel, {
+    bool readOnly = false,
+  }) async {
+    _requireStaffCapacity(school, scope, cancel, readOnly: readOnly);
     final memberships = await _readMemberships(
       cancel: cancel,
       retryUnauthorized: false,
@@ -167,10 +183,13 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
       exactPrivateJson: true,
     );
     final matches = memberships.where((entry) => entry.id == school.id);
-    if (matches.length != 1 || !matches.single.canConfigureStaffEventCapacity) {
+    if (matches.length != 1 ||
+        !(readOnly
+            ? matches.single.canReadStaffEventCapacity
+            : matches.single.canConfigureStaffEventCapacity)) {
       throw _forbidden;
     }
-    _requireStaffCapacity(school, scope, cancel);
+    _requireStaffCapacity(school, scope, cancel, readOnly: readOnly);
     final day = await _readStaffCapacity(
       '${_staffCapacityRoot(school)}/calendar-event-registration/capabilities',
       cancel,
@@ -187,26 +206,23 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
           },
         );
         if (fields['canReadCapacity'] != true ||
-            fields['canManageCapacity'] != true) {
+            (!readOnly && fields['canManageCapacity'] != true)) {
           throw _forbidden;
         }
         return _date(fields, 'schoolToday');
       },
     );
-    _requireStaffCapacity(school, scope, cancel);
+    _requireStaffCapacity(school, scope, cancel, readOnly: readOnly);
     return day;
   }
 
-  Future<StaffEventCapacity> _exactStaffCapacity(
+  Future<({String title, DateTime day})> _staffCapacityContext(
     SchoolMembership school,
-    _StaffEventCapacityScope scope,
     String event,
     CancelToken cancel,
   ) async {
-    final firstDay = await _staffCapacityAuthority(school, scope, cancel);
-    final path = _staffCapacityPath(school, event);
     final context = await _readStaffCapacity(
-      '$path/context',
+      '${_staffCapacityPath(school, event)}/context',
       cancel,
       (wire) => wire._object(
         3,
@@ -221,9 +237,33 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
     if (title.trim().isEmpty || _staffCapacityTitleControls.hasMatch(title)) {
       throw _invalid;
     }
-    final eventDay = _date(context, 'startsOn');
+    return (title: title, day: _date(context, 'startsOn'));
+  }
+
+  Future<StaffEventCapacity> _exactStaffCapacity(
+    SchoolMembership school,
+    _StaffEventCapacityScope scope,
+    String event,
+    CancelToken cancel, {
+    PublishedCalendarEvent? publishedSelection,
+  }) async {
+    final readOnly = publishedSelection != null;
+    final firstDay = await _staffCapacityAuthority(
+      school,
+      scope,
+      cancel,
+      readOnly: readOnly,
+    );
+    final context = await _staffCapacityContext(school, event, cancel);
+    final title = context.title;
+    final eventDay = context.day;
+    if (publishedSelection != null &&
+        (publishedSelection.title != title ||
+            publishedSelection.startsOn != eventDay)) {
+      throw _forbidden;
+    }
     final row = await _readStaffCapacity(
-      path,
+      _staffCapacityPath(school, event),
       cancel,
       (wire) => wire._object(
         7,
@@ -267,7 +307,16 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
     } else {
       throw _invalid;
     }
-    final finalDay = await _staffCapacityAuthority(school, scope, cancel);
+    if (readOnly &&
+        await _staffCapacityContext(school, event, cancel) != context) {
+      throw _forbidden;
+    }
+    final finalDay = await _staffCapacityAuthority(
+      school,
+      scope,
+      cancel,
+      readOnly: readOnly,
+    );
     if (firstDay != day || finalDay != day) throw _invalid;
     return StaffEventCapacity._(
       scope,
@@ -279,6 +328,35 @@ extension StaffEventCapacityDirectory on SchoolDirectory {
       reserved,
       settings,
     );
+  }
+
+  Future<PublishedEventCapacitySummary> publishedEventCapacity(
+    SchoolMembership school,
+    PublishedCalendarEvent selection, {
+    required CancelToken cancel,
+  }) {
+    final scope = _staffCapacityScope(school);
+    EventRegistrationDirectory(this)._eventProof(school, selection);
+    _requireStaffCapacity(school, scope, cancel, readOnly: true);
+    return _withStaffFollowupTransport(cancel, (request) async {
+      final exact = await _exactStaffCapacity(
+        school,
+        scope,
+        selection._eventId,
+        request,
+        publishedSelection: selection,
+      );
+      EventRegistrationDirectory(this)._eventProof(school, selection);
+      _requireStaffCapacity(school, scope, request, readOnly: true);
+      return (
+        seats: exact.seats,
+        reserved: exact.seats == null ? null : exact.reserved,
+        enabled: exact.enabled,
+        opensOn: exact.opensOn,
+        closesOn: exact.closesOn,
+        checkedSchoolDay: exact.schoolDay,
+      );
+    });
   }
 
   Future<StaffEventCapacity> checkStaffEventCapacity(
