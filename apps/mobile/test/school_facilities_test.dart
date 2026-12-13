@@ -273,6 +273,101 @@ class _RoomUnavailableAdapter extends DirectoryAdapter {
   }
 }
 
+const _capacityEntry = 'Change configured capacity';
+const _capacityReview = 'Review configured capacity';
+const _capacityConfirm = 'Confirm configured capacity change';
+const _capacityRecorded =
+    'The exact catalogue record confirmed the configured capacity change.';
+const _capacityUncertain =
+    'The configured capacity change could not be confirmed.';
+const _capacityObserved =
+    'The exact room currently records the reviewed capacity. This check does not establish who changed it.';
+final _capacityDetails = '$_exact/details';
+
+class _RoomCapacityAdapter extends DirectoryAdapter {
+  _RoomCapacityAdapter({this.mode = 'good', this.manage = true})
+    : super((_) => (404, null));
+
+  final String mode;
+  bool manage;
+  int revision = 0;
+  int capacity = 1200;
+  int puts = 0;
+  Completer<void>? holdReceipt;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    var status = 200;
+    Object? result;
+    if (path == membershipPath) {
+      result = [
+        {
+          ..._member,
+          'permissions': [_readCat, if (manage) _manageCat],
+        },
+      ];
+    } else if (path == _cap) {
+      result = {
+        ..._capability(schedule: false),
+        'canManageCatalogue': manage,
+        'canBook': false,
+        'canManageReservations': false,
+      };
+    } else if (path == _exact) {
+      result = {
+        ..._facility(mode == 'wrong room' && puts > 0 ? 2 : 1),
+        'revision': revision,
+        'capacity': mode == 'wrong capacity' && puts > 0 ? 33 : capacity,
+        if (mode == 'changed label' && puts > 0)
+          'label': 'Other synthetic label',
+        if (mode == 'changed state' && puts > 0) 'state': 'UNAVAILABLE',
+      };
+    } else if (path == _capacityDetails && request.method == 'PUT') {
+      puts++;
+      expect(request.data, {
+        'label': _room,
+        'capacity': 90,
+        'expectedRevision': 0,
+      });
+      if (mode == 'native conflict') {
+        status = 409;
+      } else if (mode == 'denied') {
+        status = 403;
+      } else if (mode == 'no proof') {
+        status = 503;
+      } else {
+        capacity = 90;
+        revision++;
+        if (mode == 'late loss') manage = false;
+        if (holdReceipt case final pending?) await pending.future;
+        status = mode == 'lost' ? 503 : 200;
+        result = {
+          'id': _facilityId(mode == 'wrong receipt' ? 2 : 1),
+          'revision': revision,
+        };
+      }
+    } else {
+      (status, result) = _standard(request);
+    }
+    return ResponseBody.fromString(
+      jsonEncode(result),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json; charset=UTF-8'],
+        'cache-control': ['no-store'],
+        if (path == _capacityDetails && mode == 'ranged')
+          'content-range': ['bytes 0-10/120'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -511,6 +606,170 @@ void main() {
         adapter.requests.where((r) => r.path == _ownCancellation),
         hasLength(1),
       );
+    },
+  );
+
+  Future<void> prepareCapacity(WidgetTester tester) async {
+    await tester.enterText(find.byType(TextField), '90');
+    await tap(tester, _capacityReview);
+  }
+
+  testWidgets('manager reviews and changes only the exact room capacity once', (
+    tester,
+  ) async {
+    final adapter = _RoomCapacityAdapter();
+    await showRoom(tester, adapter);
+    expect(find.text(_capacityEntry), findsOneWidget);
+    expect(adapter.puts, 0);
+    await tap(tester, _capacityEntry);
+    expect(find.textContaining('does not measure occupancy'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '1200');
+    await tap(tester, _capacityReview);
+    expect(
+      find.text('That is the selected capacity. No change was sent.'),
+      findsOneWidget,
+    );
+    expect(adapter.puts, 0);
+    await prepareCapacity(tester);
+    expect(find.text('Reviewed configured capacity: 90'), findsOneWidget);
+    expect(adapter.puts, 0);
+    await tap(tester, 'Back to facility details');
+    expect(adapter.puts, 0);
+
+    await tap(tester, _capacityEntry);
+    await prepareCapacity(tester);
+    adapter.requests.clear();
+    await tap(tester, _capacityConfirm);
+    expect(find.text(_capacityRecorded), findsOneWidget);
+    expect(find.text(_capacityConfirm), findsNothing);
+    expect(find.text(_capacityObserved), findsNothing);
+    final write = adapter.requests.where((r) => r.method == 'PUT').single;
+    expect(write.path, _capacityDetails);
+    expect(write.followRedirects, isFalse);
+    expect(
+      adapter.requests.where((r) => r.path.contains('/reservations')),
+      isEmpty,
+    );
+    expect(adapter.requests.where((r) => r.path == _exact), hasLength(2));
+    await tap(tester, 'Back to facility details');
+    expect(find.textContaining('Capacity: 90'), findsOneWidget);
+    expect(find.textContaining('Catalogue state: Available'), findsOneWidget);
+    expect(adapter.puts, 1);
+  });
+
+  for (final mode in [
+    'lost',
+    'ranged',
+    'wrong room',
+    'wrong capacity',
+    'wrong receipt',
+    'changed label',
+    'changed state',
+  ]) {
+    testWidgets(
+      'uncertain room capacity only permits read-only checking: $mode',
+      (tester) async {
+        final adapter = _RoomCapacityAdapter(mode: mode);
+        await showRoom(tester, adapter);
+        await tap(tester, _capacityEntry);
+        await prepareCapacity(tester);
+        await tap(tester, _capacityConfirm);
+        expect(find.text(_capacityUncertain), findsOneWidget);
+        expect(find.text(_capacityRecorded), findsNothing);
+        expect(find.text(_capacityConfirm), findsNothing);
+        expect(adapter.puts, 1);
+        adapter.requests.clear();
+        await tap(tester, 'Check current room capacity');
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        expect(adapter.requests.where((r) => r.path == _exact), hasLength(1));
+        final canObserve = ![
+          'wrong room',
+          'wrong capacity',
+          'changed label',
+          'changed state',
+        ].contains(mode);
+        expect(
+          find.text(_capacityObserved),
+          canObserve ? findsOneWidget : findsNothing,
+        );
+        expect(find.text(_capacityRecorded), findsNothing);
+        expect(adapter.puts, 1);
+      },
+    );
+  }
+
+  for (final mode in [
+    'read-only',
+    'revoked before',
+    'late loss',
+    'denied',
+    'stale',
+    'native conflict',
+    'no proof',
+  ]) {
+    testWidgets('exact room capacity refuses changed scope or repeat: $mode', (
+      tester,
+    ) async {
+      final adapter = _RoomCapacityAdapter(
+        mode: mode,
+        manage: mode != 'read-only',
+      );
+      await showRoom(tester, adapter);
+      if (mode == 'read-only') {
+        expect(find.text(_capacityEntry), findsNothing);
+        expect(adapter.puts, 0);
+        return;
+      }
+      await tap(tester, _capacityEntry);
+      await prepareCapacity(tester);
+      if (mode == 'revoked before') adapter.manage = false;
+      if (mode == 'stale') adapter.revision++;
+      await tap(tester, _capacityConfirm);
+      expect(find.text(_capacityRecorded), findsNothing);
+      expect(find.text(_capacityObserved), findsNothing);
+      expect(find.text(_capacityConfirm), findsNothing);
+      expect(adapter.puts, mode == 'revoked before' || mode == 'stale' ? 0 : 1);
+      if (mode != 'no proof') {
+        expect(find.text('Check current room capacity'), findsNothing);
+        return;
+      }
+      await tap(tester, 'Back to facility details');
+      await tap(tester, _capacityEntry);
+      await prepareCapacity(tester);
+      await tap(tester, _capacityConfirm);
+      expect(adapter.puts, 1);
+      expect(find.text(_capacityRecorded), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'relock cancels late acknowledgement for the exact room capacity',
+    (tester) async {
+      final pending = Completer<void>();
+      final adapter = _RoomCapacityAdapter()..holdReceipt = pending;
+      addTearDown(() {
+        if (!pending.isCompleted) pending.complete();
+      });
+      await showRoom(tester, adapter);
+      await tap(tester, _capacityEntry);
+      await prepareCapacity(tester);
+      await tap(tester, _capacityConfirm, settle: false);
+      for (var i = 0; i < 30 && adapter.puts == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.puts, 1);
+      final request = adapter.requests.last;
+      expect(request.path, _capacityDetails);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_capacityRecorded), findsNothing);
+      expect(find.text(_capacityObserved), findsNothing);
+      expect(adapter.puts, 1);
     },
   );
 

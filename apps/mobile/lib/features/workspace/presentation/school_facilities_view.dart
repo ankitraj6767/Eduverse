@@ -9,6 +9,7 @@ enum _FacilityScreen {
   maintenance,
   staffTriage,
   unavailable,
+  capacity,
 }
 
 class _SchoolFacilitiesView extends StatefulWidget {
@@ -76,6 +77,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
           _clearDates();
           _screen = _FacilityScreen.dates;
         case _FacilityScreen.unavailable:
+        case _FacilityScreen.capacity:
         case _FacilityScreen.maintenance:
         case _FacilityScreen.staffTriage:
           _screen = _FacilityScreen.detail;
@@ -119,6 +121,12 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
       _FacilityScreen.unavailable => _reviewUnavailable(_selected!),
+      _FacilityScreen.capacity => _FacilityCapacityView(
+        school: widget.school,
+        runtime: widget.runtime,
+        room: _selected!,
+        leave: () => setState(() => _screen = _FacilityScreen.detail),
+      ),
       _FacilityScreen.staffTriage => _StaffFacilityTriageView(
         key: _triage,
         school: widget.school,
@@ -288,8 +296,12 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       final canReviewUnavailable =
           record.state == FacilityState.available &&
           widget.school.canReviewFacilityUnavailable;
+      final canReviewCapacity =
+          record.state != FacilityState.retired &&
+          widget.school.canReviewFacilityUnavailable;
+      final capacityIndex = ordinary + (canReviewUnavailable ? 1 : 0);
       return _List(
-        count: ordinary + (canReviewUnavailable ? 1 : 0),
+        count: capacityIndex + (canReviewCapacity ? 1 : 0),
         item: (context, index) => switch (index) {
           0 => _Heading(record.label, widget.school.displayName),
           1 => Text(
@@ -317,7 +329,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                       child: const Text('Choose reservation dates'),
                     ),
                   ),
-          _ when index == ordinary => Align(
+          _ when canReviewUnavailable && index == ordinary => Align(
             alignment: AlignmentDirectional.centerStart,
             child: OutlinedButton(
               onPressed: () => setState(() {
@@ -325,6 +337,16 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
                 _screen = _FacilityScreen.unavailable;
               }),
               child: const Text('Review making room unavailable'),
+            ),
+          ),
+          _ when canReviewCapacity && index == capacityIndex => Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton(
+              onPressed: () => setState(() {
+                _selected = record;
+                _screen = _FacilityScreen.capacity;
+              }),
+              child: const Text('Change configured capacity'),
             ),
           ),
           _ => _maintenanceEntry(
@@ -637,4 +659,204 @@ class _FacilityOwnCancellationCheckState
             ],
           ),
   );
+}
+
+class _FacilityCapacityView extends StatefulWidget {
+  const _FacilityCapacityView({
+    required this.school,
+    required this.runtime,
+    required this.room,
+    required this.leave,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final PrivateFacility room;
+  final VoidCallback leave;
+
+  @override
+  State<_FacilityCapacityView> createState() => _FacilityCapacityViewState();
+}
+
+class _FacilityCapacityViewState extends State<_FacilityCapacityView> {
+  late final WorkspaceSession _session;
+  late final WorkspaceRuntime _runtime;
+  late final SchoolMembership _school;
+  late final PrivateFacility _room;
+  late final int _account;
+  late final int _epoch;
+  final _capacity = TextEditingController();
+  CancelToken? _pending;
+  FacilityCapacityReview? _review;
+  FacilityCapacityOutcome? _outcome;
+  String? _inputMessage;
+
+  bool get _current =>
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      identical(widget.room, _room) &&
+      _school.canReviewFacilityUnavailable &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _account &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _runtime = widget.runtime;
+    _room = widget.room;
+    _session = _runtime.session;
+    _account = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSession);
+  }
+
+  void _onSession() {
+    if (!mounted || _current) return;
+    _pending?.cancel();
+    setState(() {
+      _pending = null;
+      _review = null;
+      _outcome = null;
+      _capacity.clear();
+    });
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    _pending?.cancel();
+    _capacity.dispose();
+    super.dispose();
+  }
+
+  void _prepare() {
+    if (!_current || _pending != null || _outcome != null) return;
+    final raw = _capacity.text.trim();
+    final value = RegExp(r'^[0-9]{1,5}$').stringMatch(raw) == raw
+        ? int.tryParse(raw)
+        : null;
+    if (value == null || value < 1 || value > 10000) {
+      setState(() => _inputMessage = 'Enter a whole number from 1 to 10,000.');
+      return;
+    }
+    if (value == _room.capacity) {
+      setState(
+        () => _inputMessage =
+            'That is the selected capacity. No change was sent.',
+      );
+      return;
+    }
+    final review = _runtime.directory.prepareFacilityCapacity(
+      _school,
+      _room,
+      value,
+    );
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _review = review;
+      _inputMessage = review == null
+          ? 'This room could not be reviewed.'
+          : null;
+    });
+  }
+
+  Future<void> _finish({required bool observe}) async {
+    final review = _review;
+    if (!_current ||
+        review == null ||
+        _pending != null ||
+        (observe
+            ? _outcome != FacilityCapacityOutcome.uncertain
+            : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = await _runtime.directory.settleFacilityCapacity(
+      _school,
+      review,
+      cancel: request,
+      observe: observe,
+    );
+    if (!mounted || !_current || !identical(request, _pending)) return;
+    setState(() {
+      _pending = null;
+      _outcome = outcome;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final permitted = _current && _outcome != FacilityCapacityOutcome.denied;
+    final review = _review;
+    final local = MaterialLocalizations.of(context);
+    final message = !permitted
+        ? 'The exact room capacity could not be verified.'
+        : switch (_outcome) {
+            FacilityCapacityOutcome.recorded =>
+              'The exact catalogue record confirmed the configured capacity change.',
+            FacilityCapacityOutcome.observed =>
+              'The exact room currently records the reviewed capacity. This check does not establish who changed it.',
+            FacilityCapacityOutcome.uncertain =>
+              'The configured capacity change could not be confirmed.',
+            FacilityCapacityOutcome.conflict ||
+            FacilityCapacityOutcome.notSent =>
+              'The reviewed capacity was not confirmed. Return to the exact room before making another review.',
+            FacilityCapacityOutcome.denied || null => null,
+          };
+    return ListView(
+      children: [
+        if (permitted) ...[
+          _Heading('Change configured room capacity', _room.label),
+          Text(
+            'Current configured capacity: ${local.formatDecimal(_room.capacity)}',
+          ),
+          const Text(
+            'This changes the catalogue number only. It does not measure occupancy, '
+            'certify safety or change bookings or room availability.',
+          ),
+          if (review == null && _outcome == null) ...[
+            TextField(
+              controller: _capacity,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'New configured capacity',
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _prepare,
+              child: const Text('Review configured capacity'),
+            ),
+          ],
+          if (review != null) ...[
+            Text(
+              'Reviewed configured capacity: ${local.formatDecimal(review.capacity)}',
+            ),
+            if (_pending == null && _outcome == null)
+              FilledButton(
+                onPressed: () => _finish(observe: false),
+                child: const Text('Confirm configured capacity change'),
+              ),
+          ],
+          if (_pending == null &&
+              _outcome == FacilityCapacityOutcome.uncertain &&
+              (review?.mayHaveSent ?? false))
+            OutlinedButton(
+              onPressed: () => _finish(observe: true),
+              child: const Text('Check current room capacity'),
+            ),
+          if (_pending != null) const LinearProgressIndicator(),
+        ],
+        if (_inputMessage case final error?) Text(error),
+        if (message != null) Semantics(liveRegion: true, child: Text(message)),
+        OutlinedButton(
+          onPressed: widget.leave,
+          child: const Text('Back to facility details'),
+        ),
+      ],
+    );
+  }
 }
