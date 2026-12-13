@@ -3,6 +3,8 @@ import {createHash} from 'node:crypto';
 import {EncryptJWT,jwtDecrypt} from 'jose';
 import {z} from 'zod';
 import {admissionCaseSchema,admissionEnrollment,admissionReturnScope} from './admission-contracts';
+import {exactYearPlacement} from './academic-placement-api';
+import {canOpenAcademicPlacement} from './academic-placement-entry';
 import {response} from './api';
 import {membershipSchema} from './contracts';
 import {GUARDIAN_MANAGE,GUARDIAN_PAGE_SIZE,guardianLinkSchema} from './guardian-contracts';
@@ -16,9 +18,14 @@ const scopeSchema=z.strictObject({
 });
 type GuardianHandoff=z.output<typeof scopeSchema>;
 const claims=z.object({binding:z.string().regex(/^[0-9a-f]{64}$/),scope:scopeSchema});
+const recordedScope=z.strictObject({school:uuid,student:uuid,year:uuid,classId:uuid,source:admissionReturnScope});
+type RecordedGuardianEntry=z.output<typeof recordedScope>;
+const recordedClaims=claims.extend({scope:recordedScope});
 const issuer='eduverse-web',audience='eduverse-admission-guardian-handoff-v1',ttl='8m';
+const recordedAudience='eduverse-admission-recorded-placement-guardian-entry-v1';
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 export const admissionGuardianHandoffQuery=z.strictObject({selection:ticket});
+export const recordedPlacementGuardianQuery=z.strictObject({recordedPlacement:ticket});
 export function canUseAdmissionGuardianHandoff(permissions:readonly string[]){
   return ['admissions.read',STUDENT_READ,GUARDIAN_MANAGE].every(grant=>permissions.includes(grant));
 }
@@ -39,6 +46,31 @@ export async function openAdmissionGuardianHandoff(key:Uint8Array,token:string,s
   }catch{return null;}
 }
 
+export function canContinueRecordedPlacementToGuardian(permissions:readonly string[]){
+  return canOpenAcademicPlacement(permissions)&&canUseAdmissionGuardianHandoff(permissions);
+}
+
+export function recordedPlacementGuardianPath(school:string,caseId:string,entry:string){
+  return '/workspace/'+uuid.parse(school)+'/admissions/'+uuid.parse(caseId)+'/guardian-access?'+
+    new URLSearchParams({recordedPlacement:ticket.parse(entry)});
+}
+
+export async function sealRecordedPlacementGuardianEntry(key:Uint8Array,token:string,scope:RecordedGuardianEntry){
+  return new EncryptJWT(recordedClaims.parse({binding:hash(token),scope})).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience(recordedAudience).setIssuedAt().setExpirationTime(ttl).encrypt(key);
+}
+
+export async function openRecordedPlacementGuardianEntry(key:Uint8Array,token:string,school:string,value:unknown){
+  const parsed=ticket.safeParse(value);
+  if(!parsed.success)return null;
+  try{
+    const {payload}=await jwtDecrypt(parsed.data,key,{issuer,audience:recordedAudience,keyManagementAlgorithms:['dir'],
+      contentEncryptionAlgorithms:['A256GCM'],requiredClaims:['iat','exp'],maxTokenAge:ttl});
+    const decoded=recordedClaims.parse(payload);
+    return decoded.binding===hash(token)&&decoded.scope.school===school?decoded.scope:null;
+  }catch{return null;}
+}
+
 export class IncompleteAdmissionGuardianEvidence extends Error {}
 async function checkedJson(path:string,token:string){
   const result=await response(path,token);
@@ -50,6 +82,25 @@ async function checkedJson(path:string,token:string){
 }
 const base=(school:string)=>'/api/v1/schools/'+uuid.parse(school);
 const studentPath=(scope:GuardianHandoff)=>base(scope.school)+'/students/'+scope.student;
+
+export async function currentRecordedPlacementGuardianScope(token:string,entry:RecordedGuardianEntry){
+  const {school,student,year,classId,source}=recordedScope.parse(entry);
+  const casePath=base(school)+'/admission-cases/'+source.caseId;
+  const record=admissionCaseSchema.parse(await checkedJson(casePath,token));
+  if(record.id!==source.caseId||record.outcome!=='ADMITTED')return null;
+  const enrolled=admissionEnrollment.parse(await checkedJson(casePath+'/enrollment',token));
+  if(enrolled.caseId!==source.caseId||enrolled.studentId!==student)return null;
+  const placement=await exactYearPlacement(token,school,student,year).catch((error:unknown)=>{
+    if(error instanceof SyntaxError)throw new IncompleteAdmissionGuardianEvidence();
+    throw error;
+  });
+  if(placement.kind==='unverified')throw new IncompleteAdmissionGuardianEvidence();
+  if(placement.kind!=='placed'||placement.placement.classId!==classId)return null;
+  const memberships=z.array(membershipSchema).parse(await checkedJson('/api/v1/me/schools',token));
+  const exact=memberships.filter(row=>row.id===school);
+  if(exact.length!==1||!canContinueRecordedPlacementToGuardian(exact[0].permissions))return null;
+  return {school,student,source,caseRevision:record.revision,enrolledAt:enrolled.enrolledAt};
+}
 
 export async function currentAdmissionGuardianTarget(token:string,scope:GuardianHandoff){
   const verified=scopeSchema.parse(scope);

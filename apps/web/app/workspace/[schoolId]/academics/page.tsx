@@ -5,6 +5,7 @@ import { academicClasses, academicYears, ApiError, classRoster, DIRECTORY_LIMIT,
 import { key, sessionToken } from '../../../../lib/auth';
 import { admissionPlacementReturnPath, academicPlacementToken, canOpenAcademicPlacement, openAcademicPlacement, sealAcademicPlacement } from '../../../../lib/academic-placement-entry';
 import { exactYearPlacement } from '../../../../lib/academic-placement-api';
+import { canContinueRecordedPlacementToGuardian, recordedPlacementGuardianPath, sealRecordedPlacementGuardianEntry } from '../../../../lib/admission-guardian-handoff';
 import { canPreviewPlacementReport, placementReportUrl, sealPlacementReport } from '../../../../lib/placement-report-preview';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
@@ -94,6 +95,12 @@ export default async function AcademicSetup({ params, searchParams }: {
   const currentClass = placementState?.kind === 'placed' ? placementState.placement : null;
   const currentClassChoice = currentClass && classList.find(({id}) => id === currentClass.classId);
   const viewingDifferentClass = currentClass && selectedClass && selectedClass.id !== currentClass.classId;
+  const guardianFromPlacement = placementEntry?.admissionReturn && placementStudent && year && selectedClass &&
+      currentClass?.classId === selectedClass.id && canContinueRecordedPlacementToGuardian(school.permissions)
+    ? recordedPlacementGuardianPath(school.id, placementEntry.admissionReturn.caseId,
+      await sealRecordedPlacementGuardianEntry(key(),token,{
+        school:school.id,student:placementStudent.id,year:year.id,classId:selectedClass.id,source:placementEntry.admissionReturn,
+      })) : null;
   const placementReview = placementStudent && year && selectedClass && placementState?.kind === 'empty'
     ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
 
@@ -273,6 +280,7 @@ export default async function AcademicSetup({ params, searchParams }: {
             <h2 id="recorded-placement">Placement already recorded</h2>
             <p role="status">This student is already placed in {currentClass.classLabel} · Section {currentClass.section} for {year.label}.
               No new placement was made.</p>
+            {guardianFromPlacement && <p><a className="button secondary" href={guardianFromPlacement}>Continue to guardian setup</a></p>}
             {currentClassChoice && currentClassChoice.id !== selectedClass.id && <Link className="text-link" prefetch={false}
               href={url({ ...yearQuery, class: currentClassChoice.id })}>Open the recorded class roster</Link>}
           </section> : placementState?.kind === 'unverified' ? <section className="panel" aria-labelledby="placement-not-confirmed">

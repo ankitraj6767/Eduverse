@@ -13,7 +13,9 @@ const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(i
 const id=(n:number)=>'8bf764f4-dc8a-475d-8dd5-'+n.toString(16).padStart(12,'0');
 const school=id(1),caseId=id(2),studentId=id(3),pipelineId=id(4),caseListAfter=id(5),other=id(6);
 const token='synthetic-admission-guardian-session',returnContext={caseId,caseListAfter,revisionAfter:0};
-const denied=new Error('not-found'),signedOut=new Error('sign-in');
+const denied=new Error('not-found'),signedOut=new Error('sign-in'),guardianRedirect=new Error('guardian handoff redirect');
+const year=id(8),classroom=id(9);
+const recordedEntryContext={school,student:studentId,year,classId:classroom,source:returnContext};
 const prefix='/api/v1/schools/'+school,casePath=prefix+'/admission-cases/'+caseId,studentPath=prefix+'/students/'+studentId;
 const enrollmentPath=casePath+'/enrollment',guardianPath=studentPath+'/guardians?limit=25',invitePath=studentPath+'/guardian-invites';
 const enrolledAt='2090-05-01T23:15:00-02:00';
@@ -22,10 +24,15 @@ const enrolled={caseId,studentId,studentNumber:'STUDENT-A',enrolledAt};
 const student={id:studentId,studentNumber:'STUDENT-A',displayName:'Synthetic enrolled student',revision:1};
 const rawJwtKey=Buffer.alloc(32,45);
 const savedCode='A'.repeat(43),grants=['admissions.read','students.read','students.guardians.manage'];
+const placementGrants=[...grants,'academics.read','academics.manage'];
+const placementPath=studentPath+'/placements';
+const recordedPlacement={yearId:year,classId:classroom,classLabel:'Synthetic class',section:'A'};
+const bridgeReads=['GET /api/v1/me/schools','GET '+casePath,'GET '+enrollmentPath,'GET '+placementPath,'GET /api/v1/me/schools'];
 const reads=['GET /api/v1/me/schools','GET '+casePath,'GET '+enrollmentPath,'GET '+studentPath,'GET '+guardianPath];
 const paths:Record<string,unknown>={
   [casePath]:applicant,[enrollmentPath]:enrolled,[studentPath]:student,
   [guardianPath]:[{subject:'private-guardian-identity',verifiedAt:enrolledAt}],
+  [placementPath]:[recordedPlacement],
 };
 function fixture({permissions=grants,payload={},session=token,headerOrigin=origin,unconfirmedForm=false,
   pauseGuardian=false,finalMembership}:{
@@ -64,6 +71,7 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     return Response.json(payload[path]??paths[path]);
   };
   let actionIndex=0;
+  const redirects:string[]=[];
   function load(file:string):Record<string,unknown>{
     const memoized=cache.get(file);
     if(memoized)return memoized;
@@ -73,7 +81,10 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     const module={exports:{}};cache.set(file,module.exports);
     const lookup=(name:string):unknown=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
-      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw signedOut;}};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(path:string)=>{
+        if(path==='/workspace')throw signedOut;
+        redirects.push(path);throw guardianRedirect;
+      }};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:headerOrigin})};
       if(name==='next/cache')return {revalidatePath:()=>{}};
       if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
@@ -91,7 +102,7 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
       lookup,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return module.exports;
   }
-  const {sealAdmissionGuardianHandoff}=load(resolve(web,'lib/admission-guardian-handoff.ts')) as typeof import('../lib/admission-guardian-handoff');
+  const {sealAdmissionGuardianHandoff,sealRecordedPlacementGuardianEntry}=load(resolve(web,'lib/admission-guardian-handoff.ts')) as typeof import('../lib/admission-guardian-handoff');
   const route=resolve(web,'app/workspace/[schoolId]/admissions/[caseId]');
   const {default:Page}=load(resolve(route,'guardian-access/page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/guardian-access/page');
   const {default:Case}=load(resolve(route,'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/[caseId]/page');
@@ -102,13 +113,18 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
   const seal=(owner=token,student=studentId)=>sealAdmissionGuardianHandoff(rawJwtKey,owner,{
     school,student,source:returnContext,caseRevision:2,enrolledAt,
   });
-  return {trace,seal,guardianRequested,releaseGuardian,setPermissions:(value:string[])=>{currentPermissions=value;},
+  return {trace,seal,redirects,guardianRequested,releaseGuardian,setPermissions:(value:string[])=>{currentPermissions=value;},
     renderRecoveryForm(admission?:{selection:string;retry:string}){
     actionIndex=0;
     return renderToStaticMarkup(createElement(GuardianInviteForm,{schoolId:school,studentId,...(admission?{admission}:{})}));
   },async render(selection?:string,requestedCase=caseId){
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId:requestedCase}),
       searchParams:Promise.resolve({selection:selection??await seal()})}));
+  },async placementEntry(scope=recordedEntryContext,owner=token){
+    return sealRecordedPlacementGuardianEntry(rawJwtKey,owner,scope);
+  },async renderFromPlacement(recordedPlacement:string,requestedCase=caseId){
+    return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:school,caseId:requestedCase}),
+      searchParams:Promise.resolve({recordedPlacement})}));
   },async renderCase(){
     return renderToStaticMarkup(await Case({params:Promise.resolve({schoolId:school,caseId}),
       searchParams:Promise.resolve({caseListAfter,revisionAfter:'0'})}));
@@ -344,4 +360,72 @@ test('uncertain ordinary or admissions issue renders only the scoped readback ac
   assert.ok(admissions.includes(followup));
   assert.doesNotMatch(admissions,/Issue guardian invitation|Private invitation code/);
   assert.deepEqual(f.trace,[]);
+});
+
+test('placement entry rechecks the recorded class and same enrolled learner before opening ordinary guardian setup',async()=>{
+  const f=fixture({permissions:placementGrants});
+  const entry=await f.placementEntry();
+  await assert.rejects(f.renderFromPlacement(entry),guardianRedirect);
+  assert.deepEqual(f.trace,bridgeReads);
+  assert.equal(f.redirects.length,1);
+  const target=new URL(f.redirects[0],origin);
+  assert.equal(target.pathname,'/workspace/'+school+'/admissions/'+caseId+'/guardian-access');
+  assert.deepEqual([...target.searchParams.keys()],['selection']);
+  const ticket=target.searchParams.get('selection')!;
+  assert.notEqual(ticket,entry);
+  assert.ok(!ticket.includes(studentId)&&!ticket.includes(classroom)&&!ticket.includes(caseListAfter));
+  f.trace.length=0;
+  const html=await f.render(ticket);
+  assert.match(html,/Synthetic enrolled student/);
+  assert.ok(html.includes('caseListAfter='+caseListAfter+'&amp;revisionAfter=0'));
+  assert.deepEqual(f.trace,[...reads,'GET /api/v1/me/schools']);
+});
+
+test('recorded placement entry stops before guardian access on a wrong origin, student, class or current grant',async()=>{
+  const source=fixture({permissions:placementGrants}),entry=await source.placementEntry();
+  for(const [f,selection,requestedCase,expected] of [
+    [fixture({permissions:placementGrants}),entry,other,bridgeReads.slice(0,1)],
+    [fixture({permissions:placementGrants}),await source.placementEntry(recordedEntryContext,'another synthetic session'),caseId,bridgeReads.slice(0,1)],
+    [fixture({permissions:placementGrants}),await source.placementEntry({...recordedEntryContext,school:other}),caseId,bridgeReads.slice(0,1)],
+    [fixture({permissions:placementGrants}),await source.seal(),caseId,bridgeReads.slice(0,1)],
+    [fixture({permissions:grants}),entry,caseId,bridgeReads.slice(0,1)],
+    [fixture({permissions:placementGrants,payload:{[casePath]:{...applicant,id:other}}}),entry,caseId,bridgeReads.slice(0,2)],
+    [fixture({permissions:placementGrants,payload:{[enrollmentPath]:{...enrolled,studentId:other}}}),entry,caseId,bridgeReads.slice(0,3)],
+    [fixture({permissions:placementGrants,payload:{[placementPath]:[{...recordedPlacement,classId:other}]}}),entry,caseId,bridgeReads.slice(0,4)],
+    [fixture({permissions:placementGrants,payload:{[placementPath]:new Response(null,{status:403})}}),entry,caseId,bridgeReads.slice(0,4)],
+    [fixture({permissions:placementGrants,finalMembership:()=>Response.json([
+      {id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions:grants},
+    ])}),entry,caseId,bridgeReads],
+    [fixture({permissions:placementGrants,finalMembership:()=>Response.json([
+      {id:school,slug:'synthetic-admissions',displayName:'Synthetic School',
+        permissions:placementGrants.filter(grant=>grant!=='students.guardians.manage')},
+    ])}),entry,caseId,bridgeReads],
+  ] as const){
+    await assert.rejects(f.renderFromPlacement(selection,requestedCase),denied);
+    assert.deepEqual(f.trace,expected);
+    assert.deepEqual(f.redirects,[]);
+  }
+});
+
+test('incomplete placement read offers a same-entry retry without learner or guardian details',async()=>{
+  const f=fixture({permissions:placementGrants,payload:{[placementPath]:Response.json([recordedPlacement],{status:206})}});
+  const entry=await f.placementEntry();
+  const html=await f.renderFromPlacement(entry);
+  assert.match(html,/Check this placement handoff again/);
+  assert.ok(html.includes('recordedPlacement='+entry));
+  assert.ok(html.includes('caseListAfter='+caseListAfter+'&amp;revisionAfter=0'));
+  assert.doesNotMatch(html,/Synthetic enrolled student|Synthetic class|active guardian accounts|Issue guardian invitation/);
+  assert.deepEqual(f.trace,bridgeReads.slice(0,4));
+  assert.deepEqual(f.redirects,[]);
+});
+
+test('the destination independently rejects a changed enrollment after the placement handoff',async()=>{
+  const payload:Record<string,unknown>={};
+  const f=fixture({permissions:placementGrants,payload});
+  await assert.rejects(f.renderFromPlacement(await f.placementEntry()),guardianRedirect);
+  const selection=new URL(f.redirects[0],origin).searchParams.get('selection')!;
+  payload[enrollmentPath]={...enrolled,studentId:other};
+  f.trace.length=0;
+  await assert.rejects(f.render(selection),denied);
+  assert.deepEqual(f.trace,reads.slice(0,3));
 });

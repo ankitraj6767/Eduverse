@@ -1,10 +1,11 @@
 import type {Metadata} from 'next';
-import {notFound} from 'next/navigation';
+import {notFound,redirect} from 'next/navigation';
 import {z} from 'zod';
 import {admissionPlacementReturnPath} from '../../../../../../lib/academic-placement-entry';
 import {
   admissionGuardianHandoffPath,admissionGuardianHandoffQuery,canUseAdmissionGuardianHandoff,currentAdmissionGuardianAuthority,currentAdmissionGuardianLinks,currentAdmissionGuardianTarget,
-  IncompleteAdmissionGuardianEvidence,openAdmissionGuardianHandoff,
+  canContinueRecordedPlacementToGuardian,currentRecordedPlacementGuardianScope,IncompleteAdmissionGuardianEvidence,
+  openAdmissionGuardianHandoff,openRecordedPlacementGuardianEntry,recordedPlacementGuardianPath,recordedPlacementGuardianQuery,sealAdmissionGuardianHandoff,
 } from '../../../../../../lib/admission-guardian-handoff';
 import {ApiError} from '../../../../../../lib/api';
 import {key} from '../../../../../../lib/auth';
@@ -37,10 +38,30 @@ export default async function AdmissionGuardianAccess({params,searchParams}:{
   params:Promise<{schoolId:string;caseId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>;
 }){
   const route=await params,caseId=schoolIdSchema.safeParse(route.caseId);
-  const query=admissionGuardianHandoffQuery.safeParse(await searchParams);
+  const query=z.union([admissionGuardianHandoffQuery,recordedPlacementGuardianQuery]).safeParse(await searchParams);
   if(!caseId.success||!query.success)notFound();
   const {token,school}=await schoolForAdmissions(route.schoolId);
   if(!canUseAdmissionGuardianHandoff(school.permissions))notFound();
+  if('recordedPlacement' in query.data){
+    if(!canContinueRecordedPlacementToGuardian(school.permissions))notFound();
+    const entry=await openRecordedPlacementGuardianEntry(key(),token,school.id,query.data.recordedPlacement);
+    if(!entry||entry.source.caseId!==caseId.data)notFound();
+    const checked=await currentRecordedPlacementGuardianScope(token,entry).then(scope=>({scope})).catch(recover);
+    if(checked){
+      if(!checked.scope)notFound();
+      redirect(admissionGuardianHandoffPath(school.id,caseId.data,await sealAdmissionGuardianHandoff(key(),token,checked.scope)));
+    }
+    const back=admissionPlacementReturnPath(school.id,entry.source);
+    const retry=recordedPlacementGuardianPath(school.id,caseId.data,query.data.recordedPlacement);
+    return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private admissions and guardian access" title="Continue from recorded placement">
+      <p><a className="text-link" href={back}>Back to this admission case</a></p>
+      <section className="panel">
+        <h2>Could not verify the selected placement and enrollment</h2>
+        <p role="status">No student details or invitation actions are available through this selection.</p>
+        <a className="button secondary" href={retry}>Check this placement handoff again</a>
+      </section>
+    </HomeworkFrame>;
+  }
   const scope=await openAdmissionGuardianHandoff(key(),token,school.id,query.data.selection);
   if(!scope||scope.source.caseId!==caseId.data)notFound();
   const checked=await currentAdmissionGuardianTarget(token,scope).then(student=>({student})).catch(recover);

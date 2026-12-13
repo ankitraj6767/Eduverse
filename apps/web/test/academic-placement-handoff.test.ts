@@ -1852,3 +1852,39 @@ test('an invalid, denied or unrelated admission origin does not change the ordin
   assert.deepEqual(extract(html,'Retry this placement history'),{path:profile+'/placements',query:selected});
   assert.deepEqual(partial.paths(),[member,detail,placements]);
 });
+
+test('the verified same-class admission readback offers deliberate guardian continuation without guardian or enrollment reads',async()=>{
+  const grants=[...full,'admissions.read','students.guardians.manage'];
+  const caseListAfter=id(88);
+  const f=fixture({permissions:grants,classOptions:[classroom,assignedElsewhere],existingPlacements:[placed()]});
+  const entry=extract(await f.admission({caseListAfter}),'Continue to class placement').query.placement;
+  f.calls.length=0;
+  const html=await f.academics({year:year.id,class:classroom.id,placement:entry});
+  assert.match(html,/Placement already recorded/);
+  const next=extract(html,'Continue to guardian setup');
+  assert.equal(next.path,directory+'/admissions/'+admission.id+'/guardian-access');
+  assert.deepEqual(Object.keys(next.query),['recordedPlacement']);
+  for(const value of [student.id,classroom.id,year.id,caseListAfter,entry])assert.ok(!next.query.recordedPlacement.includes(value));
+  assert.deepEqual(extract(html,'Back to this admission case'),
+    {path:directory+'/admissions/'+admission.id,query:{caseListAfter}});
+  assert.ok(f.calls.every(({method,path})=>method==='GET'&&!/guardians|admission-cases/.test(path)));
+  assert.deepEqual(f.paths().filter(path=>path.endsWith('/placements')),[placements]);
+});
+
+test('the placement guardian entry is absent for unverified, wrong-class, unselected or unauthorized readback',async()=>{
+  const grants=[...full,'admissions.read','students.guardians.manage'];
+  const source=fixture({permissions:grants});
+  const placement=extract(await source.admission(),'Continue to class placement').query.placement;
+  for(const [f,query] of [
+    [fixture({permissions:grants,placementStatus:206}),{year:year.id,class:classroom.id,placement}],
+    [fixture({permissions:grants,classOptions:[classroom,assignedElsewhere],existingPlacements:[placed(assignedElsewhere)]}),
+      {year:year.id,class:classroom.id,placement}],
+    [fixture({permissions:grants,existingPlacements:[placed()]}),{year:year.id,placement}],
+    [fixture({permissions:grants.filter(grant=>grant!=='students.guardians.manage'),existingPlacements:[placed()]}),
+      {year:year.id,class:classroom.id,placement}],
+    [fixture({permissions:grants,existingPlacements:[placed()]}),{year:year.id,class:classroom.id,placement:await exactPlacement()}],
+  ] as const){
+    assert.doesNotMatch(await f.academics(query),/Continue to guardian setup/);
+    assert.ok(f.calls.every(({method,path})=>method==='GET'&&!/guardians|admission-cases/.test(path)));
+  }
+});
