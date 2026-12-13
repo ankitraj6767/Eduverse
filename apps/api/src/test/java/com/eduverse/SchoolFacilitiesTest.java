@@ -213,6 +213,118 @@ class SchoolFacilitiesTest {
     }
 
     @Test
+    void reviewedCapacityConflictLeavesAnExistingOwnReservationUnchanged() throws Exception {
+        var school=UUID.randomUUID();
+        try(var c=db();var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                values ('%s','capacity-fixture-%s','Synthetic capacity school','#164E63','%s','en-IN',false)
+                """.formatted(school,school,TZ));
+            sql.execute("""
+                insert into school_module_setting(school_id,module_key,enabled,revision)
+                values ('%s','facilities',true,1)
+                """.formatted(school));
+            grant(sql,school,CAT_EDIT,"facilities.catalog.manage");
+            grant(sql,school,CAT_READ,"facilities.catalog.read");
+            grant(sql,school,BOOKER,"facilities.reservations.book");
+        }
+        String categories="/api/v1/schools/"+school+"/facilities/categories";
+        String category=create(categories,CAT_EDIT,"{\"code\":\"CAPACITY\",\"label\":\"Synthetic rooms\"}");
+        String items=categories+"/"+category+"/items";
+        String room=create(items,CAT_EDIT,"{\"code\":\"CAPACITY-1\",\"label\":\"Synthetic room\",\"capacity\":20}");
+        String target=items+"/"+room, reservations=target+"/reservations";
+        var day=schoolDay().plusDays(2);
+        var start=day.atTime(10,0).atOffset(OFFSET);
+        var end=start.plusMinutes(30);
+        String reserved=create(reservations,BOOKER,booking(start,end,UUID.randomUUID()));
+        String owned=reservations+"/mine/upcoming";
+        var linkedWindow=parse(act(schedule(owned,day,day),BOOKER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.schoolId").value(school.toString()))
+            .andExpect(jsonPath("$.categoryId").value(category))
+            .andExpect(jsonPath("$.facilityId").value(room))
+            .andExpect(jsonPath("$.from").value(day.toString()))
+            .andExpect(jsonPath("$.to").value(day.toString()))
+            .andExpect(jsonPath("$.windowTimezone").value(TZ))
+            .andExpect(jsonPath("$.reservations.length()").value(1))
+            .andExpect(jsonPath("$.reservations[0].id").value(reserved))
+            .andExpect(jsonPath("$.reservations[0].state").value("BOOKED"))
+            .andExpect(jsonPath("$.reservations[0].timezone").value(TZ))
+            .andExpect(jsonPath("$.reservations[0].revision").value(0))
+            .andExpect(jsonPath("$.reservations[0].startsAt").value(start.format(INSTANT_INPUT)))
+            .andExpect(jsonPath("$.reservations[0].endsAt").value(end.format(INSTANT_INPUT))));
+        var before=parse(act(get(target),CAT_READ,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.id").value(room))
+            .andExpect(jsonPath("$.categoryId").value(category))
+            .andExpect(jsonPath("$.label").value("Synthetic room"))
+            .andExpect(jsonPath("$.code").value("CAPACITY-1"))
+            .andExpect(jsonPath("$.state").value("AVAILABLE"))
+            .andExpect(jsonPath("$.capacity").value(20))
+            .andExpect(jsonPath("$.revision").value(0)));
+        var roomId=UUID.fromString(room);
+        var categoryId=UUID.fromString(category);
+        var reservationId=UUID.fromString(reserved);
+        var priorAudit=roomCapacityAudit(school,roomId,reservationId);
+        assertThat(priorAudit).contains(new CapacityAudit("facility.reservation.booked",BOOKER,reservationId,roomId));
+        assertThat(priorAudit).noneMatch(event->event.action().equals("facility.edited"));
+
+        // Two plans were prepared from the same exact review. Intentionally send them
+        // in a fixed order: the stale CAS result must not depend on thread scheduling.
+        long reviewed=before.path("revision").longValue();
+        String first=capacityPlan(before.path("label").asText(),24,reviewed);
+        String stale=capacityPlan(before.path("label").asText(),28,reviewed);
+        act(put(target+"/details"),CAT_READ,first).andExpect(status().isForbidden());
+        act(put(target+"/details"),CAT_EDIT,first).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(2)).andExpect(jsonPath("$.id").value(room))
+            .andExpect(jsonPath("$.revision").value(reviewed+1));
+        act(put(target+"/details"),CAT_EDIT,stale).andExpect(status().isConflict());
+        var after=parse(act(get(target),CAT_READ,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")));
+        com.fasterxml.jackson.databind.node.ObjectNode expected=before.deepCopy();
+        expected.put("capacity",24).put("revision",Math.toIntExact(reviewed+1));
+        assertThat(after).isEqualTo(expected);
+        assertThat(parse(act(schedule(owned,day,day),BOOKER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")))).isEqualTo(linkedWindow);
+        var expectedAudit=new ArrayList<>(priorAudit);
+        expectedAudit.add(new CapacityAudit("facility.edited",CAT_EDIT,roomId,categoryId));
+        assertThat(roomCapacityAudit(school,roomId,reservationId)).containsExactlyInAnyOrderElementsOf(expectedAudit);
+    }
+
+    private String capacityPlan(String label,int capacity,long revision) {
+        return json.createObjectNode().put("label",label).put("capacity",capacity)
+            .put("expectedRevision",revision).toString();
+    }
+
+    private record CapacityAudit(String action,String actor,UUID resource,UUID parent) {}
+
+    private static List<CapacityAudit> roomCapacityAudit(UUID school,UUID room,UUID reservation) throws Exception {
+        try(var c=db()) {
+            c.setAutoCommit(false);
+            try(var scope=c.prepareStatement("select set_config('eduverse.school_id',?,true)")) {
+                scope.setString(1,school.toString());
+                scope.execute();
+            }
+            try(var q=c.prepareStatement("""
+                select action,actor_subject,resource_id,target_resource_id from audit_event
+                where school_id=? and (resource_id in (?,?) or target_resource_id=?)
+                """)) {
+                q.setObject(1,school);
+                q.setObject(2,room);
+                q.setObject(3,reservation);
+                q.setObject(4,room);
+                try(var rows=q.executeQuery()) {
+                    var result=new ArrayList<CapacityAudit>();
+                    while(rows.next())result.add(new CapacityAudit(rows.getString(1),rows.getString(2),
+                        rows.getObject(3,UUID.class),rows.getObject(4,UUID.class)));
+                    return result;
+                }
+            }
+        }
+    }
+
+    @Test
     void realOffsetRulesAcrossGapAndRepeat() throws Exception {
         var ny=ZoneId.of("America/New_York");
         var reference=LocalDate.of(2030,3,1);
