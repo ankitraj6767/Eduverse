@@ -94,6 +94,108 @@ test('an enrolled admission opens its recorded roster and rejects a stale member
   }
 });
 
+test('an uncertain committed enrollment is checked once per explicit read before continuing to the same learner placement', async ({page,context,request})=>{
+  const headers = { [placementControl]: '1' };
+  const set = async (action: 'start-enrollment-uncertain' | 'enrollment-mismatch' | 'enrollment-exact' | 'revoke' | 'finish') =>
+    expect((await request.post(health, { headers, data: { action } })).ok()).toBe(true);
+  const counters = async ():Promise<Counts & {enrollmentWrites: {expectedRevision:number;studentNumber:string}[]}> => {
+    const result = await request.get(health, { headers });
+    expect(result.ok()).toBe(true);
+    return result.json();
+  };
+  await set('start-enrollment-uncertain');
+  try {
+    const [name,value] = placementCookie.split('=');
+    await context.addCookies([{name:name!,value:value!,domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
+    await page.goto('/workspace');
+    await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+    await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+
+    const source = admission + '?caseListAfter=' + ids.pipeline + '&revisionAfter=0';
+    await page.goto(source);
+    const form = page.getByRole('form',{name:'Enroll student',exact:true});
+    const submit = form.getByRole('button',{name:'Enroll student',exact:true});
+    await expect(submit).toBeEnabled();
+    await expect(page.getByRole('link',{name:'Continue to class placement',exact:true})).toHaveCount(0);
+    const before = await counters();
+
+    await form.getByLabel('New student number',{exact:true}).fill(labels.number);
+    await submit.click();
+    await expect(form.getByRole('alert')).toHaveText('Could not confirm enrollment. Check for a matching recorded enrollment before trying again.');
+    await expect(submit).toBeDisabled();
+    await expect(form.getByText('Student enrolled.',{exact:true})).toHaveCount(0);
+    const check = form.getByRole('link',{name:'Check recorded enrollment',exact:true});
+    const href = await check.getAttribute('href');
+    if (!href) throw new Error('Expected the private enrollment check link');
+    const checkUrl = new URL(href,origin);
+    expect(checkUrl.origin).toBe(origin);
+    expect(checkUrl.pathname).toBe(admission + '/enrollment-check');
+    expect([...checkUrl.searchParams.keys()]).toEqual(['selection']);
+    expect(href).not.toContain(labels.number);
+    expect(href).not.toContain(ids.student);
+    const written = await counters();
+    expect(written.enrollment).toBe(before.enrollment);
+    expect(written.student).toBe(before.student);
+    expect(written.placement).toBe(before.placement);
+    expect(written.writesAttempted).toBe(1);
+    expect(written.enrollmentWrites).toEqual([{expectedRevision:1,studentNumber:labels.number}]);
+
+    await set('enrollment-mismatch');
+    const matchCheck = (reply: import('@playwright/test').Response) =>
+      reply.request().isNavigationRequest() && reply.url() === checkUrl.href;
+    const [inconclusive] = await Promise.all([page.waitForResponse(matchCheck), check.click()]);
+    expect(inconclusive.status()).toBe(200);
+    expect(inconclusive.headers()['cache-control']).toContain('no-store');
+    const proof = page.getByRole('region',{name:'Exact enrollment status',exact:true});
+    await expect(proof.getByRole('alert')).toHaveText('No matching enrollment could be verified. This does not mean the request failed.');
+    await expect(proof.getByRole('status')).toHaveCount(0);
+    for (const marker of [labels.number,labels.name,ids.student,'FIX-CONTRADICTORY-OTHER'])
+      await expect(proof).not.toContainText(marker);
+    await expect(proof.getByRole('form')).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Continue to class placement',exact:true})).toHaveCount(0);
+    const retry = proof.getByRole('link',{name:'Check this same enrollment again',exact:true});
+    await expect(retry).toHaveAttribute('href',href);
+    const missed = await counters();
+    expect(missed.enrollment).toBe(written.enrollment+1);
+    expect(missed.writesAttempted).toBe(1);
+
+    await set('enrollment-exact');
+    const [recorded] = await Promise.all([page.waitForResponse(matchCheck), retry.click()]);
+    expect(recorded.status()).toBe(200);
+    expect(recorded.headers()['cache-control']).toContain('no-store');
+    await expect(proof.getByRole('status')).toHaveText('An enrollment is recorded for this case and the submitted student number.');
+    await expect(proof.getByText('This read-only check did not resend enrollment.',{exact:false})).toBeVisible();
+    for (const marker of [labels.number,labels.name,ids.student,'FIX-CONTRADICTORY-OTHER'])
+      await expect(proof).not.toContainText(marker);
+    await expect(proof.getByRole('form')).toHaveCount(0);
+    const observed = await counters();
+    expect(observed.enrollment).toBe(missed.enrollment+1);
+    expect(observed.student).toBe(before.student);
+    expect(observed.placement).toBe(before.placement);
+    expect(observed.writesAttempted).toBe(1);
+    const back = proof.getByRole('link',{name:'Back to this admission case',exact:true});
+    await expect(back).toHaveAttribute('href',source);
+    await back.click();
+    await expect(page).toHaveURL(source);
+    await expect(form).toHaveCount(0);
+    const handoff = page.getByRole('link',{name:'Continue to class placement',exact:true});
+    await handoff.click();
+    const student = page.getByRole('region',{name:'Exact placement student',exact:true});
+    await expect(student).toContainText(labels.name+' ('+labels.number+')');
+    await expect(student.getByRole('link',{name:'Back to this admission case',exact:true})).toHaveAttribute('href',source);
+
+    const allowed = await counters();
+    expect(allowed.writesAttempted).toBe(1);
+    expect(allowed.enrollmentWrites).toEqual(written.enrollmentWrites);
+    await set('revoke');
+    const denied = await page.goto(href);
+    expect(denied?.status()).toBe(404);
+    expect(denied?.headers()['cache-control']).toContain('no-store');
+    await expect(proof).toHaveCount(0);
+    expect(await counters()).toEqual(allowed);
+  } finally { await set('finish'); }
+});
+
 test('temporary attendance scope ambiguity keeps the exact admitted learner’s date and roster page on explicit retry', async ({page, context, request}) => {
   const headers = { [placementControl]: '1' };
   const set = async (action: 'start' | 'ambiguous' | 'clear-scope' | 'finish') =>

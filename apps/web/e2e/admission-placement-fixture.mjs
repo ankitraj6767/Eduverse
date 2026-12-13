@@ -57,6 +57,7 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
   let token, active = false, member = false, ambiguousScope = false, counts = initial();
   let reportEnabled = false, reportReleased = false, contradictoryRead = false, linkedReport = false;
   let placementEnvelope = 'recorded';
+  let enrollmentScenario = false, enrollmentRecorded = false, contradictoryEnrollment = false;
   const linkedList = school + '/my-report-cards/children/' + ids.student;
   const linkedReportRead = academics + '/' + ids.year + '/terms/' + ids.term + '/my-report-card/children/' + ids.student;
   const exactAttendance = attendanceRows.find(row => row.studentId === receipt.studentId);
@@ -93,16 +94,24 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
         let change;
         try { change = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
         if (!change || typeof change !== 'object' || Object.keys(change).length !== 1 ||
-            !['start', 'start-report', 'start-linked-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'placement-outage', 'placement-denied', 'finish'].includes(change.action)) { json(400, {}); return true; }
-        if (['start', 'start-report', 'start-linked-report'].includes(change.action)) {
+            !['start', 'start-report', 'start-linked-report', 'report-exact', 'revoke', 'restore', 'ambiguous', 'clear-scope', 'placement-partial', 'placement-empty', 'placement-recorded', 'placement-outage', 'placement-denied', 'start-enrollment-uncertain', 'enrollment-mismatch',
+              'enrollment-exact', 'finish'].includes(change.action)) { json(400, {}); return true; }
+        if (['start', 'start-report', 'start-linked-report', 'start-enrollment-uncertain'].includes(change.action)) {
           if (active) { json(409, {}); return true; }
           token = randomUUID(); counts = initial(); active = true; member = true; ambiguousScope = false;
-          placementEnvelope = 'recorded';
+          enrollmentScenario = change.action === 'start-enrollment-uncertain';
+          enrollmentRecorded = false; contradictoryEnrollment = false;
+          if (enrollmentScenario) counts.enrollmentWrites = [];
+          placementEnvelope = enrollmentScenario ? 'empty' : 'recorded';
           linkedReport = change.action === 'start-linked-report';
           reportEnabled = change.action === 'start-report' || linkedReport;
           reportReleased = false; contradictoryRead = reportEnabled;
         } else {
           if (!active) { json(404, {}); return true; }
+          if (change.action === 'enrollment-mismatch' || change.action === 'enrollment-exact') {
+            if (!enrollmentScenario || !enrollmentRecorded) { json(404, {}); return true; }
+            contradictoryEnrollment = change.action === 'enrollment-mismatch';
+          }
           if (change.action === 'revoke') member = false;
           if (change.action === 'restore') member = true;
           if (change.action === 'ambiguous') ambiguousScope = true;
@@ -164,6 +173,18 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
       if (inSchool || inForeign) counts.scopedAttempts++;
       if (request.method !== 'GET') {
         counts.writesAttempted++;
+        if (enrollmentScenario && request.method === 'PUT' && target === admission + '/enrollment' && !path.search && member) {
+          if (enrollmentRecorded) { json(409, {}); return true; }
+          let input;
+          try { input = JSON.parse(await read(request)); } catch { json(400, {}); return true; }
+          if (!input || Object.keys(input).length !== 2 || input.expectedRevision !== 1 || input.studentNumber !== labels.number) {
+            json(409, {}); return true;
+          }
+          counts.enrollmentWrites.push({ expectedRevision: input.expectedRevision, studentNumber: input.studentNumber });
+          enrollmentRecorded = true;
+          json(503, {}); // Commit exactly once, but do not acknowledge the synthetic enrollment.
+          return true;
+        }
         if (request.method !== 'PUT' || !member || !reportEnabled || target !== reportPath+'/review') { json(405, {}); return true; }
         let input;
         try { input=JSON.parse(await read(request)); } catch { json(400, {}); return true; }
@@ -177,7 +198,9 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
       if (target === '/api/v1/me/schools') {
         json(200, !member ? memberships.slice(1) : reportEnabled
           ? [{...memberships[0],permissions:[...memberships[0].permissions,'reports.cards.draft','reports.cards.publish']},memberships[1]]
-          : memberships);
+          : enrollmentScenario
+            ? [{...memberships[0],permissions:[...memberships[0].permissions,'admissions.enroll','students.create']},memberships[1]]
+            : memberships);
         return true;
       }
       if (inForeign || !inSchool || !member) { json(404, {}); return true; }
@@ -206,8 +229,16 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
         { revision: 0, previousStage: null, nextStage: 'intake', occurredAt: '2026-11-27T09:00:00Z' },
         { revision: 1, previousStage: 'intake', nextStage: 'approved', occurredAt: '2026-11-27T09:01:00Z' },
       ].filter(({ revision }) => revision > Number(path.searchParams.get('after') ?? '-1')));
-      else if (target === admission + '/enrollment') { counts.enrollment++; json(200, receipt); }
-      else if (target === studentRoute) { counts.student++; json(200, student); }
+      else if (target === admission + '/enrollment') {
+        counts.enrollment++;
+        if (enrollmentScenario && !enrollmentRecorded) json(404, {});
+        else json(200, contradictoryEnrollment ? {...receipt,studentNumber:'FIX-CONTRADICTORY-OTHER'} : receipt);
+      }
+      else if (target === studentRoute) {
+        counts.student++;
+        if (enrollmentScenario && !enrollmentRecorded) json(404, {});
+        else json(200, student);
+      }
       else if (target === studentRoute + '/placements') {
         counts.placement++;
         // Read-only synthetic views; this never simulates recording a new placement.
