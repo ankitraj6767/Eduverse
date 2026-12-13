@@ -209,6 +209,7 @@ class SchoolStudentRecognitionTest {
             publisher="sport-acceptance-publisher", revoked="sport-acceptance-revoked",
             reader="sport-acceptance-reader", learner="sport-acceptance-learner",
             guardian="sport-acceptance-early-guardian", later="sport-acceptance-late-guardian";
+        String moduleOperator="sport-acceptance-module-operator";
         String schoolPath="/api/v1/schools/"+school, mine=schoolPath+"/my-recognition",
             staff=schoolPath+"/students/"+student+"/recognition", title="Relay teamwork recognition";
         LocalDate day=LocalDate.now(java.time.ZoneOffset.UTC);
@@ -224,6 +225,7 @@ class SchoolStudentRecognitionTest {
             grant(sql,school,reviewer,"recognition.review","recognition.publish");
             grant(sql,school,revoked,"recognition.records.read","recognition.publish");
             grant(sql,school,reader,"recognition.records.read");
+            grant(sql,school,moduleOperator,"schools.modules.manage");
             sql.execute("""
                 insert into school_membership(school_id,subject) values ('%1$s','%5$s'),('%1$s','%7$s');
                 insert into academic_year(school_id,id,label,starts_on,ends_on) values ('%1$s','%2$s','Synthetic sports year','%8$s','%9$s');
@@ -282,6 +284,30 @@ class SchoolStudentRecognitionTest {
         act(get(child),later,null).andExpect(status().isNotFound()); // verified only after this release
         assertThat(count(releaseAudit)).isEqualTo(1);
         assertThat(count(releaseAudit+" and actor_subject='"+publisher+"'")).isEqualTo(1);
+
+        // SPORT is an individual recognition kind, not a registered team module.
+        // A separately authorized module operator still cannot turn on team access.
+        String modules=schoolPath+"/modules";
+        act(get(modules),moduleOperator,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.key == 'recognition')].enabled")
+                .value(org.hamcrest.Matchers.contains(true)))
+            .andExpect(jsonPath("$[?(@.key == 'sports')]").isEmpty());
+        act(get(modules),publisher,null).andExpect(status().isForbidden());
+        act(get(modules.replace(school.toString(),foreign.toString())),moduleOperator,null)
+            .andExpect(status().isForbidden());
+        act(put(modules+"/sports"),moduleOperator,"""
+            {"enabled":true,"expectedRevision":0}
+            """).andExpect(status().isNotFound());
+        assertThat(count("select count(*) from school_module_setting where school_id='"+school+
+            "' and module_key='sports'")).isZero();
+        assertThat(count("select count(*) from audit_event where school_id='"+school+
+            "' and action='school.module.sports.enabled'")).isZero();
+        act(get(child),moduleOperator,null).andExpect(status().isNotFound());
+        act(get(child),guardian,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(5))
+            .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.kind").value("SPORT"));
+        assertThat(count(releaseAudit)).isEqualTo(1);
     }
 
     private List<Integer> race(MockHttpServletRequestBuilder x,String a,String input,MockHttpServletRequestBuilder y,String b,String payload)throws Exception{
