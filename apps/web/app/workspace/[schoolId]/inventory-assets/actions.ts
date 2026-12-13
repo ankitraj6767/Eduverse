@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { headers } from 'next/headers';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { getAssetCapabilities, getAssetCategories, getExactAsset, submitAssetReview } from '../../../../lib/asset-register-api';
-import { ASSET_PAGE, assetConfirm, assetPrepare, assetRegisterUrl, nextAssetStates, type AssetDraft } from '../../../../lib/asset-register-contracts';
+import { getAssetCapabilities, getAssetCategories, getExactAsset, getVerifiedExactAsset, submitAssetReview, verifyAssetStateEvent } from '../../../../lib/asset-register-api';
+import { ASSET_PAGE, assetConfirm, assetPrepare, assetRegisterUrl, nextAssetStates, type AssetDraft, type AssetState } from '../../../../lib/asset-register-contracts';
 import { openAssetRegister, sealAssetRegister } from '../../../../lib/asset-register-ticket';
 
 type Failure = { kind: 'denied' | 'error'; message: string };
@@ -36,6 +36,7 @@ export async function prepareAssetChange(value: unknown): Promise<AssetPrepared>
   try {
     const capability = await manager(token, school);
     if (!capability) return unavailable();
+    let verifiedFrom: AssetState | undefined;
     if (target) {
       if (!capability.canRead) return unavailable();
       const bound = await openAssetRegister(key(), target, token, school);
@@ -47,13 +48,15 @@ export async function prepareAssetChange(value: unknown): Promise<AssetPrepared>
           return deny('This category changed before review. Reopen it to check current settings.');
       } else if (bound?.kind === 'asset-target' && (draft.kind === 'asset-label' || draft.kind === 'asset-state')) {
         if (bound.category !== draft.category || bound.asset !== draft.asset || bound.expectedRevision !== draft.expectedRevision) return unavailable();
-        const asset = await getExactAsset(token, school, bound.category, bound.asset);
+        const read = draft.kind === 'asset-state' ? getVerifiedExactAsset : getExactAsset;
+        const asset = await read(token, school, bound.category, bound.asset);
         if (asset.revision !== bound.expectedRevision || asset.state === 'RETIRED' ||
           (draft.kind === 'asset-state' && !nextAssetStates(asset.state).includes(draft.state)))
           return deny('This asset changed or cannot accept that update. Reopen its current record.');
+        if (draft.kind === 'asset-state') verifiedFrom = asset.state;
       } else return unavailable();
     }
-    const change = draft.kind === 'asset-state' ? { ...draft, operationId: randomUUID() } : draft;
+    const change = draft.kind === 'asset-state' ? { ...draft, operationId: randomUUID(), verifiedFrom } : draft;
     return { kind: 'ready', draft, selection: await sealAssetRegister(key(), token, school, { kind: 'review', change }) };
   } catch (cause) { return accessError(cause) ?? fail('We could not prepare a review. No change was submitted.'); }
 }
@@ -74,7 +77,18 @@ export async function confirmAssetChange(value: unknown): Promise<AssetOutcome> 
   try {
     const capability = await manager(token, school);
     if (!capability) return unavailable();
+    if (change.kind === 'asset-state' && change.verifiedFrom && !capability.canRead) return unavailable();
     const receipt = await submitAssetReview(token, school, change);
+    if (change.kind === 'asset-state' && change.verifiedFrom) {
+      const unconfirmed = () => deny('The state change could not be verified in its history. Do not resubmit. Check the current record if you still have access.');
+      try {
+        if (!receipt.event || !await verifyAssetStateEvent(token, school, change, receipt.event)) return unconfirmed();
+        const latest = await manager(token, school);
+        if (!latest?.canRead) return unconfirmed();
+      } catch {
+        return unconfirmed();
+      }
+    }
     const location = capability.canRead ? await sealAssetRegister(key(), token, school, receipt.category
       ? { kind: 'detail', category: receipt.category, asset: receipt.reference } : { kind: 'categories' }) : undefined;
     return { kind: 'saved', reference: receipt.reference, revision: receipt.revision, message: messages[change.kind],

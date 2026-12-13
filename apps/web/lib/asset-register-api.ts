@@ -34,12 +34,12 @@ export async function getExactAsset(token: string, school: string, category: str
   if (item.id !== id || item.categoryId !== category) throw new Error('Unexpected exact asset');
   return item;
 }
-async function wholePrivateAssetJson(res: Response): Promise<unknown> {
-  if (res.status !== 200 || res.headers.has('content-range') ||
+async function wholePrivateAssetJson(res: Response, status = 200): Promise<unknown> {
+  if (res.status !== status || res.headers.has('content-range') ||
       res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
       res.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store') {
     void res.body?.cancel().catch(() => {});
-    throw new Error('Asset lookup could not be verified');
+    throw new Error('Private asset response could not be verified');
   }
   return res.json();
 }
@@ -49,11 +49,23 @@ export async function getAssetTagLookupCapabilities(token: string, school: strin
 export async function getExactAssetTagHit(token: string, school: string, tag: string) {
   return assetTagLookupHit.parse(await wholePrivateAssetJson(await response(base(school) + '/tag-lookup', token, { tag }, 'POST')));
 }
-export async function getVerifiedTagAssetDetail(token: string, school: string, category: string, id: string) {
+export async function getVerifiedExactAsset(token: string, school: string, category: string, id: string) {
   const item = assetRecord.parse(await wholePrivateAssetJson(await response(exact(school, category, id), token)));
   if (item.id !== id || item.categoryId !== category) throw new Error('Asset lookup could not be verified');
   return item;
 }
+export const getVerifiedTagAssetDetail = getVerifiedExactAsset;
+
+export async function verifyAssetStateEvent(token: string, school: string,
+    review: Extract<AssetReview, { kind: 'asset-state' }>, event: string) {
+  const path = exact(school, review.category, review.asset) + '/state-events?' + new URLSearchParams({
+    after: String(review.expectedRevision), limit: '1',
+  });
+  const [row] = z.tuple([assetEvent]).parse(await wholePrivateAssetJson(await response(path, token)));
+  return row.id === event && row.assetRevision === review.expectedRevision + 1
+    && row.beforeState === review.verifiedFrom && row.afterState === review.state;
+}
+
 export async function getAssetHistory(token: string, school: string, category: string, asset: string, after = 0) {
   const rows = z.array(assetEvent).max(ASSET_PAGE + 1).parse(await (await response(
     page(exact(school, category, asset) + '/state-events', String(after)), token)).json());
@@ -64,9 +76,15 @@ export async function submitAssetReview(token: string, school: string, review: A
   if (review.kind === 'asset-state') {
     const res = await response(exact(school, review.category, review.asset) + '/state-events', token,
       { state: review.state, expectedRevision: review.expectedRevision, operationId: review.operationId }, 'POST');
-    const receipt = assetEventReceipt.parse(await res.json());
-    if (![200, 201].includes(res.status) || receipt.assetRevision !== review.expectedRevision + 1) throw new Error('Unexpected asset event receipt');
-    return { reference: review.asset, revision: receipt.assetRevision, category: review.category };
+    const knownStatus = res.status === 200 || res.status === 201;
+    if (review.verifiedFrom && !knownStatus) {
+      void res.body?.cancel().catch(() => {});
+      throw new Error('Unexpected asset event receipt');
+    }
+    const json = review.verifiedFrom ? await wholePrivateAssetJson(res, res.status) : await res.json();
+    const receipt = (review.verifiedFrom ? assetEventReceipt.strict() : assetEventReceipt).parse(json);
+    if (!knownStatus || receipt.assetRevision !== review.expectedRevision + 1) throw new Error('Unexpected asset event receipt');
+    return { reference: review.asset, revision: receipt.assetRevision, category: review.category, event: receipt.id };
   }
   const res = review.kind === 'category-new'
     ? await response(categories(school), token, { code: review.code, label: review.label }, 'POST')
@@ -80,5 +98,5 @@ export async function submitAssetReview(token: string, school: string, review: A
     const id = review.kind === 'category-edit' ? review.category : review.asset;
     if (res.status !== 200 || receipt.id !== id || receipt.revision !== review.expectedRevision + 1) throw new Error('Unexpected exact asset write receipt');
   } else if (res.status !== 201 || receipt.revision !== 0) throw new Error('Unexpected creation receipt');
-  return { reference: receipt.id, revision: receipt.revision, category: review.kind === 'asset-label' || review.kind === 'asset-new' ? review.category : undefined };
+  return { reference: receipt.id, revision: receipt.revision, category: review.kind === 'asset-label' || review.kind === 'asset-new' ? review.category : undefined, event: undefined };
 }

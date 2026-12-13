@@ -45,7 +45,7 @@ export const assetReview = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('category-edit'), ...categoryEdit }),
   z.object({ kind: z.literal('asset-new'), ...assetNew }),
   z.object({ kind: z.literal('asset-label'), ...labelEdit }),
-  z.object({ kind: z.literal('asset-state'), ...stateEdit, operationId: id }),
+  z.object({ kind: z.literal('asset-state'), ...stateEdit, operationId: id, verifiedFrom: state.optional() }),
 ]);
 // Presentation-only context from the already verified catalogue. An older
 // or unusable hint must not change whether the exact detail can be read.

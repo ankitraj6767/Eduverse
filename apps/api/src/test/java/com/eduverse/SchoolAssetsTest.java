@@ -134,7 +134,11 @@ class SchoolAssetsTest {
             .andExpect(jsonPath("$.state").value("RETIRED"));
         act(put(exact+"/label"),MANAGE,"{\"label\":\"Retired rename\",\"expectedRevision\":5}").andExpect(status().isConflict());
         act(post(events),MANAGE,operation).andExpect(status().isOk()).andExpect(jsonPath("$.id").value(receipt.get("id").asText()));
-        var page=parse(act(get(events).param("limit","1"),READ,null).andExpect(status().isOk())
+        // Corroborate the original receipt, not the newer current asset state:
+        // revision 1 was a label edit, and three later state events already exist.
+        var page=parse(act(get(events).param("after","1").param("limit","1"),READ,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(receipt.get("id").asText()))
             .andExpect(jsonPath("$[0].assetRevision").value(2)).andExpect(jsonPath("$[0].beforeState").value("AVAILABLE"))
             .andExpect(jsonPath("$[0].afterState").value("OUT_OF_SERVICE")).andExpect(jsonPath("$[0].changedOn").value(today.toString())));
         assertThat(page.toString()).doesNotContain(MANAGE,key.toString(),"operationId","actorSubject","purchasePrice");
