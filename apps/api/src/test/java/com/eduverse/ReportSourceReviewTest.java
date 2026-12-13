@@ -38,11 +38,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class ReportSourceReviewTest {
     private static final UUID MAIN=id(1), WILLOW=id(2), GATES=id(3), EMPTY=id(4), ATTEND=id(5), RACE=id(6), INTEGRITY=id(7),
-        STALE_CAPTURE=id(18);
+        STALE_CAPTURE=id(18), DUAL_SOURCE=id(19), DUAL_PEER=id(21), DUAL_SIBLING=id(22);
     private static final UUID YEAR=id(8), TERM=id(9), CLASS=id(10), STUDENT=id(11), SUBJECT=id(12), EXAM=id(13), TEMPLATE=id(14);
-    private static final UUID REPORT_ROLE=id(15), EXAM_ROLE=id(16), APPROVAL_ROLE=id(17);
+    private static final UUID REPORT_ROLE=id(15), EXAM_ROLE=id(16), APPROVAL_ROLE=id(17), ATTENDANCE_READER=id(20);
     private static final String OP="synthetic-source-review-operator", REPORT_ONLY="synthetic-source-report-only",
-        APPROVER="synthetic-source-approver", FAMILY="synthetic-source-learner";
+        APPROVER="synthetic-source-approver", FAMILY="synthetic-source-learner",
+        DUAL_GUARDIAN="synthetic-dual-source-guardian", DUAL_WRONG_GUARDIAN="synthetic-dual-source-sibling-guardian";
     private static final String READY="CAPTURED_REFERENCES_DELIVERABLE", NEWER="NEWER_RELEASED_REFERENCE",
         WITHDRAWN="WITHDRAWN_REFERENCE", UNAVAILABLE="UNAVAILABLE";
     @Autowired MockMvc mvc;
@@ -55,7 +56,7 @@ class ReportSourceReviewTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(MAIN,WILLOW,GATES,EMPTY,ATTEND,RACE,INTEGRITY,STALE_CAPTURE)){
+        for(var school:List.of(MAIN,WILLOW,GATES,EMPTY,ATTEND,RACE,INTEGRITY,STALE_CAPTURE,DUAL_SOURCE,DUAL_PEER)){
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                 values('%1$s','report-source-%2$s','Synthetic release school','#164E63','UTC','en-IN',false);
@@ -93,6 +94,21 @@ class ReportSourceReviewTest {
             grant(school,APPROVAL_ROLE,"reports.cards.approve","academics.manage");
             assign(school,OP,REPORT_ROLE);assign(school,OP,EXAM_ROLE);
             assign(school,REPORT_ONLY,REPORT_ROLE);assign(school,APPROVER,APPROVAL_ROLE);
+            if(school.equals(DUAL_SOURCE)){
+                grant(school,ATTENDANCE_READER,"attendance.read");
+                assign(school,OP,ATTENDANCE_READER);
+            }
+            if(school.equals(DUAL_SOURCE)||school.equals(DUAL_PEER)){
+                execute("""
+                    insert into school_membership(school_id,subject)
+                        values('%1$s','%4$s'),('%1$s','%5$s');
+                    insert into student(school_id,id,student_number,display_name)
+                        values('%1$s','%3$s','SYN-OTHER','Synthetic sibling');
+                    insert into guardian_relationship(school_id,student_id,subject,verified_at)
+                        values('%1$s','%2$s','%4$s','2025-01-01T00:00:00Z'),
+                              ('%1$s','%3$s','%5$s','2025-01-01T00:00:00Z');
+                    """.formatted(school,STUDENT,DUAL_SIBLING,DUAL_GUARDIAN,DUAL_WRONG_GUARDIAN));
+            }
             execute("insert into student_account(school_id,student_id,subject) values('%s','%s','%s')".formatted(school,STUDENT,FAMILY));
         }
     }
@@ -129,6 +145,75 @@ class ReportSourceReviewTest {
         review(MAIN,"WITHDRAW",2,1);
         req(get(source(MAIN)).param("version","1"),OP,null).andExpect(status().isNotFound());
         req(get(source(MAIN)).param("version","2"),OP,null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void bothSourceUpdatesLeaveTheSameExactLinkedGuardianReleaseUnchanged()throws Exception{
+        var school=DUAL_SOURCE;
+        releaseMarkOne(school);
+        releaseFirstReport(school);
+        // A second school has the same year, term, learner, guardian and version,
+        // but a distinct independently visible pointer and released score.
+        req(put(mark(DUAL_PEER)),OP,"{\"status\":\"SCORED\",\"points\":63,\"expectedRevision\":0}")
+            .andExpect(status().isOk());
+        markState(DUAL_PEER,"APPROVE",1,1);
+        markState(DUAL_PEER,"RELEASE",2,1);
+        releaseFirstReport(DUAL_PEER);
+        long before=auditCount(school), peerBefore=auditCount(DUAL_PEER);
+        var selected=linkedReleaseOne(school);
+        var peer=linkedReleaseOne(DUAL_PEER);
+        assertThat(peer).isNotEqualTo(selected);
+        exactGuardian(DUAL_PEER,DUAL_GUARDIAN,peer)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.exams[0].points").value(63));
+        markers(school,OP,1,READY,"CAPTURED_ROWS_MATCH",true);
+        var released=json.readTree(exactGuardian(school,DUAL_GUARDIAN,selected)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.exams[0].points").value(71))
+            .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
+            .andExpect(jsonPath("$.attendance[0].recordedDays").value(1))
+            .andReturn().getResponse().getContentAsString());
+        assertThat(auditCount(school)).isEqualTo(before);
+
+        // Change one existing fictional source row without recapturing the report.
+        try(var connection=db(); var update=connection.prepareStatement("""
+            update class_attendance set status='ABSENT',revision=2
+            where school_id=? and year_id=? and class_id=? and student_id=?
+                and session_date=date '2025-02-01' and status='PRESENT' and revision=1
+            """)){
+            update.setObject(1,school);update.setObject(2,YEAR);
+            update.setObject(3,CLASS);update.setObject(4,STUDENT);
+            assertThat(update.executeUpdate()).isOne();
+        }
+        before=auditCount(school);
+        markers(school,OP,1,READY,"CAPTURED_ROWS_DIFFER",true);
+        assertThat(exactGuardianBody(school,selected)).isEqualTo(released);
+        assertThat(auditCount(school)).isEqualTo(before);
+
+        req(put(mark(school)),OP,"{\"status\":\"SCORED\",\"points\":88,\"expectedRevision\":3}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(2));
+        markState(school,"APPROVE",4,2);
+        markState(school,"RELEASE",5,2);
+        // One exact read must report both independent changes, with no resave or report release.
+        before=auditCount(school);
+        markers(school,OP,1,NEWER,"CAPTURED_ROWS_DIFFER",true);
+        markers(school,OP,1,NEWER,"NOT_VERSIONED");
+        assertThat(exactGuardianBody(school,selected)).isEqualTo(released);
+        assertThat(auditCount(school)).isEqualTo(before);
+
+        // A private new capture is not a new release, and cannot be used in this reader.
+        draftReport(school,1);
+        before=auditCount(school);
+        req(get(source(school)).param("version","2").param("compareAttendance","true"),OP,null)
+            .andExpect(status().isNotFound());
+        markers(school,OP,1,NEWER,"CAPTURED_ROWS_DIFFER",true);
+        assertThat(linkedReleaseOne(school)).isEqualTo(selected);
+        assertThat(exactGuardianBody(school,selected)).isEqualTo(released);
+        assertGuardianRefusal(exactGuardian(school,DUAL_WRONG_GUARDIAN,selected));
+        assertGuardianRefusal(exactGuardian(DUAL_PEER,DUAL_GUARDIAN,selected));
+        assertThat(auditCount(school)).isEqualTo(before);
+        assertThat(auditCount(DUAL_PEER)).isEqualTo(peerBefore);
     }
 
     @Test
@@ -285,13 +370,45 @@ class ReportSourceReviewTest {
     }
 
     private Void markers(UUID school,String actor,long version,String exam,String attendance)throws Exception{
-        JsonNode body=json.readTree(req(get(source(school)).param("version",""+version),actor,null).andExpect(status().isOk())
+        return markers(school,actor,version,exam,attendance,false);
+    }
+
+    private Void markers(UUID school,String actor,long version,String exam,String attendance,boolean compareAttendance)throws Exception{
+        var request=get(source(school)).param("version",""+version);
+        if(compareAttendance)request.param("compareAttendance","true");
+        JsonNode body=json.readTree(req(request,actor,null).andExpect(status().isOk())
             .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.version").value(version))
             .andExpect(jsonPath("$.examSources").value(exam)).andExpect(jsonPath("$.attendanceSources").value(attendance))
             .andReturn().getResponse().getContentAsString());
         var names=new ArrayList<String>();body.fieldNames().forEachRemaining(names::add);
         assertThat(names).containsExactlyInAnyOrder("version","examSources","attendanceSources");
         return null;
+    }
+    private UUID linkedReleaseOne(UUID school)throws Exception{
+        var listed=json.readTree(req(get(school(school)+"/my-report-cards/children/"+STUDENT),DUAL_GUARDIAN,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].yearId").value(YEAR.toString()))
+            .andExpect(jsonPath("$[0].termId").value(TERM.toString()))
+            .andExpect(jsonPath("$[0].version").value(1))
+            .andReturn().getResponse().getContentAsString());
+        return UUID.fromString(listed.get(0).path("cursor").asText());
+    }
+    private ResultActions exactGuardian(UUID school,String actor,UUID cursor)throws Exception{
+        return req(get(family(school)+"/children/"+STUDENT+"/exact")
+            .header("X-Eduverse-Report-Cursor",cursor.toString()).header("X-Eduverse-Report-Version","1"),actor,null);
+    }
+    private JsonNode exactGuardianBody(UUID school,UUID cursor)throws Exception{
+        return json.readTree(exactGuardian(school,DUAL_GUARDIAN,cursor)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andReturn().getResponse().getContentAsString());
+    }
+    private void assertGuardianRefusal(ResultActions response)throws Exception{
+        response.andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").doesNotExist())
+            .andExpect(jsonPath("$.studentName").doesNotExist())
+            .andExpect(jsonPath("$.attendance").doesNotExist())
+            .andExpect(jsonPath("$.exams").doesNotExist());
     }
     private void pdf(UUID school,long version)throws Exception{
         var result=req(get(family(school)+"/pdf").param("version",""+version),FAMILY,null);
