@@ -66,7 +66,10 @@ class _CoverProofAdapter extends DirectoryAdapter {
   _CoverProofAdapter(super.reply);
 
   String? pointCacheControl = 'no-store';
-  bool rangedPoint = false;
+  bool rangedPoint = false, rangedList = false;
+  int? stalledListStatus;
+  StreamController<Uint8List>? stalledBody;
+  final stalledCleanup = Completer<void>();
 
   @override
   Future<ResponseBody> fetch(
@@ -74,13 +77,29 @@ class _CoverProofAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
+    if (options.path == _mine && stalledListStatus != null) {
+      requests.add(options);
+      final body = StreamController<Uint8List>(
+        onCancel: () => stalledCleanup.future,
+      );
+      stalledBody = body;
+      body.add(Uint8List.fromList([91])); // '[' with no end or continuation.
+      return ResponseBody(
+        body.stream,
+        stalledListStatus!,
+        headers: {
+          'content-type': ['application/json'],
+          'cache-control': ['no-store'],
+        },
+      );
+    }
     final response = await super.fetch(options, data, cancel);
     final point = options.path.startsWith('$_mine/occurrences/');
     final cacheControl = point ? pointCacheControl : 'no-store';
     if (cacheControl != null) {
       response.headers['cache-control'] = [cacheControl];
     }
-    if (point && rangedPoint) {
+    if ((point && rangedPoint) || (options.path == _mine && rangedList)) {
       response.headers['Content-Range'] = ['bytes 0-4/10'];
     }
     return response;
@@ -456,6 +475,125 @@ void main() {
     },
   );
 
+  testWidgets('partial cover page is unavailable, not an empty schedule', (
+    tester,
+  ) async {
+    var complete = false;
+    final adapter = _CoverProofAdapter((request) {
+      if (request.path == _mine) {
+        return complete ? (200, <Object?>[]) : (206, <Object?>[]);
+      }
+      return _standard(request);
+    });
+    await open(tester, adapter);
+    await tap(tester, 'Show my confirmed cover');
+    expect(
+      find.text('Confirmed teacher cover could not be loaded'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('No confirmed cover is visible for these dates.'),
+      findsNothing,
+    );
+    final original = adapter.requests.where((r) => r.path == _mine).single;
+    complete = true;
+    await tap(tester, 'Try again');
+    expect(
+      find.text('No confirmed cover is visible for these dates.'),
+      findsOneWidget,
+    );
+    final attempts = adapter.requests.where((r) => r.path == _mine).toList();
+    expect(attempts, hasLength(2));
+    expect(attempts.last.queryParameters, original.queryParameters);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('ranged cover page hides rows and retries the same cursor', (
+    tester,
+  ) async {
+    final exactRow = {..._cover(51), 'subjectLabel': 'Synthetic later cover'};
+    final adapter = _CoverProofAdapter((request) {
+      if (request.path != _mine) return _standard(request);
+      return request.queryParameters['after'] == null
+          ? (200, List.generate(50, (index) => _cover(index + 1)))
+          : (200, [exactRow]);
+    });
+    await open(tester, adapter);
+    await tap(tester, 'Show my confirmed cover');
+    adapter.rangedList = true;
+    await tap(tester, 'Next page');
+    expect(
+      find.text('Confirmed teacher cover could not be loaded'),
+      findsOneWidget,
+    );
+    expect(find.text('Synthetic later cover'), findsNothing);
+    expect(find.text('Synthetic math cover'), findsNothing);
+    final original = adapter.requests.where((r) => r.path == _mine).last;
+    expect(original.queryParameters['after'], _id(50));
+    adapter.rangedList = false;
+    await tap(tester, 'Try again');
+    await tester.scrollUntilVisible(
+      find.text('Synthetic later cover').hitTestable(),
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Synthetic later cover'), findsOneWidget);
+    final attempts = adapter.requests.where((r) => r.path == _mine).toList();
+    expect(attempts, hasLength(3));
+    expect(attempts.last.queryParameters, original.queryParameters);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  for (final status in [206, 200]) {
+    testWidgets(
+      'stalled cover body $status never holds cleanup or shows absence',
+      (tester) async {
+        final adapter = _CoverProofAdapter(_standard)
+          ..stalledListStatus = status;
+        addTearDown(() {
+          adapter.stalledCleanup.complete();
+          if (adapter.stalledBody case final body?) unawaited(body.close());
+        });
+        await open(tester, adapter);
+        await tap(tester, 'Show my confirmed cover', settle: false);
+        for (var i = 0; i < 25 && adapter.stalledBody == null; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(adapter.stalledBody, isNotNull);
+        if (status == 200) await tester.pump(const Duration(seconds: 16));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Confirmed teacher cover could not be loaded'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('No confirmed cover is visible for these dates.'),
+          findsNothing,
+        );
+        expect(adapter.stalledCleanup.isCompleted, isFalse);
+        final request = adapter.requests.where((r) => r.path == _mine).single;
+        expect(request.cancelToken?.isCancelled, isTrue);
+      },
+    );
+  }
+
+  testWidgets('denied own cover retains hard access denial, not a retry', (
+    tester,
+  ) async {
+    final adapter = _CoverProofAdapter(
+      (request) => request.path == _mine ? (403, null) : _standard(request),
+    );
+    await open(tester, adapter);
+    await tap(tester, 'Show my confirmed cover');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing);
+    expect(
+      find.text('No confirmed cover is visible for these dates.'),
+      findsNothing,
+    );
+    expect(adapter.requests.where((r) => r.path == _mine), hasLength(1));
+  });
+
   testWidgets(
     'app lock cancels pending coverage and does not restore private rows after resume',
     (tester) async {
@@ -509,53 +647,56 @@ void main() {
     expect(point.every((r) => r.method == 'GET' && !r.followRedirects), isTrue);
   });
 
-  test('incomplete, public and wrong occurrence bodies never qualify', () async {
-    const zero = '00000000-0000-0000-0000-000000000000';
-    final original = {..._cover(1), 'id': zero};
-    final exact = _point(zero);
-    (int, Object?) answer = (200, original);
-    final adapter = _CoverProofAdapter((r) {
-      if (r.path == exact) {
-        expect(r.queryParameters, isEmpty);
-        return answer;
+  test(
+    'incomplete, public and wrong occurrence bodies never qualify',
+    () async {
+      const zero = '00000000-0000-0000-0000-000000000000';
+      final original = {..._cover(1), 'id': zero};
+      final exact = _point(zero);
+      (int, Object?) answer = (200, original);
+      final adapter = _CoverProofAdapter((r) {
+        if (r.path == exact) {
+          expect(r.queryParameters, isEmpty);
+          return answer;
+        }
+        if (r.path == _mine) return (200, [original]);
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final dates = await todayDates();
+      final list = await directory.myTeacherCover(school, dates);
+      final item = list.occurrences.single;
+      Future<OwnTeacherCover?> recheck() =>
+          directory.recheckOwnTeacherCover(school, dates, item);
+      expect(await recheck(), isNotNull);
+      answer = (206, original);
+      await expectLater(recheck(), invalid);
+      answer = (200, original);
+      adapter.rangedPoint = true;
+      await expectLater(recheck(), invalid);
+      adapter.rangedPoint = false;
+      for (final cache in [null, 'public, no-store', 'x="a,no-store,b"']) {
+        adapter.pointCacheControl = cache;
+        await expectLater(recheck(), invalid);
       }
-      if (r.path == _mine) return (200, [original]);
-      return _standard(r);
-    });
-    await signIn(adapter);
-    final dates = await todayDates();
-    final list = await directory.myTeacherCover(school, dates);
-    final item = list.occurrences.single;
-    Future<OwnTeacherCover?> recheck() =>
-        directory.recheckOwnTeacherCover(school, dates, item);
-    expect(await recheck(), isNotNull);
-    answer = (206, original);
-    await expectLater(recheck(), invalid);
-    answer = (200, original);
-    adapter.rangedPoint = true;
-    await expectLater(recheck(), invalid);
-    adapter.rangedPoint = false;
-    for (final cache in [null, 'public, no-store', 'x="a,no-store,b"']) {
-      adapter.pointCacheControl = cache;
+      adapter.pointCacheControl = 'private, no-store';
+      for (final body in [
+        [original],
+        {...original, 'termId': _id(995)},
+        {...original, 'coverOn': '2028-03-01'},
+        {...original, 'endsAt': '10:05'},
+        {...original, 'teacherSubject': 'not the selected recipient'},
+        _cover(2),
+      ]) {
+        answer = (200, body);
+        await expectLater(recheck(), invalid);
+      }
+      answer = (404, null);
+      expect(await recheck(), isNull);
+      adapter.pointCacheControl = null;
       await expectLater(recheck(), invalid);
-    }
-    adapter.pointCacheControl = 'private, no-store';
-    for (final body in [
-      [original],
-      {...original, 'termId': _id(995)},
-      {...original, 'coverOn': '2028-03-01'},
-      {...original, 'endsAt': '10:05'},
-      {...original, 'teacherSubject': 'not the selected recipient'},
-      _cover(2),
-    ]) {
-      answer = (200, body);
-      await expectLater(recheck(), invalid);
-    }
-    answer = (404, null);
-    expect(await recheck(), isNull);
-    adapter.pointCacheControl = null;
-    await expectLater(recheck(), invalid);
-  });
+    },
+  );
 
   test('exact scope fails without fallback or auth retry', () async {
     final exact = _point(_id(1));
@@ -590,32 +731,39 @@ void main() {
     ]);
   });
 
-  test('late capability loss prevents a valid point response from rendering', () async {
-    var mayCover = true;
-    final exact = _point(_id(1));
-    final adapter = _CoverProofAdapter((r) {
-      if (r.path == _cap) return (200, _capability(cover: mayCover));
-      if (r.path == exact) {
-        mayCover = false;
-        return (200, _cover(1));
-      }
-      return _standard(r);
-    });
-    await signIn(adapter);
-    final dates = await todayDates();
-    final listed = await directory.myTeacherCover(school, dates);
-    final before = adapter.requests.length;
-    await expectLater(
-      directory.recheckOwnTeacherCover(school, dates, listed.occurrences.single),
-      forbidden,
-    );
-    expect(adapter.requests.skip(before).map((r) => r.path), [
-      _cap,
-      _profile,
-      exact,
-      _cap,
-    ]);
-  });
+  test(
+    'late capability loss prevents a valid point response from rendering',
+    () async {
+      var mayCover = true;
+      final exact = _point(_id(1));
+      final adapter = _CoverProofAdapter((r) {
+        if (r.path == _cap) return (200, _capability(cover: mayCover));
+        if (r.path == exact) {
+          mayCover = false;
+          return (200, _cover(1));
+        }
+        return _standard(r);
+      });
+      await signIn(adapter);
+      final dates = await todayDates();
+      final listed = await directory.myTeacherCover(school, dates);
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.recheckOwnTeacherCover(
+          school,
+          dates,
+          listed.occurrences.single,
+        ),
+        forbidden,
+      );
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _cap,
+        _profile,
+        exact,
+        _cap,
+      ]);
+    },
+  );
 
   testWidgets(
     'exact recheck clears the range row and a missing occurrence does not infer cancellation',
@@ -634,14 +782,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Cover occurrence'), findsOneWidget);
       expect(
-        find.text('This occurrence could not be verified as your confirmed cover.'),
+        find.text(
+          'This occurrence could not be verified as your confirmed cover.',
+        ),
         findsOneWidget,
       );
       expect(find.text('Synthetic math cover'), findsNothing);
-      expect(
-        adapter.requests.where((r) => r.path == exact),
-        hasLength(1),
-      );
+      expect(adapter.requests.where((r) => r.path == exact), hasLength(1));
     },
   );
 }

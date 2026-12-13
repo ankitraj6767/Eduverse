@@ -247,17 +247,45 @@ extension TeacherCoverDirectory on SchoolDirectory {
   }) async {
     if (after != null && !dates._sameQuery(after._dates)) throw _forbidden;
     await _proveTeacherCover(school, dates, cancel);
-    final occurrences = await _get(
-      _ownCoverPath(school),
-      query: {
-        'from': _schoolDatePath(dates.from),
-        'to': _schoolDatePath(dates.to),
-        'limit': SchoolDirectory.pageSize,
-        'after': ?after?._last,
-      },
-      cancel: cancel,
-      badRequest: _invalidDate,
-      parse: (row) => OwnTeacherCover._parse(dates, row),
+    // Reject incomplete headers before consuming a bounded cover response.
+    // A partial list can never establish that no cover was assigned.
+    final occurrences = await _withStaffFollowupTransport(
+      cancel ?? CancelToken(),
+      (request) =>
+          _read<List<OwnTeacherCover>>(
+            _ownCoverPath(school),
+            query: {
+              'from': _schoolDatePath(dates.from),
+              'to': _schoolDatePath(dates.to),
+              'limit': SchoolDirectory.pageSize,
+              'after': ?after?._last,
+            },
+            cancel: request,
+            badRequest: _invalidDate,
+            requireCompleteResponse: true,
+            requireExactUtf8JsonMediaType: true,
+            rawJsonByteLimit: 64 * 1024,
+            parse: (raw) {
+              if (raw is! String) throw _invalid;
+              final decoded = jsonDecode(raw);
+              if (decoded is! List ||
+                  decoded.length > SchoolDirectory.pageSize) {
+                throw _invalid;
+              }
+              return List<OwnTeacherCover>.unmodifiable(
+                decoded.map((row) {
+                  if (row is! Map<String, Object?>) throw _invalid;
+                  return OwnTeacherCover._parse(dates, row);
+                }),
+              );
+            },
+          ).timeout(
+            const Duration(seconds: 15),
+            onTimeout: () {
+              request.cancel();
+              throw _unavailable;
+            },
+          ),
     );
     if (occurrences.length > SchoolDirectory.pageSize) throw _invalid;
     var last = after?._last;
