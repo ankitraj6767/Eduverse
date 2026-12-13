@@ -4650,7 +4650,20 @@ const requestHandler = async (request, response) => {
           return { studentId: id, studentNumber, displayName, status: mark?.status ?? null, revision: mark?.revision ?? null };
         }));
     }
-    // Deliberately do not simulate the legacy marks page: browser attendance must use the joined roster.
+    // Recovery alone uses the marks-only native GET. Keep the ordinary
+    // attendance screens on the roster and require the independent read actor.
+    if (request.method === 'GET' && !studentId && key === correctionFixtureKey) {
+      if (request.headers.authorization !== 'Bearer ' + accessToken) return json(403, {});
+      const limits = path.searchParams.getAll('limit');
+      const after = path.searchParams.getAll('after');
+      if (limits.length !== 1 || limits[0] !== '1' || after.length !== 1 ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(after[0])) return json(400, {});
+      const next = [...bucket.values()].filter((mark) => mark.studentId > after[0])
+        .sort((a, b) => a.studentId < b.studentId ? -1 : a.studentId > b.studentId ? 1 : 0)[0];
+      response.setHeader('Cache-Control', 'no-store');
+      return json(200, next ? [next] : []);
+    }
+    // General attendance browser flows must still use the joined roster.
     if (request.method !== 'PUT' || !studentId || studentId === 'roster') return json(405, {});
     if (date > '2026-11-26') return json(400, {});
     if (placements.get(yearId + ':' + studentId) !== classId) return json(404, {});
