@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { response } from './api';
 import { linkedChildren } from './guardian-api';
 import {
-  FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportCard, familyReportSummary, parseReleasedReportPage, type FamilyReportSummary,
+  FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportCard, familyReportSummary, orderedLinkedReportChildren, parseReleasedReportPage, type FamilyReportSummary,
 } from './family-report-card-contracts';
 
 const root = (school: string) => '/api/v1/schools/' + z.uuid().parse(school);
@@ -14,13 +14,7 @@ function isCompleteReportJson(result: Response) {
 }
 export async function reportLinkedChildren(token: string, school: string, after?: string, size?: number) {
   const rows = await linkedChildren(token, school, after, size, { requireCompleteResponse: true });
-  // Match the existing database's after-exclusive UUID order, including the lookahead.
-  let previous = after?.toLowerCase();
-  for (const { studentId } of rows) {
-    const id = studentId.toLowerCase();
-    if (previous !== undefined && id <= previous) throw new Error('Unexpected linked report learner page');
-    previous = id;
-  }
+  if (!orderedLinkedReportChildren(rows, after)) throw new Error('Unexpected linked report learner page');
   return rows;
 }
 

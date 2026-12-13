@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { schoolIdSchema } from '../lib/contracts.ts';
 import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
+import * as familyReportContracts from '../lib/family-report-card-contracts.ts';
 import { memberRecognitionUrl } from '../lib/member-recognition-contracts.ts';
 import { libraryReservationUrl } from '../lib/member-library-reservation-contracts.ts';
 import * as conferenceContracts from '../lib/member-conference-contracts.ts';
@@ -59,6 +60,7 @@ function fixture(linked: Child[], config: {recognition?: boolean; reservations?:
     '../../../../lib/auth': {key: () => 'synthetic-key', async sessionToken() {return config.signedOut ? null : syntheticToken;}},
     '../../../../lib/contracts': {schoolIdSchema},
     '../../../../lib/guardian-contracts': {CHILD_PAGE_SIZE},
+    '../../../../lib/family-report-card-contracts': familyReportContracts,
     '../../../../lib/guardian-api': {
       async linkedChildren(token: string, id: string, cursor: string | undefined, size: number, options: unknown) {
         calls.push(['linked', token, id, cursor]);
@@ -190,7 +192,10 @@ test('a page-local ordinal distinguishes duplicate spoken names without using an
   assert.match(html, /aria-label="View positive recognition for Alex Example, linked student 1 on this page"/);
   assert.match(html, /aria-label="View positive recognition for Alex Example, linked student 2 on this page"/);
   assert.match(html, /aria-label="View library reservations for Other Learner"/);
-  assert(!profiles.some(({studentId}) => html.includes(studentId)));
+  // Existing sealed links and visible/accessibility text still never include a raw ID.
+  const elsewhere=profiles.reduce((text,{studentId})=>text.replace(
+    familyReportContracts.familyReportUrl(school,{mode:'children',child:studentId}).replaceAll('&','&amp;'),''),html);
+  assert(!profiles.some(({studentId}) => elsewhere.includes(studentId)));
 });
 
 test('empty or capability-limited views do not gain actions, and unchanged membership checks run before any delegated links', async () => {
@@ -336,5 +341,37 @@ test('a verified later linked-child row opens that child’s existing conference
   assert.deepEqual(disabled,reads.slice(0,2));
   for(const conferences of [false,new ApiError(503)]){
     assert.doesNotMatch(await fixture([selected],{conferences}).render(originCursor),/View conferences/);
+  }
+});
+
+test('a complete current guardian page opens the same child report selection with no eager report reads',async()=>{
+  const anchor=child(10,'First page anchor').studentId;
+  const profiles=[child(11,'Same Name'),child(12,'Same  Name')];
+  const f=fixture(profiles);
+  const html=await f.render(anchor);
+  const choices=Array.from(html.matchAll(/href="([^"]+)" aria-label="(View released reports for [^"]+)">View released reports<\/a>/g));
+  assert.equal(choices.length,2);
+  choices.forEach((choice,index)=>{
+    const url=new URL(choice[1]!.replaceAll('&amp;','&'),'https://fixture.example');
+    assert.equal(url.pathname,'/workspace/'+school+'/my-report-cards');
+    assert.deepEqual(Object.fromEntries(url.searchParams),{mode:'children',child:profiles[index]!.studentId,childAfter:anchor});
+    assert.equal(choice[2],'View released reports for Same Name, linked student '+(index+1)+' on this page');
+  });
+  assert.deepEqual(f.rosterReads,Array.from({length:2},()=>[syntheticToken,school,anchor,CHILD_PAGE_SIZE+1,{requireCompleteResponse:true}]));
+  assert.deepEqual(f.calls,[['memberships',syntheticToken],['linked',syntheticToken,school,anchor],['transport',syntheticToken,school],
+    ['library',syntheticToken,school],['recognition',syntheticToken,school],['linked',syntheticToken,school,anchor]]);
+});
+
+test('no report action survives changed, incomplete or invalid linked-child roster evidence',async()=>{
+  const a=child(11,'First linked learner'),b=child(12,'Second linked learner'),cursor=child(10,'Page anchor').studentId;
+  for(const f of [
+    fixture([a,b],{rechecked:[b]}),
+    fixture([a,b],{rechecked:new ApiError(502)}),
+    fixture([a,b],{rechecked:[a,{...b,displayName:'Changed learner'}]}),
+    fixture([a,a]),
+    fixture([b,a]),
+    fixture([child(9,'On an earlier page'),b]),
+  ]){
+    assert.doesNotMatch(await f.render(cursor),/View released reports|my-report-cards/);
   }
 });

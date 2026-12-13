@@ -10,6 +10,7 @@ import ts from 'typescript';
 import * as calendar from '../lib/calendar-event-contracts.ts';
 import { schoolIdSchema } from '../lib/contracts.ts';
 import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
+import * as reportContracts from '../lib/family-report-card-contracts.ts';
 import * as stop from '../lib/member-transport-contracts.ts';
 import * as stopTicket from '../lib/member-transport-ticket.ts';
 import * as trips from '../lib/member-transport-trip-contracts.ts';
@@ -118,6 +119,7 @@ function fixture(options: Options={}) {
       calls.push(['links',token,school,after,limit]); return options.linked===false ? [] : [child,peer];
     }},
     'guardian-contracts':{CHILD_PAGE_SIZE},
+    'family-report-card-contracts':reportContracts,
     'member-transport-api':stopApi,'member-transport-contracts':stop,'member-transport-ticket':stopTicket,
     'member-transport-trip-api':tripApi,'member-transport-trip-contracts':trips,'member-transport-trip-ticket':tripTicket,
     'student-homework-api':{ownStudent:async (token:string,school:string)=>{

@@ -68,6 +68,17 @@ export function parseReleasedReportPage(value: unknown, after?: string): FamilyR
 export function matchesReleasedSummary(summary: FamilyReportSummary, report: FamilyReportCard) {
   return report.version === summary.version && report.termLabel === summary.termLabel && report.templateLabel === summary.templateLabel;
 }
+// Match the existing database's after-exclusive UUID order, including the lookahead.
+export function orderedLinkedReportChildren(rows: readonly {studentId:string}[], after?: string) {
+  let previous = after?.toLowerCase();
+  for (const {studentId} of rows) {
+    const id = studentId.toLowerCase();
+    if (previous !== undefined && id <= previous) return false;
+    previous = id;
+  }
+  return true;
+}
+
 export function familyReportUrl(schoolId: string, values: FamilyReportQuery = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value !== undefined) params.set(key, String(value));

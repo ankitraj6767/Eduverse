@@ -17,6 +17,7 @@ import { memberTransportEnabled } from '../../../../lib/member-transport-api';
 import { memberTransportUrl } from '../../../../lib/member-transport-contracts';
 import { sealTransportSelection } from '../../../../lib/member-transport-ticket';
 import { linkedChildren } from '../../../../lib/guardian-api';
+import { familyReportUrl, orderedLinkedReportChildren } from '../../../../lib/family-report-card-contracts';
 import { CHILD_PAGE_SIZE } from '../../../../lib/guardian-contracts';
 import { EduverseMark } from '../../../mark';
 import { LinkedChildrenHistoryGuard } from './history-guard';
@@ -27,6 +28,7 @@ const recognitionAction = 'View positive recognition';
 const reservationAction = 'View library reservations';
 const conferenceAction = 'View conferences';
 const transportAction = 'View transport stop';
+const reportAction = 'View released reports';
 
 export default async function ChildrenPage({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<{ after?: string }>;
@@ -86,6 +88,7 @@ export default async function ChildrenPage({ params, searchParams }: {
   const sameRoster = children !== null && children.length === rows.length &&
     children.every(({studentId, displayName}, index) =>
       studentId === rows[index]?.studentId && displayName === rows[index]?.displayName);
+  const canOpenReportChoices = sameRoster && orderedLinkedReportChildren(children, after);
   const spokenNames = visibleChildren.map(({displayName}) => displayName.normalize('NFC').trim().replace(/\s+/gu, ' '));
   const nameCounts = new Map<string, number>();
   for (const name of spokenNames) {
@@ -120,6 +123,9 @@ export default async function ChildrenPage({ params, searchParams }: {
               aria-label={reservationAction + ' for ' + label}>{reservationAction}</a>}
             {sameRoster && childConferences[index] && <a className="button secondary" href={childConferences[index]}
               aria-label={conferenceAction + ' for ' + label}>{conferenceAction}</a>}
+            {canOpenReportChoices && <a className="button secondary" referrerPolicy="no-referrer"
+              href={familyReportUrl(school.id,{mode:'children',child:child.studentId,childAfter:after})}
+              aria-label={reportAction + ' for ' + label}>{reportAction}</a>}
             {sameRoster && childStops[index] && <a className="button secondary" href={childStops[index]}
               aria-label={transportAction + ' for ' + label}>{transportAction}</a>}
           </li>;
