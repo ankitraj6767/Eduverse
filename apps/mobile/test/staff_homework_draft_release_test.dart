@@ -27,6 +27,8 @@ const _tasks =
     '/api/v1/schools/$schoolId/academic-years/$firstId/classes/$firstClassId/homework';
 const _answers = '$_tasks/$_homework/submissions';
 const _feedback = '$_answers/$_learner/feedback';
+const _taskPageCursor = '887d917d-3da8-42dc-879c-000000000012';
+const _brief = 'Explain the observations.';
 
 class _TeacherHomeworkAdapter implements HttpClientAdapter {
   final requests = <RequestOptions>[];
@@ -41,6 +43,8 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
   bool loseSaveReply = false;
   bool loseReleaseReply = false;
   bool mismatchReleaseTime = false;
+  bool twoTaskPages = false;
+  String? briefFault;
   bool published = false;
   int version = 2;
   int answerRevision = 4;
@@ -106,19 +110,37 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
     }
     if (path == myClassesPath) return send([if (assigned) firstAssignment]);
     if (path == _tasks) {
-      return send([
-        {
-          'id': _homework,
-          'termId': '887d917d-3da8-42dd-879c-000000000010',
-          'subjectId': '887d917d-3da8-42dd-879c-000000000011',
-          'subjectLabel': 'Science',
-          'title': 'Fictional pool observations',
-          'instructions': 'Explain the observations.',
-          'dueOn': '2026-11-21',
-          'published': taskPublished,
-          'revision': taskPublished ? 1 : 2,
-        },
-      ]);
+      final exact = request.queryParameters['limit'] == 1;
+      final row = {
+        'id': exact && briefFault == 'intervening row'
+            ? '887d917d-3da8-42dc-879c-000000000013'
+            : _homework,
+        'termId': '887d917d-3da8-42dd-879c-000000000010',
+        'subjectId': exact && briefFault == 'same-title other subject'
+            ? '887d917d-3da8-42dd-879c-000000000016'
+            : '887d917d-3da8-42dd-879c-000000000011',
+        'subjectLabel': 'Science',
+        'title': 'Fictional pool observations',
+        'instructions': _brief,
+        'dueOn': '2026-11-21',
+        'published': taskPublished && !(exact && briefFault == 'withdrawn'),
+        'revision':
+            taskPublished && !(exact && briefFault == 'changed revision')
+            ? 1
+            : 2,
+      };
+      if (exact && briefFault == 'late class loss') assigned = false;
+      if (twoTaskPages && request.queryParameters['after'] == null) {
+        return send([
+          for (var i = 1; i <= 12; i++)
+            {
+              ...row,
+              'id': '887d917d-3da8-42dc-879c-${i.toString().padLeft(12, '0')}',
+              'title': 'Synthetic earlier homework $i',
+            },
+        ]);
+      }
+      return send([row], partial: exact && briefFault == 'ranged');
     }
     if (path == _answers) {
       if (request.queryParameters['limit'] == 1) {
@@ -241,112 +263,133 @@ void main() {
         cancel: CancelToken(),
       );
 
-  test('existing private draft save and separately requested release use exact revisions', () async {
-    final choice = await select();
-    final reviewed = await check(choice);
-    expect(reviewed.answer, 'This exact current answer.');
-    expect(reviewed.published, isFalse);
-    expect(adapter.writes, isEmpty);
-    final saved = await save(reviewed);
-    expect(saved.review.comment, 'Revised fictional feedback');
-    expect(saved.review.published, isFalse);
-    final first = adapter.writes.single;
-    expect(first.path, _feedback);
-    expect(first.data, {
-      'submissionRevision': 4,
-      'expectedRevision': 2,
-      'score': 3,
-      'maxScore': 5,
-      'comment': 'Revised fictional feedback',
-    });
-    expect(first.followRedirects, isFalse);
-    final released = await directory.releaseSavedStaffHomeworkDraft(
-      school,
-      saved,
-      cancel: CancelToken(),
-    );
-    expect(released.published, isTrue);
-    expect(adapter.writes.last.path, '$_feedback/publication');
-    expect(adapter.writes.last.data, {
-      'published': true,
-      'expectedRevision': 3,
-    });
-    expect(adapter.writes, hasLength(2));
-    expect(directory.canOfferExistingHomeworkWrite(school, released), isFalse);
-    await expectLater(
-      save(released),
-      _mutation(StaffHomeworkMutationIssue.alreadyAttempted),
-    );
-    expect(adapter.writes, hasLength(2));
-  });
+  test(
+    'existing private draft save and separately requested release use exact revisions',
+    () async {
+      final choice = await select();
+      final reviewed = await check(choice);
+      expect(reviewed.answer, 'This exact current answer.');
+      expect(reviewed.published, isFalse);
+      expect(adapter.writes, isEmpty);
+      final saved = await save(reviewed);
+      expect(saved.review.comment, 'Revised fictional feedback');
+      expect(saved.review.published, isFalse);
+      final first = adapter.writes.single;
+      expect(first.path, _feedback);
+      expect(first.data, {
+        'submissionRevision': 4,
+        'expectedRevision': 2,
+        'score': 3,
+        'maxScore': 5,
+        'comment': 'Revised fictional feedback',
+      });
+      expect(first.followRedirects, isFalse);
+      final released = await directory.releaseSavedStaffHomeworkDraft(
+        school,
+        saved,
+        cancel: CancelToken(),
+      );
+      expect(released.published, isTrue);
+      expect(adapter.writes.last.path, '$_feedback/publication');
+      expect(adapter.writes.last.data, {
+        'published': true,
+        'expectedRevision': 3,
+      });
+      expect(adapter.writes, hasLength(2));
+      expect(
+        directory.canOfferExistingHomeworkWrite(school, released),
+        isFalse,
+      );
+      await expectLater(
+        save(released),
+        _mutation(StaffHomeworkMutationIssue.alreadyAttempted),
+      );
+      expect(adapter.writes, hasLength(2));
+    },
+  );
 
-  test('foreign, replaced, ranged, unavailable or stale record does not offer an edit', () async {
-    final chosen = await select();
-    final before = adapter.requests.length;
-    await expectLater(
-      directory.checkStaffHomeworkDraft(foreign, chosen, cancel: CancelToken()),
-      throwsA(isA<DirectoryFailure>()),
-    );
-    expect(adapter.requests, hasLength(before));
-    adapter.substitute = true;
-    await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
-    expect(
-      adapter.requests.any((request) => request.path == _feedback),
-      isFalse,
-    );
-    adapter.substitute = false;
-    adapter.missing = true;
-    await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
-    adapter.missing = false;
-    adapter.ranged = true;
-    await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
-    adapter.ranged = false;
-    adapter.answerRevision = 5;
-    await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
-    expect(adapter.writes, isEmpty);
-  });
+  test(
+    'foreign, replaced, ranged, unavailable or stale record does not offer an edit',
+    () async {
+      final chosen = await select();
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.checkStaffHomeworkDraft(
+          foreign,
+          chosen,
+          cancel: CancelToken(),
+        ),
+        throwsA(isA<DirectoryFailure>()),
+      );
+      expect(adapter.requests, hasLength(before));
+      adapter.substitute = true;
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+      expect(
+        adapter.requests.any((request) => request.path == _feedback),
+        isFalse,
+      );
+      adapter.substitute = false;
+      adapter.missing = true;
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+      adapter.missing = false;
+      adapter.ranged = true;
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+      adapter.ranged = false;
+      adapter.answerRevision = 5;
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+      expect(adapter.writes, isEmpty);
+    },
+  );
 
-  test('lost save when server stored it leaves read-only recovery and no second write', () async {
-    final chosen = await select();
-    final first = await check(chosen);
-    adapter.loseSaveReply = true;
-    await expectLater(
-      save(first),
-      _mutation(StaffHomeworkMutationIssue.unconfirmed),
-    );
-    final checks = adapter.requests.length;
-    final current = await check(await select());
-    expect(current.comment, 'Revised fictional feedback');
-    expect(current.published, isFalse);
-    expect(directory.canOfferExistingHomeworkWrite(school, current), isFalse);
-    await expectLater(
-      save(current),
-      _mutation(StaffHomeworkMutationIssue.alreadyAttempted),
-    );
-    expect(
-      adapter.requests.skip(checks).every((request) => request.method == 'GET'),
-      isTrue,
-    );
-    expect(adapter.writes, hasLength(1));
-  });
+  test(
+    'lost save when server stored it leaves read-only recovery and no second write',
+    () async {
+      final chosen = await select();
+      final first = await check(chosen);
+      adapter.loseSaveReply = true;
+      await expectLater(
+        save(first),
+        _mutation(StaffHomeworkMutationIssue.unconfirmed),
+      );
+      final checks = adapter.requests.length;
+      final current = await check(await select());
+      expect(current.comment, 'Revised fictional feedback');
+      expect(current.published, isFalse);
+      expect(directory.canOfferExistingHomeworkWrite(school, current), isFalse);
+      await expectLater(
+        save(current),
+        _mutation(StaffHomeworkMutationIssue.alreadyAttempted),
+      );
+      expect(
+        adapter.requests
+            .skip(checks)
+            .every((request) => request.method == 'GET'),
+        isTrue,
+      );
+      expect(adapter.writes, hasLength(1));
+    },
+  );
 
-  test('grant loss during save reply suppresses acknowledgement and release eligibility', () async {
-    final chosen = await select();
-    final exact = await check(chosen);
-    adapter.writeStarted = Completer<void>();
-    adapter.completeReply = Completer<void>();
-    final pending = expectLater(
-      save(exact),
-      _mutation(StaffHomeworkMutationIssue.unconfirmed),
-    );
-    await adapter.writeStarted!.future;
-    adapter.granted = false;
-    adapter.completeReply!.complete();
-    await pending;
-    expect(adapter.writes, hasLength(1));
-    expect(adapter.published, isFalse);
-    await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
-  });
+  test(
+    'grant loss during save reply suppresses acknowledgement and release eligibility',
+    () async {
+      final chosen = await select();
+      final exact = await check(chosen);
+      adapter.writeStarted = Completer<void>();
+      adapter.completeReply = Completer<void>();
+      final pending = expectLater(
+        save(exact),
+        _mutation(StaffHomeworkMutationIssue.unconfirmed),
+      );
+      await adapter.writeStarted!.future;
+      adapter.granted = false;
+      adapter.completeReply!.complete();
+      await pending;
+      expect(adapter.writes, hasLength(1));
+      expect(adapter.published, isFalse);
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+    },
+  );
 
   test('release response cannot change the exact save timestamp', () async {
     final chosen = await select();
@@ -412,6 +455,112 @@ void main() {
       expect(adapter.writes, hasLength(2));
     },
   );
+
+  for (final fault in [
+    null,
+    'same-title other subject',
+    'changed revision',
+    'intervening row',
+    'withdrawn',
+    'late class loss',
+    'ranged',
+  ]) {
+    testWidgets(
+      'read exact published homework instructions without opening learner answers: ${fault ?? 'healthy'}',
+      (tester) async {
+        adapter.twoTaskPages = true;
+        adapter.briefFault = fault;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              workspaceProvider.overrideWithValue(
+                WorkspaceRuntime(session, directory),
+              ),
+            ],
+            child: const EduverseApp(initialLocation: '/workspace'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Oak Grove'));
+        await tester.pumpAndSettle();
+        Future<void> tap(String label) async {
+          final target = find.text(label).hitTestable();
+          await tester.scrollUntilVisible(
+            target,
+            150,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        await tap('My classes');
+        await tap('My assigned Grade One');
+        await tap('Review homework feedback drafts');
+        await tap('Next page');
+        expect(find.text('Fictional pool observations'), findsOneWidget);
+        expect(find.text(_brief), findsNothing);
+        expect(
+          adapter.requests.where(
+            (r) => r.path == _tasks && r.queryParameters['limit'] == 1,
+          ),
+          isEmpty,
+        );
+        const button =
+            'Check published instructions for Fictional pool observations';
+        expect(find.text(button), findsOneWidget);
+        await tap(button);
+        expect(
+          find.text(_brief),
+          fault == null ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text('Published homework instructions'),
+          fault == null ? findsOneWidget : findsNothing,
+        );
+        if (fault != null) {
+          expect(
+            find.text(
+              fault == 'late class loss'
+                  ? 'Access no longer available'
+                  : 'Published homework instructions could not be verified',
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(find.text(_homework, skipOffstage: false), findsNothing);
+        expect(
+          find.text('Exact fictional learner', skipOffstage: false),
+          findsNothing,
+        );
+        final exact = adapter.requests.singleWhere(
+          (r) => r.path == _tasks && r.queryParameters['limit'] == 1,
+        );
+        expect(exact.queryParameters, {'limit': 1, 'after': _taskPageCursor});
+        expect(
+          adapter.requests.where((r) => r.path.startsWith(_answers)),
+          isEmpty,
+        );
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        if (fault == null) {
+          await tap('Back to published homework');
+          expect(
+            adapter.requests
+                .where((r) => r.path == _tasks)
+                .last
+                .queryParameters,
+            {'limit': 12, 'after': _taskPageCursor},
+          );
+          expect(find.text('Fictional pool observations'), findsOneWidget);
+          expect(find.text(_brief), findsNothing);
+          expect(
+            adapter.requests.where((r) => r.path.startsWith(_answers)),
+            isEmpty,
+          );
+        }
+      },
+    );
+  }
 
   testWidgets(
     'ordinary My classes route separately confirms save and release',

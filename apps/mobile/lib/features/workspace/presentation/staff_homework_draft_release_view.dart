@@ -25,6 +25,8 @@ class _StaffHomeworkDraftReleaseViewState
   final _comment = TextEditingController();
 
   StaffHomeworkTask? _task;
+  StaffHomeworkTask? _instructionsTask;
+  ({StaffHomeworkCursor after, int page})? _taskPage;
   StaffHomeworkAnswerChoice? _selected;
   StaffHomeworkDraftReview? _draft;
   StaffHomeworkSavedDraft? _saved;
@@ -53,6 +55,10 @@ class _StaffHomeworkDraftReleaseViewState
   }
 
   bool _back() {
+    if (_instructionsTask != null) {
+      setState(() => _instructionsTask = null);
+      return true;
+    }
     if (_selected == null && _task == null) return false;
     _request?.cancel();
     setState(() {
@@ -229,9 +235,38 @@ class _StaffHomeworkDraftReleaseViewState
       final assigned = widget.assigned;
       final title =
           '${assigned.label} · Section ${assigned.section} · ${assigned.yearLabel}';
+      if (_instructionsTask case final task?) {
+        return _WorkspacePager<String, Never>(
+          key: ObjectKey(task),
+          load: (_, cancel) => directory.readStaffPublishedHomeworkInstructions(
+            school,
+            task,
+            cancel: cancel,
+          ),
+          signOut: widget.runtime.session.signOut,
+          errorTitle: 'Published homework instructions could not be verified',
+          content: (instructions, _, refresh, _) => _page([
+            _Heading('Published homework instructions', task.title),
+            Text(task.subject),
+            Text(
+              'Due ${MaterialLocalizations.of(context).formatFullDate(task.dueOn)} (school date).',
+            ),
+            Text(instructions),
+            OutlinedButton(
+              onPressed: refresh,
+              child: const Text('Recheck published instructions'),
+            ),
+            OutlinedButton(
+              onPressed: _back,
+              child: const Text('Back to published homework'),
+            ),
+          ]),
+        );
+      }
       final task = _task;
       if (task == null) {
         return _WorkspacePager<StaffHomeworkTaskPage, StaffHomeworkCursor>(
+          initialPosition: _taskPage,
           load: (after, cancel) => directory.staffHomeworkDraftTasks(
             school,
             assigned,
@@ -246,15 +281,32 @@ class _StaffHomeworkDraftReleaseViewState
               'Choose published homework with a submitted written answer.',
             ),
             for (final row in page.items)
-              ListTile(
-                title: Text(row.title),
-                subtitle: Text(row.subject),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _task = row),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ListTile(
+                    title: Text(row.title),
+                    subtitle: Text(row.subject),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => setState(() {
+                      _taskPage = null;
+                      _task = row;
+                    }),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => setState(() => _instructionsTask = row),
+                    child: Text(
+                      'Check published instructions for ${row.title}',
+                    ),
+                  ),
+                ],
               ),
             _WorkspacePageStart(
               page: number,
-              first: first,
+              first: () {
+                _taskPage = null;
+                first();
+              },
               label: 'Refresh homework',
             ),
             _WorkspacePageEnd(
@@ -262,7 +314,12 @@ class _StaffHomeworkDraftReleaseViewState
               empty: page.items.isEmpty
                   ? 'No published homework on this page.'
                   : null,
-              onNext: page.next == null ? null : () => next(page.next!),
+              onNext: page.next == null
+                  ? null
+                  : () {
+                      _taskPage = (after: page.next!, page: number + 1);
+                      next(page.next!);
+                    },
             ),
           ]),
         );

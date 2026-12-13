@@ -17,6 +17,8 @@ final class StaffHomeworkTask {
     this._id,
     this._after,
     this._revision,
+    this._termId,
+    this._subjectId,
     this.title,
     this.subject,
     this.dueOn,
@@ -25,6 +27,7 @@ final class StaffHomeworkTask {
   final String _id;
   final String? _after;
   final int _revision;
+  final String _termId, _subjectId;
   final String title;
   final String subject;
   final DateTime dueOn;
@@ -177,6 +180,7 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     Map<String, Object>? query,
     Map<String, Object>? body,
     required int limitBytes,
+    bool rejectEnvelopePromptly = false,
     void Function()? reserve,
   }) async {
     _requireHwScope(school, assigned, cancel);
@@ -222,7 +226,16 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
             );
       check();
       if (!_privateWholeHomeworkJson(response) || response.data == null) {
-        await response.data?.stream.listen((_) {}).cancel();
+        if (rejectEnvelopePromptly) {
+          // An invalid envelope is terminal. Never let a stalled response
+          // pipe keep the exact read in a loading state while it cancels.
+          if (response.data case final body?) {
+            unawaited(_discardInvalidHomeworkEnvelope(body));
+          }
+          if (!cancel.isCancelled) cancel.cancel();
+        } else {
+          await response.data?.stream.listen((_) {}).cancel();
+        }
         throw _invalid;
       }
       final raw = await readBoundedUtf8Body(
@@ -282,6 +295,8 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
             row.id,
             prior,
             row.revision,
+            row.termId,
+            row.subjectId,
             row.title,
             row.subject,
             row.due,
@@ -299,11 +314,12 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     );
   }
 
-  Future<void> _stillPublishedHw(
+  Future<_PublishedHomeworkWire> _stillPublishedHw(
     SchoolMembership school,
     StaffHomeworkTask task,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    bool instructionsRead = false,
+  }) async {
     final raw = await _hwWire(
       school,
       task._assigned,
@@ -311,8 +327,10 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
       cancel,
       query: {'limit': 1, 'after': ?task._after},
       limitBytes: 28 * 1024,
+      rejectEnvelopePromptly: instructionsRead,
     );
-    if (raw is! List<Object?> || raw.length != 1) throw _forbidden;
+    final unconfirmed = instructionsRead ? _invalid : _forbidden;
+    if (raw is! List<Object?> || raw.length != 1) throw unconfirmed;
     final row = _staffHwTaskRow(raw.single);
     if (row.id != task._id ||
         !row.published ||
@@ -320,8 +338,31 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
         row.title != task.title ||
         row.subject != task.subject ||
         row.due != task.dueOn) {
-      throw _forbidden;
+      throw unconfirmed;
     }
+    return row;
+  }
+
+  Future<String> readStaffPublishedHomeworkInstructions(
+    SchoolMembership school,
+    StaffHomeworkTask task, {
+    required CancelToken cancel,
+  }) async {
+    final assigned = task._assigned;
+    await _proveHwStaff(school, assigned, cancel);
+    final exact = await _stillPublishedHw(
+      school,
+      task,
+      cancel,
+      instructionsRead: true,
+    );
+    if (exact.termId != task._termId ||
+        exact.subjectId != task._subjectId ||
+        _staffHwUnsafeText.hasMatch(exact.instructions)) {
+      throw _invalid;
+    }
+    await _proveHwStaff(school, assigned, cancel);
+    return exact.instructions;
   }
 
   Future<StaffHomeworkAnswerPage> staffHomeworkSubmittedAnswers(
@@ -641,6 +682,14 @@ bool _privateWholeHomeworkJson(Response<Object?> reply) {
       hints.every(allowed.contains);
 }
 
+Future<void> _discardInvalidHomeworkEnvelope(ResponseBody body) async {
+  try {
+    await body.stream.listen((_) {}, onError: (Object _) {}).cancel();
+  } catch (_) {
+    // The invalid response is already rejected; cleanup cannot replace it.
+  }
+}
+
 Map<String, Object?> _staffHwObject(Object? raw, Set<String> keys) {
   if (raw is! Map<String, Object?> ||
       raw.length != keys.length ||
@@ -657,15 +706,19 @@ int _staffHwVersion(Object? value, {int minimum = 1}) {
   return value;
 }
 
-({
+typedef _PublishedHomeworkWire = ({
   String id,
+  String termId,
+  String subjectId,
   String title,
   String subject,
+  String instructions,
   DateTime due,
   bool published,
   int revision,
-})
-_staffHwTaskRow(Object? raw) {
+});
+
+_PublishedHomeworkWire _staffHwTaskRow(Object? raw) {
   final row = _staffHwObject(raw, const {
     'id',
     'termId',
@@ -677,15 +730,18 @@ _staffHwTaskRow(Object? raw) {
     'published',
     'revision',
   });
-  _id(row, 'termId');
-  _id(row, 'subjectId');
-  _field(row, 'instructions', 4000);
+  final termId = _id(row, 'termId');
+  final subjectId = _id(row, 'subjectId');
+  final instructions = _field(row, 'instructions', 4000);
   final published = row['published'];
   if (published is! bool) throw _invalid;
   return (
     id: _id(row),
+    termId: termId,
+    subjectId: subjectId,
     title: _field(row, 'title', 140),
     subject: _field(row, 'subjectLabel', 100),
+    instructions: instructions,
     due: _date(row, 'dueOn'),
     published: published,
     revision: _staffHwVersion(row['revision'], minimum: 0),
