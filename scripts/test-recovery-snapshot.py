@@ -95,6 +95,7 @@ else:
     }
     clock_modes = ("clock-refused", "clock-malformed")
     require(mode in ("after-freeze", "stop-refusal", "backup-baseline-refusal",
+                      "startup-refusal", "startup-and-stop-refusal",
                      "pristine-refusal", "repaired-refusal", "remove-refusal",
                      "remove-leftover", *clock_modes)
             or mode in previews or invalid_setting is not None)
@@ -110,8 +111,14 @@ else:
         require(("--pgdata="+str(work/"pg")) in args)
         require(("start" in args) != ("stop" in args))
         trace("cluster operation mocked", "start" if "start" in args else "stop")
-        if mode == "stop-refusal" and "stop" in args:
-            raise SystemExit(86)
+        if "stop" in args:
+            require(args == ["--pgdata="+str(work/"pg"), "-m", "fast", "-w", "stop"])
+            if mode in ("stop-refusal", "startup-and-stop-refusal"):
+                raise SystemExit(86)
+        elif mode in ("startup-refusal", "startup-and-stop-refusal"):
+            print("inert startup output canary")
+            print("inert startup diagnostic canary", file=sys.stderr)
+            raise SystemExit(84)
     else:
         connection = ["--host="+str(work/"socket"), "--port=5432", "--username=drill_admin", "--no-password"]
         require(args[:4] == connection)
@@ -471,6 +478,28 @@ class SnapshotBoundary(unittest.TestCase):
                 self.assertNotIn("Recovery rehearsal completed", result.stdout)
                 self.assertNotIn(["runtime boundary", "pg_dump"], events)
                 self.assertFalse((self.root / "private work").exists())
+
+    def test_failed_start_stops_same_private_cluster_before_any_work_or_removal(self):
+        reviewed = self.reviewed()
+        for mode in ("startup-refusal", "startup-and-stop-refusal"):
+            with self.subTest(mode=mode):
+                stop_failed = mode == "startup-and-stop-refusal"
+                result, events = self.run_fixture(mode, "--apply-reviewed-synthetic", reviewed)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Recovery drill: private cluster did not start", result.stderr)
+                self.assertEqual("could not stop its private server" in result.stderr, stop_failed)
+                for message in ("canary", "Verified synthetic preview:", "Reviewed repair verified:",
+                                "Recovery rehearsal completed"):
+                    self.assertNotIn(message, result.stdout + result.stderr)
+                self.assertEqual([row[1] for row in events if row[0] == "runtime boundary"],
+                                 ["initdb", "pg_ctl", "pg_ctl"])
+                cleanup = [row for row in events if row[0] in
+                           ("cluster operation mocked", "workspace removal mocked")]
+                expected = [["cluster operation mocked", "start"], ["cluster operation mocked", "stop"]]
+                if not stop_failed:
+                    expected.append(["workspace removal mocked"])
+                self.assertEqual(cleanup, expected)
+                self.assertEqual((self.root / "private work").is_dir(), stop_failed)
 
     def test_stop_failure_preserves_workspace_without_completion_receipt(self):
         result, events = self.run_fixture("stop-refusal")
