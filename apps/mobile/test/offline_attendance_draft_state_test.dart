@@ -297,6 +297,40 @@ void main() {
     },
   );
 
+  test('fresh denial cannot revive a prior ready token before journaling', () {
+    final f = _Fixture();
+    final draft = f.reviewed();
+    final priorReady = f.ready(draft);
+    final request = draft.requestFreshProof(f.at(33))!;
+
+    expect(
+      draft.acceptSendProof(
+        f.at(34),
+        request,
+        observedAt: f.at(33).tick,
+        authorized: false,
+        exactRevisions: {f.learner: 0},
+      ),
+      isNull,
+    );
+    expect(draft.phase, OfflineAttendancePhase.closed);
+    expect(draft.selectedCount, 0);
+
+    expect(
+      draft.acceptSendProof(
+        f.at(35),
+        request,
+        observedAt: f.at(33).tick,
+        authorized: true,
+        exactRevisions: {f.learner: 0},
+      ),
+      isNull,
+    );
+    expect(draft.beginJournal(f.at(35), priorReady), isNull);
+    expect(draft.requestFreshProof(f.at(36)), isNull);
+    expect(draft.readHistoricalReceipt(f.at(36)), isNull);
+  });
+
   test(
     'journal reservation precedes one exact send; foreign and double taps fail',
     () {
