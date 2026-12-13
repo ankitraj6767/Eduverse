@@ -53,6 +53,51 @@ function schoolMinute(moment:number,zone:string){
   const fields=Object.fromEntries(fmt.formatToParts(moment).map(({type,value})=>[type,value]));
   return fields.year+'-'+fields.month+'-'+fields.day+'T'+fields.hour+':'+fields.minute;
 }
+export type ConferenceOffsetChoice={offset:string;instant:number};
+const minuteMillis=60_000,maximumWireOffset=18*60;
+function conferenceOffsetMap(localDay:string,localTimes:string[],zone:string):Map<string,ConferenceOffsetChoice[]>|null{
+  if(!day.safeParse(localDay).success||localTimes.some(time=>!clock.safeParse(time).success)||!timezone.safeParse(zone).success)return null;
+  const targets=new Map(localTimes.map(time=>{
+    const text=localDay+'T'+time+':00';
+    return [text,{wall:Date.parse(text+'Z'),choices:[] as ConferenceOffsetChoice[]}] as const;
+  }));
+  const walls=Array.from(targets.values(),entry=>entry.wall);
+  if(walls.some(value=>!Number.isFinite(value)))return null;
+  const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',numberingSystem:'latn',calendar:'gregory'});
+  const span=maximumWireOffset*minuteMillis;
+  // A single ascending UTC interval proves all +/-18-hour whole-minute candidates.
+  // Two same-day targets require at most 3,600 format calls, with one reused formatter.
+  for(let instant=Math.min(...walls)-span;instant<=Math.max(...walls)+span;instant+=minuteMillis){
+    const f=Object.fromEntries(fmt.formatToParts(instant).map(({type,value})=>[type,value]));
+    const match=targets.get(f.year+'-'+f.month+'-'+f.day+'T'+f.hour+':'+f.minute+':'+f.second);
+    if(!match)continue;
+    const minutes=(match.wall-instant)/minuteMillis,abs=Math.abs(minutes);
+    if(abs>maximumWireOffset)continue;
+    match.choices.push({offset:(minutes<0?'-':'+')+String(Math.floor(abs/60)).padStart(2,'0')+':'+String(abs%60).padStart(2,'0'),instant});
+  }
+  return new Map(Array.from(targets,([target,{choices}])=>[target,choices] as const));
+}
+export function conferenceOffsetChoices(localDay:string,localTime:string,zone:string):ConferenceOffsetChoice[]|null{
+  return conferenceOffsetMap(localDay,[localTime],zone)?.get(localDay+'T'+localTime+':00')??null;
+}
+export function conferenceOffsetChoicePair(localDay:string,start:string,end:string,zone:string){
+  const options=conferenceOffsetMap(localDay,[start,end],zone);
+  return options?{start:options.get(localDay+'T'+start+':00')!,end:options.get(localDay+'T'+end+':00')!}:null;
+}
+const deferConferenceProof=(run:()=>void,ms:number)=>{
+  const timer=setTimeout(run,ms);
+  return ()=>clearTimeout(timer);
+};
+export function scheduleConferenceOffsetProof<T>(read:()=>T,publish:(result:T)=>void,defer=deferConferenceProof){
+  let active=true;
+  const dispose=defer(()=>{
+    if(!active)return;
+    const result=read();
+    if(active)publish(result);
+  },180);
+  return ()=>{active=false;dispose();};
+}
 export function conferencePlanForSchool(input:ConferencePlanForm,zone:string,year:{startsOn:string;endsOn:string},now=Date.now()):ConferencePlan|null{
   if(!timezone.safeParse(zone).success||input.day<year.startsOn||input.day>year.endsOn)return null;
   const startLocal=input.day+'T'+input.start,endLocal=input.day+'T'+input.end;

@@ -1,0 +1,44 @@
+import {expect,test} from '@playwright/test';
+
+const school='60507e0a-4c78-41d2-8388-d5d2df220ef4';
+const year='1e907289-e962-4aba-b29b-cbf1917ddf32',cls='6636a7d5-e532-46ec-9253-bcdfb37641ab';
+const trace='http://127.0.0.1:8024/health/staff-conferences';
+
+test('manual normal conference time can be reviewed without blur, and a replaced valid edit does not reopen review',async({page,request})=>{
+  await page.goto('/workspace');
+  await page.getByRole('button',{name:'Continue to school sign-in'}).click();
+  await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+  await page.goto('/workspace/'+school+'/conference-slots?year='+year+'&class='+cls);
+  const form=page.getByRole('form',{name:'Plan your own exact class conference slot'});
+  const before=await (await request.get(trace)).json();
+  const date=new Date(Date.now()+2*86_400_000).toISOString().slice(0,10);
+  await form.getByLabel('Slot title').fill('Synthetic manual review');
+  await form.getByLabel('Your facilitator display name').fill('Synthetic authorized educator');
+  await form.getByLabel('School-local date').fill(date);
+  await form.getByLabel('Start time at school').fill('11:00');
+  await form.getByLabel('End time at school').fill('11:30');
+  const offset=form.getByLabel('Start UTC offset');
+  const confirm=form.getByRole('checkbox');
+  const save=form.getByRole('button',{name:'Plan reviewed slot'});
+  await offset.fill('+06:00');
+  await expect(form.getByText('These times do not make a valid',{exact:false})).toBeVisible();
+  await expect(offset).toBeFocused();
+  await expect(confirm).toHaveCount(0);
+  await offset.fill('+05:30');
+  await expect(confirm).toBeVisible();
+  await expect(offset).toBeFocused();
+  await expect(save).toBeDisabled();
+  await confirm.focus();
+  await confirm.press('Space');
+  await expect(save).toBeEnabled();
+  await offset.fill('+05:31');
+  await expect(form.getByText('These times do not make a valid',{exact:false})).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await offset.fill('+05:30');
+  await expect(confirm).toBeVisible();
+  await expect(offset).toBeFocused();
+  await expect(confirm).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(await (await request.get(trace)).json()).toEqual(before);
+});

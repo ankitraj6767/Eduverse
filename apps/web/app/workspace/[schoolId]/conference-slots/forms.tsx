@@ -1,7 +1,7 @@
 'use client';
 
-import {useActionState,useState,useSyncExternalStore} from 'react';
-import {conferencePlanForm,conferencePlanForSchool,conferenceSlotCheckPath,type StaffConferenceOperation,type StaffConferenceScope,type StaffConferenceSlot} from '../../../../lib/staff-conference-contracts';
+import {useActionState,useEffect,useState,useSyncExternalStore} from 'react';
+import {conferenceOffsetChoicePair,conferenceOffsetChoices,conferencePlanForm,conferencePlanForSchool,conferenceSlotCheckPath,scheduleConferenceOffsetProof,type ConferenceOffsetChoice,type StaffConferenceOperation,type StaffConferenceScope,type StaffConferenceSlot} from '../../../../lib/staff-conference-contracts';
 import styles from '../homework/homework.module.css';
 import {changeReviewedConference,planReviewedConference,type ConferenceSave} from './actions';
 import {ConferenceTimes} from './times';
@@ -15,13 +15,55 @@ function Result({state,url}:{state:ConferenceSave;url:string}){
 }
 type Context={scope:StaffConferenceScope;timezone:string;audience:string;url:string};
 const empty={label:'',facilitatorLabel:'',day:'',start:'',end:'',startOffset:'',endOffset:''};
+type OffsetSuggestions={key:string;choices:ReturnType<typeof conferenceOffsetChoicePair>};
+type CheckedEnd={key:string;choices:ConferenceOffsetChoice[]|null};
+function OffsetOptions({label,choices,selected,select}:{
+  label:'Start'|'End';choices:ConferenceOffsetChoice[]|null;selected:string;select:(offset:string)=>void;
+}){
+  if(choices===null)return <p role="status">{label}: enter a valid school-local date and time to check its offset.</p>;
+  if(choices.length===0)return <p role="status">{label}: this local time does not occur in the school timezone. Choose another time.</p>;
+  return <fieldset><legend>{label} time occurrence</legend>
+    {choices.map(({offset},index)=><button key={offset} type="button" className="button secondary"
+      aria-pressed={selected===offset} onClick={()=>select(offset)}>{label} {offset}
+      {choices.length===2?(index===0?' (earlier occurrence)':' (later occurrence)'):choices.length>2?' (occurrence '+(index+1)+')':''}</button>)}
+  </fieldset>;
+}
 export function PlanOwnConferenceForm({scope,timezone,audience,url,year,now}:{year:{startsOn:string;endsOn:string};now:number}&Context){
   const [values,setValues]=useState(empty);
-  const [checked,setChecked]=useState(false);
-  const update=(name:keyof typeof empty,value:string)=>{setValues(prior=>({...prior,[name]:value}));setChecked(false);};
+  const [confirmedKey,setConfirmedKey]=useState<string>();
+  const [suggestions,setSuggestions]=useState<OffsetSuggestions>();
+  const [manualEnd,setManualEnd]=useState<CheckedEnd>();
+  const [editEpoch,bumpEdit]=useState(0);
+  const update=(name:keyof typeof empty,value:string)=>{
+    if(name==='day'||name==='start'||name==='end'){
+      setSuggestions(undefined);
+      setValues(prior=>({...prior,[name]:value,
+        ...(name==='day'||name==='start'?{startOffset:''}:{}),...(name==='day'||name==='end'?{endOffset:''}:{})}));
+    }else setValues(prior=>({...prior,[name]:value}));
+    if(name==='day'||name==='start'||name==='end'||name==='startOffset'||name==='endOffset')bumpEdit(epoch=>epoch+1);
+    setConfirmedKey(undefined);
+  };
   const [state,submit,busy]=useActionState<ConferenceSave,FormData>((_state,data)=>planReviewedConference(scope,timezone,data),idle);
   const parsed=conferencePlanForm.safeParse(values);
-  const preview=parsed.success?conferencePlanForSchool(parsed.data,timezone,year,now):null;
+  const baseline=parsed.success?conferencePlanForSchool(parsed.data,timezone,year,now):null;
+  const context=JSON.stringify([scope.school,scope.year,scope.cls,timezone]);
+  const choiceKey=JSON.stringify([context,values.day,values.start,values.end]);
+  const endKey=JSON.stringify([context,values.day,values.end,editEpoch]);
+  const checkedPair=suggestions?.key===choiceKey?suggestions:undefined;
+  const possibleEnd=checkedPair?.choices?.end??(manualEnd?.key===endKey?manualEnd.choices:null);
+  const proofUnavailable=!!baseline&&!values.endOffset&&manualEnd?.key===endKey&&manualEnd.choices===null;
+  const needsEndProof=!!baseline&&!values.endOffset&&possibleEnd===null&&!proofUnavailable;
+  useEffect(()=>{
+    if(!needsEndProof)return;
+    return scheduleConferenceOffsetProof(()=>conferenceOffsetChoices(values.day,values.end,timezone),
+      choices=>setManualEnd({key:endKey,choices}));
+  },[needsEndProof,endKey,values.day,values.end,timezone]);
+  const canCheckOffsets=values.day>=year.startsOn&&values.day<=year.endsOn&&!!values.start&&!!values.end;
+  const needsEndOccurrence=!values.endOffset&&(possibleEnd?.length??0)>1;
+  const unresolved=checkedPair?.choices?.start.length===0||possibleEnd?.length===0||needsEndOccurrence||needsEndProof||proofUnavailable;
+  const preview=unresolved?null:baseline;
+  const reviewKey=preview?JSON.stringify([choiceKey,editEpoch,preview.startsAt,preview.endsAt,preview.label,preview.facilitatorLabel]):undefined;
+  const checked=reviewKey!==undefined&&confirmedKey===reviewKey;
   return <form action={submit} className={styles.form} aria-label="Plan your own exact class conference slot">
     <fieldset className={styles.form} disabled={busy||state.kind==='stale'||state.kind==='saved'}>
       <label>Slot title<input autoComplete="off" name="label" maxLength={120} required value={values.label} onChange={e=>update('label',e.target.value)}/></label>
@@ -32,14 +74,33 @@ export function PlanOwnConferenceForm({scope,timezone,audience,url,year,now}:{ye
       <label>End time at school<input name="end" type="time" step={60} required value={values.end} onChange={e=>update('end',e.target.value)}/></label>
       <label>Start UTC offset<input name="startOffset" autoComplete="off" maxLength={6} required placeholder="+05:30" value={values.startOffset} onChange={e=>update('startOffset',e.target.value)}/></label>
       <label>End UTC offset (optional)<input name="endOffset" autoComplete="off" maxLength={6} value={values.endOffset} onChange={e=>update('endOffset',e.target.value)}/></label>
-      <p>Times are for {timezone}. Enter the UTC offset on that school date (for example, +05:30). Leave end offset blank if it matches the start. If clocks change, enter each offset explicitly.</p>
-      {parsed.success&&!preview&&<p role="status">These times do not make a valid upcoming 10–60-minute slot in this school’s timezone and academic year.</p>}
+      <p>Times are for {timezone}. Check the offsets for these school-local times or enter them yourself (for example, +05:30). Leave end offset blank only when it matches the start and the end time is not repeated.</p>
+      <button type="button" className="button secondary" disabled={!canCheckOffsets} onClick={()=>{
+        if(checkedPair)return;
+        setConfirmedKey(undefined);
+        const checkedEnd=manualEnd?.key===endKey?manualEnd.choices:null;
+        const start=checkedEnd===null?null:values.start===values.end?checkedEnd:
+          conferenceOffsetChoices(values.day,values.start,timezone);
+        const choices=checkedEnd!==null&&start!==null?{start,end:checkedEnd}:
+          conferenceOffsetChoicePair(values.day,values.start,values.end,timezone);
+        setSuggestions({key:choiceKey,choices});
+        setManualEnd({key:endKey,choices:choices?.end??null});
+      }}>Check school-time offsets</button>
+      {checkedPair&&<section aria-label="School-time offset options">
+        <OffsetOptions label="Start" choices={checkedPair.choices?.start??null} selected={values.startOffset} select={value=>update('startOffset',value)}/>
+        <OffsetOptions label="End" choices={checkedPair.choices?.end??null} selected={values.endOffset} select={value=>update('endOffset',value)}/>
+      </section>}
+      {!checkedPair&&possibleEnd?.length===0&&<p role="status">End: this local time does not occur in the school timezone. Choose another time.</p>}
+      {needsEndProof&&<p role="status">Checking the exact end occurrence…</p>}
+      {proofUnavailable&&<p role="status">Could not check the end occurrence. Enter its exact offset to review.</p>}
+      {needsEndOccurrence&&<p role="status">Choose or enter the exact end occurrence before review.</p>}
+      {parsed.success&&!baseline&&!unresolved&&<p role="status">These times do not make a valid upcoming 10–60-minute slot in this school’s timezone and academic year.</p>}
       {preview&&<section aria-label="Review exact school-local conference times">
         <h3>Review this class slot</h3>
         <p><strong>{audience}</strong> · {preview.label} · Facilitated by {preview.facilitatorLabel}</p>
         <ConferenceTimes start={preview.startsAt} end={preview.endsAt} timezone={timezone}/>
         <label className="role-checkbox"><input type="checkbox" name="confirmed" value="yes" required checked={checked}
-          onChange={e=>setChecked(e.target.checked)}/> I confirm this exact class, school-local times, and facilitator display name.</label>
+          onChange={e=>setConfirmedKey(e.target.checked?reviewKey:undefined)}/> I confirm this exact class, school-local times, and facilitator display name.</label>
       </section>}
       <button type="submit" className="button primary" disabled={!preview||!checked}>{busy?'Checking slot…':'Plan reviewed slot'}</button>
     </fieldset>
