@@ -244,6 +244,16 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
                   '${slot.subjectCode} · ${slot.startsAt} to ${slot.endsAt}',
                 ),
                 if (slot.room != null) Text('Room: ${slot.room}'),
+                if (day != null &&
+                    runtime.directory.canAssignStaffCover(school))
+                  _StaffCoverAssignmentAction(
+                    key: ValueKey((slot, day)),
+                    school: school,
+                    assigned: assigned,
+                    period: slot,
+                    day: day,
+                    runtime: runtime,
+                  ),
                 if (school.canReadAssignedLessonPlans)
                   OutlinedButton(
                     onPressed: () => widget.selectPlan(slot, day),

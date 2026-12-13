@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show Size;
+import 'dart:ui' show AppLifecycleState, Size;
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -55,6 +55,113 @@ final literature = {
   'weekday': 7,
   'room': null,
 };
+
+const _coverDay = '2028-02-28';
+const _coverDraft = 'f9f30e5d-3136-4b9b-ae5b-7c98b680813e';
+const _coverCandidate = '26ba7afe-4cdc-488e-a0f2-f07270ec8dc9';
+const _coverTeacher = 'Fictional reviewed cover teacher';
+final _coverPath = '$firstTable/${mathematics['id']}/substitutions/$_coverDay';
+final _coverMember = {
+  ...staffMember,
+  'permissions': [
+    'timetable_substitutions.read',
+    'timetable_substitutions.publish',
+  ],
+};
+
+class _CoverManagerFixture {
+  bool publish = true,
+      assigned = true,
+      canAssign = true,
+      recorded = false,
+      partial = false;
+  bool badReceipt = false, malformedPage = false;
+  Completer<(int, Object?)>? delayedRow;
+  late final adapter = DirectoryAdapter(reply);
+  Map<String, Object> get row => {
+    'id': _coverDraft,
+    'candidateId': _coverCandidate,
+    'candidateLabel': _coverTeacher,
+    'coverOn': _coverDay,
+    'timezone': 'Asia/Kathmandu',
+    'state': recorded ? 'ASSIGNED' : 'DRAFT',
+    'revision': recorded ? 1 : 0,
+  };
+  FutureOr<(int, Object?)> reply(RequestOptions r) => switch ((
+    r.method,
+    r.path,
+  )) {
+    ('GET', '/api/v1/me/schools') => (
+      200,
+      [
+        publish
+            ? _coverMember
+            : {
+                ...staffMember,
+                'permissions': ['timetable_substitutions.read'],
+              },
+      ],
+    ),
+    ('GET', myClassesPath) => (200, [if (assigned) firstAssignment]),
+    ('GET', termsPath) => (200, [earlyTerm]),
+    ('GET', firstTable) => (200, [mathematics]),
+    ('GET', final key) when key == '$_coverPath/context' => (
+      200,
+      {
+        'coverOn': _coverDay,
+        'startsAt': '09:00',
+        'endsAt': '09:45',
+        'timezone': 'Asia/Kathmandu',
+        'classLabel': 'My assigned Grade One',
+        'subjectLabel': 'Mathematics',
+        'canDraftHere': false,
+      },
+    ),
+    ('GET', final key) when key == _coverPath => (
+      partial ? 206 : 200,
+      [
+        row,
+        if (malformedPage)
+          {...row, 'id': 'ffff0e5d-3136-4b9b-ae5b-7c98b680813e'},
+      ],
+    ),
+    ('GET', final key)
+        when key == '$_coverPath/$_coverDraft' && delayedRow != null =>
+      delayedRow!.future,
+    ('GET', final key) when key == '$_coverPath/$_coverDraft' => (200, row),
+    ('GET', final key) when key == '$_coverPath/$_coverDraft/actions' => (
+      200,
+      {'canAssign': canAssign && !recorded, 'canCancel': false},
+    ),
+    ('PUT', final key) when key == '$_coverPath/$_coverDraft/state' => save(r),
+    _ => (404, null),
+  };
+
+  (int, Object?) save(RequestOptions r) {
+    expect(r.data, {'state': 'ASSIGNED', 'expectedRevision': 0});
+    expect(recorded, isFalse);
+    recorded = true;
+    return (
+      200,
+      {
+        'id': badReceipt ? _coverCandidate : _coverDraft,
+        'state': 'ASSIGNED',
+        'revision': 1,
+      },
+    );
+  }
+}
+
+void _coverPrivateFixture(Dio dio) {
+  dio.interceptors.add(
+    InterceptorsWrapper(
+      onResponse: (response, handler) {
+        response.headers.set('Cache-Control', 'no-store');
+        handler.next(response);
+      },
+    ),
+  );
+}
 
 void main() {
   late Dio dio;
@@ -774,6 +881,273 @@ void main() {
       findsOneWidget,
     );
   });
+  testWidgets(
+    'dated assigned timetable reviews then sends one exact independently authorized cover decision',
+    (tester) async {
+      final fixture = _CoverManagerFixture();
+      _coverPrivateFixture(dio);
+      await openTimetable(tester, fixture.adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      expect(find.text('Check drafts for this dated period'), findsNothing);
+      expect(
+        fixture.adapter.requests.where((r) => r.path.startsWith(_coverPath)),
+        isEmpty,
+      );
+
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _coverDay);
+      final show = find.text('Show weekly plan for date');
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(find.text('Mathematics'), findsOneWidget);
+      final browse = find.text('Check drafts for this dated period');
+      expect(
+        browse,
+        findsOneWidget,
+        reason:
+            'The exact dated period should offer already authorized draft review.',
+      );
+      expect(
+        fixture.adapter.requests.where((r) => r.path.startsWith(_coverPath)),
+        isEmpty,
+      );
+      await tester.scrollUntilVisible(browse.hitTestable(), 110);
+      await tester.tap(browse.hitTestable());
+      await tester.pumpAndSettle();
+      final proposed = find.text('Review cover for $_coverTeacher');
+      await tester.ensureVisible(proposed);
+      await tester.tap(proposed);
+      await tester.pumpAndSettle();
+      expect(find.text(_coverTeacher), findsOneWidget);
+      expect(find.textContaining('09:00 to 09:45 · School zone: Asia/Kathmandu'), findsOneWidget);
+      expect(fixture.adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      final confirm = find.text('Confirm this cover assignment');
+      final visibleConfirm = confirm.hitTestable();
+      if (visibleConfirm.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(visibleConfirm, 90);
+      }
+      await tester.tap(visibleConfirm);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('assigned to this exact occurrence'),
+        findsOneWidget,
+      );
+      expect(
+        fixture.adapter.requests
+            .where((r) => r.method != 'GET')
+            .map((r) => r.path),
+        ['$_coverPath/$_coverDraft/state'],
+      );
+      expect(fixture.adapter.requests.last.path, '/api/v1/me/schools');
+      expect(
+        fixture.adapter.requests.where((r) => r.path.contains('/candidates')),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'relock clears a pending exact cover draft review and forbids a late decision',
+    (tester) async {
+      final fixture = _CoverManagerFixture();
+      _coverPrivateFixture(dio);
+      await openTimetable(tester, fixture.adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _coverDay);
+      final show = find.text('Show weekly plan for date');
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      final browse = find.text('Check drafts for this dated period');
+      await tester.scrollUntilVisible(browse.hitTestable(), 110);
+      await tester.tap(browse.hitTestable());
+      await tester.pumpAndSettle();
+      final receipt = Completer<(int, Object?)>();
+      fixture.delayedRow = receipt;
+      final proposed = find.text('Review cover for $_coverTeacher');
+      await tester.ensureVisible(proposed);
+      await tester.tap(proposed);
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 10 &&
+            fixture.adapter.requests.last.path != '$_coverPath/$_coverDraft';
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      final attempted = fixture.adapter.requests.last;
+      expect(attempted.path, '$_coverPath/$_coverDraft');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(attempted.cancelToken?.isCancelled, isTrue);
+      receipt.complete((200, fixture.row));
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_coverTeacher), findsNothing);
+      expect(find.text('Confirm this cover assignment'), findsNothing);
+      expect(fixture.adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+
+  test(
+    'unconfirmed cover send can only read the same exact recorded assignment, never repeat it',
+    () async {
+      final fixture = _CoverManagerFixture()..badReceipt = true;
+      dio.httpClientAdapter = fixture.adapter;
+      _coverPrivateFixture(dio);
+      await signIn();
+      final member = SchoolMembership.fromJson(_coverMember);
+      final course = (await directory.myClasses(member)).single;
+      final term = (await directory.assignedTimetableTerms(
+        member,
+        course,
+      )).single;
+      final slot = (await directory.assignedWeeklyTimetable(
+        member,
+        course,
+        term,
+      )).single;
+      final page = await directory.staffCoverDrafts(
+        member,
+        course,
+        slot,
+        DateTime.utc(2028, 2, 28),
+        cancel: CancelToken(),
+      );
+      final review = await directory.reviewStaffCoverDraft(
+        member,
+        course,
+        slot,
+        page,
+        page.drafts.single,
+        cancel: CancelToken(),
+      );
+      Future<StaffCoverWriteOutcome> send() =>
+          directory.assignReviewedStaffCover(
+            member,
+            course,
+            slot,
+            review,
+            cancel: CancelToken(),
+          );
+      expect(await send(), StaffCoverWriteOutcome.uncertain);
+      expect(await send(), StaffCoverWriteOutcome.uncertain);
+      final mark = fixture.adapter.requests.length;
+      expect(
+        await directory.checkStaffCoverAssignment(
+          member,
+          course,
+          slot,
+          review,
+          cancel: CancelToken(),
+        ),
+        StaffCoverWriteOutcome.observed,
+      );
+      expect(
+        fixture.adapter.requests
+            .skip(mark)
+            .where((r) => r.path.startsWith(_coverPath))
+            .map((r) => r.path),
+        ['$_coverPath/context', '$_coverPath/$_coverDraft'],
+      );
+      expect(
+        fixture.adapter.requests.where((r) => r.method == 'PUT'),
+        hasLength(1),
+      );
+      fixture.publish = false;
+      expect(
+        await directory.checkStaffCoverAssignment(
+          member,
+          course,
+          slot,
+          review,
+          cancel: CancelToken(),
+        ),
+        StaffCoverWriteOutcome.denied,
+      );
+      expect(
+        fixture.adapter.requests.where((r) => r.method == 'PUT'),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
+    'partial/contradictory cover list, denied independent author and stale draft cannot assign',
+    () async {
+      final fixture = _CoverManagerFixture();
+      dio.httpClientAdapter = fixture.adapter;
+      _coverPrivateFixture(dio);
+      await signIn();
+      final member = SchoolMembership.fromJson(_coverMember);
+      final course = (await directory.myClasses(member)).single;
+      final term = (await directory.assignedTimetableTerms(
+        member,
+        course,
+      )).single;
+      final slot = (await directory.assignedWeeklyTimetable(
+        member,
+        course,
+        term,
+      )).single;
+      Future<StaffCoverAssignmentPage> browse() => directory.staffCoverDrafts(
+        member,
+        course,
+        slot,
+        DateTime.utc(2028, 2, 28),
+        cancel: CancelToken(),
+      );
+      fixture.partial = true;
+      await expectLater(
+        browse(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      fixture.partial = false;
+      fixture.malformedPage = true;
+      await expectLater(
+        browse(),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      fixture.malformedPage = false;
+      final page = await browse();
+      fixture.canAssign =
+          false; // Native independent-author refusal, not inferred from a client name.
+      Future<ReviewedStaffCoverAssignment> prepare() =>
+          directory.reviewStaffCoverDraft(
+            member,
+            course,
+            slot,
+            page,
+            page.drafts.single,
+            cancel: CancelToken(),
+          );
+      await expectLater(prepare(), failure(DirectoryFailureKind.forbidden));
+      fixture.canAssign = true;
+      final review = await prepare();
+      fixture.recorded =
+          true; // Another legitimate reviewer changed the exact stored revision.
+      expect(
+        await directory.assignReviewedStaffCover(
+          member,
+          course,
+          slot,
+          review,
+          cancel: CancelToken(),
+        ),
+        StaffCoverWriteOutcome.notSent,
+      );
+      expect(fixture.adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
+    },
+  );
+
   testWidgets('refresh revalidates permission and removes old periods on 403', (
     tester,
   ) async {

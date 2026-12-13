@@ -36,6 +36,7 @@ part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
 part 'private_academic_programs_draft_view.dart';
 part 'assigned_timetable_view.dart';
+part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
 part 'staff_class_closure_draft_view.dart';
