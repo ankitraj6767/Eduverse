@@ -133,6 +133,117 @@ class _Catalogue implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+const _quizRecords = '$_detail/quizzes';
+const _quizStatusCapability = '$_quizRecords/capabilities';
+const _quizEntry = 'Review this course’s quiz records';
+const _quizLoad = 'Load quiz records';
+const _unverifiedQuiz = 'The requested quiz status could not be verified.';
+const _quizTitle = 'Synthetic selected quiz';
+
+class _QuizCatalogue extends _Catalogue {
+  bool academicManager = true;
+  bool quizManager = true;
+  String mode = 'good';
+  final queries = <Map<String, dynamic>>[];
+  RequestOptions? pendingList;
+  Completer<void>? deferList;
+
+  Map<String, Object?> quiz(int i) => {
+    'id': rowId(100 + i),
+    'title': i == 2 ? _quizTitle : 'Synthetic course quiz $i',
+    'state': i == 2 ? 'PUBLISHED' : 'DRAFT',
+    'revision': i == 2 ? 3 : 0,
+  };
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancelFuture,
+  ) async {
+    if (!{
+      membershipPath,
+      _quizStatusCapability,
+      _quizRecords,
+    }.contains(request.path)) {
+      return super.fetch(request, data, cancelFuture);
+    }
+    expect(request.method, 'GET');
+    expect(request.data, isNull);
+    expect(request.headers['Cache-Control'], 'no-store');
+    paths.add(request.path);
+    if (request.path == membershipPath) {
+      return send([
+        {
+          ...allowedSchool,
+          'permissions': [
+            'learning.courses.read',
+            if (manage) 'learning.courses.manage',
+            if (academicManager) 'academics.manage',
+            if (quizManager) 'learning.quizzes.manage',
+          ],
+        },
+      ]);
+    }
+    if (request.path == _quizStatusCapability) {
+      if (mode == 'archived course') return send(null, status: 404);
+      return send({
+        'courseTitle': course['title'],
+        'courseState': visibility,
+        'classLabel': firstAssignment['label'],
+        'section': firstAssignment['section'],
+        'yearLabel': firstAssignment['yearLabel'],
+      });
+    }
+    queries.add(request.queryParameters);
+    final after = request.queryParameters['after'];
+    final limit = request.queryParameters['limit'];
+    if (limit == 1) {
+      expect(after, rowId(101));
+      if (mode == 'point grant lost') quizManager = false;
+      return send([
+        {
+          ...quiz(2),
+          if (mode == 'new revision') 'revision': 4,
+          if (mode == 'same-title sibling') 'id': rowId(103),
+        },
+      ]);
+    }
+    expect(limit, 9);
+    if (mode == 'late grant loss') academicManager = false;
+    pendingList = request;
+    await deferList?.future;
+    if (mode == 'forbidden list') return send(null, status: 403);
+    if (mode == 'partial list') return send([quiz(2)], status: 206);
+    if (mode == 'ranged list') {
+      return ResponseBody.fromString(
+        jsonEncode([quiz(2)]),
+        200,
+        headers: {
+          'content-type': ['application/json'],
+          'cache-control': ['no-store'],
+          'content-range': ['bytes 0-49/100'],
+        },
+      );
+    }
+    if (mode == 'paging') {
+      expect(after == null || after == rowId(108), isTrue);
+      return send([
+        for (var i = after == null ? 1 : 9; i <= (after == null ? 9 : 10); i++)
+          quiz(i),
+      ]);
+    }
+    if (mode == 'bad lookahead') {
+      return send([
+        for (var i = 1; i < 9; i++) quiz(i),
+        {...quiz(9), 'questions': []},
+      ]);
+    }
+    expect(after, isNull);
+    return send([quiz(1), quiz(2)]);
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -320,6 +431,158 @@ void main() {
     expect(find.text('Publish course'), findsNothing);
     expect(find.text('Edit course'), findsNothing);
     expect(fixture.paths.where((path) => path == _detail), hasLength(1));
+  });
+
+  _QuizCatalogue useQuizFixture() {
+    final quizFixture = _QuizCatalogue();
+    fixture = quizFixture;
+    dio.httpClientAdapter = quizFixture;
+    return quizFixture;
+  }
+
+  Future<void> tapQuizText(WidgetTester tester, String text) async {
+    final target = find.text(text);
+    for (var i = 0; i < 10 && target.hitTestable().evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -140));
+      await tester.pumpAndSettle();
+    }
+    expect(target.hitTestable(), findsOneWidget);
+    await tester.tap(target.hitTestable());
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openCourseForQuiz(WidgetTester tester) async {
+    await openReview(tester);
+    await tester.tap(find.text('Fictional sample course'));
+    await tester.pumpAndSettle();
+    expect(fixture.paths.where((p) => p.startsWith(_quizRecords)), isEmpty);
+  }
+
+  testWidgets('manager can verify exact course quiz via metadata only', (
+    tester,
+  ) async {
+    final quizzes = useQuizFixture();
+    await openCourseForQuiz(tester);
+    await tapQuizText(tester, _quizEntry);
+    expect(quizzes.queries, isEmpty);
+    await tapQuizText(tester, _quizLoad);
+    expect(find.text('Synthetic course quiz 1'), findsOneWidget);
+    expect(find.text(_quizTitle), findsOneWidget);
+    await tapQuizText(tester, _quizTitle);
+    expect(find.text('Recorded status: Published'), findsOneWidget);
+    expect(find.text('Synthetic course quiz 1'), findsNothing);
+    expect(find.text(quizzes.rowId(102)), findsNothing);
+    expect(quizzes.queries, [
+      {'limit': 9},
+      {'limit': 1, 'after': quizzes.rowId(101)},
+    ]);
+    expect(quizzes.paths.where((p) => p.startsWith('$_quizRecords/')), [
+      _quizStatusCapability,
+      _quizStatusCapability,
+      _quizStatusCapability,
+      _quizStatusCapability,
+    ]);
+    await tapQuizText(tester, 'Back to selected course');
+    expect(find.text('A fictional lesson'), findsOneWidget);
+    expect(quizzes.queries, hasLength(2));
+  });
+
+  for (final oneGrant in ['academic only', 'quiz only']) {
+    testWidgets('quiz status requires both independent grants: $oneGrant', (
+      tester,
+    ) async {
+      final quizzes = useQuizFixture()
+        ..academicManager = oneGrant == 'academic only'
+        ..quizManager = oneGrant == 'quiz only';
+      await openCourseForQuiz(tester);
+      expect(find.text(_quizEntry), findsNothing);
+      expect(quizzes.queries, isEmpty);
+    });
+  }
+
+  for (final mode in [
+    'archived course',
+    'forbidden list',
+    'partial list',
+    'ranged list',
+    'bad lookahead',
+    'late grant loss',
+    'point grant lost',
+    'same-title sibling',
+    'new revision',
+  ]) {
+    testWidgets('unverified quiz metadata conceals the selected row: $mode', (
+      tester,
+    ) async {
+      final quizzes = useQuizFixture()..mode = mode;
+      await openCourseForQuiz(tester);
+      await tapQuizText(tester, _quizEntry);
+      await tapQuizText(tester, _quizLoad);
+      if ([
+        'point grant lost',
+        'same-title sibling',
+        'new revision',
+      ].contains(mode)) {
+        await tapQuizText(tester, _quizTitle);
+      }
+      expect(find.text(_unverifiedQuiz), findsOneWidget);
+      if (mode == 'archived course') expect(quizzes.queries, isEmpty);
+      expect(find.text(_quizTitle), findsNothing);
+      expect(find.text('Recorded status: Published'), findsNothing);
+      expect(find.text('No quiz records on this verified page.'), findsNothing);
+      expect(
+        quizzes.paths.where(
+          (p) => p.startsWith('$_quizRecords/') && p != _quizStatusCapability,
+        ),
+        isEmpty,
+      );
+    });
+  }
+
+  testWidgets('verified course quiz pages preserve the exact native prefix', (
+    tester,
+  ) async {
+    final quizzes = useQuizFixture()..mode = 'paging';
+    await openCourseForQuiz(tester);
+    await tapQuizText(tester, _quizEntry);
+    await tapQuizText(tester, _quizLoad);
+    expect(find.text('Synthetic course quiz 9'), findsNothing);
+    await tapQuizText(tester, 'Next quiz page');
+    expect(find.text('Synthetic course quiz 9'), findsOneWidget);
+    await tapQuizText(tester, 'Previous quiz page');
+    expect(find.text('Synthetic course quiz 9'), findsNothing);
+    expect(quizzes.queries, [
+      {'limit': 9},
+      {'limit': 9, 'after': quizzes.rowId(108)},
+      {'limit': 9},
+    ]);
+  });
+
+  testWidgets('relock cancels the course quiz list and drops late metadata', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final quizzes = useQuizFixture()..deferList = gate;
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    await openCourseForQuiz(tester);
+    await tapQuizText(tester, _quizEntry);
+    await tester.tap(find.text(_quizLoad));
+    for (var i = 0; i < 40 && quizzes.pendingList == null; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final pending = quizzes.pendingList;
+    expect(pending, isNotNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(pending?.cancelToken?.isCancelled, isTrue);
+    gate.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(_quizTitle), findsNothing);
+    expect(quizzes.queries, hasLength(1));
   });
 
   testWidgets('actual lifecycle relock cancels an in-flight exact course', (

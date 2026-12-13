@@ -26,6 +26,7 @@ class _StaffAssignedLearningViewState
   StaffAssignedCourseDetail? _detail;
   CancelToken? _request;
   bool _busy = true;
+  bool _browsingQuizStatus = false;
 
   bool get _current =>
       mounted &&
@@ -59,6 +60,7 @@ class _StaffAssignedLearningViewState
       _busy = true;
       _selection = null;
       _detail = null;
+      _browsingQuizStatus = false;
       _page = null;
     });
     StaffAssignedCoursesPage? loaded;
@@ -108,6 +110,10 @@ class _StaffAssignedLearningViewState
 
   bool _back() {
     if (!_current) return false;
+    if (_browsingQuizStatus) {
+      setState(() => _browsingQuizStatus = false);
+      return true;
+    }
     if (_selection != null) {
       _loadPage();
       return true;
@@ -132,7 +138,16 @@ class _StaffAssignedLearningViewState
     if (_busy) return const _Busy();
     final detail = _detail;
     final page = _page;
-    final opened = _selection != null;
+    final selection = _selection;
+    final opened = selection != null;
+    if (_browsingQuizStatus && selection != null && detail != null) {
+      return _ManagedCourseQuizStatusView(
+        school: widget.school,
+        runtime: widget.runtime,
+        course: selection,
+        close: () => setState(() => _browsingQuizStatus = false),
+      );
+    }
     final children = <Widget>[
       if (detail != null) ...[
         _Heading(
@@ -140,6 +155,13 @@ class _StaffAssignedLearningViewState
           '${detail.subject} · ${_stateLabel(detail.state)}',
         ),
         Text(detail.summary),
+        if (selection != null &&
+            detail.state != StaffCourseState.archived &&
+            widget.school.canReviewManagedCourseQuizStatus)
+          OutlinedButton(
+            onPressed: () => setState(() => _browsingQuizStatus = true),
+            child: const Text('Review this course’s quiz records'),
+          ),
         if (detail.lessons.isEmpty) const Text('No lessons were returned.'),
         for (final lesson in detail.lessons)
           Card(
@@ -193,5 +215,210 @@ class _StaffAssignedLearningViewState
       ],
     ];
     return _List(count: children.length, item: (_, i) => children[i]);
+  }
+}
+
+class _ManagedCourseQuizStatusView extends StatefulWidget {
+  const _ManagedCourseQuizStatusView({
+    required this.school,
+    required this.runtime,
+    required this.course,
+    required this.close,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffAssignedCourse course;
+  final VoidCallback close;
+
+  @override
+  State<_ManagedCourseQuizStatusView> createState() =>
+      _ManagedCourseQuizStatusViewState();
+}
+
+class _ManagedCourseQuizStatusViewState
+    extends State<_ManagedCourseQuizStatusView> {
+  late final SchoolMembership _school;
+  late final WorkspaceRuntime _runtime;
+  late final StaffAssignedCourse _course;
+  late final WorkspaceSession _session;
+  late final int _account;
+  late final int _epoch;
+  final _positions = <StaffCourseQuizStatusCursor?>[null];
+  CancelToken? _pending;
+  StaffCourseQuizStatusPage? _page;
+  StaffCourseQuizStatus? _checked;
+  bool _point = false;
+  bool _failed = false;
+
+  bool get _current =>
+      mounted &&
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      identical(widget.course, _course) &&
+      _school.canReviewManagedCourseQuizStatus &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _account == _session.generation &&
+      _epoch == _session.protectedReadEpoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _runtime = widget.runtime;
+    _course = widget.course;
+    _session = _runtime.session;
+    _account = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_changed);
+  }
+
+  void _changed() {
+    if (_current || !mounted) return;
+    _pending?.cancel();
+    setState(() {
+      _pending = null;
+      _page = null;
+      _checked = null;
+      _positions
+        ..clear()
+        ..add(null);
+      _point = false;
+      _failed = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_changed);
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({StaffCourseQuizStatus? selected}) async {
+    if (!_current || _pending != null) return;
+    if (selected != null && !(_page?.rows.contains(selected) ?? false)) return;
+    final cancel = CancelToken();
+    final after = _positions.last;
+    setState(() {
+      _pending = cancel;
+      _point = selected != null;
+      _page = null;
+      _checked = null;
+      _failed = false;
+    });
+    StaffCourseQuizStatusPage? page;
+    StaffCourseQuizStatus? checked;
+    try {
+      if (selected == null) {
+        page = await _runtime.directory.managedCourseQuizStatuses(
+          _school,
+          _course,
+          after: after,
+          cancel: cancel,
+        );
+      } else {
+        checked = await _runtime.directory.verifyManagedCourseQuizStatus(
+          _school,
+          _course,
+          selected,
+          cancel: cancel,
+        );
+      }
+    } on DirectoryFailure {
+      // Refused or incomplete status is neither empty nor an observed draft.
+    }
+    if (!_current || !identical(_pending, cancel)) return;
+    setState(() {
+      _pending = null;
+      _page = page;
+      _checked = checked;
+      _failed = page == null && checked == null;
+    });
+  }
+
+  void _leavePoint() => setState(() {
+    _pending?.cancel();
+    _pending = null;
+    _point = false;
+    _checked = null;
+    _failed = false;
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final page = _page;
+    final checked = _checked;
+    return ListView(
+      children: [
+        const _Heading(
+          'Course quiz records',
+          'Course-owned records · Private manager review',
+        ),
+        if (_pending != null)
+          const LinearProgressIndicator(
+            semanticsLabel: 'Checking quiz records',
+          ),
+        if (_failed)
+          const Text('The requested quiz status could not be verified.'),
+        if (_point) ...[
+          if (checked != null) ...[
+            Text(checked.title),
+            Text(
+              checked.published
+                  ? 'Recorded status: Published'
+                  : 'Recorded status: Draft',
+            ),
+          ],
+          TextButton(
+            onPressed: _leavePoint,
+            child: const Text('Back to quiz records'),
+          ),
+        ] else ...[
+          if (_pending == null)
+            OutlinedButton(
+              onPressed: () => _load(),
+              child: Text(
+                page == null ? 'Load quiz records' : 'Refresh quiz records',
+              ),
+            ),
+          if (page != null) ...[
+            if (page.rows.isEmpty)
+              const Text('No quiz records on this verified page.'),
+            for (final quiz in page.rows)
+              ListTile(
+                title: Text(quiz.title),
+                subtitle: Text(quiz.published ? 'Published' : 'Draft'),
+                onTap: () => _load(selected: quiz),
+              ),
+            if (page.next case final next?)
+              TextButton(
+                onPressed: () {
+                  if (_pending != null) return;
+                  if (_positions.length == 64) _positions.removeAt(0);
+                  _positions.add(next);
+                  _load();
+                },
+                child: const Text('Next quiz page'),
+              ),
+            if (_positions.length > 1)
+              TextButton(
+                onPressed: () {
+                  if (_pending != null) return;
+                  _positions.removeLast();
+                  _load();
+                },
+                child: const Text('Previous quiz page'),
+              ),
+          ],
+        ],
+        TextButton(
+          onPressed: widget.close,
+          child: const Text('Back to selected course'),
+        ),
+      ],
+    );
   }
 }

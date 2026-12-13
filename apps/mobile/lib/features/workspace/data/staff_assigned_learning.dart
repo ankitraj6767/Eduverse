@@ -284,3 +284,243 @@ extension StaffAssignedLearningDirectory on SchoolDirectory {
     );
   }
 }
+
+extension StaffCourseQuizGrant on SchoolMembership {
+  bool get canReviewManagedCourseQuizStatus =>
+      canReviewAssignedLearning &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('learning.quizzes.manage');
+}
+
+const _staffQuizStatusPageSize = 8;
+typedef _StaffQuizStatusWire = ({
+  String id,
+  String title,
+  bool published,
+  int revision,
+});
+
+final class StaffCourseQuizStatusCursor {
+  const StaffCourseQuizStatusCursor._(this._course, this._last);
+  final StaffAssignedCourse _course;
+  final String _last;
+}
+
+final class StaffCourseQuizStatus {
+  const StaffCourseQuizStatus._(this._course, this._after, this._row);
+  final StaffAssignedCourse _course;
+  final String? _after;
+  final _StaffQuizStatusWire _row;
+
+  String get title => _row.title;
+  bool get published => _row.published;
+}
+
+typedef StaffCourseQuizStatusPage = ({
+  List<StaffCourseQuizStatus> rows,
+  StaffCourseQuizStatusCursor? next,
+});
+
+extension StaffCourseQuizStatusDirectory on SchoolDirectory {
+  Future<T> _readStaffQuizStatus<T>(
+    String path,
+    CancelToken cancel,
+    T Function(_StaffCategoryWire) parse, {
+    Map<String, Object>? query,
+    required int maxBytes,
+  }) => _read(
+    path,
+    query: query,
+    cancel: cancel,
+    retryUnauthorized: false,
+    requireCompleteResponse: true,
+    requirePrivateNoStore: true,
+    requireExactUtf8JsonMediaType: true,
+    rawJsonByteLimit: maxBytes,
+    parse: (body) {
+      if (body is! String) throw _invalid;
+      final wire = _StaffCategoryWire(body);
+      final result = parse(wire);
+      wire._end();
+      return result;
+    },
+  );
+
+  Future<T> _boundedStaffQuizStatus<T>(
+    CancelToken cancel,
+    Future<T> Function(CancelToken) read,
+  ) => _withStaffFollowupTransport(
+    cancel,
+    (request) => read(request).timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        if (!request.isCancelled) request.cancel();
+        throw _unavailable;
+      },
+    ),
+  );
+
+  Future<String> _proveStaffQuizStatus(
+    SchoolMembership school,
+    StaffAssignedCourse course,
+    CancelToken cancel,
+  ) async {
+    final assigned = course._assigned;
+    if (!school.canReviewManagedCourseQuizStatus ||
+        course.state == StaffCourseState.archived) {
+      throw _forbidden;
+    }
+    final path = _requireAssignedLearning(school, assigned, cancel);
+    final members = (await _readMemberships(
+      cancel: cancel,
+      requireCompleteResponse: true,
+      retryUnauthorized: false,
+      exactPrivateJson: true,
+    )).where((row) => row.id == school.id);
+    if (members.length != 1 ||
+        !members.single.canReviewManagedCourseQuizStatus ||
+        members.single.displayName != school.displayName) {
+      throw _forbidden;
+    }
+    final classes = await _readAssignedClasses(
+      school,
+      cancel: cancel,
+      exactReviewProof: true,
+    );
+    if (!classes.any(
+      (row) =>
+          row.yearId == assigned.yearId &&
+          row.classId == assigned.classId &&
+          row.yearLabel == assigned.yearLabel &&
+          row.label == assigned.label &&
+          row.section == assigned.section,
+    )) {
+      throw _forbidden;
+    }
+    final quizzes = '$path/learning-courses/${course._row.id}/quizzes';
+    final capability = await _readStaffQuizStatus(
+      '$quizzes/capabilities',
+      cancel,
+      (wire) => wire._object(
+        5,
+        (key) => switch (key) {
+          'courseTitle' ||
+          'courseState' ||
+          'classLabel' ||
+          'section' ||
+          'yearLabel' => wire._string(),
+          _ => throw _invalid,
+        },
+      ),
+      maxBytes: 4096,
+    );
+    if (capability['courseTitle'] != course.title ||
+        capability['courseState'] != course.state.name.toUpperCase() ||
+        capability['classLabel'] != assigned.label ||
+        capability['section'] != assigned.section ||
+        capability['yearLabel'] != assigned.yearLabel) {
+      throw _invalid;
+    }
+    _requireAssignedLearning(school, assigned, cancel);
+    return quizzes;
+  }
+
+  Future<List<StaffCourseQuizStatus>> _staffQuizStatusRows(
+    String path,
+    StaffAssignedCourse course,
+    String? after,
+    int limit,
+    CancelToken cancel,
+  ) => _readStaffQuizStatus(
+    path,
+    cancel,
+    (wire) {
+      wire._require(0x5b);
+      final rows = <StaffCourseQuizStatus>[];
+      var previous = after;
+      if (!wire._take(0x5d)) {
+        do {
+          if (rows.length == limit) throw _invalid;
+          final fields = wire._object(
+            4,
+            (key) => switch (key) {
+              'id' || 'title' || 'state' => wire._string(),
+              'revision' => wire._revision(),
+              _ => throw _invalid,
+            },
+          );
+          final id = _id(fields);
+          if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
+          final revision = fields['revision'] as int;
+          final published = switch (fields['state']) {
+            'DRAFT' => false,
+            'PUBLISHED' when revision > 0 => true,
+            _ => throw _invalid,
+          };
+          rows.add(
+            StaffCourseQuizStatus._(course, previous, (
+              id: id,
+              title: _staffLearningText(fields, 'title', 140),
+              published: published,
+              revision: revision,
+            )),
+          );
+          previous = id;
+        } while (wire._take(0x2c));
+        wire._require(0x5d);
+      }
+      return rows;
+    },
+    query: {'limit': limit, 'after': ?after},
+    maxBytes: 16 * 1024,
+  );
+
+  Future<StaffCourseQuizStatusPage> managedCourseQuizStatuses(
+    SchoolMembership school,
+    StaffAssignedCourse course, {
+    StaffCourseQuizStatusCursor? after,
+    required CancelToken cancel,
+  }) => _boundedStaffQuizStatus(cancel, (request) async {
+    if (after != null && !identical(course, after._course)) throw _forbidden;
+    final path = await _proveStaffQuizStatus(school, course, request);
+    final rows = await _staffQuizStatusRows(
+      path,
+      course,
+      after?._last,
+      _staffQuizStatusPageSize + 1,
+      request,
+    );
+    await _proveStaffQuizStatus(school, course, request);
+    final visible = List<StaffCourseQuizStatus>.unmodifiable(
+      rows.take(_staffQuizStatusPageSize),
+    );
+    return (
+      rows: visible,
+      next: rows.length > _staffQuizStatusPageSize
+          ? StaffCourseQuizStatusCursor._(course, visible.last._row.id)
+          : null,
+    );
+  });
+
+  Future<StaffCourseQuizStatus> verifyManagedCourseQuizStatus(
+    SchoolMembership school,
+    StaffAssignedCourse course,
+    StaffCourseQuizStatus selected, {
+    required CancelToken cancel,
+  }) => _boundedStaffQuizStatus(cancel, (request) async {
+    if (!identical(course, selected._course)) throw _forbidden;
+    final path = await _proveStaffQuizStatus(school, course, request);
+    // The point endpoint also returns the paper and answer key. Re-read the
+    // sealed predecessor in the metadata-only list and match the exact row.
+    final rows = await _staffQuizStatusRows(
+      path,
+      course,
+      selected._after,
+      1,
+      request,
+    );
+    if (rows.length != 1 || rows.single._row != selected._row) throw _invalid;
+    await _proveStaffQuizStatus(school, course, request);
+    return rows.single;
+  });
+}
