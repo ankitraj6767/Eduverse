@@ -11,7 +11,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable, TextField;
+import 'package:material_ui/material_ui.dart' show Scrollable, SizedBox, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -178,6 +178,67 @@ class _StaffAccessionWire extends _StaffInventoryWire {
     }
     return super.fetch(request, data, cancel);
   }
+}
+
+
+const _retireEntry = 'Review retirement for COPY-47';
+const _retireKnown = 'Check retirement for COPY-47';
+const _retireConfirm = 'Confirm permanent retirement';
+const _retireObserved = 'This exact copy is currently recorded as retired.';
+const _retireConfirmed =
+    'The server confirmed permanent retirement of this copy.';
+const _retireUnknown = 'The exact retirement could not be verified.';
+
+class _StaffRetirementWire extends _StaffAccessionWire {
+  _StaffRetirementWire({super.grant = 'library.manage'});
+
+  bool recorded = false;
+  bool revokeOnLookup = false;
+  FutureOr<ResponseBody> Function()? retireReply;
+  int retirementWrites = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (request.method == 'GET' && request.path == _copies(2)) {
+      requests.add(request);
+      return _inventoryBody(raw: jsonEncode([_copy(31), _copy(47)]));
+    }
+    if (request.method == 'POST' && request.path == '${_copies(2)}/lookup') {
+      requests.add(request);
+      expect(request.data, {'accessionCode': 'COPY-47'});
+      if (revokeOnLookup) granted = false;
+      return _inventoryBody(
+        raw: jsonEncode({
+          'bookId': _id(2),
+          'accessionCode': 'COPY-47',
+          'status': recorded ? 'RETIRED' : 'ACTIVE',
+          'revision': recorded ? 2 : 1,
+        }),
+      );
+    }
+    if (request.method == 'PUT' &&
+        request.path == '${_copies(2)}/${_id(47)}/retire') {
+      requests.add(request);
+      retirementWrites++;
+      return await (retireReply?.call() ?? retirementReceipt());
+    }
+    return super.fetch(request, data, cancel);
+  }
+
+  ResponseBody retirementReceipt({int copy = 47, bool ranged = false}) =>
+      _inventoryBody(
+        raw: jsonEncode({
+          'id': _id(copy),
+          'accessionCode': 'COPY-47',
+          'status': 'RETIRED',
+          'revision': 2,
+        }),
+        ranged: ranged,
+      );
 }
 
 class _PartialCopies extends DirectoryAdapter {
@@ -1034,6 +1095,177 @@ void main() {
       );
     },
   );
+
+
+  Future<void> openCopyForRetirement(
+    WidgetTester tester,
+    _StaffRetirementWire api,
+  ) async {
+    final previousWrites = api.retirementWrites;
+    await openInventoryRegister(tester, api);
+    await queueTap(tester, 'Synthetic staff title 2');
+    await queueTap(tester, _reviewCopies);
+    expect(find.text('COPY-47'), findsOneWidget);
+    expect(find.text('Review retirement for COPY-31'), findsNothing);
+    expect(api.retirementWrites, previousWrites);
+    api.requests.clear();
+  }
+
+  testWidgets('manager reviews and retires the exact current copy once', (
+    tester,
+  ) async {
+    final api = _StaffRetirementWire();
+    await openCopyForRetirement(tester, api);
+    expect(find.text(_retireEntry), findsOneWidget);
+    await queueTap(tester, _retireEntry);
+    expect(find.textContaining('Retirement is permanent'), findsOneWidget);
+    expect(api.requests, isEmpty);
+    await queueTap(tester, 'Cancel retirement review');
+    expect(api.retirementWrites, 0);
+    await queueTap(tester, _retireEntry);
+    api.requests.clear();
+    await queueTap(tester, _retireConfirm);
+    expect(find.text(_retireConfirmed), findsOneWidget);
+    expect(find.text(_retireObserved), findsNothing);
+    expect(find.text(_retireConfirm), findsNothing);
+    expect(api.requests.map((r) => (r.method, r.path)), [
+      ('GET', membershipPath),
+      ('POST', '${_copies(2)}/lookup'),
+      ('GET', membershipPath),
+      ('PUT', '${_copies(2)}/${_id(47)}/retire'),
+      ('GET', membershipPath),
+    ]);
+    final write = api.requests[3];
+    expect(write.data, {'expectedRevision': 1});
+    expect(write.queryParameters, isEmpty);
+    expect(write.followRedirects, isFalse);
+    expect(write.headers['Cache-Control'], 'no-store');
+    expect(api.retirementWrites, 1);
+  });
+
+  for (final shape in ['missing', 'wrong', 'range']) {
+    testWidgets('unverified $shape retirement can only be observed later', (
+      tester,
+    ) async {
+      final api = _StaffRetirementWire()
+        ..retireReply = () => _inventoryBody(raw: '{}', code: 503);
+      if (shape == 'wrong') {
+        api.retireReply = () => api.retirementReceipt(copy: 48);
+      }
+      if (shape == 'range') {
+        api.retireReply = () => api.retirementReceipt(ranged: true);
+      }
+      await openCopyForRetirement(tester, api);
+      await queueTap(tester, _retireEntry);
+      await queueTap(tester, _retireConfirm);
+      expect(find.text(_retireUnknown), findsOneWidget);
+      expect(find.text(_retireConfirmed), findsNothing);
+      expect(find.text(_retireObserved), findsNothing);
+      expect(find.text(_retireConfirm), findsNothing);
+      expect(api.retirementWrites, 1);
+      await queueTap(tester, 'Back to physical copies');
+      await queueTap(tester, _retireKnown);
+      api.requests.clear();
+      api.recorded = true;
+      await queueTap(tester, 'Check recorded retirement');
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('POST', '${_copies(2)}/lookup'),
+        ('GET', membershipPath),
+      ]);
+      expect(find.text(_retireObserved), findsOneWidget);
+      expect(find.text(_retireConfirmed), findsNothing);
+      expect(api.retirementWrites, 1);
+    });
+  }
+
+  for (final mode in ['read only', 'revoked', 'stale', 'denied', 'open loan']) {
+    testWidgets('physical copy retirement fails closed: $mode', (tester) async {
+      final api = _StaffRetirementWire(
+        grant: mode == 'read only' ? 'library.read' : 'library.manage',
+      );
+      await openCopyForRetirement(tester, api);
+      if (mode == 'read only') {
+        expect(find.text(_retireEntry), findsNothing);
+        expect(api.requests, isEmpty);
+      } else {
+        await queueTap(tester, _retireEntry);
+        api.revokeOnLookup = mode == 'revoked';
+        api.recorded = mode == 'stale';
+        if (mode == 'denied') {
+          api.retireReply = () => _inventoryBody(raw: '{}', code: 403);
+        }
+        if (mode == 'open loan') {
+          api.retireReply = () => _inventoryBody(raw: '{}', code: 409);
+        }
+        await queueTap(tester, _retireConfirm);
+        expect(find.text(_retireUnknown), findsOneWidget);
+        expect(find.text(_retireConfirmed), findsNothing);
+        expect(find.text(_retireConfirm), findsNothing);
+        if (mode == 'open loan') {
+          await queueTap(tester, 'Check recorded retirement');
+          expect(find.text(_retireObserved), findsNothing);
+          expect(find.text(_retireUnknown), findsOneWidget);
+        } else {
+          expect(find.text('Check recorded retirement'), findsNothing);
+        }
+      }
+      expect(
+        api.retirementWrites,
+        mode == 'denied' || mode == 'open loan' ? 1 : 0,
+      );
+    });
+  }
+
+  testWidgets(
+    'a new authenticated generation cannot observe a prior retirement attempt',
+    (tester) async {
+      final api = _StaffRetirementWire()
+        ..retireReply = () => _inventoryBody(raw: '{}', code: 503);
+      await openCopyForRetirement(tester, api);
+      await queueTap(tester, _retireEntry);
+      await queueTap(tester, _retireConfirm);
+      expect(find.text(_retireUnknown), findsOneWidget);
+      expect(api.retirementWrites, 1);
+      final generation = session.generation;
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await session.signOut();
+      await openCopyForRetirement(tester, api);
+      expect(session.generation, greaterThan(generation));
+      expect(find.text(_retireEntry), findsOneWidget);
+      expect(find.text(_retireKnown), findsNothing);
+      expect(find.text(_retireUnknown), findsNothing);
+      expect(api.requests, isEmpty);
+      expect(api.retirementWrites, 1);
+    },
+  );
+
+  testWidgets('relocking hides late copy retirement acknowledgment', (
+    tester,
+  ) async {
+    final api = _StaffRetirementWire();
+    final receipt = Completer<ResponseBody>();
+    api.retireReply = () => receipt.future;
+    await openCopyForRetirement(tester, api);
+    await queueTap(tester, _retireEntry);
+    await queueTap(tester, _retireConfirm, settle: false);
+    for (var i = 0; i < 30 && api.retirementWrites == 0; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(api.retirementWrites, 1);
+    final write = api.requests.last;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(write.cancelToken?.isCancelled, isTrue);
+    receipt.complete(api.retirementReceipt());
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(_retireConfirmed), findsNothing);
+    expect(find.text(_retireObserved), findsNothing);
+    expect(api.retirementWrites, 1);
+  });
 
   Future<void> openKnownQueueBook(
     WidgetTester tester,

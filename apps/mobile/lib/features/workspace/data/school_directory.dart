@@ -515,6 +515,7 @@ class SchoolDirectory {
   final Object _academicDiscoveryAuthority = Object();
   final Object _memberLibraryAuthority = Object();
   final Object _staffLibraryCatalogAuthority = Object();
+  final _staffCopyRetirementAttempts = <(int, String, String, String, int)>{};
   final Object _learningAuthority = Object();
   final Object _transportAuthority = Object();
   final Object _assignedTransportAuthority = Object();

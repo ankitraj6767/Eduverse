@@ -9,6 +9,8 @@ const _staffCatalogWireLimit = 48 * 1024;
 extension StaffLibraryCatalogGrant on SchoolMembership {
   bool get canReadStaffLibraryCatalog =>
       permissions.contains('library.read') || permissions.contains('library.manage');
+
+  bool get canRetireStaffCatalogCopy => permissions.contains('library.manage');
 }
 
 typedef StaffLibraryInventorySummary = ({
@@ -113,6 +115,7 @@ final class StaffCatalogCopy {
     this._id,
     this.accession,
     this.retired,
+    this._revision,
   );
 
   final _StaffCatalogScope _scope;
@@ -120,6 +123,7 @@ final class StaffCatalogCopy {
   final String _id;
   final String accession;
   final bool retired;
+  final int _revision;
 }
 
 extension StaffLibraryCatalogDirectory on SchoolDirectory {
@@ -309,13 +313,20 @@ extension StaffLibraryCatalogDirectory on SchoolDirectory {
           !accessions.add(accession)) {
         throw _invalid;
       }
-      _staffCatalogInteger(row['revision']);
+      final revision = _staffCatalogInteger(row['revision']);
       final retired = switch (row['status']) {
         'ACTIVE' => false,
         'RETIRED' => true,
         _ => throw _invalid,
       };
-      return StaffCatalogCopy._(scope, selected._id, _id(row), accession, retired);
+      return StaffCatalogCopy._(
+        scope,
+        selected._id,
+        _id(row),
+        accession,
+        retired,
+        revision,
+      );
     }).toList(growable: false);
     final page = _staffCatalogPage(rows, (row) => row._id, scope, selected._id, after);
     await _readExactStaffCatalogBook(school, selected, scope, cancel);
@@ -620,6 +631,189 @@ extension StaffCatalogAccessionDirectory on SchoolDirectory {
 
       // Dio's receive timeout is per interval, not a deadline for the
       // explicit private lookup and both authority observations.
+      return observe().timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          if (!request.isCancelled) request.cancel();
+          throw _unavailable;
+        },
+      );
+    });
+  }
+}
+
+extension StaffCatalogCopyRetirement on SchoolDirectory {
+  // A new authenticated account generation cannot observe a prior actor's
+  // review for the same copy. A relock does not clear that account's fence.
+  (int, String, String, String, int) _retirementKey(
+    SchoolMembership school,
+    StaffCatalogCopy copy,
+  ) => (_session.generation, school.id, copy._book, copy._id, copy._revision);
+
+  bool hasAttemptedStaffCopyRetirement(
+    SchoolMembership school,
+    StaffCatalogCopy copy,
+  ) =>
+      copy._scope == _staffCatalogScope(school) &&
+      _staffCopyRetirementAttempts.contains(_retirementKey(school, copy));
+
+  /// One reviewed inventory change. A response that cannot be verified never
+  /// clears the attempt. Any further action on that review is read-only.
+  Future<void> retireReviewedStaffCopy(
+    SchoolMembership school,
+    StaffCatalogBook book,
+    StaffCatalogCopy copy, {
+    required CancelToken cancel,
+  }) => _staffCopyRetirement(school, book, copy, write: true, cancel: cancel);
+
+  /// Independent current inventory observation, not attribution to the PUT.
+  Future<void> verifyRecordedStaffCopyRetirement(
+    SchoolMembership school,
+    StaffCatalogBook book,
+    StaffCatalogCopy copy, {
+    required CancelToken cancel,
+  }) => _staffCopyRetirement(school, book, copy, write: false, cancel: cancel);
+
+  Future<void> _staffCopyRetirement(
+    SchoolMembership school,
+    StaffCatalogBook book,
+    StaffCatalogCopy copy, {
+    required bool write,
+    required CancelToken cancel,
+  }) {
+    final scope = _staffCatalogScope(school);
+    final key = _retirementKey(school, copy);
+    final attempted = _staffCopyRetirementAttempts.contains(key);
+    if (copy._scope != scope ||
+        book._scope != scope ||
+        copy._book != book._id ||
+        copy.retired ||
+        copy._revision >= 9007199254740991 ||
+        !school.canRetireStaffCatalogCopy ||
+        (write ? attempted : !attempted)) {
+      return Future<void>.error(_forbidden);
+    }
+    final path = '${_staffBooksPath(school)}/${book._id}/copies';
+    return _withStaffFollowupTransport(cancel, (request) {
+      void current() => _assertStaffCatalogScope(school, scope, request);
+
+      Future<void> proveManager() async {
+        current();
+        final exact = (await _readMemberships(
+          cancel: request,
+          retryUnauthorized: false,
+          requireCompleteResponse: true,
+          exactPrivateJson: true,
+        )).where((entry) => entry.id == school.id);
+        current();
+        if (exact.length != 1 || !exact.single.canRetireStaffCatalogCopy) {
+          throw _forbidden;
+        }
+      }
+
+      Future<Map<String, Object?>> readRecord({required bool retire}) async {
+        final AccessLease lease;
+        try {
+          lease = await _session.access();
+        } on NoWorkspaceSession {
+          throw _signedOut;
+        } catch (_) {
+          throw _unavailable;
+        }
+
+        void currentLease() {
+          current();
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }
+
+        try {
+          currentLease();
+          if (retire && !_staffCopyRetirementAttempts.add(key)) {
+            throw _forbidden;
+          }
+          final response = await _dio.request<ResponseBody>(
+            retire ? '$path/${copy._id}/retire' : '$path/lookup',
+            data: retire
+                ? {'expectedRevision': copy._revision}
+                : {'accessionCode': copy.accession},
+            cancelToken: request,
+            options: Options(
+              method: retire ? 'PUT' : 'POST',
+              contentType: Headers.jsonContentType,
+              responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false,
+              followRedirects: false,
+              validateStatus: (value) => value == 200,
+              headers: {
+                'Authorization': 'Bearer ${lease.token}',
+                'Accept': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            ),
+          );
+          currentLease();
+          final body = response.data;
+          if (response.statusCode != 200 ||
+              body == null ||
+              !_staffFollowupPrivateReceipt(response.headers)) {
+            throw _invalid;
+          }
+          final wire = _StaffCategoryWire(
+            await readBoundedUtf8Body(
+              body.stream,
+              maxBytes: 1024,
+              ensureCurrent: currentLease,
+              abort: request.cancel,
+            ),
+          );
+          final identityKey = retire ? 'id' : 'bookId';
+          final fields = wire._object(4, (field) {
+            if (field == identityKey ||
+                field == 'accessionCode' ||
+                field == 'status') {
+              return wire._string();
+            }
+            if (field == 'revision') return wire._revision();
+            throw _invalid;
+          });
+          wire._end();
+          if (_id(fields, identityKey) != (retire ? copy._id : book._id) ||
+              fields['accessionCode'] != copy.accession) {
+            throw _invalid;
+          }
+          return fields;
+        } on DioException catch (error) {
+          currentLease();
+          throw switch (error.response?.statusCode) {
+            401 => _signedOut,
+            403 => _forbidden,
+            _ => _unavailable,
+          };
+        } on FormatException {
+          throw _invalid;
+        }
+      }
+
+      Future<void> observe() async {
+        await proveManager();
+        // A school accession is immutable and unique. Reverify this
+        // selected book/accession before dispatch, not by scanning a page.
+        final observed = await readRecord(retire: false);
+        if (write) {
+          if (observed['status'] != 'ACTIVE' ||
+              observed['revision'] != copy._revision) {
+            throw _unavailable;
+          }
+          await proveManager();
+        }
+        final recorded = write ? await readRecord(retire: true) : observed;
+        if (recorded['status'] != 'RETIRED' ||
+            recorded['revision'] != copy._revision + 1) {
+          throw _unavailable;
+        }
+        await proveManager();
+      }
+
       return observe().timeout(
         const Duration(seconds: 15),
         onTimeout: () {

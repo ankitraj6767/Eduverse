@@ -105,6 +105,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   bool _showCopies = false;
   ({StaffCatalogCursor after, int page})? _bookPosition;
   ({StaffCatalogCursor after, int page})? _copyPosition;
+  StaffCatalogCopy? _retirementCopy;
   StaffCatalogCopy? _checkedCopy;
   StaffCatalogCopyLoan? _openPointer;
   ({StaffCatalogCopyLoan pointer, StaffCirculationLoan loan})?
@@ -129,8 +130,10 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       _showCopies = false;
       _bookPosition = null;
       _copyPosition = null;
+      _retirementCopy = null;
       _forgetCopyLoan();
     } else {
+      if (!widget.school.canRetireStaffCatalogCopy) _retirementCopy = null;
       if (!widget.school.canReadStaffCirculation) _forgetCopyLoan();
       if (!widget.school.canReadStaffReservationQueue) _forgetQueue();
     }
@@ -390,7 +393,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   bool _back() {
-    if (_circulationSelection != null) {
+    if (_retirementCopy != null) {
+      setState(() => _retirementCopy = null);
+    } else if (_circulationSelection != null) {
       if (_circulation.currentState?._back() ?? false) return true;
       setState(_forgetCopyLoan);
     } else if (_queueBook != null) {
@@ -415,6 +420,17 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    final retirement = _retirementCopy;
+    if (selected != null && retirement != null) {
+      return _StaffCopyRetirementPane(
+        key: ObjectKey(retirement),
+        school: school,
+        runtime: runtime,
+        book: selected,
+        copy: retirement,
+        back: _back,
+      );
+    }
     final queueBook = _queueBook;
     if (queueBook != null) return _reservationQueue(school, runtime, queueBook);
     final loanCopy = _checkedCopy;
@@ -546,6 +562,22 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                   title: Text(copy.accession),
                   subtitle: Text(copy.retired ? 'Retired' : 'Active record'),
                 ),
+                if (school.canRetireStaffCatalogCopy && !copy.retired)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: () =>
+                          setState(() => _retirementCopy = copy),
+                      child: Text(
+                        runtime.directory.hasAttemptedStaffCopyRetirement(
+                              school,
+                              copy,
+                            )
+                            ? 'Check retirement for ${copy.accession}'
+                            : 'Review retirement for ${copy.accession}',
+                      ),
+                    ),
+                  ),
                 if (school.canReadStaffCirculation && !copy.retired)
                   Align(
                     alignment: AlignmentDirectional.centerStart,
@@ -585,7 +617,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Staff book register'),
-        const Text('Read-only book and accession records.'),
+        Text(
+          school.canRetireStaffCatalogCopy
+              ? 'Staff book and physical copy records.'
+              : 'Read-only book and accession records.',
+        ),
         if (selected != null)
           OutlinedButton(
             onPressed: _back,
@@ -913,6 +949,196 @@ class _StaffKnownAccessionSectionState
           child: const Text('Close accession check'),
         ),
       ],
+    );
+  }
+}
+
+class _StaffCopyRetirementPane extends StatefulWidget {
+  const _StaffCopyRetirementPane({
+    required this.school,
+    required this.runtime,
+    required this.book,
+    required this.copy,
+    required this.back,
+    super.key,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffCatalogBook book;
+  final StaffCatalogCopy copy;
+  final VoidCallback back;
+
+  @override
+  State<_StaffCopyRetirementPane> createState() =>
+      _StaffCopyRetirementPaneState();
+}
+
+class _StaffCopyRetirementPaneState extends State<_StaffCopyRetirementPane> {
+  late final WorkspaceSession _session;
+  late final int _generation;
+  late final int _epoch;
+  late final SchoolMembership _school;
+  late final StaffCatalogCopy _copy;
+  late final WorkspaceRuntime _runtime;
+  CancelToken? _pending;
+  bool _checked = false;
+  bool _acknowledged = false;
+  bool _unavailable = false;
+  bool _refused = false;
+
+  bool get _current =>
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      identical(widget.copy, _copy) &&
+      widget.school.canRetireStaffCatalogCopy &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  bool get _attempted => widget.runtime.directory
+      .hasAttemptedStaffCopyRetirement(widget.school, widget.copy);
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _copy = widget.copy;
+    _runtime = widget.runtime;
+    _session = _runtime.session;
+    _generation = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSession);
+  }
+
+  void _onSession() {
+    if (!mounted || _current) return;
+    _pending?.cancel();
+    setState(() {
+      _pending = null;
+      _checked = false;
+      _acknowledged = false;
+      _unavailable = false;
+      _refused = true;
+    });
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _submit({required bool write}) async {
+    if (!_current ||
+        _refused ||
+        _checked ||
+        _acknowledged ||
+        _pending != null ||
+        (write ? _attempted || _unavailable : !_attempted)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    var verified = false;
+    var refused = false;
+    try {
+      final directory = widget.runtime.directory;
+      if (write) {
+        await directory.retireReviewedStaffCopy(
+          widget.school,
+          widget.book,
+          widget.copy,
+          cancel: request,
+        );
+      } else {
+        await directory.verifyRecordedStaffCopyRetirement(
+          widget.school,
+          widget.book,
+          widget.copy,
+          cancel: request,
+        );
+      }
+      verified = true;
+    } on DirectoryFailure catch (error) {
+      refused =
+          error.kind == DirectoryFailureKind.signInRequired ||
+          error.kind == DirectoryFailureKind.forbidden;
+    }
+    if (!mounted || !_current || !identical(request, _pending)) return;
+    setState(() {
+      _pending = null;
+      _checked = verified && !write;
+      _acknowledged = verified && write;
+      _unavailable = !verified;
+      _refused = refused;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = _current && !_refused;
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          if (current) ...[
+            _Heading('Review physical copy retirement', widget.book.title),
+            Text('Accession: ${widget.copy.accession}'),
+            const Text(
+              'Retirement is permanent for this inventory record. It removes '
+              'the copy from active stock and keeps its history. It does not '
+              'return a loan, cancel a reservation or confirm physical disposal.',
+            ),
+          ],
+          if (current &&
+              _pending == null &&
+              !_attempted &&
+              !_unavailable &&
+              !_checked &&
+              !_acknowledged)
+            FilledButton(
+              onPressed: () => _submit(write: true),
+              child: const Text('Confirm permanent retirement'),
+            ),
+          if (current &&
+              _attempted &&
+              _pending == null &&
+              !_checked &&
+              !_acknowledged)
+            OutlinedButton(
+              onPressed: () => _submit(write: false),
+              child: const Text('Check recorded retirement'),
+            ),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              !current
+                  ? 'The exact retirement could not be verified.'
+                  : _pending != null
+                  ? 'Checking the exact physical copy…'
+                  : _acknowledged
+                  ? 'The server confirmed permanent retirement of this copy.'
+                  : _checked
+                  ? 'This exact copy is currently recorded as retired.'
+                  : _unavailable || _attempted
+                  ? 'The exact retirement could not be verified.'
+                  : '',
+            ),
+          ),
+          OutlinedButton(
+            onPressed: widget.back,
+            child: Text(
+              _pending == null && !_attempted && !_unavailable && current
+                  ? 'Cancel retirement review'
+                  : 'Back to physical copies',
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
