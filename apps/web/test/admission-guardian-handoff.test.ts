@@ -180,6 +180,58 @@ test('an incomplete approved case or guardian list cannot imply no links or offe
   }
 });
 
+function interruptedRead(code='UND_ERR_SOCKET'){
+  return new TypeError('fetch failed',{cause:Object.assign(new Error('synthetic upstream connection'),{code})});
+}
+
+test('an interrupted read can retry the same guardian setup only after every exact proof is fresh',async()=>{
+  for(const [path,read] of [
+    [casePath,1],[enrollmentPath,2],[studentPath,3],[guardianPath,4],
+  ] as const){
+    const payload:Record<string,unknown>={[path]:interruptedRead()};
+    const f=fixture({payload});
+    const selection=await f.seal();
+    const unavailable=await f.render(selection);
+    assert.match(unavailable,/Could not verify the exact enrollment or current guardian access/);
+    assert.match(unavailable,/Check this guardian setup again/);
+    assert.ok(unavailable.includes('selection='+selection));
+    assert.ok(unavailable.includes('caseListAfter='+caseListAfter+'&amp;revisionAfter=0'));
+    assert.doesNotMatch(unavailable,/Synthetic enrolled student|Synthetic applicant|STUDENT-A|private-guardian-identity|active guardian account|Issue guardian invitation|confirmEnrollment|Open the full Guardian Access/);
+    assert.deepEqual(f.trace,reads.slice(0,read+1));
+    delete payload[path];
+    const fresh=await f.render(selection);
+    assert.match(fresh,/Synthetic enrolled student/);
+    assert.match(fresh,/1 active guardian account was returned for this student/);
+    assert.match(fresh,/confirmEnrollment/);
+    assert.doesNotMatch(fresh,/private-guardian-identity|Private invitation code/);
+    assert.deepEqual(f.trace,[...reads.slice(0,read+1),...reads,reads[0]]);
+    assert.ok(f.trace.every(call=>call.startsWith('GET ')));
+  }
+});
+
+test('guardian read recovery does not consume hard denials or unrelated programming errors',async()=>{
+  for(const [path,read] of [[casePath,1],[guardianPath,4]] as const){
+    for(const status of [401,403,404]){
+      const f=fixture({payload:{[path]:new Response(null,{status})}});
+      await assert.rejects(f.render(),status===401?signedOut:denied);
+      assert.deepEqual(f.trace,reads.slice(0,read+1));
+    }
+    for(const fault of [
+      new TypeError('application bug'),
+      new TypeError('fetch failed'),
+      interruptedRead('CERT_HAS_EXPIRED'),
+    ]){
+      const f=fixture({payload:{[path]:fault}});
+      await assert.rejects(f.render(),error=>error===fault);
+      assert.deepEqual(f.trace,reads.slice(0,read+1));
+    }
+  }
+  const fault=new TypeError('internal mapping bug');
+  const late=fixture({finalMembership:()=>{throw fault;}});
+  await assert.rejects(late.render(),error=>error===fault);
+  assert.deepEqual(late.trace,[...reads,reads[0]]);
+});
+
 test('the ordinary handoff hides the previously verified student when a required role changes during the guardian read',async()=>{
   for(const lost of grants){
     const f=fixture({pauseGuardian:true});
@@ -214,7 +266,7 @@ test('post-guardian authority uncertainty preserves only same-selection read-onl
   for(const finalMembership of [
     ()=>new Response(null,{status:503}),
     ()=>Response.json([{id:school,slug:'synthetic-admissions',displayName:'Synthetic School',permissions:grants}],{status:206}),
-    ()=>{throw new TypeError('Synthetic connection ended');},
+    ()=>{throw interruptedRead('ECONNRESET');},
   ]){
     const f=fixture({finalMembership});
     const ticket=await f.seal();

@@ -17,10 +17,20 @@ import {onAdmissionError,schoolForAdmissions} from '../../access';
 export const metadata:Metadata={title:'Set up guardian access after enrollment',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
 
+const retryableConnectionCodes=new Set([
+  'ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET',
+]);
+
+function interruptedGuardianRead(error:unknown){
+  return error instanceof TypeError&&error.message==='fetch failed'&&
+    error.cause instanceof Error&&'code' in error.cause&&typeof error.cause.code==='string'&&
+    retryableConnectionCodes.has(error.cause.code);
+}
+
 function recover(error:unknown){
   if(error instanceof IncompleteAdmissionGuardianEvidence||
     error instanceof z.ZodError||error instanceof ApiError&&(error.status===429||error.status>=500)||
-    error instanceof DOMException&&error.name==='TimeoutError') return null;
+    error instanceof DOMException&&error.name==='TimeoutError'||interruptedGuardianRead(error)) return null;
   onAdmissionError(error);
 }
 export default async function AdmissionGuardianAccess({params,searchParams}:{
@@ -40,7 +50,7 @@ export default async function AdmissionGuardianAccess({params,searchParams}:{
   // The target, enrollment and guardian list use independent grants. A
   // previously verified target cannot authorize display after the list read.
   const authority=student&&links?await currentAdmissionGuardianAuthority(token,school.id)
-    .catch((error:unknown)=>error instanceof TypeError?null:recover(error)):null;
+    .catch(recover):null;
   if(authority===false)notFound();
   const back=admissionPlacementReturnPath(school.id,scope.source);
   const retry=admissionGuardianHandoffPath(school.id,caseId.data,query.data.selection);
