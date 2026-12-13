@@ -254,6 +254,16 @@ class _AssignedWeeklyTimetableState extends State<_AssignedWeeklyTimetable> {
                     day: day,
                     runtime: runtime,
                   ),
+                if (day != null &&
+                    runtime.directory.canReadStaffCoverRecords(school))
+                  _StaffRecordedCoverAction(
+                    key: ValueKey((slot, day, 'recorded cover')),
+                    school: school,
+                    assigned: assigned,
+                    period: slot,
+                    day: day,
+                    runtime: runtime,
+                  ),
                 if (school.canReadAssignedLessonPlans)
                   OutlinedButton(
                     onPressed: () => widget.selectPlan(slot, day),

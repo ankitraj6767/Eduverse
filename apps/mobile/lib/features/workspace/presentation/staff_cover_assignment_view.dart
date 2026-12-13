@@ -372,3 +372,154 @@ class _StaffCoverAssignmentActionState
     );
   }
 }
+
+class _StaffRecordedCoverAction extends StatefulWidget {
+  const _StaffRecordedCoverAction({
+    super.key,
+    required this.school,
+    required this.assigned,
+    required this.period,
+    required this.day,
+    required this.runtime,
+  });
+
+  final SchoolMembership school;
+  final AssignedClass assigned;
+  final TimetablePeriod period;
+  final DateTime day;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_StaffRecordedCoverAction> createState() =>
+      _StaffRecordedCoverActionState();
+}
+
+class _StaffRecordedCoverActionState extends State<_StaffRecordedCoverAction> {
+  late final WorkspaceSession _session;
+  late final int _generation;
+  late final int _epoch;
+  late final SchoolMembership _school;
+  late final AssignedClass _assigned;
+  late final TimetablePeriod _period;
+  late final DateTime _day;
+  late final WorkspaceRuntime _runtime;
+  CancelToken? _pending;
+  StaffRecordedCoverPage? _page;
+  bool _unavailable = false;
+
+  bool get _current =>
+      identical(widget.school, _school) &&
+      identical(widget.assigned, _assigned) &&
+      identical(widget.period, _period) &&
+      widget.day == _day &&
+      identical(widget.runtime, _runtime) &&
+      _runtime.directory.canReadStaffCoverRecords(_school) &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _school = widget.school;
+    _assigned = widget.assigned;
+    _period = widget.period;
+    _day = widget.day;
+    _runtime = widget.runtime;
+    _session = _runtime.session;
+    _generation = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSession);
+  }
+
+  void _onSession() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _page = null;
+    _unavailable = false;
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSession);
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current) return;
+    if (_pending != null) return;
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _pending = request;
+    });
+    StaffRecordedCoverPage? page;
+    try {
+      page = await _runtime.directory.staffRecordedCover(
+        _school,
+        _assigned,
+        _period,
+        _day,
+        cancel: request,
+      );
+    } on DirectoryFailure {
+      // Missing or incomplete evidence is not a verified empty page.
+    }
+    if (!mounted || !_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _page = page;
+      _unavailable = page == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final page = _page;
+    final local = MaterialLocalizations.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        OutlinedButton(
+          onPressed: _pending == null ? _check : null,
+          child: Text(
+            _pending != null
+                ? 'Checking recorded cover…'
+                : page == null && !_unavailable
+                ? 'Review recorded cover for this dated period'
+                : 'Check recorded cover again',
+          ),
+        ),
+        if (_unavailable)
+          Semantics(
+            liveRegion: true,
+            child: const Text(
+              'Recorded cover for this exact period could not be verified.',
+            ),
+          ),
+        if (page != null) ...[
+          if (page.rows.isEmpty)
+            const Text(
+              'No confirmed or formerly confirmed cover on this page.',
+            ),
+          for (final row in page.rows)
+            Text(
+              'Recorded as ${row.cancelled ? 'cancelled' : 'assigned'} · '
+              '${local.formatCompactDate(row.day)} · School zone: ${row.timezone}',
+            ),
+          if (page.hasMore)
+            const Text(
+              'This view shows only the first page for this exact period.',
+            ),
+        ],
+      ],
+    );
+  }
+}

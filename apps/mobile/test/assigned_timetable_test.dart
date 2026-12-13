@@ -950,6 +950,218 @@ void main() {
       findsOneWidget,
     );
   });
+  for (final mode in [
+    'recorded',
+    'bounded page',
+    'bad lookahead',
+    'empty',
+    'wrong date',
+    'missing zone',
+    'partial',
+    'preflight assignment lost',
+    'preflight READ lost',
+    'late assignment lost',
+    'late READ lost',
+    'denied',
+    'relock',
+  ]) {
+    testWidgets('read-only staff rechecks exact recorded cover: $mode', (
+      tester,
+    ) async {
+      var assigned = true;
+      var granted = true;
+      var exactReads = 0;
+      final delayed = mode == 'relock' ? Completer<(int, Object?)>() : null;
+      final recordedRows = [
+        {
+          'id': '10000000-0000-4000-8000-000000000001',
+          'candidateId': _coverCandidate,
+          'candidateLabel': 'Synthetic private candidate A',
+          'coverOn': mode == 'wrong date' ? '2028-02-29' : _coverDay,
+          if (mode != 'missing zone') 'timezone': 'Asia/Kathmandu',
+          'state': 'ASSIGNED',
+          'revision': 1,
+        },
+        {
+          'id': '10000000-0000-4000-8000-000000000002',
+          'candidateId': _coverCandidate,
+          'candidateLabel': 'Synthetic private candidate B',
+          'coverOn': _coverDay,
+          'timezone': 'Asia/Kolkata',
+          'state': 'CANCELLED',
+          'revision': 2,
+        },
+        {
+          'id': '10000000-0000-4000-8000-000000000003',
+          'candidateId': _coverCandidate,
+          'candidateLabel': 'Synthetic private draft candidate',
+          'coverOn': _coverDay,
+          'timezone': 'Asia/Tokyo',
+          'state': 'CANCELLED',
+          'revision': 1,
+        },
+        if (mode == 'bounded page' || mode == 'bad lookahead')
+          for (var number = 4; number <= 16; number++)
+            {
+              'id':
+                  '10000000-0000-4000-8000-${number.toString().padLeft(12, '0')}',
+              'candidateId': _coverCandidate,
+              'candidateLabel': 'Synthetic private draft candidate',
+              'coverOn': mode == 'bad lookahead' && number == 16
+                  ? '2028-02-29'
+                  : _coverDay,
+              'timezone': number == 16 ? 'Asia/Tokyo' : 'Asia/Kathmandu',
+              'state': 'CANCELLED',
+              'revision': number == 16 ? 2 : 1,
+            },
+      ];
+      final adapter = DirectoryAdapter((request) {
+        if (request.method != 'GET') return (405, null);
+        if (request.path == _coverPath) {
+          exactReads++;
+          expect(request.queryParameters, {'limit': 16});
+          if (mode == 'late assignment lost') assigned = false;
+          if (mode == 'late READ lost') granted = false;
+          if (mode == 'denied') return (403, null);
+          if (delayed != null) return delayed.future;
+          return (
+            mode == 'partial' ? 206 : 200,
+            mode == 'empty' ? [] : recordedRows,
+          );
+        }
+        return switch (request.path) {
+          '/api/v1/me/schools' => (
+            200,
+            [
+              {
+                ...staffMember,
+                'permissions': [if (granted) 'timetable_substitutions.read'],
+              },
+            ],
+          ),
+          myClassesPath => (200, [if (assigned) firstAssignment]),
+          termsPath => (200, [earlyTerm]),
+          firstTable => (200, [mathematics]),
+          _ => (404, null),
+        };
+      });
+      _coverPrivateFixture(dio);
+      await openTimetable(tester, adapter);
+      await tester.tap(find.text('Early term'));
+      await tester.pumpAndSettle();
+      final action = find.text('Review recorded cover for this dated period');
+      expect(action, findsNothing);
+      expect(exactReads, 0);
+
+      await tester.tap(find.text('Choose date for weekly plan'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _coverDay);
+      final show = find.text('Show weekly plan for date');
+      await tester.ensureVisible(show);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(find.text('Mathematics'), findsOneWidget);
+      expect(action, findsOneWidget);
+      expect(find.text('Check drafts for this dated period'), findsNothing);
+      expect(exactReads, 0);
+      adapter.requests.clear();
+      if (mode == 'preflight assignment lost') assigned = false;
+      if (mode == 'preflight READ lost') granted = false;
+      if (action.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(action.hitTestable(), 100);
+      }
+      await tester.tap(action.hitTestable());
+      if (delayed != null) {
+        for (var i = 0; i < 30 && exactReads == 0; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(exactReads, 1);
+        final request = adapter.requests.last;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(request.cancelToken?.isCancelled, isTrue);
+        delayed.complete((200, recordedRows));
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Recorded as '), findsNothing);
+        expect(find.textContaining('Synthetic private'), findsNothing);
+        expect(exactReads, 1);
+        return;
+      }
+      await tester.pumpAndSettle();
+
+      const none = 'No confirmed or formerly confirmed cover on this page.';
+      const unknown =
+          'Recorded cover for this exact period could not be verified.';
+      final assignedState = find.textContaining('Recorded as assigned');
+      final cancelledState = find.textContaining('Recorded as cancelled');
+      if (mode == 'recorded' || mode == 'bounded page') {
+        expect(assignedState, findsOneWidget);
+        expect(cancelledState, findsOneWidget);
+        expect(
+          find.textContaining('School zone: Asia/Kathmandu'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('School zone: Asia/Kolkata'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('School zone: Asia/Tokyo'), findsNothing);
+        expect(find.text(none), findsNothing);
+        expect(find.text(unknown), findsNothing);
+        expect(
+          find.text(
+            'This view shows only the first page for this exact period.',
+          ),
+          mode == 'bounded page' ? findsOneWidget : findsNothing,
+        );
+        expect(adapter.requests.map((request) => request.path), [
+          myClassesPath,
+          '/api/v1/me/schools',
+          _coverPath,
+          myClassesPath,
+          '/api/v1/me/schools',
+        ]);
+      } else {
+        expect(assignedState, findsNothing);
+        expect(cancelledState, findsNothing);
+        expect(
+          find.text(none),
+          mode == 'empty' ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text(unknown),
+          mode == 'empty' ? findsNothing : findsOneWidget,
+        );
+      }
+      expect(exactReads, mode.startsWith('preflight') ? 0 : 1);
+      expect(find.textContaining('Synthetic private'), findsNothing);
+      expect(
+        find.textContaining('Confirm this cover assignment'),
+        findsNothing,
+      );
+      expect(
+        adapter.requests.every((request) => request.method == 'GET'),
+        isTrue,
+      );
+      expect(
+        adapter.requests.every(
+          (request) => [
+            myClassesPath,
+            '/api/v1/me/schools',
+            _coverPath,
+          ].contains(request.path),
+        ),
+        isTrue,
+      );
+    });
+  }
+
   testWidgets(
     'dated assigned timetable reviews then sends one exact independently authorized cover decision',
     (tester) async {

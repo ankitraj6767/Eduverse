@@ -77,9 +77,22 @@ typedef _StaffCoverOccurrence = (
   DateTime day,
 );
 
+typedef StaffRecordedCoverRow = ({
+  DateTime day,
+  String timezone,
+  bool cancelled,
+});
+typedef StaffRecordedCoverPage = ({
+  List<StaffRecordedCoverRow> rows,
+  bool hasMore,
+});
+
 extension StaffCoverAssignmentDirectory on SchoolDirectory {
+  bool canReadStaffCoverRecords(SchoolMembership school) =>
+      school.permissions.contains('timetable_substitutions.read');
+
   bool canAssignStaffCover(SchoolMembership school) =>
-      school.permissions.contains('timetable_substitutions.read') &&
+      canReadStaffCoverRecords(school) &&
       school.permissions.contains('timetable_substitutions.publish');
 
   _StaffCoverOccurrence _staffCoverScope(
@@ -87,14 +100,17 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
     AssignedClass course,
     TimetablePeriod period,
     DateTime day,
-    CancelToken cancel,
-  ) {
+    CancelToken cancel, {
+    bool readOnly = false,
+  }) {
     _assignedPath(school, course);
     if (cancel.isCancelled) throw _unavailable;
     final scope = _timetableScope(school, course);
     if (_session.phase != SessionPhase.signedIn ||
         _session.protectedReadsSuspended ||
-        !canAssignStaffCover(school) ||
+        !(readOnly
+            ? canReadStaffCoverRecords(school)
+            : canAssignStaffCover(school)) ||
         period._term._scope != scope) {
       throw _forbidden;
     }
@@ -117,10 +133,21 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
     AssignedClass course,
     TimetablePeriod period,
     _StaffCoverOccurrence scope,
-    CancelToken cancel,
-  ) async {
+    CancelToken cancel, {
+    bool readOnly = false,
+  }) async {
+    bool permitted(SchoolMembership entry) =>
+        readOnly ? canReadStaffCoverRecords(entry) : canAssignStaffCover(entry);
     void check() {
-      if (_staffCoverScope(school, course, period, scope.$4, cancel) != scope) {
+      if (_staffCoverScope(
+            school,
+            course,
+            period,
+            scope.$4,
+            cancel,
+            readOnly: readOnly,
+          ) !=
+          scope) {
         throw _forbidden;
       }
     }
@@ -132,12 +159,12 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       exactReviewProof: true,
     );
     check();
-    final current = assignments
-        .where(
-          (entry) =>
-              entry.yearId == course.yearId && entry.classId == course.classId,
-        )
-        .firstOrNull;
+    final matches = assignments.where(
+      (entry) =>
+          entry.yearId == course.yearId && entry.classId == course.classId,
+    );
+    if (readOnly && matches.length != 1) throw _forbidden;
+    final current = matches.firstOrNull;
     if (current == null ||
         current.label != course.label ||
         current.section != course.section ||
@@ -153,9 +180,8 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       exactPrivateJson: true,
     );
     check();
-    if (!schools.any(
-      (entry) => entry.id == school.id && canAssignStaffCover(entry),
-    )) {
+    final selected = schools.where((entry) => entry.id == school.id);
+    if ((readOnly && selected.length != 1) || !selected.any(permitted)) {
       throw _forbidden;
     }
   }
@@ -212,6 +238,92 @@ extension StaffCoverAssignmentDirectory on SchoolDirectory {
       throw _invalid;
     }
     return _lessonPlanZone(row, 'timezone');
+  });
+
+  /// Current recorded dispositions on one already selected timetable slot.
+  /// Retained rows are not evidence that a lesson actually took place.
+  Future<StaffRecordedCoverPage> staffRecordedCover(
+    SchoolMembership school,
+    AssignedClass course,
+    TimetablePeriod period,
+    DateTime day, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) {
+    Future<StaffRecordedCoverPage> read() async {
+      final scope = _staffCoverScope(
+        school,
+        course,
+        period,
+        day,
+        request,
+        readOnly: true,
+      );
+      final path = _staffCoverPath(school, course, scope);
+      await _proveStaffCover(
+        school,
+        course,
+        period,
+        scope,
+        request,
+        readOnly: true,
+      );
+      final evidence = await _staffCoverGet(
+        path,
+        request,
+        (wire) {
+          wire._require(0x5b);
+          final records = <StaffRecordedCoverRow>[];
+          String? previous;
+          var total = 0;
+          var live = 0;
+          if (!wire._take(0x5d)) {
+            do {
+              if (++total > _staffCoverPage + 1) throw _invalid;
+              final (row, timezone) = _readStaffCoverRow(wire, scope.$4);
+              if (previous != null && row._id.compareTo(previous) <= 0) {
+                throw _invalid;
+              }
+              previous = row._id;
+              if (row._state != 'CANCELLED' && ++live > 1) throw _invalid;
+              final wasAssigned =
+                  row._state == 'ASSIGNED' ||
+                  (row._state == 'CANCELLED' && row._revision == 2);
+              if (total <= _staffCoverPage && wasAssigned) {
+                records.add((
+                  day: scope.$4,
+                  timezone: timezone,
+                  cancelled: row._state == 'CANCELLED',
+                ));
+              }
+            } while (wire._take(0x2c));
+            wire._require(0x5d);
+          }
+          return (
+            rows: List<StaffRecordedCoverRow>.unmodifiable(records),
+            hasMore: total > _staffCoverPage,
+          );
+        },
+        query: {'limit': _staffCoverPage + 1},
+        bytes: 32768,
+      );
+      await _proveStaffCover(
+        school,
+        course,
+        period,
+        scope,
+        request,
+        readOnly: true,
+      );
+      return evidence;
+    }
+
+    return read().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        if (!request.isCancelled) request.cancel();
+        throw _unavailable;
+      },
+    );
   });
 
   Future<StaffCoverAssignmentPage> staffCoverDrafts(
@@ -581,6 +693,15 @@ StaffCoverDraft _parseStaffCoverRow(
   DateTime date,
   String zone,
 ) {
+  final (row, savedZone) = _readStaffCoverRow(wire, date);
+  if (savedZone != zone) throw _invalid;
+  return row;
+}
+
+(StaffCoverDraft, String) _readStaffCoverRow(
+  _StaffCategoryWire wire,
+  DateTime date,
+) {
   final row = wire._object(
     7,
     (key) => switch (key) {
@@ -594,6 +715,8 @@ StaffCoverDraft _parseStaffCoverRow(
       _ => throw _invalid,
     },
   );
+  if (_date(row, 'coverOn') != date) throw _invalid;
+  final timezone = _lessonPlanZone(row, 'timezone');
   final state = _field(row, 'state', 16);
   final revision = row['revision'];
   final known = switch ((state, revision)) {
@@ -603,16 +726,15 @@ StaffCoverDraft _parseStaffCoverRow(
     ('CANCELLED', 2) => true,
     _ => false,
   };
-  if (!known ||
-      _date(row, 'coverOn') != date ||
-      _lessonPlanZone(row, 'timezone') != zone) {
-    throw _invalid;
-  }
-  return StaffCoverDraft._(
-    _id(row),
-    _id(row, 'candidateId'),
-    _field(row, 'candidateLabel', 100),
-    state,
-    revision as int,
+  if (!known) throw _invalid;
+  return (
+    StaffCoverDraft._(
+      _id(row),
+      _id(row, 'candidateId'),
+      _field(row, 'candidateLabel', 100),
+      state,
+      revision as int,
+    ),
+    timezone,
   );
 }
