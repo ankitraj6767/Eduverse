@@ -250,6 +250,22 @@ class _IssuedInvoiceReferenceViewState
                   'Internal recorded amounts could not be verified.',
                 ),
               ),
+            if (_match case final selected?)
+              _KnownStaffReceiptSection(
+                key: ObjectKey(selected),
+                school: _school,
+                runtime: _runtime,
+                match: selected,
+                isCurrent: () => _current && identical(_match, selected),
+                onDenied: () {
+                  if (!_current || !identical(_match, selected)) return;
+                  setState(() {
+                    _forgetEvidence();
+                    _match = null;
+                    _unverified = true;
+                  });
+                },
+              ),
             if (evidence != null) ...[
               Semantics(
                 header: true,
@@ -272,6 +288,173 @@ class _IssuedInvoiceReferenceViewState
         ),
         _ => const SizedBox(height: 12),
       },
+    );
+  }
+}
+
+class _KnownStaffReceiptSection extends StatefulWidget {
+  const _KnownStaffReceiptSection({
+    required super.key,
+    required this.school,
+    required this.runtime,
+    required this.match,
+    required this.isCurrent,
+    required this.onDenied,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final IssuedInvoiceReferenceMatch match;
+  final bool Function() isCurrent;
+  final VoidCallback onDenied;
+
+  @override
+  State<_KnownStaffReceiptSection> createState() =>
+      _KnownStaffReceiptSectionState();
+}
+
+class _KnownStaffReceiptSectionState extends State<_KnownStaffReceiptSection> {
+  final _input = TextEditingController();
+  CancelToken? _pending;
+  RecordedStaffReceiptStatus? _status;
+  bool _opened = false;
+  bool _invalid = false;
+  bool _unverified = false;
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _input.clear();
+    _status = null;
+    _invalid = false;
+    _unverified = false;
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verify() async {
+    if (!_opened || _pending != null || !widget.isCurrent()) return;
+    final reference = _input.text;
+    if (!isFamilyReceiptReference(reference)) {
+      setState(() {
+        _clear();
+        _invalid = true;
+      });
+      return;
+    }
+    final request = CancelToken();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _clear();
+      _pending = request;
+    });
+    RecordedStaffReceiptStatus? status;
+    var denied = false;
+    try {
+      status = await widget.runtime.directory.readKnownStaffReceiptStatus(
+        widget.school,
+        widget.match,
+        reference,
+        cancel: request,
+      );
+    } on DirectoryFailure catch (error) {
+      denied =
+          error.kind == DirectoryFailureKind.signInRequired ||
+          error.kind == DirectoryFailureKind.forbidden;
+    }
+    if (!mounted || !widget.isCurrent() || !identical(_pending, request)) {
+      return;
+    }
+    if (denied) {
+      widget.onDenied();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _status = status;
+      _unverified = status == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_opened) {
+      return OutlinedButton(
+        onPressed: () => setState(() => _opened = true),
+        child: const Text('Check recorded receipt status'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        const Text(
+          'Use one full receipt reference you already have for this '
+          'invoice. This only checks its internal ledger status.',
+        ),
+        TextField(
+          controller: _input,
+          enabled: _pending == null,
+          decoration: const InputDecoration(
+            labelText: 'Known receipt reference',
+          ),
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          enableInteractiveSelection: false,
+          autofillHints: null,
+          onChanged: (_) {
+            if (_status != null || _invalid || _unverified) {
+              setState(() {
+                _status = null;
+                _invalid = false;
+                _unverified = false;
+              });
+            }
+          },
+        ),
+        OutlinedButton(
+          onPressed: _pending == null ? _verify : null,
+          child: const Text('Verify exact recorded receipt'),
+        ),
+        Semantics(
+          liveRegion: true,
+          child: Text(switch ((
+            _pending != null,
+            _invalid,
+            _unverified,
+            _status,
+          )) {
+            (true, _, _, _) => 'Checking the exact receipt…',
+            (_, true, _, _) =>
+              'Enter RCPT- followed by the full 32 uppercase hexadecimal characters.',
+            (_, _, true, _) =>
+              'The current status of that receipt could not be verified.',
+            (_, _, _, RecordedStaffReceiptStatus.recorded) =>
+              'No reversal is recorded for this receipt.',
+            (_, _, _, RecordedStaffReceiptStatus.reversed) =>
+              'This receipt is reversed in the school ledger.',
+            _ => '',
+          }),
+        ),
+        if (_status != null)
+          const Text(
+            'This does not confirm settlement, a payment or a refund.',
+          ),
+        TextButton(
+          onPressed: () => setState(() {
+            _clear();
+            _opened = false;
+          }),
+          child: const Text('Close receipt check'),
+        ),
+      ],
     );
   }
 }

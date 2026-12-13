@@ -199,6 +199,104 @@ IssuedInvoiceRecordedEvidence _parseRecordedInvoiceEvidence(String input) {
   ));
 }
 
+/// Minimal staff observation, not settlement, payment or reversal authority.
+enum RecordedStaffReceiptStatus { recorded, reversed }
+
+RecordedStaffReceiptStatus? _parseStaffReceiptPoint(
+  String input, {
+  required String receiptId,
+  required String reference,
+  required String after,
+  required String currency,
+  required int digits,
+  required BigInt total,
+}) {
+  final wire = _StaffCategoryWire(input);
+  final envelope = wire._object(
+    2,
+    (key) => switch (key) {
+      'balance' => wire._object(
+        5,
+        (field) => switch (field) {
+          'currency' => wire._string(),
+          'currencyMinorDigits' ||
+          'invoiceMinor' ||
+          'recordedMinor' ||
+          'remainingMinor' => wire._revision(),
+          _ => throw _invalid,
+        },
+      ),
+      'payments' => _parseOneStaffReceipt(wire),
+      _ => throw _invalid,
+    },
+  );
+  wire._end();
+  final balance = envelope['balance']! as Map<String, Object?>;
+  final row = envelope['payments']! as Map<String, Object?>;
+  final invoiceMinor = balance['invoiceMinor']! as int;
+  final recorded = balance['recordedMinor']! as int;
+  final remaining = balance['remainingMinor']! as int;
+  if (balance['currency'] != currency ||
+      balance['currencyMinorDigits'] != digits ||
+      BigInt.from(invoiceMinor) != total ||
+      invoiceMinor <= 0 ||
+      recorded > invoiceMinor ||
+      invoiceMinor - recorded != remaining) {
+    throw _invalid;
+  }
+  if (row.isEmpty) return null;
+  final id = _id(row);
+  final receiptReference = _field(row, 'receiptReference', 37);
+  final reversedAt = recordedFeeReversalAt(
+    row,
+    () => _directoryInstant(row, 'reversedAt'),
+  );
+  final amount = row['amountMinor']! as int;
+  if (!recordedFeeReceiptReferenceMatches(id, receiptReference) ||
+      id.compareTo(after) <= 0 ||
+      amount <= 0 ||
+      amount > invoiceMinor ||
+      (reversedAt == null && amount > recorded) ||
+      !const {
+        'CASH',
+        'BANK_TRANSFER',
+        'CHEQUE',
+        'OTHER',
+      }.contains(row['method'])) {
+    throw _invalid;
+  }
+  _date(row, 'receivedOn');
+  _directoryInstant(row, 'createdAt');
+  // A bounded keyset read can return the next row if the exact ID is absent.
+  // Never project that row's status, reference, or any financial metadata.
+  if (id != receiptId || receiptReference != reference) return null;
+  return reversedAt == null
+      ? RecordedStaffReceiptStatus.recorded
+      : RecordedStaffReceiptStatus.reversed;
+}
+
+Map<String, Object?> _parseOneStaffReceipt(_StaffCategoryWire wire) {
+  wire._require(0x5b);
+  if (wire._take(0x5d)) return const {};
+  final row = wire._object(
+    8,
+    (field) => switch (field) {
+      'id' ||
+      'receiptReference' ||
+      'method' ||
+      'receivedOn' ||
+      'createdAt' => wire._string(),
+      'amountMinor' => wire._revision(),
+      'reversed' => wire._boolean(),
+      'reversedAt' => _parseNullableEvidence(wire, wire._string),
+      _ => throw _invalid,
+    },
+  );
+  wire._require(0x5d);
+  if (row['reversedAt'] is _EvidenceNull) row['reversedAt'] = null;
+  return row;
+}
+
 extension IssuedInvoiceRecordedEvidenceDirectory on SchoolDirectory {
   _IssuedInvoiceEvidenceScope _invoiceEvidenceScope(SchoolMembership school) =>
       (
@@ -212,7 +310,88 @@ extension IssuedInvoiceRecordedEvidenceDirectory on SchoolDirectory {
     SchoolMembership school,
     IssuedInvoiceReferenceMatch match, {
     required CancelToken cancel,
-  }) => _withStaffFollowupTransport(cancel, (request) async {
+  }) => _withCurrentIssuedInvoiceRead(
+    school,
+    match,
+    cancel,
+    (request, _) => _readIssuedInvoiceIntegrity(school, match, request),
+  );
+
+  /// One known receipt on the already verified issued invoice; never list.
+  Future<RecordedStaffReceiptStatus?> readKnownStaffReceiptStatus(
+    SchoolMembership school,
+    IssuedInvoiceReferenceMatch match,
+    String reference, {
+    required CancelToken cancel,
+  }) async {
+    final id = _familyReceiptIdFromReference(reference);
+    if (id == null) throw _invalid;
+    final after = _familyReceiptBefore(id);
+    // A point check must never degrade to reading the first ledger row.
+    if (after == null) throw _invalid;
+    return _withCurrentIssuedInvoiceRead(school, match, cancel, (
+      request,
+      current,
+    ) async {
+      // Compare immutable invoice basis to an independent, freshly
+      // verified, PII-free snapshot. Never fetch full invoice detail.
+      final evidence = await _readIssuedInvoiceIntegrity(
+        school,
+        match,
+        request,
+      );
+      current();
+      final basis = evidence._summary;
+      if (basis == null) throw _invalid;
+      return _read(
+        '/api/v1/schools/${school.id}/fee-invoices/${match._invoice}/recorded-payments',
+        query: {'limit': 1, 'after': after},
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 4096,
+        parse: (raw) {
+          if (raw is! String) throw _invalid;
+          return _parseStaffReceiptPoint(
+            raw,
+            receiptId: id,
+            reference: reference,
+            after: after,
+            currency: basis.currency,
+            digits: basis.digits,
+            total: basis.invoice,
+          );
+        },
+      );
+    });
+  }
+
+  Future<IssuedInvoiceRecordedEvidence> _readIssuedInvoiceIntegrity(
+    SchoolMembership school,
+    IssuedInvoiceReferenceMatch match,
+    CancelToken request,
+  ) => _read(
+    '/api/v1/schools/${school.id}/fee-invoices/${match._invoice}/recorded-payments/integrity',
+    cancel: request,
+    retryUnauthorized: false,
+    requireCompleteResponse: true,
+    requirePrivateNoStore: true,
+    requireExactUtf8JsonMediaType: true,
+    rawJsonByteLimit: 3072,
+    parse: (raw) {
+      if (raw is! String) throw _invalid;
+      return _parseRecordedInvoiceEvidence(raw);
+    },
+  );
+
+  Future<T> _withCurrentIssuedInvoiceRead<T>(
+    SchoolMembership school,
+    IssuedInvoiceReferenceMatch match,
+    CancelToken cancel,
+    Future<T> Function(CancelToken, void Function()) read,
+  ) => _withStaffFollowupTransport(cancel, (request) async {
     void current() {
       if (cancel.isCancelled || request.isCancelled) throw _unavailable;
       if (_session.phase != SessionPhase.signedIn ||
@@ -239,20 +418,8 @@ extension IssuedInvoiceRecordedEvidenceDirectory on SchoolDirectory {
     }
 
     await prove();
-    final evidence = await _read(
-      '/api/v1/schools/${school.id}/fee-invoices/${match._invoice}/recorded-payments/integrity',
-      cancel: request,
-      retryUnauthorized: false,
-      requireCompleteResponse: true,
-      requirePrivateNoStore: true,
-      requireExactUtf8JsonMediaType: true,
-      rawJsonByteLimit: 3072,
-      parse: (raw) {
-        if (raw is! String) throw _invalid;
-        return _parseRecordedInvoiceEvidence(raw);
-      },
-    );
+    final value = await read(request, current);
     await prove();
-    return evidence;
+    return value;
   });
 }

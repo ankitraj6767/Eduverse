@@ -36,6 +36,42 @@ const _invalid = 'Enter FEE- followed by the full 32 hexadecimal characters.';
 const _locator = {'id': _invoice, 'planId': _plan, 'issuedAt': _issued};
 const _integrity =
     '/api/v1/schools/$schoolId/fee-invoices/$_invoice/recorded-payments/integrity';
+const _receiptPath =
+    '/api/v1/schools/$schoolId/fee-invoices/$_invoice/recorded-payments';
+const _receiptId = '6c7de460-14c2-4954-a12e-000000000082';
+const _receiptReference = 'RCPT-6C7DE46014C24954A12E000000000082';
+const _receiptAfter = '6c7de460-14c2-4954-a12e-000000000081';
+const _receiptEntry = 'Check recorded receipt status';
+const _receiptSubmit = 'Verify exact recorded receipt';
+const _receiptActive = 'No reversal is recorded for this receipt.';
+const _receiptReversed = 'This receipt is reversed in the school ledger.';
+const _receiptUnverified =
+    'The current status of that receipt could not be verified.';
+const _receiptRow = {
+  'id': _receiptId,
+  'receiptReference': _receiptReference,
+  'method': 'CASH',
+  'receivedOn': '2026-12-13',
+  'amountMinor': 500,
+  'createdAt': '2026-12-13T01:10:00Z',
+  'reversed': false,
+  'reversedAt': null,
+};
+
+Map<String, Object?> _receiptLedger(
+  List<Object?> rows, {
+  String currency = 'INR',
+}) => {
+  'balance': {
+    'currency': currency,
+    'currencyMinorDigits': 2,
+    'invoiceMinor': 100000,
+    'recordedMinor': 40000,
+    'remainingMinor': 60000,
+  },
+  'payments': rows,
+};
+
 const _reviewEvidence = 'Review internal recorded amounts';
 const _refreshEvidence = 'Refresh internal recorded amounts';
 const _evidenceUnavailable = 'Internal recorded amounts could not be verified.';
@@ -83,6 +119,9 @@ class _ReferenceFake implements HttpClientAdapter {
   FutureOr<ResponseBody> Function(RequestOptions)? evidenceReply;
   int evidenceReads = 0;
   bool denyEvidenceAfter = false;
+  bool denyReceiptAfter = false;
+  int receiptReads = 0;
+  FutureOr<ResponseBody> Function(RequestOptions)? receiptReply;
 
   @override
   Future<ResponseBody> fetch(
@@ -98,7 +137,8 @@ class _ReferenceFake implements HttpClientAdapter {
             ...allowedSchool,
             'permissions':
                 (denyAfter && lookups > 0) ||
-                    (denyEvidenceAfter && evidenceReads > 0)
+                    (denyEvidenceAfter && evidenceReads > 0) ||
+                    (denyReceiptAfter && receiptReads > 0)
                 ? ['fees.manage']
                 : first,
           },
@@ -121,6 +161,13 @@ class _ReferenceFake implements HttpClientAdapter {
       evidenceReads++;
       final fn = evidenceReply;
       return fn == null ? _response(_healthyEvidence) : await fn(r);
+    }
+    if (r.path == _receiptPath && r.method == 'GET') {
+      receiptReads++;
+      final fn = receiptReply;
+      return fn == null
+          ? _response(_receiptLedger([_receiptRow]))
+          : await fn(r);
     }
     return _response(null, status: 404);
   }
@@ -684,4 +731,249 @@ void main() {
       ]);
     },
   );
+
+  Future<void> submitReceipt(
+    WidgetTester t, {
+    String reference = _receiptReference,
+    bool settle = true,
+  }) async {
+    final field = find.byWidgetPredicate(
+      (w) =>
+          w is TextField &&
+          w.decoration?.labelText == 'Known receipt reference',
+    );
+    if (field.hitTestable().evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        field.hitTestable(),
+        90,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(t.widget<TextField>(field).obscureText, isTrue);
+    await t.enterText(field, reference);
+    await t.pumpAndSettle();
+    await tap(t, _receiptSubmit, settle: settle);
+  }
+
+  testWidgets(
+    'staff can verify one known recorded receipt without opening an invoice ledger',
+    (t) async {
+      final api = _ReferenceFake();
+      await openSchool(t, api, narrow: true);
+      await tap(t, _entry);
+      expect(find.text(_receiptEntry), findsNothing);
+      await submit(t, _candidate);
+      expect(find.text(_confirmed), findsOneWidget);
+      api.calls.clear();
+      await tap(t, _receiptEntry);
+      expect(api.calls, isEmpty);
+      for (final invalid in [
+        'RCPT-abc',
+        'RCPT-00000000000000000000000000000000',
+        '$_receiptReference ',
+        _receiptReference.toLowerCase(),
+      ]) {
+        await submitReceipt(t, reference: invalid);
+        expect(api.calls, isEmpty);
+      }
+      await submitReceipt(t);
+      expect(find.text(_receiptActive), findsOneWidget);
+      expect(api.calls.map((r) => (r.method, r.path)), [
+        ('GET', _membership),
+        ('GET', _integrity),
+        ('GET', _receiptPath),
+        ('GET', _membership),
+      ]);
+      final point = api.calls[2];
+      expect(point.queryParameters, {'limit': 1, 'after': _receiptAfter});
+      expect(point.followRedirects, isFalse);
+      expect(point.data, isNull);
+      expect(point.headers['Cache-Control'], 'no-store');
+      for (final hidden in [
+        _receiptReference,
+        _receiptId,
+        _receiptAfter,
+        '2026-12-13',
+        'INR',
+        'Cash',
+      ]) {
+        expect(find.textContaining(hidden), findsNothing);
+      }
+      api.receiptReply = (_) => _response(
+        _receiptLedger([
+          {
+            ..._receiptRow,
+            'reversed': true,
+            'reversedAt': '2026-12-13T04:10:00Z',
+          },
+        ]),
+      );
+      await submitReceipt(t);
+      expect(find.text(_receiptActive), findsNothing);
+      expect(find.text(_receiptReversed), findsOneWidget);
+      expect(find.textContaining('refund'), findsOneWidget);
+      expect(api.receiptReads, 2);
+      expect(api.lookups, 1);
+
+      // A syntactically valid point at ordinal 1 has an explicit nil cursor;
+      // an empty point never falls back to another receipt page.
+      api.calls.clear();
+      api.receiptReply = (_) => _response(_receiptLedger([]));
+      await submitReceipt(
+        t,
+        reference: 'RCPT-00000000000000000000000000000001',
+      );
+      expect(find.text(_receiptUnverified), findsOneWidget);
+      expect(
+        api.calls.where((r) => r.path == _receiptPath).single.queryParameters,
+        {'limit': 1, 'after': '00000000-0000-0000-0000-000000000000'},
+      );
+      expect(api.receiptReads, 3);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'receipt point never discloses an adjacent row or conflicting private response',
+    (t) async {
+      final api = _ReferenceFake();
+      await openSchool(t, api);
+      await tap(t, _entry);
+      await submit(t, _candidate);
+      await tap(t, _receiptEntry);
+      await submitReceipt(t);
+      expect(find.text(_receiptActive), findsOneWidget);
+      final neighbor = {
+        ..._receiptRow,
+        'id': '6c7de460-14c2-4954-a12e-000000000083',
+        'receiptReference': 'RCPT-6C7DE46014C24954A12E000000000083',
+        'reversed': true,
+        'reversedAt': '2026-12-13T04:10:00Z',
+      };
+      for (final reply in <ResponseBody Function()>[
+        () => _response(_receiptLedger([neighbor])),
+        () => _response(_receiptLedger([])),
+        () => _response(_receiptLedger([_receiptRow, neighbor])),
+        () => _response(_receiptLedger([_receiptRow], currency: 'USD')),
+        () => _response(_receiptLedger([_receiptRow]), status: 206),
+        () => _response(_receiptLedger([_receiptRow]), ranged: true),
+        () => _response(_receiptLedger([_receiptRow]), private: false),
+      ]) {
+        api.receiptReply = (_) => reply();
+        await submitReceipt(t);
+        expect(find.text(_receiptActive), findsNothing);
+        expect(find.text(_receiptReversed), findsNothing);
+        expect(find.text(_receiptUnverified), findsOneWidget);
+        expect(
+          find.textContaining(neighbor['receiptReference']! as String),
+          findsNothing,
+        );
+      }
+      api.evidenceReply = (_) => _response(_healthyEvidence, ranged: true);
+      final receiptsRead = api.receiptReads;
+      await submitReceipt(t);
+      expect(api.receiptReads, receiptsRead);
+      expect(find.text(_receiptUnverified), findsOneWidget);
+      api.evidenceReply = null;
+      api.receiptReply = null;
+      await submitReceipt(t);
+      expect(find.text(_receiptActive), findsOneWidget);
+      expect(api.receiptReads, receiptsRead + 1);
+      expect(api.lookups, 1);
+    },
+  );
+
+  for (final ranged in [true, false]) {
+    testWidgets(
+      'invalid receipt point recovers before stream cleanup: ranged=$ranged',
+      (t) async {
+        final api = _ReferenceFake();
+        await openSchool(t, api);
+        await tap(t, _entry);
+        await submit(t, _candidate);
+        await tap(t, _receiptEntry);
+        await submitReceipt(t);
+        expect(find.text(_receiptActive), findsOneWidget);
+        final cleanup = Completer<void>();
+        final body = StreamController<Uint8List>(
+          onCancel: () => cleanup.future,
+        );
+        api.receiptReply = (_) => ResponseBody(
+          body.stream,
+          200,
+          headers: {
+            'content-type': ['application/json'],
+            'cache-control': ['no-store'],
+            if (ranged) 'content-range': ['bytes 0-9/10'],
+          },
+        );
+        try {
+          api.calls.clear();
+          await submitReceipt(t, settle: false);
+          if (!ranged) body.add(Uint8List(4097));
+          for (
+            var i = 0;
+            i < 30 && find.text(_receiptUnverified).evaluate().isEmpty;
+            i++
+          ) {
+            await t.pump(const Duration(milliseconds: 20));
+          }
+          expect(cleanup.isCompleted, isFalse);
+          expect(find.text(_receiptActive), findsNothing);
+          expect(find.text(_receiptUnverified), findsOneWidget);
+          final point = api.calls.last;
+          expect(point.path, _receiptPath);
+          expect(point.cancelToken?.isCancelled, isTrue);
+        } finally {
+          cleanup.complete();
+          unawaited(body.close());
+        }
+        api.receiptReply = null;
+        await submitReceipt(t);
+        expect(find.text(_receiptActive), findsOneWidget);
+        expect(api.receiptReads, 3);
+      },
+    );
+  }
+
+  for (final phase in ['before', 'after', 'relock']) {
+    testWidgets('known receipt observation is retired on $phase', (t) async {
+      final api = _ReferenceFake()..includeOther = true;
+      await openSchool(t, api);
+      await tap(t, _entry);
+      await submit(t, _candidate);
+      await tap(t, _receiptEntry);
+      api.calls.clear();
+      if (phase == 'before') api.first = ['fees.manage'];
+      if (phase == 'after') api.denyReceiptAfter = true;
+      if (phase == 'relock') {
+        final pending = Completer<ResponseBody>();
+        api.receiptReply = (_) => pending.future;
+        await submitReceipt(t, settle: false);
+        for (var i = 0; i < 30 && api.receiptReads == 0; i++) {
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(api.receiptReads, 1);
+        final point = api.calls.last;
+        expect(point.path, _receiptPath);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        expect(point.cancelToken?.isCancelled, isTrue);
+        pending.complete(_response(_receiptLedger([_receiptRow])));
+        await t.pumpAndSettle();
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+        expect(api.receiptReads, 1);
+      } else {
+        await submitReceipt(t);
+        expect(api.receiptReads, phase == 'before' ? 0 : 1);
+        expect(find.text(_unverified), findsOneWidget);
+        expect(api.calls.last.path, _membership);
+      }
+      expect(find.text(_receiptActive), findsNothing);
+      expect(find.text(_receiptReversed), findsNothing);
+      expect(find.textContaining(_receiptReference), findsNothing);
+      expect(api.calls.every((r) => r.method == 'GET'), isTrue);
+    });
+  }
 }
