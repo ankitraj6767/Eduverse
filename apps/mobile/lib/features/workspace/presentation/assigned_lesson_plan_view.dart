@@ -27,6 +27,7 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   final _date = TextEditingController();
   final _reviewFocus = FocusNode();
   AssignedLessonDate? _selection;
+  AssignedLessonRead? _objectivesPlan;
   DateTime? _browsedDate;
   bool _invalid = false;
   int? _browseOffset;
@@ -51,12 +52,19 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   }
 
   bool _back() {
+    if (_objectivesPlan != null) {
+      _backFromObjectives();
+      return true;
+    }
     if (_selection == null) return false;
     _changeDate();
     return true;
   }
 
+  void _backFromObjectives() => setState(() => _objectivesPlan = null);
+
   void _changeDate() => setState(() {
+    _objectivesPlan = null;
     _selection = null;
     _browsedDate = null;
     _invalid = false;
@@ -85,6 +93,11 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   @override
   void didUpdateWidget(covariant _AssignedLessonPlanView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.assigned, widget.assigned) ||
+        !identical(oldWidget.school, widget.school)) {
+      _objectivesPlan = null;
+    }
     if (oldWidget.term != widget.term ||
         oldWidget.period != widget.period ||
         oldWidget.school.id != widget.school.id ||
@@ -92,6 +105,7 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
       _date.clear();
       _prefillDate();
       _selection = null;
+      _objectivesPlan = null;
       _browsedDate = null;
       _invalid = false;
       _browseOffset = null;
@@ -277,6 +291,55 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
         },
       );
     }
+    final opened = _objectivesPlan;
+    if (opened != null) {
+      final day = MaterialLocalizations.of(
+        context,
+      ).formatFullDate(selection.day);
+      return _WorkspacePager<
+        ({PublishedCurriculumObjectives? snapshot}),
+        Never
+      >(
+        key: const ValueKey('assigned-lesson-published-objectives'),
+        load: (_, cancel) async => (
+          snapshot: await widget.runtime.directory
+              .assignedLessonPublishedObjectives(
+                widget.school,
+                widget.assigned,
+                selection,
+                opened,
+                cancel: cancel,
+              ),
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'These published objectives could not be verified',
+        content: (result, _, refresh, _) {
+          final lines = result.snapshot?.text ?? const <String>[];
+          final items = [
+            _Heading('Published curriculum objectives', timetable),
+            Text('Selected lesson-plan date: $day (school date).'),
+            const Text(
+              'Current published objectives for this class, term and subject. This does not show what was taught on the selected date.',
+            ),
+            if (result.snapshot == null)
+              const Text(
+                'No published objectives could be verified for this exact scope.',
+              ),
+            for (final (index, objective) in lines.indexed)
+              _PlanTextCard('Objective ${index + 1}', objective),
+            OutlinedButton(
+              onPressed: refresh,
+              child: const Text('Recheck published objectives'),
+            ),
+            OutlinedButton(
+              onPressed: _backFromObjectives,
+              child: const Text('Back to this lesson plan'),
+            ),
+          ];
+          return _List(count: items.length, item: (_, index) => items[index]);
+        },
+      );
+    }
     return _WorkspacePager<AssignedLessonRead, Never>(
       load: (_, cancel) => widget.runtime.directory.assignedLessonPlan(
         widget.school,
@@ -331,6 +394,15 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
                     onPressed: _changeDate,
                     child: const Text('Change school date'),
                   ),
+                  if (plan != null &&
+                      !result.closed &&
+                      widget.school.canReadCurriculumObjectives)
+                    OutlinedButton(
+                      onPressed: () => setState(() => _objectivesPlan = result),
+                      child: const Text(
+                        'Review published curriculum objectives',
+                      ),
+                    ),
                 ],
               );
             }

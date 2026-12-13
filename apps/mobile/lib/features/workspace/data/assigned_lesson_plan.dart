@@ -91,7 +91,14 @@ class AssignedLessonPlan {
 }
 
 class AssignedLessonRead {
-  const AssignedLessonRead._(this.schoolTimezone, this.closed, this.plan);
+  const AssignedLessonRead._(
+    this._selection,
+    this.schoolTimezone,
+    this.closed,
+    this.plan,
+  );
+
+  final AssignedLessonDate _selection;
 
   final String schoolTimezone;
   final bool closed;
@@ -170,6 +177,7 @@ extension AssignedLessonPlanDirectory on SchoolDirectory {
       );
       ensureCurrent();
       return AssignedLessonRead._(
+        selection,
         verified.context.zone,
         verified.context.closed,
         verified.plan,
@@ -177,5 +185,202 @@ extension AssignedLessonPlanDirectory on SchoolDirectory {
     } on AssignedLessonContextChanged {
       throw _unavailable;
     }
+  }
+}
+
+extension AssignedLessonCurriculumDirectory on SchoolDirectory {
+  Future<T> _lessonObjectivesGet<T>(
+    String path,
+    CancelToken request,
+    T Function(_StaffCategoryWire) parse, {
+    Map<String, Object>? query,
+    T Function()? onNotFound,
+  }) => _read(
+    path,
+    cancel: request,
+    query: query,
+    retryUnauthorized: false,
+    requireCompleteResponse: true,
+    requirePrivateNoStore: true,
+    requireExactUtf8JsonMediaType: true,
+    rawJsonByteLimit: 32 * 1024,
+    onNotFound: onNotFound,
+    parse: (raw) {
+      if (raw is! String) throw _invalid;
+      final wire = _StaffCategoryWire(raw);
+      final result = parse(wire);
+      wire._end();
+      return result;
+    },
+  );
+
+  Future<PublishedCurriculumObjectives?> assignedLessonPublishedObjectives(
+    SchoolMembership school,
+    AssignedClass assigned,
+    AssignedLessonDate selection,
+    AssignedLessonRead opened, {
+    required CancelToken cancel,
+  }) async {
+    final term = selection.term;
+    final period = selection.period;
+    final base = _assignedPath(school, assigned);
+    final scope = _timetableScope(school, assigned);
+    void live(CancelToken request) {
+      if (cancel.isCancelled || request.isCancelled) throw _unavailable;
+      if (!school.canReadAssignedLessonPlans ||
+          !school.canReadCurriculumObjectives ||
+          opened.closed ||
+          opened.plan == null ||
+          !identical(opened._selection, selection) ||
+          !identical(period._term, term) ||
+          term._scope != scope ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          _timetableScope(school, assigned) != scope) {
+        throw _forbidden;
+      }
+    }
+
+    live(cancel);
+    return _withStaffFollowupTransport(cancel, (request) async {
+      final curriculum =
+          '/api/v1/schools/${school.id}'
+          '/academic-years/${assigned.yearId}/terms/${term._entityId}'
+          '/classes/${assigned.classId}/subjects/${period._subjectId}'
+          '/curriculum-objectives';
+      final occurrence =
+          '$base/terms/${term._entityId}'
+          '/timetable/${period._entityId}'
+          '/lesson-plans/${_schoolDatePath(selection.day)}/context';
+
+      Future<void> proveGrants() async {
+        live(request);
+        final matching = (await _readMemberships(
+          cancel: request,
+          retryUnauthorized: false,
+          requireCompleteResponse: true,
+          exactPrivateJson: true,
+        )).where((member) => member.id == school.id);
+        if (matching.length != 1 ||
+            !matching.single.canReadAssignedLessonPlans ||
+            !matching.single.canReadCurriculumObjectives) {
+          throw _forbidden;
+        }
+        final allow = await _lessonObjectivesGet(
+          '/api/v1/schools/${school.id}/curriculum-objectives/capabilities',
+          request,
+          (wire) => wire._object(
+            3,
+            (key) => switch (key) {
+              'canRead' || 'canDraft' || 'canPublish' => wire._boolean(),
+              _ => throw _invalid,
+            },
+          ),
+        );
+        live(request);
+        if (allow['canRead'] != true) throw _forbidden;
+      }
+
+      Future<void> proveOccurrence() async {
+        live(request);
+        final row = await _lessonObjectivesGet(
+          occurrence,
+          request,
+          (wire) => wire._object(
+            9,
+            (key) => switch (key) {
+              'closed' || 'canDraft' => wire._boolean(),
+              'lessonOn' ||
+              'startsAt' ||
+              'endsAt' ||
+              'timezone' ||
+              'schoolToday' ||
+              'classLabel' ||
+              'subjectLabel' => wire._string(),
+              _ => throw _invalid,
+            },
+          ),
+          query: const {'originalAssignmentOnly': 'true'},
+        );
+        if (_date(row, 'lessonOn') != selection.day ||
+            row['startsAt'] != period.startsAt ||
+            row['endsAt'] != period.endsAt ||
+            row['classLabel'] != assigned.label ||
+            row['subjectLabel'] != period.subjectLabel ||
+            row['closed'] != false ||
+            _lessonPlanZone(row, 'timezone') != opened.schoolTimezone) {
+          throw _forbidden;
+        }
+        _date(row, 'schoolToday');
+        live(request);
+      }
+
+      Future<void> proveCurriculumScope() async {
+        live(request);
+        final row = await _lessonObjectivesGet(
+          '$curriculum/context',
+          request,
+          (wire) => wire._object(
+            6,
+            (key) => switch (key) {
+              'academicYearLabel' ||
+              'termLabel' ||
+              'classLabel' ||
+              'section' ||
+              'subjectCode' ||
+              'subjectLabel' => wire._string(),
+              _ => throw _invalid,
+            },
+          ),
+        );
+        live(request);
+        if (row['academicYearLabel'] != assigned.yearLabel ||
+            row['termLabel'] != term.label ||
+            row['classLabel'] != assigned.label ||
+            row['section'] != assigned.section ||
+            row['subjectCode'] != period.subjectCode ||
+            row['subjectLabel'] != period.subjectLabel) {
+          throw _forbidden;
+        }
+      }
+
+      await proveGrants();
+      await proveOccurrence();
+      await proveCurriculumScope();
+      final snapshot =
+          await _lessonObjectivesGet<PublishedCurriculumObjectives?>(
+            '$curriculum/published',
+            request,
+            (wire) => PublishedCurriculumObjectives._parse(
+              wire._object(
+                2,
+                (key) => switch (key) {
+                  'snapshotId' => wire._string(),
+                  'objectives' => _readExactLessonObjectiveList(wire),
+                  _ => throw _invalid,
+                },
+              ),
+            ),
+            onNotFound: () => null,
+          );
+      await proveCurriculumScope();
+      await proveOccurrence();
+      await proveGrants();
+      live(request);
+      return snapshot;
+    });
+  }
+
+  List<String> _readExactLessonObjectiveList(_StaffCategoryWire wire) {
+    wire._require(0x5b);
+    final lines = <String>[];
+    if (!wire._take(0x5d)) {
+      do {
+        if (lines.length >= 12) throw _invalid;
+        lines.add(wire._string());
+      } while (wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    return lines;
   }
 }
