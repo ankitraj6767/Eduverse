@@ -11,6 +11,16 @@ String? normalizeIssuedInvoiceReference(String input) {
   return match[1]!.toUpperCase();
 }
 
+// PostgreSQL issued_at is stored at microsecond precision. Dart's general
+// date parser can silently truncate finer digits, which cannot prove a match.
+final _finerIssuedInvoiceInstant = RegExp(r'\.[0-9]{6}[0-9]*[1-9][0-9]*');
+
+DateTime _issuedInvoiceStoredInstant(Map<String, Object?> invoice) {
+  final stamp = _field(invoice, 'issuedAt', 48);
+  if (_finerIssuedInvoiceInstant.hasMatch(stamp)) throw _invalid;
+  return _directoryInstant(invoice, 'issuedAt');
+}
+
 extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
   /// The existing POST is a read-only exact lookup; the reference stays in its
   /// body. No invoice is opened; its exact identity stays in an opaque handle.
@@ -109,7 +119,7 @@ extension IssuedInvoiceReferenceDirectory on SchoolDirectory {
         wire._end();
         invoice = _id(fields);
         _id(fields, 'planId');
-        time = _directoryInstant(fields, 'issuedAt').toUtc();
+        time = _issuedInvoiceStoredInstant(fields).toUtc();
       } on DioException catch (error) {
         verifyLease();
         throw switch (error.response?.statusCode) {

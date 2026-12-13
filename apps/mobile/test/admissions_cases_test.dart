@@ -10,6 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart' show Scrollable, Offset;
+import 'package:material_ui/material_ui.dart' show TextField;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'workspace_directory_test.dart'
@@ -48,6 +49,37 @@ const _noStore = 'no-cache, no-store, max-age=0, must-revalidate';
 const _bonafidePath =
     '/api/v1/schools/$schoolId/students/$syntheticStudentId/certificates';
 const _bonafideCapabilitiesPath = '$_bonafidePath/capabilities';
+
+const _invoiceId = '282cc0ea-f492-4dca-9a54-12998bdd2001';
+const _invoicePlan = '282cc0ea-f492-4dca-9a54-12998bdd2002';
+const _invoiceOther = '282cc0ea-f492-4dca-9a54-12998bdd2003';
+const _invoiceRoot = '/api/v1/schools/$schoolId/fee-invoices';
+const _invoiceLocator = '$_invoiceRoot/issued/reference-lookup';
+const _invoicePath = '$_invoiceRoot/$_invoiceId';
+const _invoiceReference = 'FEE-ABCDEF1234567890ABCDEF1234567890';
+const _invoiceIssue = '2026-11-25T12:00:00.123456+05:30';
+const _invoiceLineLabel = 'PRIVATE-SYNTHETIC-LINE';
+const _invoiceSummary = {
+  'id': _invoiceId,
+  'planId': _invoicePlan,
+  'studentId': syntheticStudentId,
+  'reference': _invoiceReference,
+  'currency': 'INR',
+  'state': 'ISSUED',
+  'createdAt': '2026-11-25T12:00:00+05:30',
+  'issuedAt': _invoiceIssue,
+  'revision': 2,
+  'currencyMinorDigits': 2,
+};
+Map<String, Object?> _invoiceDetail([
+  Map<String, Object?> overrides = const {},
+]) => {
+  'invoice': {..._invoiceSummary, ...overrides},
+  'lines': [
+    {'label': _invoiceLineLabel, 'amountMinor': 9903939, 'dueOn': '2027-03-01'},
+  ],
+  'totalMinor': 9903939,
+};
 
 String _bonafideId(int index) =>
     '857f0dd5-fc9b-46bc-9f6a-${index.toString().padLeft(12, '0')}';
@@ -133,12 +165,17 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
     this.students = true,
     this.academics = false,
     this.certificates = false,
+    this.invoiceRead = false,
     this.placementDetails = false,
   }) : super((_) => (404, null));
 
   final bool students;
   final bool academics;
   final bool certificates;
+  final bool invoiceRead;
+  bool invoiceReadCurrent = true;
+  int invoiceReads = 0;
+  FutureOr<ResponseBody> Function()? invoiceReply;
   final bool placementDetails;
   bool placementDetailsAvailable = true;
   FutureOr<ResponseBody> Function(RequestOptions)? placementDetailsReply;
@@ -163,6 +200,19 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     requests.add(r);
+    if (r.path == _invoiceLocator && r.method == 'POST') {
+      return _placementResponse({
+        'id': _invoiceId,
+        'planId': _invoicePlan,
+        'issuedAt': '2026-11-25T06:30:00.123456Z',
+      });
+    }
+    if (r.path == _invoicePath && r.method == 'GET') {
+      invoiceReads++;
+      return invoiceReply == null
+          ? _placementResponse(_invoiceDetail())
+          : await invoiceReply!();
+    }
     if (r.path == _bonafideCapabilitiesPath) {
       return _placementResponse(
         _bonafideCapabilities(review: certificateCapability),
@@ -202,6 +252,7 @@ class _EnrollmentWidgetAdapter extends DirectoryAdapter {
             ...admissionsMember,
             'permissions': [
               'admissions.read',
+              if (invoiceRead && invoiceReadCurrent) 'fees.read',
               if (students) 'students.read',
               if (certificates && certificatesAvailable) 'certificates.review',
               if (academics &&
@@ -1273,6 +1324,307 @@ void main() {
         api.requests.where((r) => r.path == _placementDetailsPath(2)),
         hasLength(1),
       );
+    },
+  );
+
+  const invoiceEntry = 'Check a known issued invoice for this case';
+  const invoiceSubmit = 'Check exact invoice ownership';
+  const invoiceBack = 'Back to recorded enrollment';
+  const invoiceSuccess =
+      'The issued invoice is recorded for the learner enrolled on this case.';
+  const invoiceUnavailable =
+      'Could not verify an issued invoice for this case.';
+
+  Future<void> openInvoiceCheck(
+    WidgetTester t,
+    _EnrollmentWidgetAdapter api,
+  ) async {
+    await openAdmitted(t, api);
+    expect(find.text(invoiceEntry), findsNothing);
+    await tapPlacementControl(t, find.text(checkEnrollment));
+    expect(find.text(confirmed), findsOneWidget);
+    expect(api.requests.where((r) => r.path.startsWith(_invoiceRoot)), isEmpty);
+    expect(find.text(invoiceEntry), findsOneWidget);
+    final before = api.requests.length;
+    await tapPlacementControl(t, find.text(invoiceEntry));
+    expect(api.requests.length, before);
+    expect(find.text(invoiceSuccess), findsNothing);
+  }
+
+  Future<void> submitInvoice(
+    WidgetTester t, {
+    bool wait = true,
+    String value = _invoiceReference,
+  }) async {
+    final field = find.byType(TextField).hitTestable();
+    if (field.evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        field,
+        105,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(t.widget<TextField>(field).obscureText, isTrue);
+    await t.enterText(field, value);
+    await t.pumpAndSettle();
+    final submit = find.text(invoiceSubmit).hitTestable();
+    if (submit.evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        submit,
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(submit, findsOneWidget);
+    await t.tap(submit);
+    if (wait) await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'staff can verify one known issued invoice from the exact enrolled case without exposing detail',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(invoiceRead: true);
+      await openInvoiceCheck(t, api);
+      api.requests.clear();
+      await submitInvoice(t, value: ' ${_invoiceReference.toLowerCase()} ');
+      expect(find.text(invoiceSuccess), findsOneWidget);
+      expect(find.textContaining('does not confirm payment'), findsOneWidget);
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', firstCasePath),
+        ('GET', enrollmentPath),
+        ('GET', membershipPath),
+        ('POST', _invoiceLocator),
+        ('GET', membershipPath),
+        ('GET', _invoicePath),
+        ('GET', enrollmentPath),
+        ('GET', firstCasePath),
+        ('GET', membershipPath),
+      ]);
+      final posted = api.requests[4];
+      final detail = api.requests[6];
+      expect(posted.data, {'reference': _invoiceReference});
+      expect(posted.uri.query, isEmpty);
+      expect(detail.data, isNull);
+      expect(detail.uri.query, isEmpty);
+      expect(detail.followRedirects, isFalse);
+      expect(detail.headers['Cache-Control'], 'no-store');
+      for (final private in [
+        _invoiceReference,
+        _invoiceId,
+        _invoicePlan,
+        syntheticStudentId,
+        syntheticStudentNumber,
+        _invoiceLineLabel,
+        '9903939',
+        'INR',
+      ]) {
+        expect(find.textContaining(private), findsNothing);
+      }
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+
+      final after = api.requests.length;
+      await tapPlacementControl(t, find.text(invoiceBack));
+      expect(find.text(confirmed), findsOneWidget);
+      expect(find.text(invoiceSuccess), findsNothing);
+      expect(find.text(invoiceEntry), findsOneWidget);
+      await tapPlacementControl(t, find.text(invoiceEntry));
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(api.requests.length, after);
+    },
+  );
+
+  testWidgets(
+    'the exact case still needs its independent current fees.read grant before an invoice request',
+    (t) async {
+      final without = _EnrollmentWidgetAdapter();
+      await openAdmitted(t, without);
+      await tapPlacementControl(t, find.text(checkEnrollment));
+      expect(find.text(confirmed), findsOneWidget);
+      expect(find.text(invoiceEntry), findsNothing);
+      expect(
+        without.requests.where((r) => r.path.startsWith(_invoiceRoot)),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'wrong learner, wrong issue instant and invalid envelopes never imply ownership or show data',
+    (t) async {
+      final api = _EnrollmentWidgetAdapter(invoiceRead: true);
+      await openInvoiceCheck(t, api);
+      final tests = <ResponseBody Function()>[
+        () => _placementResponse(_invoiceDetail({'studentId': _invoiceOther})),
+        () => _placementResponse(
+          _invoiceDetail({'issuedAt': '2026-11-25T12:01:00+05:30'}),
+        ),
+        () => _placementResponse(
+          _invoiceDetail({'issuedAt': '2026-11-25T12:00:00.123456001+05:30'}),
+        ),
+        () => _placementResponse(_invoiceDetail({'id': _invoiceOther})),
+        () => _placementResponse(
+          _invoiceDetail({'reference': 'FEE-00000000000000000000000000000000'}),
+        ),
+        () => _placementResponse(_invoiceDetail(), code: 206),
+        () => _placementResponse(_invoiceDetail(), ranged: true),
+        () => _placementResponse(_invoiceDetail(), private: false),
+        () => _placementResponse(
+          _invoiceDetail(),
+          type: 'application/json, text/plain',
+        ),
+        () => _placementResponse({..._invoiceDetail(), 'totalMinor': 1}),
+        () => _placementResponse(
+          null,
+          raw: jsonEncode(
+            _invoiceDetail(),
+          ).replaceFirst('"studentId":', r'"studentId":"foreign","studentId":'),
+        ),
+      ];
+      for (var i = 0; i < tests.length; i++) {
+        api.invoiceReply = tests[i];
+        api.requests.clear();
+        await submitInvoice(t);
+        expect(find.text(invoiceSuccess), findsNothing, reason: 'case $i');
+        expect(
+          find.text(invoiceUnavailable),
+          findsOneWidget,
+          reason: 'case $i',
+        );
+        expect(find.textContaining(_invoiceLineLabel), findsNothing);
+        expect(api.requests.map((r) => (r.method, r.path)), [
+          ('GET', membershipPath),
+          ('GET', firstCasePath),
+          ('GET', enrollmentPath),
+          ('GET', membershipPath),
+          ('POST', _invoiceLocator),
+          ('GET', membershipPath),
+          ('GET', _invoicePath),
+        ]);
+      }
+      api.invoiceReply = null;
+      await submitInvoice(t);
+      expect(find.text(invoiceSuccess), findsOneWidget);
+    },
+  );
+
+  for (final failure in [
+    'early grant',
+    'late grant',
+    'changed enrollment',
+    'changed case',
+  ]) {
+    testWidgets('private positive ownership never survives $failure', (
+      t,
+    ) async {
+      final api = _EnrollmentWidgetAdapter(invoiceRead: true);
+      await openInvoiceCheck(t, api);
+      api.requests.clear();
+      if (failure == 'early grant') {
+        api.invoiceReadCurrent = false;
+      } else {
+        api.invoiceReply = () {
+          if (failure == 'late grant') api.invoiceReadCurrent = false;
+          if (failure == 'changed enrollment') {
+            api.enrollmentReply = () =>
+                (200, {..._enrollmentReceipt, 'studentId': _invoiceOther});
+          }
+          if (failure == 'changed case') {
+            api.currentCase = () => caseAt(1, decided: true, revision: 3);
+          }
+          return _placementResponse(_invoiceDetail());
+        };
+      }
+      await submitInvoice(t);
+      expect(find.text(invoiceSuccess), findsNothing);
+      expect(find.text(invoiceUnavailable), findsOneWidget);
+      expect(find.textContaining(_invoiceLineLabel), findsNothing);
+      expect(
+        api.requests.where((r) => r.method == 'POST'),
+        hasLength(failure == 'early grant' ? 0 : 1),
+      );
+      expect(
+        api.requests.where((r) => r.method == 'PUT' || r.method == 'DELETE'),
+        isEmpty,
+      );
+      if (failure == 'early grant') {
+        expect(api.requests.map((r) => r.path), [membershipPath]);
+      }
+    });
+  }
+
+  for (final relock in [true, false]) {
+    testWidgets(
+      'an in-flight ownership read is discarded on ${relock ? "relock" : "Back"}',
+      (t) async {
+        final api = _EnrollmentWidgetAdapter(invoiceRead: true);
+        await openInvoiceCheck(t, api);
+        final pending = Completer<ResponseBody>();
+        api.invoiceReply = () => pending.future;
+        await submitInvoice(t, wait: false);
+        for (var i = 0; i < 25 && api.invoiceReads == 0; i++) {
+          await t.pump(const Duration(milliseconds: 25));
+        }
+        expect(api.invoiceReads, 1);
+        final exact = api.requests.last;
+        expect(exact.path, _invoicePath);
+        if (relock) {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          await t.pump();
+        } else {
+          await tapPlacementControl(t, find.text(invoiceBack));
+          expect(find.text(confirmed), findsOneWidget);
+        }
+        expect(exact.cancelToken?.isCancelled, isTrue);
+        final before = api.requests.length;
+        pending.complete(_placementResponse(_invoiceDetail()));
+        await t.pumpAndSettle();
+        expect(api.requests.length, before);
+        if (relock) {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await t.pumpAndSettle();
+          expect(find.text(invoiceEntry), findsNothing);
+        } else {
+          expect(find.text(invoiceEntry), findsOneWidget);
+        }
+        expect(find.text(invoiceSuccess), findsNothing);
+        expect(find.textContaining(_invoiceLineLabel), findsNothing);
+        expect(api.invoiceReads, 1);
+      },
+    );
+  }
+
+  testWidgets(
+    'independent invoice and Bonafide controls coexist and are reachable on a narrow large-text case',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 680);
+      t.platformDispatcher.textScaleFactorTestValue = 1.55;
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final api = _EnrollmentWidgetAdapter(
+        invoiceRead: true,
+        certificates: true,
+      );
+      await openInvoiceCheck(t, api);
+      expect(find.text('Review Bonafide certificate records'), findsOneWidget);
+      await submitInvoice(t);
+      final result = find.text(invoiceSuccess).hitTestable();
+      for (var i = 0; i < 12 && result.evaluate().isEmpty; i++) {
+        await t.drag(find.byType(Scrollable).first, const Offset(0, -100));
+        await t.pumpAndSettle();
+      }
+      expect(result, findsOneWidget);
+      expect(t.takeException(), isNull);
+      expect(api.requests.where((r) => r.path == _bonafidePath), isEmpty);
+      expect(api.invoiceReads, 1);
     },
   );
 

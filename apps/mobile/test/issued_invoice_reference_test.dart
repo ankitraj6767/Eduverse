@@ -558,6 +558,10 @@ void main() {
         _response(_locator, status: 302),
         _response({..._locator, 'state': 'ISSUED'}),
         _response({..._locator, 'issuedAt': '2026-02-30T04:45:00Z'}),
+        _response({
+          ..._locator,
+          'issuedAt': '2026-12-11T10:15:00.123456001+05:30',
+        }),
         _response({..._locator, 'id': 'invalid'}),
         _response(
           null,

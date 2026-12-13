@@ -534,6 +534,14 @@ class _AdmissionEnrollmentCheckState extends State<_AdmissionEnrollmentCheck> {
             ),
           ],
         ],
+        if (enrollment != null && enrollment.canCheckIssuedInvoice)
+          _AdmissionInvoiceOwnershipView(
+            key: ValueKey(('issuedInvoiceOwnership', enrollment)),
+            school: _school,
+            directory: _runtime.directory,
+            enrollment: enrollment,
+            current: () => _current && identical(_enrollment, enrollment),
+          ),
         if (enrollment != null && enrollment.canReviewBonafideRecords)
           _AdmissionBonafideReview(
             key: ObjectKey(enrollment),

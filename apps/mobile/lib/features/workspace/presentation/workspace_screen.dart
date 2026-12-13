@@ -56,6 +56,7 @@ part 'facility_maintenance_view.dart';
 part 'staff_facility_triage_view.dart';
 part 'fee_plans_view.dart';
 part 'issued_invoice_reference_view.dart';
+part 'admission_invoice_ownership_view.dart';
 part 'guardian_conference_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';

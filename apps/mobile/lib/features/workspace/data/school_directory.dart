@@ -82,6 +82,7 @@ part 'hostel_attendance.dart';
 part 'active_hostel_inventory.dart';
 part 'fee_plans.dart';
 part 'issued_invoice_reference.dart';
+part 'admission_invoice_ownership.dart';
 part 'issued_invoice_recorded_evidence.dart';
 part 'guardian_conferences.dart';
 part 'guardian_exam_results.dart';
