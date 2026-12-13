@@ -219,6 +219,43 @@ class AdmissionPlacementExamReleaseTest {
         call(reportSelection(family+"/exact",selected),ENTRY_B,null).andExpect(status().isNotFound());
         assertThat(sameCaseReleaseCount(admission,learner,selected)).isOne();
         assertThat(solePlacementAudit(learner)).isEqualTo(placedAudit);
+
+        // The distinct promotion operation requires the next school year, not a different section in the same year.
+        var before=placementReleaseBoundary(learner,selected);
+        assertThat(before).isEqualTo(new PlacementReleaseBoundary(1,0,1,1));
+        String promotion=year+"/students/"+learner+"/promotion";
+        call(put(promotion),REGISTRAR,"{\"targetYearId\":\""+YEAR+"\",\"targetClassId\":\""+CLASS_B+"\"}")
+            .andExpect(status().isUnprocessableEntity());
+
+        assertThat(wireBody(call(get(rosterA),ENTRY_A,null).andExpect(status().isOk()))).containsExactly(roster);
+        call(get(rosterB),ENTRY_B,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        assertThat(wireBody(call(reportSelection(family+"/exact",selected),GUARDIAN,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")))).containsExactly(report);
+        assertThat(sameCaseReleaseCount(admission,learner,selected)).isOne();
+        assertThat(solePlacementAudit(learner)).isEqualTo(placedAudit);
+        assertThat(placementReleaseBoundary(learner,selected)).isEqualTo(before);
+    }
+
+    private record PlacementReleaseBoundary(long placements,long promotions,long releaseEvents,long scheduledReleaseEvents) {}
+
+    private static PlacementReleaseBoundary placementReleaseBoundary(String learner,String card)throws Exception{
+        try(var c=db();var statement=c.prepareStatement("""
+            select
+                (select count(*) from student_placement where school_id=? and student_id=?),
+                (select count(*) from student_promotion where school_id=? and student_id=?),
+                count(*) filter (where action='reports.cards.release'),
+                count(*) filter (where action='reports.cards.scheduled-release-released')
+            from audit_event where school_id=? and resource_id=? and target_resource_id=?
+            """)){
+            UUID student=UUID.fromString(learner);
+            statement.setObject(1,SCHOOL);statement.setObject(2,student);
+            statement.setObject(3,SCHOOL);statement.setObject(4,student);
+            statement.setObject(5,SCHOOL);statement.setObject(6,UUID.fromString(card));statement.setObject(7,student);
+            try(var rows=statement.executeQuery()){
+                assertThat(rows.next()).isTrue();
+                return new PlacementReleaseBoundary(rows.getLong(1),rows.getLong(2),rows.getLong(3),rows.getLong(4));
+            }
+        }
     }
 
     private static byte[] wireBody(ResultActions actions){
