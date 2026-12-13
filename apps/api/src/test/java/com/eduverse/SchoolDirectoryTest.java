@@ -1578,6 +1578,29 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.length()").value(0));
             mvc.perform(get(familyAttendance).with(guardian).param("from",localDay).param("to",localDay))
                 .andExpect(status().isNotFound());
+
+            // v1 was already refused while linked because v2 superseded it.
+            // Now reuse the *current* v2 selection after only the verified link was revoked.
+            String currentCursor=currentSelection.path("cursor").asText();
+            String currentVersion=currentSelection.path("version").asText();
+            assertThat(currentCursor).isEqualTo(cardId);
+            assertThat(currentVersion).isEqualTo("2");
+            mvc.perform(get(familyList).with(guardian)).andExpect(status().isNotFound());
+            mvc.perform(get(exactReport).with(guardian).header("X-Eduverse-Report-Cursor",currentCursor)
+                .header("X-Eduverse-Report-Version",currentVersion))
+                .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist());
+            // The native PDF route must deny this selection before invoking the renderer;
+            // trusted fonts and successful PDF generation are not prerequisites for this denial.
+            String exactPdf=years+"/terms/"+term+"/my-report-card/children/"+linkedChild+"/pdf";
+            var deniedPdf=mvc.perform(get(exactPdf).with(guardian).param("version",currentVersion)
+                .header("X-Eduverse-Report-Cursor",currentCursor)
+                .header("X-Eduverse-Report-Version",currentVersion).accept(MediaType.APPLICATION_PDF))
+                .andExpect(status().isNotFound()).andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(header().doesNotExist("X-Eduverse-Report-Selection")).andReturn().getResponse();
+            assertThat(deniedPdf.getContentType()).isNotEqualTo(MediaType.APPLICATION_PDF_VALUE);
+            // Revoking one guardian is not an unrelease or any revision edit.
+            assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
         }
     }
 
