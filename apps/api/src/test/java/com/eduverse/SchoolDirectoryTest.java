@@ -1132,6 +1132,10 @@ class SchoolDirectoryTest {
         var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
         var applicant=jwt().jwt(j->j.subject("ordinary-cohort-applicant").claim("email","cohort-applicant@example.test")
             .claim("email_verified",true));
+        final String decisionSubject="ordinary-cohort-decision", registrarSubject="ordinary-cohort-registrar";
+        final String decisionEmail=decisionSubject+"@example.test", registrarEmail=registrarSubject+"@example.test";
+        var decision=jwt().jwt(j->j.subject(decisionSubject).claim("email",decisionEmail).claim("email_verified",true));
+        var registrar=jwt().jwt(j->j.subject(registrarSubject).claim("email",registrarEmail).claim("email_verified",true));
         var teacher=jwt().jwt(j->j.subject("ordinary-cohort-attendance").claim("email","cohort-attendance@example.test")
             .claim("email_verified",true));
         var author=jwt().jwt(j->j.subject("ordinary-cohort-author").claim("email","cohort-author@example.test")
@@ -1238,8 +1242,35 @@ class SchoolDirectoryTest {
             assertThat(current.path("reference").asText()).isEqualTo(submitted.path("reference").asText());
             String caseId=UUID.fromString(current.path("id").asText()).toString();
             String admitted=school+"/admission-cases/"+caseId;
-            f.write("POST",admitted+"/moves",owner,"{\"targetStage\":\"accepted\",\"expectedRevision\":0}",200);
-            var enrolled=f.write("PUT",admitted+"/enrollment",owner,"{\"studentNumber\":\"ORDINARY-COHORT-1\",\"expectedRevision\":1}",200);
+            String move="{\"targetStage\":\"accepted\",\"expectedRevision\":0}";
+            String enroll="{\"studentNumber\":\"ORDINARY-COHORT-1\",\"expectedRevision\":1}";
+            // The new case was created by the public POST. Separate current,
+            // ordinary delegated staff act on its exact persisted reference.
+            f.admitStaff(decision,decisionEmail);
+            f.admitStaff(registrar,registrarEmail);
+            f.giveRole("Ordinary cohort decision",decisionSubject,
+                "admissions.read","admissions.transition","admissions.decide");
+            f.giveRole("Ordinary cohort registrar",registrarSubject,
+                "admissions.read","admissions.enroll","students.create","students.read","academics.manage");
+            f.verifyRole(decision,"admissions.read","admissions.transition","admissions.decide");
+            f.verifyRole(registrar,"admissions.read","admissions.enroll","students.create","students.read","academics.manage");
+            String applicantStatus=form+"/my-application/verified-status";
+            mvc.perform(get(applicantStatus).with(applicant)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.outcome").value("OPEN"))
+                .andExpect(jsonPath("$.submittedAt").value(submitted.path("submittedAt").asText()));
+            mvc.perform(get(applicantStatus).with(teacher)).andExpect(status().isNotFound());
+            f.write("POST",admitted+"/moves",applicant,move,403);
+            f.write("POST",admitted+"/moves",registrar,move,403);
+            var accepted=f.write("POST",admitted+"/moves",decision,move,200);
+            assertThat(accepted.path("id").asText()).isEqualTo(caseId);
+            assertThat(accepted.path("reference").asText()).isEqualTo(submitted.path("reference").asText());
+            assertThat(accepted.path("outcome").asText()).isEqualTo("ADMITTED");
+            assertThat(accepted.path("revision").asLong()).isEqualTo(1);
+            mvc.perform(get(admitted+"/enrollment").with(registrar)).andExpect(status().isNotFound());
+            f.write("PUT",admitted+"/enrollment",applicant,enroll,403);
+            f.write("PUT",admitted+"/enrollment",decision,enroll,403);
+            var enrolled=f.write("PUT",admitted+"/enrollment",registrar,enroll,200);
             assertThat(enrolled.path("caseId").asText()).isEqualTo(caseId);
             String child=UUID.fromString(enrolled.path("studentId").asText()).toString();
             mvc.perform(get(admitted+"/enrollment").with(owner)).andExpect(status().isOk())
@@ -1257,10 +1288,26 @@ class SchoolDirectoryTest {
                 {"label":"Ordinary cohort term","startsOn":"%s","endsOn":"%s"}
                 """.formatted(day.minusDays(1),day.plusDays(1)));
             String cls=f.create(years+"/classes","{\"label\":\"Ordinary cohort class\",\"section\":\"A\"}");
-            var placement=f.write("PUT",years+"/students/"+child+"/placement",owner,"{\"classId\":\""+cls+"\"}",200);
+            String placementPath=years+"/students/"+child+"/placement";
+            String placementBody="{\"classId\":\""+cls+"\"}";
+            String history=school+"/students/"+child+"/placements";
+            f.write("PUT",placementPath,applicant,placementBody,403);
+            f.write("PUT",placementPath,decision,placementBody,403);
+            f.write("PUT",placementPath.replace(school,"/api/v1/schools/"+B),registrar,placementBody,403);
+            mvc.perform(get(history).with(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            var placement=f.write("PUT",placementPath,registrar,placementBody,200);
             assertThat(placement.path("classId").asText()).isEqualTo(cls);
             assertThat(placement.path("yearId").asText()).isEqualTo(year);
             assertThat(placement.path("studentId").asText()).isEqualTo(child);
+            mvc.perform(get(history).with(owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].classId").value(cls))
+                .andExpect(jsonPath("$[0].yearId").value(year));
+            mvc.perform(get(history).with(applicant)).andExpect(status().isForbidden());
+            mvc.perform(get(applicantStatus).with(applicant)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.outcome").value("ADMITTED"))
+                .andExpect(jsonPath("$.submittedAt").value(submitted.path("submittedAt").asText()))
+                .andExpect(jsonPath("$.studentId").doesNotExist()).andExpect(jsonPath("$.classId").doesNotExist());
             f.admitStaff(teacher,"cohort-attendance@example.test");
             f.admitStaff(author,"cohort-author@example.test");
             String attendance=years+"/classes/"+cls+"/attendance/"+day+"/"+child;
