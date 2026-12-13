@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -54,6 +56,69 @@ Map<String, bool> _capability({bool read = true, bool manage = false}) => {
   _ when r.path == _exact => (200, _campus(1)),
   _ => (404, null),
 };
+
+final _retirePath = '$_exact/retirement';
+
+class _RetirementWire extends DirectoryAdapter {
+  _RetirementWire() : super(_normal);
+  bool manage = true, retired = false;
+  bool drop = false, lost = false, range = false, rejectReceipt = false;
+  bool revokeAfterSend = false;
+  int revision = 2;
+  Completer<void>? pending;
+
+  List<RequestOptions> get writes =>
+      requests.where((entry) => entry.method != 'GET').toList();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(request);
+    final path = request.path;
+    final entitled = manage && !(revokeAfterSend && retired);
+    var status = 200;
+    Object? result;
+    if (path == membershipPath) {
+      result = [
+        _member([_read, if (entitled) _manage]),
+      ];
+    } else if (path == _caps) {
+      result = _capability(manage: entitled);
+    } else if (path == _root) {
+      result = [
+        _campus(1, retired: retired, revision: revision),
+        _campus(2, retired: true, label: _retired),
+      ];
+    } else if (path == _exact) {
+      result = _campus(1, retired: retired, revision: revision);
+    } else if (path == _retirePath && request.method == 'PUT') {
+      await pending?.future;
+      if (!drop) {
+        retired = true;
+        revision++;
+      }
+      if (lost || drop) {
+        status = 503;
+      } else {
+        result = {'id': _id(rejectReceipt ? 2 : 1), 'revision': revision};
+      }
+    } else {
+      status = 404;
+    }
+    return ResponseBody.fromString(
+      jsonEncode(result),
+      status,
+      headers: {
+        'content-type': ['application/json'],
+        'cache-control': ['no-store'],
+        if (range && path == _retirePath) 'content-range': ['bytes 0-30/55'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -122,6 +187,167 @@ void main() {
     await tester.pumpAndSettle();
     if (choose) await tap(tester, _entry);
   }
+
+  testWidgets('manager reviews and retires one exact campus catalogue record', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire();
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    expect(find.text('Review terminal campus retirement'), findsOneWidget);
+    await tap(tester, 'Review terminal campus retirement');
+    expect(find.text(_firstLabel), findsOneWidget);
+    expect(find.text('Catalogue code: SITE_1'), findsOneWidget);
+    expect(find.textContaining('Assigned-catalogue readers'), findsOneWidget);
+    expect(
+      find.textContaining('does not edit users or linked records'),
+      findsOneWidget,
+    );
+    expect(adapter.writes, isEmpty);
+    await tap(tester, 'Cancel campus retirement review');
+    expect(adapter.writes, isEmpty);
+    await tap(tester, 'Review terminal campus retirement');
+    await tap(tester, 'Retire this exact campus record');
+    expect(find.text('Campus catalogue record retired'), findsOneWidget);
+    expect(adapter.writes.single.path, _retirePath);
+    expect(adapter.writes.single.queryParameters, isEmpty);
+    expect(adapter.writes.single.data, {'expectedRevision': 2});
+    expect(
+      adapter.requests.where((entry) => entry.path == _root),
+      hasLength(1),
+    );
+  });
+
+  for (final kind in ['lost', 'ranged', 'wrong-row']) {
+    testWidgets(
+      'campus $kind receipt only permits exact read-only observation',
+      (tester) async {
+        final adapter = _RetirementWire()
+          ..lost = kind == 'lost'
+          ..range = kind == 'ranged'
+          ..rejectReceipt = kind == 'wrong-row';
+        await open(tester, adapter);
+        await tap(tester, _firstLabel);
+        await tap(tester, 'Review terminal campus retirement');
+        await tap(tester, 'Retire this exact campus record');
+        expect(
+          find.text('Campus retirement could not be confirmed'),
+          findsOneWidget,
+        );
+        expect(find.text('Campus catalogue record retired'), findsNothing);
+        final since = adapter.requests.length;
+        await tap(tester, 'Check this exact campus record');
+        expect(
+          find.text('This exact campus record is retired'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('not which request'), findsOneWidget);
+        final recovery = adapter.requests.skip(since);
+        expect(recovery.every((entry) => entry.method == 'GET'), isTrue);
+        expect(recovery.where((entry) => entry.path == _exact), hasLength(1));
+        expect(adapter.writes, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets('stale selected campus revision cannot be retired', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire();
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    await tap(tester, 'Review terminal campus retirement');
+    adapter.revision++;
+    await tap(tester, 'Retire this exact campus record');
+    expect(find.text('No new retirement request was sent'), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+  });
+
+  testWidgets('late campus manage loss conceals review and result', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire()..revokeAfterSend = true;
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    await tap(tester, 'Review terminal campus retirement');
+    await tap(tester, 'Retire this exact campus record');
+    expect(
+      find.text('This exact campus record is unavailable'),
+      findsOneWidget,
+    );
+    expect(find.text('Check this exact campus record'), findsNothing);
+    expect(find.text(_firstLabel), findsNothing);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test(
+    'uncertain same campus CAS cannot be repeated on another review',
+    () async {
+      final adapter = _RetirementWire()..drop = true;
+      await start(adapter);
+      final actor = SchoolMembership.fromJson(_member([_read, _manage]));
+      final life = CancelToken();
+      final page = await directory.campusCatalogue(actor, cancel: life);
+      final target = page.records.first;
+      final a = await directory.reviewCampusRetirement(
+        actor,
+        target,
+        cancel: life,
+      );
+      final b = await directory.reviewCampusRetirement(
+        actor,
+        target,
+        cancel: life,
+      );
+      final outcomes = await Future.wait([
+        directory.retireReviewedCampus(actor, a, cancel: life),
+        directory.retireReviewedCampus(actor, b, cancel: life),
+      ]);
+      expect(
+        outcomes,
+        unorderedEquals([
+          CampusRetirementOutcome.unconfirmed,
+          CampusRetirementOutcome.notSent,
+        ]),
+      );
+      final back = await directory.reviewCampusRetirement(
+        actor,
+        target,
+        cancel: life,
+      );
+      expect(
+        await directory.retireReviewedCampus(actor, back, cancel: life),
+        CampusRetirementOutcome.notSent,
+      );
+      expect(adapter.writes.single.path, _retirePath);
+    },
+  );
+
+  testWidgets(
+    'locking cancels pending campus retirement and hides late result',
+    (tester) async {
+      final pending = Completer<void>();
+      final adapter = _RetirementWire()..pending = pending;
+      await open(tester, adapter);
+      await tap(tester, _firstLabel);
+      await tap(tester, 'Review terminal campus retirement');
+      await tap(tester, 'Retire this exact campus record', settle: false);
+      for (var i = 0; i < 45 && adapter.writes.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = adapter.writes.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete();
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Campus catalogue record retired'), findsNothing);
+      expect(find.text(_firstLabel), findsNothing);
+      expect(adapter.writes, hasLength(1));
+    },
+  );
 
   test(
     'only exact READ and live capabilities prove same-school bounded summary and detail',

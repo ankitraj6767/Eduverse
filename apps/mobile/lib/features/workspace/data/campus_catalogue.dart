@@ -204,3 +204,282 @@ extension CampusCatalogueDirectory on SchoolDirectory {
     return row;
   }
 }
+
+extension CampusRetirementGrant on SchoolMembership {
+  bool get canReviewCampusRetirement =>
+      canReadCampusCatalogue &&
+      permissions.contains('campuses.directory.manage');
+}
+
+extension CampusRetirementSelection on CampusCatalogueRecord {
+  bool get canReviewRetirement => !retired && _revision < 9007199254740991;
+}
+
+final class ReviewedCampusRetirement {
+  ReviewedCampusRetirement._(this._target);
+  final CampusCatalogueRecord _target;
+  bool _begun = false, _sent = false;
+
+  String get code => _target.code;
+  String get label => _target.label;
+}
+
+enum CampusRetirementOutcome { notSent, denied, unconfirmed, retired, observed }
+
+final class _CampusRetirementAttempts {
+  _CampusRetirementAttempts(this.generation);
+  final int generation;
+  final keys = <(String, String, int)>{};
+}
+
+final _campusRetirementAttempts = Expando<_CampusRetirementAttempts>();
+
+extension CampusRetirementDirectory on SchoolDirectory {
+  void _assertCampusRetirement(
+    SchoolMembership school,
+    _CampusCatalogueScope scope,
+    CancelToken cancel,
+  ) {
+    if (cancel.isCancelled) throw _unavailable;
+    if (!school.canReviewCampusRetirement ||
+        _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended ||
+        scope != _campusCatalogueScope(school)) {
+      throw _forbidden;
+    }
+  }
+
+  Future<T> _campusRetirementGet<T>(
+    String path,
+    CancelToken request,
+    T Function(_StaffCategoryWire) parse,
+  ) => _read(
+    path,
+    cancel: request,
+    retryUnauthorized: false,
+    requireCompleteResponse: true,
+    requirePrivateNoStore: true,
+    requireExactUtf8JsonMediaType: true,
+    rawJsonByteLimit: 4096,
+    parse: (raw) {
+      if (raw is! String) throw _invalid;
+      final wire = _StaffCategoryWire(raw);
+      final value = parse(wire);
+      wire._end();
+      return value;
+    },
+  );
+
+  Future<void> _proveCampusRetirement(
+    SchoolMembership school,
+    _CampusCatalogueScope scope,
+    CancelToken request,
+  ) async {
+    _assertCampusRetirement(school, scope, request);
+    final rows = (await _readMemberships(
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    )).where((entry) => entry.id == school.id);
+    if (rows.length != 1 || !rows.single.canReviewCampusRetirement) {
+      throw _forbidden;
+    }
+    final capabilities = await _campusRetirementGet(
+      '${_campusRoot(school)}/capabilities',
+      request,
+      (wire) => wire._object(
+        2,
+        (k) => switch (k) {
+          'canRead' || 'canManage' => wire._boolean(),
+          _ => throw _invalid,
+        },
+      ),
+    );
+    _assertCampusRetirement(school, scope, request);
+    if (capabilities['canRead'] != true || capabilities['canManage'] != true) {
+      throw _forbidden;
+    }
+  }
+
+  Future<CampusCatalogueRecord> _readCampusRetirement(
+    SchoolMembership school,
+    CampusCatalogueRecord target,
+    CancelToken request,
+  ) async {
+    await _proveCampusRetirement(school, target._scope, request);
+    final row = await _campusRetirementGet(
+      '${_campusRoot(school)}/${target._key}',
+      request,
+      (wire) => CampusCatalogueRecord._parse(
+        target._scope,
+        wire._object(
+          5,
+          (k) => switch (k) {
+            'id' || 'code' || 'label' || 'state' => wire._string(),
+            'revision' => wire._revision(),
+            _ => throw _invalid,
+          },
+        ),
+      ),
+    );
+    await _proveCampusRetirement(school, target._scope, request);
+    if (row._key != target._key ||
+        row.code != target.code ||
+        row.label != target.label) {
+      throw _invalid;
+    }
+    return row;
+  }
+
+  bool _sameCampusRetirementBefore(
+    CampusCatalogueRecord expected,
+    CampusCatalogueRecord actual,
+  ) => !actual.retired && actual._revision == expected._revision;
+
+  bool _sameCampusRetirementAfter(
+    CampusCatalogueRecord expected,
+    CampusCatalogueRecord actual,
+  ) => actual.retired && actual._revision == expected._revision + 1;
+
+  Future<ReviewedCampusRetirement> reviewCampusRetirement(
+    SchoolMembership school,
+    CampusCatalogueRecord selected, {
+    required CancelToken cancel,
+  }) async {
+    if (!selected.canReviewRetirement) throw _invalid;
+    final current = await _withStaffFollowupTransport(
+      cancel,
+      (request) => _readCampusRetirement(school, selected, request),
+    );
+    _assertCampusRetirement(school, selected._scope, cancel);
+    if (!_sameCampusRetirementBefore(selected, current)) throw _invalid;
+    return ReviewedCampusRetirement._(current);
+  }
+
+  Future<CampusRetirementOutcome> retireReviewedCampus(
+    SchoolMembership school,
+    ReviewedCampusRetirement reviewed, {
+    required CancelToken cancel,
+  }) async {
+    if (reviewed._begun) return CampusRetirementOutcome.notSent;
+    reviewed._begun = true;
+    final target = reviewed._target;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final current = await _readCampusRetirement(school, target, request);
+        if (!_sameCampusRetirementBefore(target, current)) {
+          return CampusRetirementOutcome.notSent;
+        }
+        final lease = await _session.access();
+        void live() {
+          _assertCampusRetirement(school, target._scope, cancel);
+          _assertCampusRetirement(school, target._scope, request);
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }
+
+        live();
+        var attempts = _campusRetirementAttempts[this];
+        if (attempts == null || attempts.generation != _session.generation) {
+          attempts = _CampusRetirementAttempts(_session.generation);
+          _campusRetirementAttempts[this] = attempts;
+        }
+        if (!attempts.keys.add((school.id, target._key, target._revision))) {
+          return CampusRetirementOutcome.notSent;
+        }
+        reviewed._sent = true;
+        final response = await _dio.put<ResponseBody>(
+          '${_campusRoot(school)}/${target._key}/retirement',
+          data: {'expectedRevision': target._revision},
+          cancelToken: request,
+          options: Options(
+            followRedirects: false,
+            responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false,
+            validateStatus: (status) => status == 200,
+            contentType: Headers.jsonContentType,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        live();
+        final body = response.data;
+        if (body == null || !_staffFollowupPrivateReceipt(response.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: 4096,
+          ensureCurrent: live,
+          abort: request.cancel,
+        );
+        final wire = _StaffCategoryWire(raw);
+        final receipt = wire._object(
+          2,
+          (k) => switch (k) {
+            'id' => wire._string(),
+            'revision' => wire._revision(),
+            _ => throw _invalid,
+          },
+        );
+        wire._end();
+        if (_id(receipt) != target._key ||
+            receipt['revision'] != target._revision + 1 ||
+            !_sameCampusRetirementAfter(
+              target,
+              await _readCampusRetirement(school, target, request),
+            )) {
+          throw _invalid;
+        }
+        live();
+        return CampusRetirementOutcome.retired;
+      });
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired) {
+        return CampusRetirementOutcome.denied;
+      }
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 401 || status == 403 || status == 404) {
+        return CampusRetirementOutcome.denied;
+      }
+    } catch (_) {
+      // Only the exact dispatch boundary can make the result uncertain.
+    }
+    return reviewed._sent
+        ? CampusRetirementOutcome.unconfirmed
+        : CampusRetirementOutcome.notSent;
+  }
+
+  Future<CampusRetirementOutcome> checkReviewedCampusRetirement(
+    SchoolMembership school,
+    ReviewedCampusRetirement reviewed, {
+    required CancelToken cancel,
+  }) async {
+    if (!reviewed._sent) return CampusRetirementOutcome.notSent;
+    final target = reviewed._target;
+    try {
+      final actual = await _withStaffFollowupTransport(
+        cancel,
+        (request) => _readCampusRetirement(school, target, request),
+      );
+      _assertCampusRetirement(school, target._scope, cancel);
+      if (_sameCampusRetirementAfter(target, actual)) {
+        return CampusRetirementOutcome.observed;
+      }
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired) {
+        return CampusRetirementOutcome.denied;
+      }
+    } catch (_) {
+      // An unchecked or absent row cannot prove retirement.
+    }
+    return CampusRetirementOutcome.unconfirmed;
+  }
+}
