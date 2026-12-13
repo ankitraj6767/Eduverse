@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useSyncExternalStore, type Ref } from 'react';
 import { installPrivateHistoryConcealment } from '../private-history';
 
 const subscribe = () => () => {};
@@ -22,7 +22,7 @@ export function RetainedReportGuard() {
   return <p id="checking-current-report-access" className="workspace-main" role="status" hidden>Checking current report access…</p>;
 }
 
-export function PrintReport() {
+export function PrintReport({ ref }: { ref?: Ref<HTMLButtonElement> }) {
   const ready = useSyncExternalStore(subscribe, client, server);
-  return <button type="button" className="button secondary" disabled={!ready} onClick={() => window.print()}>Print report card</button>;
+  return <button ref={ref} type="button" className="button secondary" disabled={!ready} onClick={() => window.print()}>Print report card</button>;
 }

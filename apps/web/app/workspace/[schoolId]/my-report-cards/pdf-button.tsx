@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { cloneElement, Component, createRef, isValidElement, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
 import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
 
 const subscribe = () => () => {};
@@ -10,6 +10,43 @@ const fallback = 'The report PDF is unavailable right now. You can print the rep
 const downloadTimeout = 60_000;
 const timeoutMessage = 'The download timed out. Try again or print the report instead.';
 type DownloadState = { url: string; state: 'idle' | 'pending' | 'error' | 'stale' | 'started'; message?: string };
+
+type PdfPrintRecoveryProps = { url: string; listUrl: string; result: DownloadState; printControl?: ReactNode };
+
+class PdfPrintRecovery extends Component<PdfPrintRecoveryProps> {
+  private readonly print = createRef<HTMLButtonElement>();
+  private readonly recovery = createRef<HTMLAnchorElement>();
+
+  getSnapshotBeforeUpdate(previous: PdfPrintRecoveryProps) {
+    if (previous.url !== this.props.url || previous.result.state === 'stale' || this.props.result.state !== 'stale')
+      return null;
+    // Check focus at the DOM commit, not when the asynchronous request settled.
+    const print = this.print.current;
+    return print && print.ownerDocument.activeElement === print ? print : null;
+  }
+
+  componentDidUpdate(_previous: PdfPrintRecoveryProps, _state: unknown, retiredPrint: HTMLButtonElement | null) {
+    const recovery = this.recovery.current;
+    if (retiredPrint && !retiredPrint.isConnected && recovery &&
+        retiredPrint.ownerDocument === recovery.ownerDocument &&
+        recovery.ownerDocument.activeElement === recovery.ownerDocument.body) {
+      recovery.focus();
+    }
+  }
+
+  render() {
+    const { listUrl, result, printControl } = this.props;
+    const stale = result.state === 'stale';
+    const alert = result.state === 'error' || stale;
+    return <>
+      {!stale && (isValidElement<{ ref?: Ref<HTMLButtonElement> }>(printControl)
+        ? cloneElement(printControl, { ref: this.print }) : printControl)}
+      {result.message && <p role={alert ? 'alert' : 'status'} className={alert ? 'alert' : 'hint'}>{result.message}
+        {stale && <> <a ref={this.recovery} href={listUrl}>Check the released reports list</a></>}</p>}
+    </>;
+  }
+}
+
 
 export function ReportPdfButton({ url, listUrl, controlsClassName, backControl, printControl, children }: {
   url: string; listUrl: string; controlsClassName?: string; backControl?: ReactNode; printControl?: ReactNode; children?: ReactNode;
@@ -133,10 +170,7 @@ export function ReportPdfButton({ url, listUrl, controlsClassName, backControl, 
     <button type="button" className="button" disabled={!ready} aria-disabled={pending || stale || undefined} onClick={start}>
       {pending ? 'Preparing PDF…' : 'Download PDF'}
     </button>
-    {!stale && printControl}
-    {result.message && <p role={result.state === 'error' || stale ? 'alert' : 'status'}
-      className={result.state === 'error' || stale ? 'alert' : 'hint'}>{result.message}
-      {stale && <> <a href={listUrl}>Check the released reports list</a></>}</p>}
+    <PdfPrintRecovery url={url} listUrl={listUrl} result={result} printControl={printControl} />
   </>;
   return <>
     {controlsClassName ? <div className={controlsClassName}>{controls}</div> : controls}

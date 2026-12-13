@@ -20,6 +20,22 @@ async function resetReportFixture(request: import('@playwright/test').APIRequest
 test.beforeEach(async ({ request }) => { await resetReportFixture(request); });
 test.afterEach(async ({ request }) => { await resetReportFixture(request); });
 
+async function holdExactPdf(page: import('@playwright/test').Page) {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const exact = new URL(pdf, page.url());
+  exact.searchParams.sort();
+  await page.route(url => {
+    const actual = new URL(url);
+    actual.searchParams.sort();
+    return actual.href === exact.href;
+  }, async route => {
+    await pending;
+    await route.continue();
+  }, { times: 1 });
+  return release;
+}
+
 test('explicit authorized PDF download returns only a complete bounded private attachment; busy, malformed and unconfirmed results offer print', async ({ page, context, request }) => {
   await page.addInitScript(() => { window.print = () => { document.documentElement.dataset.printedReport = 'yes'; }; });
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
@@ -128,8 +144,18 @@ test('an open guardian PDF control denies the exact download after the link is r
       return response;
     };
   }, pdf);
+  const allowRevokedRequest = await holdExactPdf(page);
   const removed = page.waitForResponse(isDownload);
-  await button.click();
+  const back = page.getByRole('link', { name: 'Back to released reports' });
+  try {
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Preparing PDF…' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(back).toBeFocused();
+  } finally {
+    allowRevokedRequest();
+  }
   const revoked = await removed;
   expect(revoked.status()).toBe(404);
   expect(revoked.headers()['cache-control']).toBe('private, no-store');
@@ -138,6 +164,7 @@ test('an open guardian PDF control denies the exact download after the link is r
   await expect(page.getByRole('alert').filter({ hasText: 'That released report is no longer available.' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Print report card' })).toHaveCount(0);
+  await expect(back).toBeFocused();
   await expect.poll(() => page.evaluate(() => (window as Window & { eduverseRevokedPdfBody?: unknown }).eduverseRevokedPdfBody),
     { timeout: 5000 }).toEqual({ message: 'That exact released report is no longer available.' });
   await expect(page.getByRole('status').filter({ hasText: 'PDF download started.' })).toHaveCount(0);
@@ -177,8 +204,17 @@ test('an active guardian report removes HTML and print after the exact PDF reque
   let downloads = 0;
   page.on('request', item => { if (isExact(item.url())) attempts.push(item.method()); });
   page.on('download', () => { downloads++; });
+  const allowUnauthorizedRequest = await holdExactPdf(page);
   const pending = page.waitForResponse(item => isExact(item.url()));
-  await button.click();
+  try {
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Preparing PDF…' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(print).toBeFocused();
+  } finally {
+    allowUnauthorizedRequest();
+  }
   const denied = await pending;
   expect(denied.status()).toBe(401);
   expect(denied.headers()['cache-control']).toBe('private, no-store');
@@ -195,7 +231,8 @@ test('an active guardian report removes HTML and print after the exact PDF reque
   expect(attempts).toEqual(['GET']);
   expect(downloads).toBe(0);
   expect(await (await request.get(toggle)).json()).toEqual(before);
-  await recovery.click();
+  await expect(recovery).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(page.getByRole('button', { name: 'Continue to school sign-in' })).toBeVisible();
 });
 

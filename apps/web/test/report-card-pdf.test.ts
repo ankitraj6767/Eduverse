@@ -89,6 +89,7 @@ function browser(reply:()=>Promise<ReturnType<typeof pdfReply>>, brokenClick=fal
   const exports={} as typeof import('../app/workspace/[schoolId]/my-report-cards/pdf-button.tsx');
   compileFunction(outputText,['require','exports','fetch','window','document'])((name:string)=>{
     if(name==='react')return {
+      ...external('react'),
       useSyncExternalStore:()=>ready,
       useState:(initial:typeof changes[number])=>[state??=initial,(next:typeof changes[number])=>{state=next;changes.push(next);}],
       useRef:(initial:unknown)=>{const i=nextRef++; return refs[i]??=( {current:initial} );},
