@@ -501,9 +501,6 @@ test('temporary passive released source failure offers exact manual retry and re
     assert.deepEqual(retry,source);
     assert.deepEqual(link(unavailable,'Back to exact report review'),review);
     assert.deepEqual(f.received.slice(before),expected);
-    await assert.rejects(f.sources({...source.query,compareAttendance:'true'}),
-      (error)=>typeof sourceStatus==='number'?(error as {status?:number}).status===sourceStatus:error===sourceStatus);
-    assert.deepEqual(f.received.at(-1),{path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}});
 
     f.setSourceStatus(200);
     assert.match(await f.sources(retry.query),/Released version 2/);
@@ -512,6 +509,52 @@ test('temporary passive released source failure offers exact manual retry and re
     await assert.rejects(f.sources(retry.query),denied);
     assert.deepEqual(f.received.slice(-2),expected);
   }
+});
+
+test('an explicit attendance comparison transport failure keeps only the same passive source and exact review',async()=>{
+  const membership={path:'/api/v1/me/schools',query:{}};
+  const compare={path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}};
+  const passive={path:draftApi+'/source-review',query:{version:'2'}};
+  for(const sourceStatus of [502,503,504,new DOMException('Private synthetic deadline','TimeoutError')]){
+    const f=fixture({permissions:[...sourceGrants,'attendance.read'],released:true,sourceStatus});
+    const review=link(await f.list(),'Review report card');
+    const source=link(await f.review(review.query),'Review sources for released version 2');
+    const before=f.received.length;
+    const selected={...source.query,compareAttendance:'true'};
+    const neutral=await f.sources(selected);
+    assert.match(neutral,/Attendance comparison could not be verified/);
+    assert.match(neutral,/No attendance match or difference was established\. No release or delivery status was verified here\./);
+    assert.doesNotMatch(neutral,/Private source error|Private synthetic deadline|Captured attendance rows (match|differ)|Released version [23]|Open saved draft|Compare captured attendance|Exam source references|Attendance source review|<form/);
+    const back=link(neutral,'Back to source review without comparing');
+    assert.deepEqual(back,source);
+    assert.deepEqual(link(neutral,'Back to exact report review'),review);
+    assert.deepEqual(f.received.slice(before),[membership,compare]);
+
+    f.setSourceStatus(200);
+    assert.match(await f.sources(back.query),/Attendance records have not been compared on this view/);
+    assert.deepEqual(f.received.slice(before),[membership,compare,membership,passive]);
+    assert.match(await f.sources(selected),/Captured attendance rows match/);
+    assert.deepEqual(f.received.slice(before),[membership,compare,membership,passive,membership,compare]);
+  }
+});
+
+test('explicit comparison still refuses missing authority and does not soften hard failures',async()=>{
+  const grants=[...sourceGrants,'attendance.read'];
+  const active=fixture({permissions:grants,released:true});
+  const review=link(await active.list(),'Review report card');
+  const source=link(await active.review(review.query),'Review sources for released version 2');
+  const selected={...source.query,compareAttendance:'true'};
+  const membership={path:'/api/v1/me/schools',query:{}};
+  const exact={path:draftApi+'/source-review',query:{version:'2',compareAttendance:'true'}};
+  const unexpected=new Error('Unexpected synthetic comparison bug');
+  for(const [failure,rejection] of [[401,redirect],[403,denied],[404,denied],[unexpected,unexpected]] as const){
+    const isolated=fixture({permissions:grants,released:true,sourceStatus:failure});
+    await assert.rejects(isolated.sources(selected),(error:unknown)=>error===rejection);
+    assert.deepEqual(isolated.received,[membership,exact]);
+  }
+  const withoutAttendance=fixture({permissions:sourceGrants,released:true});
+  await assert.rejects(withoutAttendance.sources(selected),(error:unknown)=>error===denied);
+  assert.deepEqual(withoutAttendance.received,[membership]);
 });
 
 test('reviewers without draft grant cannot acquire historical draft access and refused sources expose no link',async()=>{

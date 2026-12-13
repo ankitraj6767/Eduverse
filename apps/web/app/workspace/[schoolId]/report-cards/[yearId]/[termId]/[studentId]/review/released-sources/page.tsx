@@ -34,8 +34,8 @@ export default async function ReleasedSourceReviewPage({params,searchParams}:{
   if(compareAttendance&&!canCompare)notFound();
   const sources=await academicView(getReleasedReportSources(token,selected,compareAttendance)).catch((error:unknown)=>{
     if(error instanceof IncompleteReportSourceReview)return null;
-    if(!compareAttendance&&((error instanceof ApiError&&[502,503,504].includes(error.status))||
-        (error instanceof DOMException&&error.name==='TimeoutError')))return null;
+    if((error instanceof ApiError&&[502,503,504].includes(error.status))||
+        (error instanceof DOMException&&error.name==='TimeoutError'))return null;
     throw error;
   });
   const canDraft=school.permissions.includes(REPORT_CARD_DRAFT);
