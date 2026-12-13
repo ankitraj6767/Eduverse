@@ -16,6 +16,7 @@ class _ClassTools extends StatelessWidget {
     this.openStaffCourses,
     this.openClosureDraft,
     this.openCorrectionReview,
+    this.openConferenceSchedule,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -32,6 +33,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openStaffCourses;
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
+  final VoidCallback? openConferenceSchedule;
   final String sectionLabel;
 
   int get _announcementPosition =>
@@ -49,9 +51,12 @@ class _ClassTools extends StatelessWidget {
   int get _staffCoursesPosition =>
       _correctionReviewPosition + (openCorrectionReview == null ? 0 : 1);
 
+  int get _conferencePosition =>
+      _staffCoursesPosition + (openStaffCourses == null ? 0 : 1);
+
   @override
   Widget build(BuildContext context) => _List(
-    count: _staffCoursesPosition + (openStaffCourses == null ? 0 : 1),
+    count: _conferencePosition + (openConferenceSchedule == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -133,6 +138,15 @@ class _ClassTools extends StatelessWidget {
             onTap: openCorrectionReview,
           ),
         ),
+      _ when openConferenceSchedule != null && i == _conferencePosition => Card(
+        child: ListTile(
+          leading: const Icon(Icons.event_note_outlined),
+          title: const Text('Review recorded conference slots'),
+          subtitle: const Text('Read the conference schedule for this class.'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: openConferenceSchedule,
+        ),
+      ),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),

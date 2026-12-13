@@ -85,6 +85,7 @@ part 'issued_invoice_reference.dart';
 part 'admission_invoice_ownership.dart';
 part 'issued_invoice_recorded_evidence.dart';
 part 'guardian_conferences.dart';
+part 'managed_class_conference_schedule.dart';
 part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';

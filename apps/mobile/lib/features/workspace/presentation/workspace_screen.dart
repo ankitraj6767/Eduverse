@@ -58,6 +58,7 @@ part 'fee_plans_view.dart';
 part 'issued_invoice_reference_view.dart';
 part 'admission_invoice_ownership_view.dart';
 part 'guardian_conference_view.dart';
+part 'managed_class_conference_schedule_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
 part 'active_hostel_inventory_view.dart';
@@ -275,6 +276,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
+  ManagedClassConferenceScheduleAccess? _classConferenceSchedule;
   StaffClassClosureAccess? _classClosureDraft;
   final _classClosureForm = GlobalKey<_StaffClassClosureDraftViewState>();
   final _closureFences = <StaffClassClosureFence>[];
@@ -662,6 +664,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           form._requestClose();
         }
         return;
+      } else if (_classConferenceSchedule != null) {
+        _classConferenceSchedule = null;
       } else if (_classAgenda != null) {
         if (_agendaKey.currentState?._back() ?? false) return;
         _classAgenda = null;
@@ -1933,6 +1937,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           },
         );
       }
+      if (_classConferenceSchedule case final access?) {
+        return _ManagedClassConferenceScheduleView(
+          key: ObjectKey(access),
+          access: access,
+          school: school,
+          runtime: runtime,
+        );
+      }
+      final conferenceAccess = runtime.directory
+          .managedConferenceScheduleAccess(school, year, course);
       final agenda = _classAgenda;
       if (agenda != null) {
         return _StaffClassAgendaView(
@@ -1996,6 +2010,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         .staffClassClosureAccess(school, year, course);
                   })
                 : null,
+            openConferenceSchedule: conferenceAccess == null
+                ? null
+                : () => setState(() {
+                    _classConferenceSchedule = conferenceAccess;
+                  }),
             openAgenda: school.canReadStaffClassAgenda
                 ? () => setState(() {
                     _classAgenda = runtime.directory.staffClassAgendaAccess(
@@ -2032,7 +2051,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       final canOpenTools =
           school.canReadRosters ||
           school.canReadStaffClassAgenda ||
-          school.canDraftClassClosure;
+          school.canDraftClassClosure ||
+          school.canReadManagedClassConferenceSchedule;
       return _AcademicTerminologyView(
         key: ValueKey(('academic-terms-classes', school.id, year.id)),
         school: school,
