@@ -336,6 +336,75 @@ for (const linkProof of ['outage', 'partial', 'ranged'] as const) {
   });
 }
 
+test('a later-page report Back resets on session loss and needs fresh permission to reopen that list', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await signIn(page);
+  const childAfter = otherChild;
+  const after = '12f96c77-4e5e-4284-9c34-000000000020';
+  const cursor = '12f96c77-4e5e-4284-9c34-000000000021';
+  const expectedList = family + '&childAfter=' + childAfter + '&after=' + after;
+  const entry = expectedList + '&report=' + cursor + '&version=2';
+  const link = { name: 'Open report card for Report Term 21, Fixture Progress Summary, version 2', exact: true } as const;
+  const article = page.getByRole('article', { name: 'Released report card' });
+
+  try {
+    expect((await request.post(trace, { data: { linkProof: 'normal', linked: true, released: true } })).ok()).toBe(true);
+    await page.goto(entry);
+    await expect(article.getByText('Report Term 21', { exact: true })).toBeVisible();
+    const back = page.getByRole('link', { name: 'Back to released reports', exact: true });
+    await expect(back).toHaveAttribute('href', expectedList);
+    const heldList = await back.getAttribute('href');
+    if (!heldList) throw new Error('Expected the current report list link');
+    const before = await reportReads(request);
+
+    // Keep the private report open, then simulate an expired loopback session.
+    const cookie = 'eduverse-session';
+    expect((await context.cookies()).some(item => item.name === cookie)).toBe(true);
+    await context.clearCookies({ name: cookie });
+    const backNavigation = page.waitForRequest(item =>
+      item.method() === 'GET' && item.isNavigationRequest() &&
+      new URL(item.url()).pathname + new URL(item.url()).search === heldList);
+    await back.click();
+    await backNavigation;
+    await expect(page).toHaveURL('/workspace');
+    await expect(page.getByRole('heading', { name: 'Sign in to Eduverse', exact: true })).toBeVisible();
+    await expect(article).toHaveCount(0);
+    await expect(page.getByRole('link', link)).toHaveCount(0);
+    expect(await reportReads(request)).toEqual(before);
+
+    // The same guardian can sign in, but this selection is no longer authorized.
+    expect((await request.post(trace, { data: { linkProof: 'sibling-only' } })).ok()).toBe(true);
+    await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+    await expect(page.getByRole('heading', { name: 'Choose a school', exact: true })).toBeVisible();
+    await expect(page).toHaveURL('/workspace');
+    await expect(page.getByRole('link', link)).toHaveCount(0);
+    expect(await reportReads(request)).toEqual(before);
+
+    // Deliberate opening of the previously saved list URL still needs fresh linkage.
+    const denied = await page.goto(heldList);
+    expect(denied?.status()).toBe(404);
+    expect(denied?.headers()['cache-control']).toContain('no-store');
+    await expect(article).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Open report card|View reports for/ })).toHaveCount(0);
+    const refused = await denied?.text();
+    for (const marker of ['Synthetic Learner', 'Synthetic sibling canary', 'Report Term 21', mark]) {
+      expect(refused).not.toContain(marker);
+    }
+    expect(await reportReads(request)).toEqual(before);
+
+    expect((await request.post(trace, { data: { linkProof: 'normal' } })).ok()).toBe(true);
+    await page.goto(heldList);
+    await expect(page).toHaveURL(expectedList);
+    const list = page.getByRole('region', { name: 'Released reports Linked child: Synthetic Learner', exact: true });
+    await expect(list.getByRole('link', link)).toHaveAttribute('href', entry);
+    await expect(list.getByRole('link', { name: /Report Term 01,/ })).toHaveCount(0);
+    await expect(article).toHaveCount(0);
+    expect(await reportReads(request)).toEqual([...before, childList]);
+  } finally {
+    expect((await request.post(trace, { data: { linkProof: 'normal', linked: true, released: true } })).ok()).toBe(true);
+  }
+});
+
 test('guardian can retry an exact report when the replacement recheck temporarily fails', async ({ page, context, request }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await signIn(page);
