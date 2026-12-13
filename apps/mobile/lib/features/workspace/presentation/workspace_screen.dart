@@ -337,6 +337,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ({MemberTransportAccess access, bool guardian, bool history})?
   _transportAudience;
   TransportChild? _transportChild;
+  bool _showRecordedTripsFromStop = false;
   final _tripHistory = GlobalKey<_MemberTransportTripsViewState>();
   ({MemberAnnouncementsAccess access, bool guardian})? _noticeAudience;
   AnnouncementChild? _noticeChild;
@@ -542,6 +543,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _noticeChild = null;
       } else if (_noticeAudience != null) {
         _noticeAudience = null;
+      } else if (_showRecordedTripsFromStop) {
+        _showRecordedTripsFromStop = false;
       } else if (_tripHistory.currentState?._returnToDay() ?? false) {
         return;
       } else if (_transportChild != null) {
@@ -1316,6 +1319,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         history: audience.history,
       );
     }
+    if (_showRecordedTripsFromStop && audience.guardian && child != null) {
+      return _MemberTransportTripsView(
+        school: school,
+        runtime: runtime,
+        access: audience.access,
+        child: child,
+        returnToAssignedStop: () =>
+            setState(() => _showRecordedTripsFromStop = false),
+      );
+    }
     if (audience.history) {
       return _MemberTransportTripsView(
         key: _tripHistory,
@@ -1330,6 +1343,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       runtime: runtime,
       access: audience.access,
       child: child,
+      openRecordedTripsToday: !audience.guardian || child == null
+          ? null
+          : () {
+              if (!mounted ||
+                  !identical(_transportAudience?.access, audience.access) ||
+                  !identical(_transportChild, child)) {
+                return;
+              }
+              setState(() => _showRecordedTripsFromStop = true);
+            },
     );
   }
 

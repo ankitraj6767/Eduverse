@@ -117,6 +117,7 @@ void main() {
     WidgetTester tester,
     DirectoryAdapter adapter, {
     bool linked = false,
+    bool linkedStop = false,
   }) async {
     dio.httpClientAdapter = adapter;
     await signIn();
@@ -136,7 +137,11 @@ void main() {
     await tapList(tester, 'School transport');
     await tapList(
       tester,
-      linked ? 'Linked child’s recorded trips' : 'My recorded trips',
+      linkedStop
+          ? 'Linked child’s assigned stop'
+          : linked
+          ? 'Linked child’s recorded trips'
+          : 'My recorded trips',
     );
   }
 
@@ -1144,6 +1149,162 @@ void main() {
       expect(fresh.queryParameters, {'day': '2028-03-01'});
     },
   );
+
+  testWidgets(
+    'verified linked stop opens today’s exact recorded trips and Back rereads the same stop',
+    (tester) async {
+      const callToAction = 'Check today’s recorded trips for this child';
+      final assignment = '$_root/children/${child(2)['studentId']}/assignment';
+      final exactTrips = _childTrips(2);
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == assignment) {
+          return (
+            200,
+            const {
+              'routeLabel': 'Assigned route',
+              'stopLabel': 'Assigned stop',
+              'pickup': '08:00',
+              'dropOff': null,
+              'timezone': _zone,
+            },
+          );
+        }
+        if (r.path == exactTrips) {
+          return (
+            200,
+            [
+              {..._trip, 'serviceOn': _window['schoolToday']},
+            ],
+          );
+        }
+        return standard(r);
+      });
+      bool isHistory(RequestOptions r) =>
+          r.path == _windowPath || r.path.endsWith('/trips');
+      await open(tester, adapter, linkedStop: true);
+      await tapList(tester, 'Linked child 2');
+      expect(find.text('Assigned stop'), findsOneWidget);
+      expect(find.text(callToAction), findsOneWidget);
+      expect(adapter.requests.where(isHistory), isEmpty);
+      final start = adapter.requests.length;
+
+      await tapList(tester, callToAction);
+      expect(find.text('Recorded transport trips'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 2'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsOneWidget);
+      expect(find.text('Assigned stop'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      final trace = adapter.requests.skip(start).toList();
+      expect(trace.last.path, childrenPath);
+      expect(trace.where(isHistory).map((r) => r.path), [
+        _windowPath,
+        exactTrips,
+      ]);
+      expect(trace.singleWhere((r) => r.path == exactTrips).queryParameters, {
+        'day': _window['schoolToday'],
+      });
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Assigned stop'), findsOneWidget);
+      expect(find.text('Oak Grove · Linked child 2'), findsOneWidget);
+      expect(find.text('Pickup · Earlier synthetic route'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == assignment), hasLength(2));
+      expect(adapter.requests.where(isHistory), hasLength(2));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets('unavailable linked stop cannot open a history handoff', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(standard);
+    await open(tester, adapter, linkedStop: true);
+    await tapList(tester, 'Linked child 2');
+    expect(
+      find.text('An assigned stop is not currently available.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Check today’s recorded trips for this child'),
+      findsNothing,
+    );
+    expect(
+      adapter.requests.where(
+        (r) => r.path == _windowPath || r.path.endsWith('/trips'),
+      ),
+      isEmpty,
+    );
+  });
+
+  for (final revokeAfterTrip in [false, true]) {
+    testWidgets(
+      'linked stop handoff withholds rows on revocation after trip: $revokeAfterTrip',
+      (tester) async {
+        const callToAction = 'Check today’s recorded trips for this child';
+        final assignment =
+            '$_root/children/${child(2)['studentId']}/assignment';
+        final exactTrips = _childTrips(2);
+        var revoked = false;
+        final adapter = DirectoryAdapter((r) {
+          if (r.path == childrenPath && revoked) return (200, [child(1)]);
+          if (r.path == assignment) {
+            return (
+              200,
+              const {
+                'routeLabel': 'Assigned route',
+                'stopLabel': 'Assigned stop',
+                'pickup': '08:00',
+                'dropOff': null,
+                'timezone': _zone,
+              },
+            );
+          }
+          if (r.path == exactTrips) {
+            revoked = true;
+            return (
+              200,
+              [
+                {
+                  ..._trip,
+                  'serviceOn': _window['schoolToday'],
+                  'routeLabel': 'Private proof canary',
+                },
+              ],
+            );
+          }
+          return standard(r);
+        });
+        await open(tester, adapter, linkedStop: true);
+        await tapList(tester, 'Linked child 2');
+        expect(find.text('Assigned stop'), findsOneWidget);
+        expect(adapter.requests.where((r) => r.path == _windowPath), isEmpty);
+        if (!revokeAfterTrip) revoked = true;
+
+        await tapList(tester, callToAction);
+        expect(find.textContaining('Private proof canary'), findsNothing);
+        expect(find.text('Oak Grove · Linked child 2'), findsNothing);
+        expect(find.text('Assigned stop'), findsNothing);
+        expect(
+          adapter.requests
+              .where((r) => r.path.endsWith('/trips'))
+              .map((r) => r.path),
+          revokeAfterTrip ? [exactTrips] : isEmpty,
+        );
+        expect(adapter.requests.last.path, childrenPath);
+
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text(callToAction), findsNothing);
+        expect(find.text('Assigned stop'), findsNothing);
+        expect(
+          adapter.requests.where((r) => r.path == assignment),
+          hasLength(1),
+        );
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 
   testWidgets(
     'app lock cancels history and clears service date without auto-query',

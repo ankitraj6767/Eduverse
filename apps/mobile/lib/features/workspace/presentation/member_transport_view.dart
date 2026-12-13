@@ -148,12 +148,14 @@ class _TransportStopView extends StatelessWidget {
     required this.runtime,
     required this.access,
     required this.child,
+    this.openRecordedTripsToday,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final MemberTransportAccess access;
   final TransportChild? child;
+  final VoidCallback? openRecordedTripsToday;
 
   @override
   Widget build(
@@ -172,8 +174,9 @@ class _TransportStopView extends StatelessWidget {
     content: (data, page, first, _) {
       final stop = data.stop;
       final childName = stop?.verifiedChildName;
+      final openTrips = childName == null ? null : openRecordedTripsToday;
       return _List(
-        count: 3,
+        count: openTrips == null ? 3 : 4,
         item: (_, index) {
           if (index == 0) {
             return _Heading(
@@ -188,6 +191,12 @@ class _TransportStopView extends StatelessWidget {
               page: page,
               first: first,
               label: 'Refresh assigned stop',
+            );
+          }
+          if (index == 3) {
+            return OutlinedButton(
+              onPressed: openTrips,
+              child: const Text('Check today’s recorded trips for this child'),
             );
           }
           if (stop == null) {

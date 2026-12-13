@@ -12,6 +12,7 @@ class _MemberTransportTripsView extends StatefulWidget {
     required this.runtime,
     required this.access,
     required this.child,
+    this.returnToAssignedStop,
     super.key,
   });
 
@@ -19,6 +20,7 @@ class _MemberTransportTripsView extends StatefulWidget {
   final WorkspaceRuntime runtime;
   final MemberTransportAccess access;
   final TransportChild? child;
+  final VoidCallback? returnToAssignedStop;
 
   @override
   State<_MemberTransportTripsView> createState() =>
@@ -88,7 +90,8 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
     final access = widget.access;
     final child = widget.child;
     final selected = _selected;
-    final today = _schoolToday;
+    final returnToStop = widget.returnToAssignedStop;
+    final today = _schoolToday || returnToStop != null;
     if (selected == null && !today) {
       return _WorkspacePager<TransportTripWindow, Never>(
         load: (_, cancel) => runtime.directory.transportTripWindow(
@@ -205,8 +208,12 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
             liveRegion: true,
             child: _Notice(
               'Service date is no longer available',
-              'Choose another date from the school’s current history window.',
-              actions: [('Change service date', _returnToDay)],
+              returnToStop == null
+                  ? 'Choose another date from the school’s current history window.'
+                  : 'Return to the assigned stop to check again.',
+              actions: returnToStop == null
+                  ? [('Change service date', _returnToDay)]
+                  : [('Back to assigned stop', returnToStop)],
             ),
           );
         }
@@ -234,8 +241,12 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
               return Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: OutlinedButton(
-                  onPressed: _returnToDay,
-                  child: const Text('Change service date'),
+                  onPressed: returnToStop ?? () => _returnToDay(),
+                  child: Text(
+                    returnToStop == null
+                        ? 'Change service date'
+                        : 'Back to assigned stop',
+                  ),
                 ),
               );
             }
@@ -255,8 +266,8 @@ class _MemberTransportTripsViewState extends State<_MemberTransportTripsView> {
                     ? (child != null
                           ? 'No recorded trips are available for this child on this school date.'
                           : today
-                           ? 'No recorded trips are available for this school date.'
-                           : 'No trips were recorded for this service date.')
+                          ? 'No recorded trips are available for this school date.'
+                          : 'No trips were recorded for this service date.')
                     : null,
                 onNext: null,
               );
