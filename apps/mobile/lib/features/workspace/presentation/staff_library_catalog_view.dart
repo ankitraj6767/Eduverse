@@ -498,6 +498,12 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                 onPressed: () => setState(() => _showCopies = true),
                 child: const Text('Review this book’s physical copies'),
               ),
+              _StaffKnownAccessionSection(
+                key: ObjectKey(book),
+                school: school,
+                runtime: runtime,
+                book: book,
+              ),
               if (school.canReadStaffReservationQueue &&
                   book.state == StaffCatalogBookState.published)
                 OutlinedButton(
@@ -729,6 +735,183 @@ class _StaffLibraryInventorySectionState
             onPressed: () => setState(_clear),
             child: const Text('Hide inventory counts'),
           ),
+      ],
+    );
+  }
+}
+
+class _StaffKnownAccessionSection extends StatefulWidget {
+  const _StaffKnownAccessionSection({
+    required super.key,
+    required this.school,
+    required this.runtime,
+    required this.book,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffCatalogBook book;
+
+  @override
+  State<_StaffKnownAccessionSection> createState() =>
+      _StaffKnownAccessionSectionState();
+}
+
+class _StaffKnownAccessionSectionState
+    extends State<_StaffKnownAccessionSection> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _book = widget.book;
+  late final _session = _runtime.session;
+  late final int _account;
+  late final int _epoch;
+  final _input = TextEditingController();
+  CancelToken? _pending;
+  StaffCatalogAccessionStatus? _status;
+  bool _open = false;
+  bool _invalid = false;
+  bool _unavailable = false;
+
+  bool get _current =>
+      identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) &&
+      identical(_book, widget.book) &&
+      _school.canReadStaffLibraryCatalog &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _account &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _account = _session.generation;
+    _epoch = _session.protectedReadEpoch;
+    _session.addListener(_onSessionChange);
+  }
+
+  void _onSessionChange() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _input.clear();
+    _status = null;
+    _invalid = false;
+    _unavailable = false;
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_onSessionChange);
+    _clear();
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verify() async {
+    if (!_current || !_open || _pending != null) return;
+    final code = normalizeStaffCatalogAccession(_input.text);
+    if (code == null) {
+      setState(() {
+        _clear();
+        _invalid = true;
+      });
+      return;
+    }
+    final request = CancelToken();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _clear();
+      _pending = request;
+    });
+    StaffCatalogAccessionStatus? status;
+    try {
+      status = await _runtime.directory.checkStaffCatalogAccession(
+        _school,
+        _book,
+        code,
+        cancel: request,
+      );
+    } on DirectoryFailure {
+      // No difference between a missing exact copy and uncertain authority.
+    }
+    if (!mounted || !_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _status = status;
+      _unavailable = status == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    if (!_open) {
+      return OutlinedButton(
+        onPressed: () => setState(() => _open = true),
+        child: const Text('Check a known accession in this book'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        const Text(
+          'Use the accession from the physical copy. This checks its '
+          'inventory record, not its availability to borrow.',
+        ),
+        TextField(
+          controller: _input,
+          enabled: _pending == null,
+          decoration: const InputDecoration(labelText: 'Known copy accession'),
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          enableInteractiveSelection: false,
+          autofillHints: null,
+          onChanged: (_) {
+            if (_status == null && !_invalid && !_unavailable) return;
+            setState(() {
+              _status = null;
+              _invalid = false;
+              _unavailable = false;
+            });
+          },
+        ),
+        OutlinedButton(
+          onPressed: _pending == null ? _verify : null,
+          child: const Text('Verify exact accession record'),
+        ),
+        Semantics(
+          liveRegion: true,
+          child: Text(switch ((
+            _pending != null,
+            _invalid,
+            _unavailable,
+            _status,
+          )) {
+            (true, _, _, _) => 'Checking the exact accession record…',
+            (_, true, _, _) =>
+              'Use up to 40 letters, numbers, dots or hyphens, starting with a letter or number.',
+            (_, _, true, _) => 'No exact accession record could be verified.',
+            (_, _, _, StaffCatalogAccessionStatus.activeRecord) =>
+              'Active inventory record.',
+            (_, _, _, StaffCatalogAccessionStatus.permanentlyRetired) =>
+              'Retired permanently in the inventory.',
+            _ => '',
+          }),
+        ),
+        TextButton(
+          onPressed: () => setState(() {
+            _clear();
+            _open = false;
+          }),
+          child: const Text('Close accession check'),
+        ),
       ],
     );
   }

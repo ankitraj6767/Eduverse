@@ -11,7 +11,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart' show Scrollable, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -111,6 +111,72 @@ class _StaffInventoryWire extends DirectoryAdapter {
       raw: jsonEncode(body),
       code: body == null ? 404 : 200,
     );
+  }
+}
+
+const _accessionAction = 'Check a known accession in this book';
+const _accessionSubmit = 'Verify exact accession record';
+const _accessionUnknown = 'No exact accession record could be verified.';
+const _accessionActive = 'Active inventory record.';
+const _accessionRetired = 'Retired permanently in the inventory.';
+const _accCode = 'STACK.17-42';
+
+ResponseBody _accessionBody({
+  int book = 2,
+  String accession = _accCode,
+  String status = 'ACTIVE',
+  int statusCode = 200,
+  bool ranged = false,
+  String? cache = 'no-store',
+  String? raw,
+}) => _inventoryBody(
+  raw:
+      raw ??
+      jsonEncode({
+        'bookId': _id(book),
+        'accessionCode': accession,
+        'status': status,
+        'revision': 3,
+      }),
+  code: statusCode,
+  ranged: ranged,
+  cache: cache,
+);
+
+class _StaffAccessionWire extends _StaffInventoryWire {
+  _StaffAccessionWire({super.grant});
+
+  FutureOr<ResponseBody> Function()? accessionReply;
+  Future<ResponseBody>? nextMembership;
+  int lookupReads = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions request,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (request.method == 'GET' &&
+        (request.path == _detail(1) || request.path == _detail(2))) {
+      requests.add(request);
+      return _inventoryBody(
+        raw: jsonEncode(_book(request.path == _detail(1) ? 1 : 2)),
+      );
+    }
+    if (request.method == 'GET' &&
+        request.path == membershipPath &&
+        nextMembership != null) {
+      requests.add(request);
+      final pending = nextMembership!;
+      nextMembership = null;
+      return await pending;
+    }
+    if (request.method == 'POST' && request.path == '${_copies(2)}/lookup') {
+      requests.add(request);
+      lookupReads++;
+      return await (accessionReply?.call() ?? _accessionBody());
+    }
+    return super.fetch(request, data, cancel);
   }
 }
 
@@ -644,6 +710,330 @@ void main() {
       },
     );
   }
+
+  Future<void> submitAccession(
+    WidgetTester tester, {
+    String input = _accCode,
+    bool settle = true,
+  }) async {
+    final field = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.labelText == 'Known copy accession',
+    );
+    if (field.hitTestable().evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        field.hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.enterText(field, input);
+    await tester.pumpAndSettle();
+    await queueTap(tester, _accessionSubmit, settle: settle);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+  }
+
+  testWidgets(
+    'catalogue clerk explicitly checks a known accession on the exact archived book',
+    (tester) async {
+      final api = _StaffAccessionWire();
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      expect(find.text(_reviewCopies), findsOneWidget);
+      expect(api.lookupReads, 0);
+      api.requests.clear();
+      expect(find.text(_accessionAction), findsOneWidget);
+      await queueTap(tester, _accessionAction);
+      expect(api.requests, isEmpty);
+      for (final invalid in ['ß-1', '-COPY', 'A' * 41, 'B' * 129]) {
+        await submitAccession(tester, input: invalid);
+        expect(api.requests, isEmpty);
+      }
+      await submitAccession(tester, input: ' stack.17-42 ');
+      expect(find.text(_accessionActive), findsOneWidget);
+      expect(find.textContaining(_accCode), findsNothing);
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('POST', '${_copies(2)}/lookup'),
+        ('GET', membershipPath),
+      ]);
+      final point = api.requests[1];
+      expect(point.queryParameters, isEmpty);
+      expect(point.data, {'accessionCode': _accCode});
+      expect(point.followRedirects, isFalse);
+      expect(point.headers['Cache-Control'], 'no-store');
+
+      api.accessionReply = () => _accessionBody(status: 'RETIRED');
+      await submitAccession(tester);
+      expect(find.text(_accessionActive), findsNothing);
+      expect(find.text(_accessionRetired), findsOneWidget);
+      expect(api.lookupReads, 2);
+      await queueTap(tester, 'Close accession check');
+      expect(find.text(_accessionRetired), findsNothing);
+      expect(find.text(_reviewCopies), findsOneWidget);
+      expect(api.lookupReads, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'invalid and unrelated accession point data clears the snapshot without scanning',
+    (tester) async {
+      final api = _StaffAccessionWire(grant: 'library.manage');
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      await queueTap(tester, _accessionAction);
+      await submitAccession(tester);
+      expect(find.text(_accessionActive), findsOneWidget);
+      for (final control in <ResponseBody Function()>[
+        () => _accessionBody(book: 9),
+        () => _accessionBody(accession: 'UNRELATED-ACCESSION'),
+        () => _accessionBody(statusCode: 404),
+        () => _accessionBody(statusCode: 206),
+        () => _accessionBody(ranged: true),
+        () => _accessionBody(cache: 'public, no-store'),
+        () => _accessionBody(cache: null),
+        () => _accessionBody(raw: '${' ' * 1025}{}'),
+        () => _accessionBody(
+          raw:
+              '{"bookId":"${_id(2)}","accessionCode":"$_accCode",'
+              '"status":"ACTIVE","status":"RETIRED","revision":3}',
+        ),
+        () => _accessionBody(
+          raw:
+              '{"bookId":"${_id(2)}","accessionCode":"$_accCode",'
+              '"status":"ACTIVE","revision":3,"lendable":true}',
+        ),
+        () => _accessionBody(
+          raw:
+              '{"bookId":"${_id(2)}","accessionCode":"$_accCode",'
+              '"status":"ACTIVE","revision":-1}',
+        ),
+        () => ResponseBody.fromBytes(
+          [0x7b, 0xff, 0x7d],
+          200,
+          headers: {
+            'content-type': ['application/json; charset=UTF-8'],
+            'cache-control': ['no-store'],
+          },
+        ),
+      ]) {
+        api.accessionReply = control;
+        api.requests.clear();
+        await submitAccession(tester);
+        expect(find.text(_accessionUnknown), findsOneWidget);
+        expect(find.text(_accessionActive), findsNothing);
+        expect(find.text(_accessionRetired), findsNothing);
+        expect(find.textContaining('UNRELATED-ACCESSION'), findsNothing);
+        expect(api.requests.map((r) => (r.method, r.path)), [
+          ('GET', membershipPath),
+          ('POST', '${_copies(2)}/lookup'),
+        ]);
+      }
+      api.accessionReply = null;
+      await submitAccession(tester);
+      expect(find.text(_accessionActive), findsOneWidget);
+    },
+  );
+
+  for (final mode in ['before', 'after', 'relock']) {
+    testWidgets('exact accession loses current scope safely: $mode', (
+      tester,
+    ) async {
+      final api = _StaffAccessionWire();
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      await queueTap(tester, _accessionAction);
+      api.requests.clear();
+      if (mode == 'before') api.granted = false;
+      if (mode == 'after') {
+        api.accessionReply = () {
+          api.granted = false;
+          return _accessionBody();
+        };
+      }
+      if (mode == 'relock') {
+        final pending = Completer<ResponseBody>();
+        api.accessionReply = () => pending.future;
+        await submitAccession(tester, settle: false);
+        for (var i = 0; i < 30 && api.lookupReads == 0; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(api.lookupReads, 1);
+        final point = api.requests.last;
+        expect(point.path, '${_copies(2)}/lookup');
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(point.cancelToken?.isCancelled, isTrue);
+        pending.complete(_accessionBody());
+        await tester.pumpAndSettle();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(api.lookupReads, 1);
+      } else {
+        await submitAccession(tester);
+        expect(api.lookupReads, mode == 'after' ? 1 : 0);
+        expect(find.text(_accessionUnknown), findsOneWidget);
+      }
+      expect(find.text(_accessionActive), findsNothing);
+      expect(find.text(_accessionRetired), findsNothing);
+      expect(find.textContaining(_accCode), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'accession deadline is absolute without waiting for stream cancellation',
+    (tester) async {
+      final api = _StaffAccessionWire();
+      final cleanup = Completer<void>();
+      final body = StreamController<Uint8List>(onCancel: () => cleanup.future);
+      addTearDown(() {
+        cleanup.complete();
+        unawaited(body.close());
+      });
+      api.accessionReply = () => ResponseBody(
+        body.stream,
+        200,
+        headers: {
+          'content-type': ['application/json'],
+          'cache-control': ['no-store'],
+        },
+      );
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      await queueTap(tester, _accessionAction);
+      api.requests.clear();
+      await submitAccession(tester, settle: false);
+      for (var i = 0; i < 30 && api.lookupReads == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(api.lookupReads, 1);
+      final point = api.requests.last;
+      expect(point.path, '${_copies(2)}/lookup');
+      body.add(Uint8List.fromList([0x7b]));
+      await tester.pump(const Duration(seconds: 8));
+      body.add(Uint8List.fromList([0x20]));
+      await tester.pump();
+      expect(find.text('Checking the exact accession record…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
+      expect(point.cancelToken?.isCancelled, isTrue);
+      expect(cleanup.isCompleted, isFalse);
+      expect(find.text(_accessionUnknown), findsOneWidget);
+      expect(find.text(_accessionActive), findsNothing);
+      expect(api.requests.map((r) => r.path), [
+        membershipPath,
+        '${_copies(2)}/lookup',
+      ]);
+      api.accessionReply = () => _accessionBody(status: 'RETIRED');
+      await submitAccession(tester);
+      expect(find.text(_accessionRetired), findsOneWidget);
+      expect(api.lookupReads, 2);
+    },
+  );
+
+  testWidgets(
+    'expired final accession grant cannot replace the next exact check',
+    (tester) async {
+      final api = _StaffAccessionWire();
+      final lateGrant = Completer<ResponseBody>();
+      api.accessionReply = () {
+        api.nextMembership = lateGrant.future;
+        return _accessionBody();
+      };
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      await queueTap(tester, _accessionAction);
+      api.requests.clear();
+      await submitAccession(tester, settle: false);
+      for (var i = 0; i < 30 && api.requests.length < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('POST', '${_copies(2)}/lookup'),
+        ('GET', membershipPath),
+      ]);
+      final expired = api.requests.last;
+      expect(expired.cancelToken?.isCancelled, isFalse);
+      expect(find.text(_accessionActive), findsNothing);
+
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(expired.cancelToken?.isCancelled, isTrue);
+      expect(find.text(_accessionUnknown), findsOneWidget);
+      expect(find.text(_accessionActive), findsNothing);
+      expect(api.lookupReads, 1);
+
+      api.accessionReply = () => _accessionBody(status: 'RETIRED');
+      await submitAccession(tester);
+      expect(find.text(_accessionRetired), findsOneWidget);
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('POST', '${_copies(2)}/lookup'),
+        ('GET', membershipPath),
+        ('GET', membershipPath),
+        ('POST', '${_copies(2)}/lookup'),
+        ('GET', membershipPath),
+      ]);
+
+      lateGrant.complete(
+        _inventoryBody(
+          raw: jsonEncode([
+            {
+              ..._staff,
+              'permissions': ['library.read'],
+            },
+            _other,
+          ]),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(_accessionActive), findsNothing);
+      expect(find.text(_accessionRetired), findsOneWidget);
+      expect(api.lookupReads, 2);
+      expect(api.requests.length, 6);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'leaving a book drops its pending accession and selects no other',
+    (tester) async {
+      final api = _StaffAccessionWire();
+      final pending = Completer<ResponseBody>();
+      api.accessionReply = () => pending.future;
+      await openInventoryRegister(tester, api);
+      await queueTap(tester, 'Synthetic staff title 2');
+      await queueTap(tester, _accessionAction);
+      await submitAccession(tester, settle: false);
+      for (var i = 0; i < 30 && api.lookupReads == 0; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(api.lookupReads, 1);
+      final point = api.requests.last;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(point.cancelToken?.isCancelled, isTrue);
+      await queueTap(tester, 'Synthetic staff title 1');
+      expect(find.text(_reviewCopies), findsOneWidget);
+      pending.complete(_accessionBody());
+      await tester.pumpAndSettle();
+      expect(find.text(_accessionActive), findsNothing);
+      expect(find.text(_accessionRetired), findsNothing);
+      expect(find.textContaining(_accCode), findsNothing);
+      expect(
+        api.requests.where((r) => r.path.endsWith('/lookup')).single.path,
+        '${_copies(2)}/lookup',
+      );
+    },
+  );
 
   Future<void> openKnownQueueBook(
     WidgetTester tester,

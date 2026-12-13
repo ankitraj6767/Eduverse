@@ -488,3 +488,145 @@ extension StaffCatalogCopyLoanDirectory on SchoolDirectory {
     return loan;
   }
 }
+
+enum StaffCatalogAccessionStatus { activeRecord, permanentlyRetired }
+
+final _staffAccessionInput = RegExp(r'^[A-Za-z0-9][A-Za-z0-9.-]{0,39}$');
+
+/// Matches the existing native/Web ASCII convention, without Unicode folding.
+String? normalizeStaffCatalogAccession(String raw) {
+  if (raw.length > 128) return null;
+  final text = raw.trim();
+  if (_staffAccessionInput.stringMatch(text) != text) return null;
+  return text.toUpperCase();
+}
+
+extension StaffCatalogAccessionDirectory on SchoolDirectory {
+  /// This existing POST is a deliberate read, not an inventory or loan write.
+  Future<StaffCatalogAccessionStatus> checkStaffCatalogAccession(
+    SchoolMembership school,
+    StaffCatalogBook book,
+    String raw, {
+    required CancelToken cancel,
+  }) async {
+    final code = normalizeStaffCatalogAccession(raw);
+    if (code == null) throw _invalid;
+    final scope = _staffCatalogScope(school);
+    if (book._scope != scope) throw _forbidden;
+    final path = '${_staffBooksPath(school)}/${book._id}';
+    return _withStaffFollowupTransport(cancel, (request) {
+      Future<StaffCatalogAccessionStatus> observe() async {
+        void current() => _assertStaffCatalogScope(school, scope, request);
+
+        Future<void> proveInventory() async {
+          current();
+          final exact = (await _readMemberships(
+            cancel: request,
+            retryUnauthorized: false,
+            requireCompleteResponse: true,
+            exactPrivateJson: true,
+          )).where((member) => member.id == school.id);
+          current();
+          if (exact.length != 1 || !exact.single.canReadStaffLibraryCatalog) {
+            throw _forbidden;
+          }
+        }
+
+        await proveInventory();
+        // The opaque selection came from the exact staff book view. The
+        // lookup independently proves that same book and accession by SQL and
+        // response identity, without reopening inventory or loan aggregates.
+        final AccessLease lease;
+        try {
+          lease = await _session.access();
+        } on NoWorkspaceSession {
+          throw _signedOut;
+        } catch (_) {
+          throw _unavailable;
+        }
+
+        void currentLease() {
+          current();
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }
+
+        final StaffCatalogAccessionStatus status;
+        try {
+          currentLease();
+          final response = await _dio.post<ResponseBody>(
+            '$path/copies/lookup',
+            data: {'accessionCode': code},
+            cancelToken: request,
+            options: Options(
+              contentType: Headers.jsonContentType,
+              responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false,
+              followRedirects: false,
+              validateStatus: (value) => value == 200,
+              headers: {
+                'Authorization': 'Bearer ${lease.token}',
+                'Accept': 'application/json',
+                'Cache-Control': 'no-store',
+              },
+            ),
+          );
+          currentLease();
+          final body = response.data;
+          if (response.statusCode != 200 ||
+              body == null ||
+              !_staffFollowupPrivateReceipt(response.headers)) {
+            throw _invalid;
+          }
+          final wire = _StaffCategoryWire(
+            await readBoundedUtf8Body(
+              body.stream,
+              maxBytes: 1024,
+              ensureCurrent: currentLease,
+              abort: request.cancel,
+            ),
+          );
+          final fields = wire._object(
+            4,
+            (key) => switch (key) {
+              'bookId' || 'accessionCode' || 'status' => wire._string(),
+              'revision' => wire._revision(),
+              _ => throw _invalid,
+            },
+          );
+          wire._end();
+          if (_id(fields, 'bookId') != book._id ||
+              fields['accessionCode'] != code) {
+            throw _invalid;
+          }
+          status = switch (fields['status']) {
+            'ACTIVE' => StaffCatalogAccessionStatus.activeRecord,
+            'RETIRED' => StaffCatalogAccessionStatus.permanentlyRetired,
+            _ => throw _invalid,
+          };
+        } on DioException catch (error) {
+          currentLease();
+          throw switch (error.response?.statusCode) {
+            401 => _signedOut,
+            403 => _forbidden,
+            _ => _unavailable,
+          };
+        } on FormatException {
+          throw _invalid;
+        }
+        await proveInventory();
+        currentLease();
+        return status;
+      }
+
+      // Dio's receive timeout is per interval, not a deadline for the
+      // explicit private lookup and both authority observations.
+      return observe().timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          if (!request.isCancelled) request.cancel();
+          throw _unavailable;
+        },
+      );
+    });
+  }
+}
