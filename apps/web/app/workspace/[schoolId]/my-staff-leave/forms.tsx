@@ -58,8 +58,8 @@ function Confirmation({ school, selection, readbackUrl, onEdit }: {
 export function StaffLeaveWithdrawalForm(props: { school: string; selection: string; readbackUrl: string }) {
   return <Confirmation {...props} />;
 }
-export function StaffLeaveDraftForm({ school, selection, category, schoolToday }: {
-  school: string; selection: string; category: string; schoolToday: string;
+export function StaffLeaveDraftForm({ school, selection, category, categoryCode, schoolToday }: {
+  school: string; selection: string; category: string; categoryCode: string; schoolToday: string;
 }) {
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [startsOn, setStart] = useState('');
@@ -72,7 +72,7 @@ export function StaffLeaveDraftForm({ school, selection, category, schoolToday }
   useEffect(() => { if (reviewed) heading.current?.focus(); }, [reviewed]);
   if (result?.kind === 'ready') return <section aria-labelledby="staff-leave-review">
     <h3 id="staff-leave-review" tabIndex={-1} ref={heading}>Review your leave request</h3>
-    <dl><dt>Category</dt><dd>{result.category}</dd><dt>Start date</dt><dd><time dateTime={result.startsOn}>{result.startsOn}</time></dd>
+    <dl><dt>Category</dt><dd>{result.category} ({result.categoryCode})</dd><dt>Start date</dt><dd><time dateTime={result.startsOn}>{result.startsOn}</time></dd>
       <dt>End date</dt><dd><time dateTime={result.endsOn}>{result.endsOn}</time></dd>
       <dt>Calendar days (inclusive)</dt><dd>{staffLeaveDayCount(result.startsOn, result.endsOn)}</dd></dl>
     <p>This records a request for school review. It does not approve leave, change a calendar or payroll, or send a notification.</p>
@@ -88,7 +88,7 @@ export function StaffLeaveDraftForm({ school, selection, category, schoolToday }
       finally { inFlight.current = false; }
     });
   }}>
-    <p>Category: <strong>{category}</strong></p>
+    <p>Category: <strong>{category} ({categoryCode})</strong></p>
     <p id="staff-leave-date-guide">Choose 1 to 30 consecutive calendar days, including both dates.
       School-local today: <time dateTime={schoolToday}>{schoolToday}</time>.</p>
     <fieldset disabled={!hydrated || pending || result?.kind === 'denied'}>

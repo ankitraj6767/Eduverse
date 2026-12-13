@@ -19,9 +19,10 @@ const member='/api/v1/me/schools',api='/api/v1/schools/'+school,cap=api+'/staff-
 const denied=new Error('Synthetic not found');
 const exactReads=[member,cap,categories+'?limit=25'];
 
-function fixture(token=actor){
+function fixture(token=actor,duplicateLabels=false){
   const calls:string[]=[],modules=new Map<string,Record<string,unknown>>();
-  let canRequest=true,includePrevious=true;
+  let canRequest=true,includePrevious=true,loseAfterRead=false;
+  const availableOther=duplicateLabels?{...other,label:previous.label}:other;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -30,10 +31,11 @@ function fixture(token=actor){
     assert.equal(options?.cache,'no-store');
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
-    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:['staff_leave.request']}]);
+    if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',permissions:['leave.request']}]);
     if(url.pathname===cap)return Response.json({canRequest,canReview:false,canConfigure:false,schoolToday:'2026-12-01'});
     assert.equal(url.pathname,categories);
-    return Response.json(includePrevious?[previous,other]:[other]);
+    if(loseAfterRead)canRequest=false;
+    return Response.json(includePrevious?[previous,availableOther]:[availableOther]);
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -45,12 +47,14 @@ function fixture(token=actor){
     compileFunction(outputText,['require','module','exports','fetch','process'],{filename:file})((name:string)=>{
       if(name==='server-only'||name.endsWith('.module.css'))return {};
       if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>key};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>key,appOrigin:()=>origin};
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)};
       if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
-      if(name==='./forms')return {StaffLeaveDraftForm:({category}:{category:string})=>createElement('form',{'data-draft':category}),
+      if(name==='./forms')return {StaffLeaveDraftForm:({category,categoryCode}:{category:string;categoryCode:string})=>
+        createElement('form',{'data-draft':category,'data-category-code':categoryCode}),
         StaffLeaveWithdrawalForm:()=>assert.fail('Category selection is not withdrawal')};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
@@ -58,13 +62,20 @@ function fixture(token=actor){
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/my-staff-leave/page.tsx')) as
     typeof import('../app/workspace/[schoolId]/my-staff-leave/page.tsx');
-  return {calls,removeCategory:()=>{includePrevious=false;},revoke:()=>{canRequest=false;},async render(selection?:string){
+  const actions=()=>load(resolve(web,'app/workspace/[schoolId]/my-staff-leave/actions.ts')) as
+    typeof import('../app/workspace/[schoolId]/my-staff-leave/actions');
+  return {calls,removeCategory:()=>{includePrevious=false;},revoke:()=>{canRequest=false;},loseAfterCategoryRead:()=>{loseAfterRead=true;},
+    async prepare(selection:string){
+      calls.length=0;
+      return actions().prepareMyStaffLeave({school,selection,startsOn:'2026-12-03',endsOn:'2026-12-04'});
+    },async render(selection?:string){
     calls.length=0;
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})}));
   }};
 }
 function selection(html:string,label:string){
-  const href=html.match(new RegExp('href="([^"]+)"[^>]*>'+label+'</a>'))?.[1];
+  const href=Array.from(html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g))
+    .find((match)=>match[2]===label)?.[1];
   assert.ok(href,'Missing link: '+label);
   const url=new URL(href,origin);
   assert.equal(url.pathname,'/workspace/'+school+'/my-staff-leave');
@@ -75,7 +86,7 @@ function selection(html:string,label:string){
 test('a previously listed exact leave category that is no longer in the current page offers neutral choose-again recovery',async()=>{
   const f=fixture(),root=await f.render();
   const browse=selection(root,'Request leave');
-  const picked=selection(await f.render(browse),previous.label);
+  const picked=selection(await f.render(browse),previous.label+' ('+previous.code+')');
   assert.deepEqual(f.calls,exactReads);
   assert.match(await f.render(picked),/data-draft="Synthetic previous category"/);
   assert.deepEqual(f.calls,exactReads);
@@ -98,4 +109,40 @@ test('a previously listed exact leave category that is no longer in the current 
   const changedIdentity=fixture('different-synthetic-member');
   await assert.rejects(changedIdentity.render(picked),denied);
   assert.deepEqual(changedIdentity.calls,exactReads.slice(0,2));
+});
+
+test('same-label leave categories remain exact choices by their canonical codes through review',async()=>{
+  const f=fixture(actor,true);
+  const browse=selection(await f.render(),'Request leave');
+  const page=await f.render(browse);
+  const earlier=selection(page,previous.label+' ('+previous.code+')');
+  const latter=selection(page,previous.label+' ('+other.code+')');
+  assert.notEqual(earlier,latter);
+  assert.deepEqual(await openMyStaffLeave(key,earlier,actor,school),{kind:'category',category:previous.id});
+  assert.deepEqual(await openMyStaffLeave(key,latter,actor,school),{kind:'category',category:other.id});
+  const draft=await f.render(latter);
+  assert.match(draft,/data-draft="Synthetic previous category" data-category-code="OTHER"/);
+  assert.doesNotMatch(draft,/data-category-code="PREVIOUS"/);
+  const ready=await f.prepare(latter);
+  assert.equal(ready.kind,'ready');
+  if(ready.kind!=='ready') throw denied;
+  assert.equal(ready.category,previous.label);
+  assert.equal(ready.categoryCode,other.code);
+  const review=await openMyStaffLeave(key,ready.selection,actor,school);
+  assert.equal(review?.kind,'submit-review');
+  if(review?.kind==='submit-review') assert.equal(review.category,other.id);
+  assert.deepEqual(f.calls,[...exactReads,member,cap]);
+
+  f.removeCategory();
+  const missing=await f.prepare(earlier);
+  assert.equal(missing.kind,'denied');
+  assert.doesNotMatch(JSON.stringify(missing),/PREVIOUS|OTHER|Synthetic previous category|selection/);
+  assert.deepEqual(f.calls,exactReads);
+
+  const revoked=fixture(actor,true);
+  revoked.loseAfterCategoryRead();
+  const noGrant=await revoked.prepare(latter);
+  assert.equal(noGrant.kind,'denied');
+  assert.doesNotMatch(JSON.stringify(noGrant),/PREVIOUS|OTHER|Synthetic previous category|selection/);
+  assert.deepEqual(revoked.calls,[...exactReads,member,cap]);
 });

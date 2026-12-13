@@ -61,8 +61,8 @@ export default async function MyStaffLeave({ params, searchParams }: {
   // The selection is already sealed to this school/session. An earlier
   // choice may no longer be in the current page; do not render its draft.
   const categoryUnverified = view?.kind === 'category' && !chosen;
-  const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async ({ id, label }) => ({
-    label, url: await link({ kind: 'category', category: id, after: view.after }),
+  const categoryLinks = view?.kind === 'categories' ? await Promise.all(pageCategories.map(async ({ id, label, code }) => ({
+    label: label + ' (' + code + ')', url: await link({ kind: 'category', category: id, after: view.after }),
   }))) : [];
   const recordLinks = view?.kind === 'records' ? await Promise.all(pageRecords.map(async ({ id, categoryLabel, startsOn, endsOn, state }) => ({
     categoryLabel, startsOn, endsOn, state, url: await link({ kind: 'detail', leave: id }),
@@ -123,7 +123,7 @@ export default async function MyStaffLeave({ params, searchParams }: {
       </section>}
       {view?.kind === 'category' && selection && chosen && <section className="panel" aria-labelledby="staff-leave-draft">
         <h2 id="staff-leave-draft">Draft a leave request</h2>
-        <StaffLeaveDraftForm key={selection} school={school.id} selection={selection} category={chosen.label} schoolToday={capability.schoolToday} />
+        <StaffLeaveDraftForm key={selection} school={school.id} selection={selection} category={chosen.label} categoryCode={chosen.code} schoolToday={capability.schoolToday} />
       </section>}
       {view?.kind === 'records' && <section className="panel" aria-labelledby="staff-leave-own">
         <h2 id="staff-leave-own">My leave requests</h2>

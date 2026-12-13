@@ -11,7 +11,7 @@ import {
 import { openMyStaffLeave, sealMyStaffLeave } from '../../../../lib/my-staff-leave-ticket';
 
 type Failure = { kind: 'error' | 'denied'; message: string };
-export type StaffLeavePrepared = Failure | { kind: 'ready'; selection: string; category: string; startsOn: string; endsOn: string };
+export type StaffLeavePrepared = Failure | { kind: 'ready'; selection: string; category: string; categoryCode: string; startsOn: string; endsOn: string };
 export type StaffLeaveOutcome = Failure | { kind: 'uncertain'; message: string } | { kind: 'success'; message: string; url: string };
 const denied = (message: string): Failure => ({ kind: 'denied', message });
 const failure = (message: string): Failure => ({ kind: 'error', message });
@@ -44,7 +44,9 @@ export async function prepareMyStaffLeave(untrusted: unknown): Promise<StaffLeav
     const category = (await listMyStaffLeaveCategories(token, school, chosen.after)).slice(0, MY_STAFF_LEAVE_PAGE)
       .find(({ id }) => id === chosen.category);
     if (!category) return denied('That category is no longer available. Choose a current category.');
-    return { kind: 'ready', category: category.label, startsOn, endsOn, selection: await sealMyStaffLeave(key(), token, school,
+    if (!await verifiedCapability(token, school) || await sessionToken() !== token)
+      return denied('Staff leave requests are unavailable in this school workspace.');
+    return { kind: 'ready', category: category.label, categoryCode: category.code, startsOn, endsOn, selection: await sealMyStaffLeave(key(), token, school,
       { kind: 'submit-review', category: category.id, operation: randomUUID(), startsOn, endsOn }) };
   } catch (cause) {
     return deniedAccess(cause) ?? failure('We could not prepare a review. No request was submitted. Try again.');
