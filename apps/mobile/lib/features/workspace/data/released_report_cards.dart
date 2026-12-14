@@ -453,6 +453,23 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     ReportCardChild? child,
     CancelToken? cancel,
   }) async {
+    final opened = await openReleasedReportCard(
+      school,
+      selection,
+      child: child,
+      cancel: cancel,
+    );
+    return opened.card;
+  }
+
+  Future<({ReleasedReportCard? card, ReportCardSelection? newer})>
+  openReleasedReportCard(
+    SchoolMembership school,
+    ReportCardSelection selection, {
+    ReportCardChild? child,
+    CancelToken? cancel,
+    bool offerReplacement = false,
+  }) async {
     final scope = _reportScope(school);
     if (selection._scope != scope || selection._childId != child?._id) {
       throw _forbidden;
@@ -465,7 +482,21 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       (row) => row._snapshotKey,
     );
     if (scope != _reportScope(school)) throw _forbidden;
-    if (current == null) return null;
+    if (current == null) {
+      // A verified newer row is a navigation choice, not permission to open it.
+      // Do not use another report, term, page, or the learner's own view.
+      if (offerReplacement && child != null && cancel?.isCancelled != true) {
+        for (final row in listed.cards) {
+          if (row._cursor == selection._cursor &&
+              row._yearId == selection._yearId &&
+              row._termId == selection._termId &&
+              row.version > selection.version) {
+            return (card: null, newer: row);
+          }
+        }
+      }
+      return (card: null, newer: null);
+    }
     final root =
         '/api/v1/schools/${school.id}/academic-years/${current._yearId}'
         '/terms/${current._termId}/my-report-card';
@@ -473,7 +504,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       child == null ? root : '$root/children/${child._id}',
       current._snapshotKey,
     );
-    return _read<ReleasedReportCard?>(
+    final card = await _read<ReleasedReportCard?>(
       exact.path,
       exactReleasedReport: exact,
       cancel: cancel,
@@ -487,5 +518,6 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       requireExactUtf8JsonMediaType: child != null,
       parse: (wire) => _parseReleasedReportCard(wire, selection),
     );
+    return (card: card, newer: null);
   }
 }

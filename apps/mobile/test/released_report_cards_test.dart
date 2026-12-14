@@ -1829,6 +1829,80 @@ void main() {
     },
   );
 
+  for (final scenario in ['same report', 'another report', 'late unlink']) {
+    testWidgets(
+      'linked report replacement requires explicit exact selection: $scenario',
+      (tester) async {
+        final original = _summary(1);
+        var updated = false;
+        var revoked = false;
+        final adapter = _ReportDirectoryAdapter((r) {
+          if (r.path == childrenPath && revoked) return (200, [child(2)]);
+          if (r.path == _familyCards) {
+            if (!updated) return (200, [original]);
+            return (
+              200,
+              [
+                {
+                  ...original,
+                  'version': 8,
+                  if (scenario == 'another report')
+                    'cursor': _summary(2)['cursor'],
+                },
+              ],
+            );
+          }
+          if (r.path == _familyDetail) {
+            expect(r.headers[_cursorHeader], original['cursor']);
+            expect(r.headers[_versionHeader], '8');
+            return (200, {..._card, 'version': 8});
+          }
+          return standard(r);
+        });
+        await mount(tester, adapter);
+        await tapInList(tester, 'Linked report cards');
+        await tapInList(tester, 'Linked child 1');
+
+        updated = true;
+        final before = adapter.requests.length;
+        await tapInList(tester, 'Synthetic term 1');
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          childrenPath,
+          _familyCards,
+        ]);
+        expect(find.text(_remarks), findsNothing);
+        if (scenario == 'another report') {
+          expect(find.text('Open newly released version'), findsNothing);
+          expect(
+            find.text('Released report card not available'),
+            findsOneWidget,
+          );
+          return;
+        }
+
+        expect(
+          find.text('A newer report version is available'),
+          findsOneWidget,
+        );
+        revoked = scenario == 'late unlink';
+        final explicit = adapter.requests.length;
+        await tester.tap(find.text('Open newly released version'));
+        await tester.pumpAndSettle();
+        expect(adapter.requests.skip(explicit).map((r) => r.path), [
+          childrenPath,
+          if (!revoked) ...[_familyCards, _familyDetail],
+        ]);
+        if (revoked) {
+          expect(find.text('Access no longer available'), findsOneWidget);
+          expect(find.text(_remarks), findsNothing);
+        } else {
+          expect(find.textContaining('Released version: 8'), findsOneWidget);
+        }
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
+
   testWidgets(
     'same guardian school switch suppresses a deferred exact report with colliding local identity',
     (tester) async {

@@ -303,6 +303,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   ReportCardChild? _reportChild;
   _ReportChildPage? _reportChildReturnPage;
   ReportCardSelection? _reportCard;
+  bool _reportCardOpenedFromList = false;
   ({ReportCardCursor after, int page})? _reportReturnPage;
   ReportAvailabilityAccess? _reportAvailability;
   GuardianExamSelection? _guardianExam;
@@ -588,6 +589,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _reportAvailability = null;
       } else if (_reportCard != null) {
         _reportCard = null;
+        _reportCardOpenedFromList = false;
       } else if (_reportChild != null) {
         _reportChild = null;
         _reportReturnPage = null;
@@ -1533,19 +1535,30 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           setState(() {
             _reportAvailability = null;
             _reportCard = selected;
+            _reportCardOpenedFromList = false;
           });
         },
         forgetChildPage: forgetChildPage,
       );
     }
     if (current != null) {
+      final offerReplacement =
+          guardian && child != null && _reportCardOpenedFromList;
       return _ReleasedReportCardView(
         key: ObjectKey(current),
         school: school,
         runtime: widget.runtime,
         child: child,
         selection: current,
-        backToList: () => setState(() => _reportCard = null),
+        backToList: () => setState(() {
+          _reportCard = null;
+          _reportCardOpenedFromList = false;
+        }),
+        offerReplacement: offerReplacement,
+        openReplacement: (selected) {
+          if (!offerReplacement || !currentChooserScope()) return;
+          setState(() => _reportCard = selected);
+        },
         forgetChildPage: forgetChildPage,
       );
     }
@@ -1562,6 +1575,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           page,
         );
         _reportCard = card;
+        _reportCardOpenedFromList = guardian && child != null;
       }),
       checkAvailability: (proof, position) => setState(() {
         _reportReturnPage = position;

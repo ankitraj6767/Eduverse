@@ -188,7 +188,10 @@ class _ReleasedReportCardsView extends StatelessWidget {
       );
 }
 
-typedef _ReportDetailState = ({ReleasedReportCard? card});
+typedef _ReportDetailState = ({
+  ReleasedReportCard? card,
+  ReportCardSelection? newer,
+});
 
 class _ReleasedReportCardView extends StatefulWidget {
   const _ReleasedReportCardView({
@@ -197,6 +200,8 @@ class _ReleasedReportCardView extends StatefulWidget {
     required this.child,
     required this.selection,
     required this.backToList,
+    required this.openReplacement,
+    required this.offerReplacement,
     required this.forgetChildPage,
     super.key,
   });
@@ -206,6 +211,8 @@ class _ReleasedReportCardView extends StatefulWidget {
   final ReportCardChild? child;
   final ReportCardSelection selection;
   final VoidCallback backToList;
+  final ValueChanged<ReportCardSelection> openReplacement;
+  final bool offerReplacement;
   final VoidCallback forgetChildPage;
 
   @override
@@ -221,21 +228,34 @@ class _ReleasedReportCardViewState extends State<_ReleasedReportCardView> {
   Widget build(
     BuildContext context,
   ) => _WorkspacePager<_ReportDetailState, Never>(
-    load: (_, cancel) async => (
-      card: await _reportRead(
-        widget.runtime.directory.releasedReportCard(
-          widget.school,
-          widget.selection,
-          child: widget.child,
-          cancel: cancel,
-        ),
-        widget.forgetChildPage,
+    load: (_, cancel) => _reportRead(
+      widget.runtime.directory.openReleasedReportCard(
+        widget.school,
+        widget.selection,
+        child: widget.child,
+        cancel: cancel,
+        offerReplacement: widget.offerReplacement,
       ),
+      widget.forgetChildPage,
     ),
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Report card could not be verified',
     content: (data, page, first, _) {
       final card = data.card;
+      if (data.newer case final newer?) {
+        return _Notice(
+          'A newer report version is available',
+          'This selection is no longer current. Choose whether to open the newly released version.',
+          actions: [
+            (
+              'Open newly released version',
+              () => widget.openReplacement(newer),
+            ),
+            ('Back to report cards', widget.backToList),
+          ],
+          announceTitle: true,
+        );
+      }
       if (card == null) {
         return _Notice(
           'Released report card not available',
