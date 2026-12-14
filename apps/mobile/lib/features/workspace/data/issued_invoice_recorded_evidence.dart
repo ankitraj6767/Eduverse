@@ -20,8 +20,13 @@ class IssuedInvoiceReferenceMatch {
 }
 
 class IssuedInvoiceRecordedEvidence {
-  const IssuedInvoiceRecordedEvidence._(this.schoolToday, this._summary);
+  const IssuedInvoiceRecordedEvidence._(
+    this.schoolToday,
+    this._summary, {
+    this.discrepancyMessages = const [],
+  });
   final DateTime schoolToday;
+  final List<String> discrepancyMessages;
   final ({
     String currency,
     int digits,
@@ -65,13 +70,15 @@ class IssuedInvoiceRecordedEvidence {
 }
 
 const _issuedInvoiceDiscrepancies = {
-  'MISSING_ISSUED_LINES',
-  'INVALID_LINE_SEQUENCE',
-  'INVALID_LINE_SCHEDULE',
-  'UNSUPPORTED_CURRENCY',
-  'RECEIPT_PARTITION_MISMATCH',
-  'RECEIPT_EXCEEDS_INVOICE',
-  'ACTIVE_EXCEEDS_INVOICE',
+  'MISSING_ISSUED_LINES': 'The issued invoice is missing its lines.',
+  'INVALID_LINE_SEQUENCE': 'The issued invoice line order is inconsistent.',
+  'INVALID_LINE_SCHEDULE': 'The issued due-date schedule is invalid.',
+  'UNSUPPORTED_CURRENCY': 'The invoice currency precision is unavailable.',
+  'RECEIPT_PARTITION_MISMATCH':
+      'Active and reversed receipts do not match the internal recorded total.',
+  'RECEIPT_EXCEEDS_INVOICE': 'One internal receipt exceeds the invoice total.',
+  'ACTIVE_EXCEEDS_INVOICE':
+      'Active internal receipts exceed the invoice total.',
 };
 final _issuedInvoiceWholeMinor = RegExp(r'^(0|[1-9][0-9]{0,35})$');
 final _issuedInvoiceCurrencyCode = RegExp(r'^[A-Z]{3}$');
@@ -96,7 +103,8 @@ List<String> _parseEvidenceDiscrepancies(_StaffCategoryWire wire) {
   do {
     if (flags.length == _issuedInvoiceDiscrepancies.length) throw _invalid;
     final flag = wire._string();
-    if (!_issuedInvoiceDiscrepancies.contains(flag) || flags.contains(flag)) {
+    if (!_issuedInvoiceDiscrepancies.containsKey(flag) ||
+        flags.contains(flag)) {
       throw _invalid;
     }
     flags.add(flag);
@@ -171,8 +179,15 @@ IssuedInvoiceRecordedEvidence _parseRecordedInvoiceEvidence(String input) {
   }
   if (issues.isNotEmpty) {
     if (status != 'NEEDS_REVIEW' || remaining != null) throw _invalid;
-    // Suspect aggregates never enter the presentation object.
-    return IssuedInvoiceRecordedEvidence._(dates, null);
+    // Keep only the native comparison's fixed, already-authorized labels.
+    // Suspect amounts, identifiers, and raw flags never reach the view.
+    return IssuedInvoiceRecordedEvidence._(
+      dates,
+      null,
+      discrepancyMessages: List<String>.unmodifiable(
+        issues.map((issue) => _issuedInvoiceDiscrepancies[issue]!),
+      ),
+    );
   }
   final expected = active == BigInt.zero
       ? 'UNRECORDED'

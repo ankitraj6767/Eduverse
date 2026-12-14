@@ -277,10 +277,12 @@ class _IssuedInvoiceReferenceViewState
               const Text(
                 'Internal records only. This does not confirm payment, bank settlement or accounting entries.',
               ),
-              if (evidence.needsReview)
+              if (evidence.needsReview) ...[
                 const Text(
                   'No totals are shown because the internal records need review.',
                 ),
+                for (final reason in evidence.discrepancyMessages) Text(reason),
+              ],
               for (final (label, amount) in evidence.amounts)
                 Text('$label: $amount'),
             ],

@@ -106,6 +106,18 @@ ResponseBody _response(
   },
 );
 
+const _activeExceeds = 'Active internal receipts exceed the invoice total.';
+const _invalidSchedule = 'The issued due-date schedule is invalid.';
+final _reviewEvidenceFixture = {
+  ..._healthyEvidence,
+  'scheduledThroughTodayMinor': null,
+  'activeRecordedMinor': '120000',
+  'grossRecordedMinor': '120500',
+  'remainingMinor': null,
+  'status': 'NEEDS_REVIEW',
+  'discrepancies': ['INVALID_LINE_SCHEDULE', 'ACTIVE_EXCEEDS_INVOICE'],
+};
+
 class _ReferenceFake implements HttpClientAdapter {
   _ReferenceFake({this.first = const ['fees.read']});
   List<String> first;
@@ -354,17 +366,15 @@ void main() {
       await tap(t, _refreshEvidence);
       expect(find.text(_evidenceUnavailable), findsOneWidget);
       expect(find.textContaining('INR'), findsNothing);
-      api.evidenceReply = (_) => _response({
-        ..._healthyEvidence,
-        'activeRecordedMinor': '120000',
-        'grossRecordedMinor': '120500',
-        'remainingMinor': null,
-        'status': 'NEEDS_REVIEW',
-        'discrepancies': ['ACTIVE_EXCEEDS_INVOICE'],
-      });
+      api.evidenceReply = (_) => _response(_reviewEvidenceFixture);
       await tap(t, _refreshEvidence);
       expect(find.text('Needs review'), findsOneWidget);
       expect(find.textContaining('No totals are shown'), findsOneWidget);
+      expect(find.text(_invalidSchedule), findsOneWidget);
+      expect(find.text(_activeExceeds), findsOneWidget);
+      expect(find.textContaining('ACTIVE_EXCEEDS_INVOICE'), findsNothing);
+      expect(find.textContaining(_candidate), findsNothing);
+      expect(find.textContaining(_invoice), findsNothing);
       expect(find.textContaining('INR'), findsNothing);
       expect(api.evidenceReads, 3);
       expect(api.lookups, 1);
@@ -375,7 +385,8 @@ void main() {
     testWidgets(
       'current fees.read still required around exact recorded evidence: $loseBefore',
       (t) async {
-        final api = _ReferenceFake();
+        final api = _ReferenceFake()
+          ..evidenceReply = (_) => _response(_reviewEvidenceFixture);
         await openSchool(t, api);
         await tap(t, _entry);
         await submit(t, _candidate);
@@ -390,6 +401,8 @@ void main() {
         expect(find.text(_evidenceUnavailable), findsOneWidget);
         expect(find.text(_confirmed), findsNothing);
         expect(find.textContaining('INR'), findsNothing);
+        expect(find.text(_activeExceeds), findsNothing);
+        expect(find.text(_invalidSchedule), findsNothing);
         expect(find.text(_reviewEvidence), findsNothing);
         expect(find.text(_refreshEvidence), findsNothing);
         expect(api.calls.map((r) => (r.method, r.path)), [
@@ -419,6 +432,14 @@ void main() {
         () => _response({..._healthyEvidence, 'remainingMinor': '060000'}),
         () => _response({..._healthyEvidence, 'schoolToday': '2026-02-30'}),
         () => _response({..._healthyEvidence, 'currencyMinorDigits': 4}),
+        () => _response({
+          ..._reviewEvidenceFixture,
+          'discrepancies': ['INVALID_LINE_SCHEDULE'],
+        }),
+        () => _response({
+          ..._reviewEvidenceFixture,
+          'discrepancies': ['INVALID_LINE_SCHEDULE', 'PRIVATE-CANARY'],
+        }),
         () => _response({..._healthyEvidence, 'studentName': 'PRIVATE-CANARY'}),
         () => _response(
           null,
@@ -440,6 +461,8 @@ void main() {
         );
         expect(find.textContaining('INR'), findsNothing);
         expect(find.textContaining('PRIVATE-CANARY'), findsNothing);
+        expect(find.text(_invalidSchedule), findsNothing);
+        expect(find.text(_activeExceeds), findsNothing);
         expect(api.calls.map((r) => (r.method, r.path)), [
           ('GET', _membership),
           ('GET', _integrity),
