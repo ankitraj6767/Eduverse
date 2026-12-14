@@ -34,6 +34,37 @@ paths:
         '403': {description: Current effective school report review or publication authority required.}
         '409': {description: The observed page changed during this read. Retry the same selection explicitly.}
         '406': {description: The client does not accept application/json.}
+  /api/v1/schools/{school}/assigned-report-review-cohorts/{year}/terms/{term}/classes/{classId}/existing-report-learners:
+    get:
+      operationId: listAssignedExistingReportLearners
+      description: >-
+        Explicit selection of one exact school, academic year, term and assigned class.
+        The same active approval or publication grant is required as for cohort discovery.
+        Lists only placed learners with an existing current positive report draft for this
+        exact cohort. It does not attest enrollment or archive status. Includes only
+        the existing display name and learner ID needed to choose an exact report; no
+        other student data or content, count, discovery, actions, or draft-wide fallback.
+        A full page is not a total; use its last studentId as after for another bounded read.
+        An empty page describes only the requested cursor range. Echoes the selected cohort.
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, default: 20, minimum: 1, maximum: 25}}
+        - {in: query, name: after, schema: {type: string, format: uuid, minLength: 36, maxLength: 36}}
+      responses:
+        '200':
+          description: Exact cohort and bounded eligible learner page ordered by learner ID.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AssignedExistingReportLearners'}
+        '400': {description: Invalid cohort identifier, page limit or after cursor.}
+        '401': {description: Authentication required.}
+        '403': {description: Current effective school report review or publication authority required.}
+        '404': {description: Exact assignment or cohort with an existing report not found in scope.}
+        '406': {description: The client does not accept application/json.}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -52,3 +83,23 @@ components:
         classId: {type: string, format: uuid}
         classLabel: {type: string}
         section: {type: string}
+    AssignedExistingReportLearners:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, termId, classId, learners]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        learners:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/AssignedExistingReportLearner'}
+    AssignedExistingReportLearner:
+      type: object
+      additionalProperties: false
+      required: [studentId, displayName]
+      properties:
+        studentId: {type: string, format: uuid}
+        displayName: {type: string}

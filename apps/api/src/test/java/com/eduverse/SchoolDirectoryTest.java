@@ -1427,6 +1427,7 @@ class SchoolDirectoryTest {
             f.verifyRole(publisher,"exams.marks.publish","reports.cards.publish");
             String exactStatus=years+"/terms/"+term+"/classes/"+cls+"/students/"+child+"/report-review-status";
             String assignedReviewCohorts=school+"/assigned-report-review-cohorts";
+            String existingReportLearners=assignedReviewCohorts+"/"+year+"/terms/"+term+"/classes/"+cls+"/existing-report-learners";
             // The new status path never uses the native review's draft- or manager-wide branch.
             mvc.perform(get(exactStatus)).andExpect(status().isUnauthorized());
             for(var actor:java.util.List.of(reviewer,publisher)) {
@@ -1491,6 +1492,14 @@ class SchoolDirectoryTest {
                 mvc.perform(get(assignedReviewCohorts).with(actor)).andExpect(status().isForbidden());
             }
 
+            mvc.perform(get(existingReportLearners)).andExpect(status().isUnauthorized());
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                mvc.perform(get(existingReportLearners).with(actor)).andExpect(status().isNotFound());
+            }
+            for(var actor:java.util.List.of(author,teacher,guardian)) {
+                mvc.perform(get(existingReportLearners).with(actor)).andExpect(status().isForbidden());
+            }
+
             String reportTemplate=f.create(school+"/report-card-templates","""
                 {"key":"ordinary-cohort-first-report","label":"Ordinary Cohort Report","expectedVersion":0,
                  "sections":[{"kind":"EXAM_RESULTS","heading":"Results"},{"kind":"ATTENDANCE_SUMMARY","heading":"Attendance"}]}
@@ -1520,6 +1529,25 @@ class SchoolDirectoryTest {
                     .andExpect(jsonPath("$.approvedVersion").value(org.hamcrest.Matchers.nullValue()))
                     .andExpect(jsonPath("$.releasedVersion").value(org.hamcrest.Matchers.nullValue()));
             }
+            var expectedLearnerPage=mapper.createObjectNode().put("schoolId",school.substring(school.lastIndexOf('/')+1))
+                .put("yearId",year).put("termId",term).put("classId",cls);
+            var firstLearner=expectedLearnerPage.putArray("learners").addObject()
+                .put("studentId",child).put("displayName","Ordinary Cohort Learner");
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                var observed=mvc.perform(get(existingReportLearners).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+                assertThat(mapper.readTree(observed.getContentAsString())).isEqualTo(expectedLearnerPage);
+            }
+            mvc.perform(get(existingReportLearners).with(owner)).andExpect(status().isNotFound());
+            mvc.perform(get(existingReportLearners.replace(school,"/api/v1/schools/"+B)).with(reviewer))
+                .andExpect(status().isForbidden());
+            mvc.perform(get(existingReportLearners.replace("/terms/"+term,"/terms/00000000-0000-4000-8000-000000000001"))
+                .with(reviewer)).andExpect(status().isNotFound());
+            mvc.perform(get(existingReportLearners.replace("/classes/"+cls,"/classes/00000000-0000-4000-8000-000000000001"))
+                .with(reviewer)).andExpect(status().isNotFound());
+            mvc.perform(get(existingReportLearners).param("after","not-a-cursor").with(reviewer)).andExpect(status().isBadRequest());
+            mvc.perform(get(existingReportLearners).param("limit","26").with(reviewer)).andExpect(status().isBadRequest());
             var expectedCohorts=mapper.createArrayNode();
             expectedCohorts.addObject().put("schoolId",school.substring(school.lastIndexOf('/')+1))
                 .put("cursor",term+"~"+cls).put("yearId",year).put("yearLabel","Ordinary cohort year")
@@ -1720,6 +1748,10 @@ class SchoolDirectoryTest {
             var siblingPlacement=f.write("PUT",years+"/students/"+sibling+"/placement",registrar,placementBody,200);
             assertThat(siblingPlacement.path("classId").asText()).isEqualTo(cls);
             assertThat(siblingPlacement.path("studentId").asText()).isEqualTo(sibling);
+            // The same class contains two placed learners, but only the existing report is selectable.
+            assertThat(f.read(roster,author).size()).isEqualTo(2);
+            assertThat(f.read(existingReportLearners,reviewer)).isEqualTo(expectedLearnerPage);
+            assertThat(f.read(existingReportLearners,publisher)).isEqualTo(expectedLearnerPage);
             var siblingInvite=f.write("POST",school+"/students/"+sibling+"/guardian-invites",owner,
                 mapper.createObjectNode().put("email",guardianEmail).toString(),201);
             String siblingToken=siblingInvite.path("token").asText();
@@ -1739,6 +1771,31 @@ class SchoolDirectoryTest {
             assertThat(siblingCard).isNotEqualTo(cardId);
             f.write("PUT",siblingReport+"/review",reviewer,"{\"action\":\"APPROVE\",\"version\":1,\"expectedReviewRevision\":0}",200);
             f.write("PUT",siblingReport+"/review",publisher,release,200);
+            var secondLearner=mapper.createObjectNode().put("studentId",sibling).put("displayName","Synthetic Linked Sibling");
+            boolean childFirst=child.compareTo(sibling)<0;
+            var firstExpected=childFirst?firstLearner:secondLearner;
+            var secondExpected=childFirst?secondLearner:firstLearner;
+            var firstPage=expectedLearnerPage.deepCopy();
+            firstPage.putArray("learners").add(firstExpected);
+            var secondPage=expectedLearnerPage.deepCopy();
+            secondPage.putArray("learners").add(secondExpected);
+            var finishedPage=expectedLearnerPage.deepCopy();
+            finishedPage.putArray("learners");
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                var observedFirst=mvc.perform(get(existingReportLearners).param("limit","1").with(actor))
+                    .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+                var selectedFirst=mapper.readTree(observedFirst.getContentAsString());
+                assertThat(selectedFirst).isEqualTo(firstPage);
+                String firstReportLearnerCursor=selectedFirst.path("learners").get(0).path("studentId").asText();
+                var observedSecond=mvc.perform(get(existingReportLearners).param("limit","1").param("after",firstReportLearnerCursor).with(actor))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+                var selectedSecond=mapper.readTree(observedSecond.getContentAsString());
+                assertThat(selectedSecond).isEqualTo(secondPage);
+                String secondReportLearnerCursor=selectedSecond.path("learners").get(0).path("studentId").asText();
+                var observedEnd=mvc.perform(get(existingReportLearners).param("limit","1").param("after",secondReportLearnerCursor).with(actor))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+                assertThat(mapper.readTree(observedEnd.getContentAsString())).isEqualTo(finishedPage);
+            }
             String siblingList=school+"/my-report-cards/children/"+sibling;
             String siblingExact=years+"/terms/"+term+"/my-report-card/children/"+sibling+"/exact";
             var siblingListBefore=f.read(siblingList,guardian);
@@ -1816,12 +1873,15 @@ class SchoolDirectoryTest {
             assertThat(f.read(exactStatus,publisher)).isEqualTo(finalStatus);
             assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
             mvc.perform(get(assignedReviewCohorts).with(reviewer)).andExpect(status().isForbidden());
+            mvc.perform(get(existingReportLearners).with(reviewer)).andExpect(status().isForbidden());
+            assertThat(f.read(existingReportLearners,publisher).path("learners").size()).isEqualTo(2);
             assertThat(f.read(assignedReviewCohorts,publisher)).isEqualTo(expectedCohorts);
             mvc.perform(delete(staff).with(owner).contentType(MediaType.APPLICATION_JSON)
                 .content(mapper.createObjectNode().put("subject",publisherSubject).toString())).andExpect(status().isNoContent());
             f.verifyRole(publisher,"exams.marks.publish","reports.cards.publish");
             mvc.perform(get(assignedReviewCohorts).with(publisher)).andExpect(status().isOk()).andExpect(content().json("[]"));
             mvc.perform(get(exactStatus).with(publisher)).andExpect(status().isNotFound());
+            mvc.perform(get(existingReportLearners).with(publisher)).andExpect(status().isNotFound());
         }
     }
 
