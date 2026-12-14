@@ -2,8 +2,9 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../lib/api';
-import {IncompleteCurrentHostelAllocation,IncompleteHostelBedPage,availableHostelBeds,currentHostelAllocation,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
+import {IncompleteCurrentHostelAllocation,IncompleteHostelBedPage,availableHostelBeds,currentHostelAllocationForPage,hostelStudentEligibility} from '../../../../../../lib/hostel-allocation-staff-api';
 import {HOSTEL_BED_PAGE,hostelStaffAllocationQuery,staffHostelAllocationPath} from '../../../../../../lib/hostel-allocation-staff-contracts';
+import {HOSTEL_READ,hostelInventoryPath} from '../../../../../../lib/hostel-inventory-contracts';
 import {hostelTransferPath} from '../../../../../../lib/hostel-transfer-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -20,7 +21,7 @@ export default async function StudentHostelAllocation({params,searchParams}:{
   if(!filter.success)notFound();
   const {school,student,token,base}=await exactHostelStudent(schoolId,studentId);
   const {after,bed}=filter.data;
-  const allocation=await academicView(currentHostelAllocation(token,school.id,student.id)).then(current=>({current})).catch((error:unknown)=>{
+  const allocation=await academicView(currentHostelAllocationForPage(token,school.id,student.id)).catch((error:unknown)=>{
     if(error instanceof IncompleteCurrentHostelAllocation)return null;
     throw error;
   });
@@ -35,7 +36,9 @@ export default async function StudentHostelAllocation({params,searchParams}:{
       <p><a className="button secondary" href={staffHostelAllocationPath(school.id,student.id,{after,bed})}>Retry this exact allocation</a></p>
     </section>
   </HomeworkFrame>;
-  const {current}=allocation;
+  const {current,canLinkInventory}=allocation;
+  const inventoryHref=current&&canLinkInventory&&school.permissions.includes(HOSTEL_READ)
+    ? hostelInventoryPath(school.id,[current.buildingId,current.roomId,current.bedId]) : null;
   const {eligible}=await academicView(hostelStudentEligibility(token,school.id,student.id));
   const showOptions=!current&&eligible;
   const options=showOptions?await academicView(availableHostelBeds(token,school.id,after).catch((error:unknown)=>{
@@ -59,6 +62,8 @@ export default async function StudentHostelAllocation({params,searchParams}:{
       {current?<>
         <p>{current.buildingLabel} · {current.roomLabel} · {current.bedCode}</p>
         <p>Allocated <time dateTime={current.allocatedOn}>{current.allocatedOn}</time> (school local).</p>
+        {inventoryHref&&<p><a className="button secondary" href={inventoryHref} referrerPolicy="no-referrer">
+          View assigned bed in inventory</a></p>}
         {!eligible&&<p>This student is not eligible for a new allocation. You may still release this exact allocation.</p>}
         {eligible&&<p><a className="button secondary" href={hostelTransferPath(school.id,student.id,{source:current.id})}
           referrerPolicy="no-referrer">Review a room transfer</a></p>}

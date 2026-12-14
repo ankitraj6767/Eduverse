@@ -28,14 +28,23 @@ const currentRoute=api+'/students/'+student.id+'/allocation';
 const allocateQuery={operation:'allocate',...selection};
 const releaseQuery={operation:'release',allocationId:exact.id};
 const checkHref=(query:Record<string,string>)=>base+'/allocation-check?'+new URLSearchParams(query);
+const boarding=['students.read','hostel.allocations.manage'];
+const inventoryRoot=api+'/buildings/'+selection.buildingId;
+const inventoryRoom=inventoryRoot+'/rooms/'+selection.roomId;
+const inventoryBed=inventoryRoom+'/beds/'+selection.bedId;
+const inventoryHref='/workspace/'+school.id+'/hostel-inventory/'+
+  [selection.buildingId,selection.roomId,selection.bedId].join('/');
+const privateCurrent=(status=200,overrides:Record<string,string>={})=>Response.json(exact,{status,
+  headers:{'Cache-Control':'no-store',...overrides}});
 const notFound=new Error('Exact record not found'),signIn=new Error('Sign in required');
 const absent=()=>new Response(null,{status:404});
 const timeout=()=>{throw new DOMException('Synthetic private timeout detail','TimeoutError');};
 
 function fixture({permissions=['students.read','hostel.allocations.manage'],signed=true,canManage=true,studentId=student.id,
-  current=absent,beds=()=>Response.json([bed]),write=timeout,formState,referrerOrigin=origin}:{
+  current=absent,beds=()=>Response.json([bed]),write=timeout,formState,referrerOrigin=origin,
+  canReadInventory=permissions.includes('hostel.inventory.read'),bedMissing=false}:{
   permissions?:string[];signed?:boolean;canManage?:boolean;studentId?:string;current?:()=>Response;beds?:()=>Response;write?:()=>Response;
-  formState?:State;referrerOrigin?:string;
+  formState?:State;referrerOrigin?:string;canReadInventory?:boolean;bedMissing?:boolean;
 }={}){
   const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -68,6 +77,14 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
       assert.equal(url.searchParams.get('limit'),'21');
       return beds();
     }
+    const entry={active:true,revision:0};
+    if(path===api+'/inventory-capabilities')return Response.json({canRead:canReadInventory,canManage:permissions.includes('hostel.inventory.manage')});
+    if(path===inventoryRoot)return Response.json({...entry,id:selection.buildingId,code:'H-1',label:'Synthetic Hall'});
+    if(path===inventoryRoom)return Response.json({...entry,id:selection.roomId,buildingId:selection.buildingId,
+      code:'R-1',label:'Synthetic Room',floorLabel:'First floor',capacity:3});
+    if(path===inventoryBed&&!bedMissing)return Response.json({...entry,id:selection.bedId,buildingId:selection.buildingId,
+      roomId:selection.roomId,code:'A-4'});
+    if(path.startsWith(inventoryRoot+'/rooms/'))return absent();
     throw new Error('Unexpected native path '+path);
   };
   function load(file:string):Record<string,unknown>{
@@ -118,6 +135,11 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     const page=load(resolve(web,prefix,'page.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/page.tsx');
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,studentId:student.id}),searchParams:Promise.resolve(query)}));
   }
+  async function renderInventory(path=[selection.buildingId,selection.roomId,selection.bedId]){
+    const page=load(resolve(web,'app/workspace/[schoolId]/hostel-inventory/[[...inventoryPath]]/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/hostel-inventory/[[...inventoryPath]]/page.tsx');
+    return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,inventoryPath:path}),searchParams:Promise.resolve({})}));
+  }
   function form(mode:'allocate'|'release'='release'){
     const forms=load(resolve(web,prefix,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/forms.tsx');
     const context={school:school.id,student:student.id,learner,url:base};
@@ -130,7 +152,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     if(confirmed)data.set('confirmed','yes');
     return queuedAction(previous,data);
   }
-  return {calls,invalidations,submit,render,renderChooser,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
+  return {calls,invalidations,submit,render,renderChooser,renderInventory,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
 }
 
 test('an uncertain allocation or release offers an exact manual check and never resends or automatically reads afterward',async()=>{
@@ -352,4 +374,53 @@ test('ordinary current allocation never converts hard denial, transport or malfo
   await assert.rejects(invalid.renderChooser(),{name:'ZodError'});
   assert.equal(invalid.calls.at(-1)?.path,currentRoute);
   assert.deepEqual(invalid.writes(),[]);
+});
+
+test('assigned bed inventory starts only from a private exact current allocation and opens the exact physical record',async()=>{
+  const f=fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent()});
+  const html=await f.renderChooser();
+  assert.match(html,new RegExp('href="'+inventoryHref+'"[^>]*referrerPolicy="no-referrer"'));
+  assert.match(html,/View assigned bed in inventory/);
+  assert(!inventoryHref.includes(student.id)&&!inventoryHref.includes(exact.id)&&!inventoryHref.includes('?'));
+  assert.deepEqual(f.calls.filter(({path})=>path===currentRoute).map(({method})=>method),['GET']);
+  assert(!f.calls.some(({path})=>path.startsWith(inventoryRoot)||path===api+'/inventory-capabilities'));
+  const inventory=await f.renderInventory();
+  assert.match(inventory,/<h2>Bed A-4<\/h2>/);
+  assert.doesNotMatch(inventory,/Synthetic Learner|Release allocation|homeroom|roll call/i);
+  assert.deepEqual(f.calls.filter(({path})=>path.startsWith(inventoryRoot)).map(({path})=>path),[
+    inventoryRoot,inventoryRoom,inventoryBed,
+  ]);
+  assert(f.calls.every(({method})=>method==='GET'));
+});
+
+test('no assigned inventory handoff for manage-only, missing or incomplete current allocations',async()=>{
+  for(const f of [
+    fixture({permissions:[...boarding,'hostel.inventory.manage'],current:()=>privateCurrent()}),
+    fixture({permissions:[...boarding,'hostel.inventory.read'],current:absent}),
+    fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent(206)}),
+    fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent(200,{'Content-Range':'bytes 0-30/110'})}),
+    fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent(200,{'Cache-Control':'public'})}),
+    fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent(200,{'Content-Type':'text/plain'})}),
+  ]){
+    assert.doesNotMatch(await f.renderChooser(),/View assigned bed in inventory/);
+    assert(!f.calls.some(({path})=>path.startsWith(inventoryRoot)||path===api+'/inventory-capabilities'));
+    assert(f.calls.every(({method})=>method==='GET'));
+  }
+});
+
+test('assigned bed destination independently denies changed roles, forged ancestry and retired or missing beds',async()=>{
+  const source=fixture({permissions:[...boarding,'hostel.inventory.read'],current:()=>privateCurrent()});
+  assert.match(await source.renderChooser(),/View assigned bed in inventory/);
+  const changed=fixture({permissions:[...boarding,'hostel.inventory.manage']});
+  await assert.rejects(changed.renderInventory(),error=>error===notFound);
+  assert(!changed.calls.some(({path})=>path.startsWith(inventoryRoot)));
+  const revoked=fixture({permissions:[...boarding,'hostel.inventory.read'],canReadInventory:false});
+  await assert.rejects(revoked.renderInventory(),error=>error===notFound);
+  assert(!revoked.calls.some(({path})=>path.startsWith(inventoryRoot)));
+  for(const options of [{bedMissing:true},{bedMissing:false}] as const){
+    const f=fixture({permissions:[...boarding,'hostel.inventory.read'],...options});
+    await assert.rejects(f.renderInventory(options.bedMissing?undefined:[selection.buildingId,id(999),selection.bedId]),
+      error=>error===notFound);
+    assert(f.calls.every(({method})=>method==='GET'));
+  }
 });

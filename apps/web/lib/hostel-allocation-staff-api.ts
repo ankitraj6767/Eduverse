@@ -30,7 +30,7 @@ export async function availableHostelBeds(token:string,school:string,after?:stri
 }
 export class IncompleteCurrentHostelAllocation extends Error {}
 
-export async function currentHostelAllocation(token:string,school:string,student:string){
+async function readCurrentHostelAllocation(token:string,school:string,student:string){
   try{
     const result=await response(allocation(school,student),token);
     if(result.status!==200||result.headers.has('content-range')){
@@ -39,12 +39,24 @@ export async function currentHostelAllocation(token:string,school:string,student
     }
     const row=hostelStaffAllocation.parse(await result.json());
     if(!row.active)throw new Error('Current allocation is not active');
-    return row;
+    // Keep existing allocation outcomes intact. Only the new inventory handoff
+    // additionally requires the exact native private JSON envelope.
+    const media=result.headers.get('Content-Type');
+    const cache=result.headers.get('Cache-Control')?.trim().toLowerCase();
+    const canLinkInventory=!!media&&!media.includes(',')&&
+      media.split(';',1)[0]?.trim().toLowerCase()==='application/json'&&cache==='no-store';
+    return {current:row,canLinkInventory};
   }catch(error){
-    if(error instanceof ApiError&&error.status===404)return null;
+    if(error instanceof ApiError&&error.status===404)return {current:null,canLinkInventory:false};
     throw error;
   }
 }
+export async function currentHostelAllocation(token:string,school:string,student:string){
+  return (await readCurrentHostelAllocation(token,school,student)).current;
+}
+
+export {readCurrentHostelAllocation as currentHostelAllocationForPage};
+
 export async function createHostelAllocation(token:string,school:string,student:string,selection:HostelBedSelection){
   const expected=hostelBedSelection.parse(selection);
   const result=await response(allocation(school,student),token,expected,'POST');
