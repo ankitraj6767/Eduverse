@@ -43,6 +43,21 @@ class StaffClassAgendaRange {
       return null;
     }
   }
+
+  /// Seven civil school dates starting on the explicitly selected date.
+  static StaffClassAgendaRange? reviewWeek(
+    StaffClassAgendaAccess access,
+    String fromText,
+  ) {
+    final firstDay = review(access, fromText, fromText);
+    if (firstDay == null) return null;
+    final from = firstDay.from;
+    // Existing civil date parsing encodes midnight UTC but no event is an instant.
+    final to = DateTime.utc(from.year, from.month, from.day + 6);
+    return to.isAfter(access.endsOn)
+        ? null
+        : StaffClassAgendaRange._(access, from, to);
+  }
 }
 
 class StaffAgendaCalendarItem {

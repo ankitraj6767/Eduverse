@@ -8,7 +8,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size, TextField;
+    show AppLifecycleState, MaterialLocalizations, Scrollable, Size, TextField;
 
 import 'academic_browse_test.dart'
     show firstClass, firstClassesPath, firstYear, secondYear, yearsPath;
@@ -177,6 +177,20 @@ void main() {
       await tester.pump();
     }
     await tap(tester, 'View exact class agenda', settle: settle);
+  }
+
+  Future<void> week(WidgetTester tester, String from) async {
+    final input = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == 'From school date',
+    );
+    await tester.scrollUntilVisible(
+      input.hitTestable(),
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(input, from);
+    await tester.pump();
+    await tap(tester, 'View 7 days from start date');
   }
 
   test('same title and UUID on independent sources are not merged', () async {
@@ -471,6 +485,155 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'opens a school week by day from one chosen start, with one bounded civil read',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(690, 1080));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _agenda
+            ? (
+                200,
+                {
+                  ..._result(),
+                  'from': '2028-02-29',
+                  'to': '2028-03-06',
+                  'calendar': _source([
+                    {
+                      ..._event(1, start: '2028-02-29', end: '2028-02-29'),
+                      'title': 'Synthetic one-day event',
+                    },
+                    {
+                      ..._event(2, start: '2028-03-04', end: '2028-03-08'),
+                      'title': 'Synthetic multi-day closure',
+                    },
+                  ]),
+                  'exams': _source([
+                    {..._exam(1), 'title': 'Synthetic Wednesday exam'},
+                  ]),
+                },
+              )
+            : _standard(r),
+      );
+      await form(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+      await week(tester, '2029-02-26');
+      expect(
+        find.text(
+          'Choose a valid start date with seven school dates inside this academic year.',
+        ),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+
+      await week(tester, '2028-02-29');
+      final header = find.text('Published class agenda by day');
+      expect(header, findsOneWidget);
+      final local = MaterialLocalizations.of(tester.element(header));
+      final clippedStart = local.formatFullDate(DateTime.utc(2028, 3, 4));
+      final clippedEnd = local.formatFullDate(DateTime.utc(2028, 3, 6));
+      expect(find.text('School time zone: Asia/Kolkata'), findsOneWidget);
+      expect(find.text('Synthetic multi-day closure'), findsOneWidget);
+      expect(
+        find.text('Closure · $clippedStart to $clippedEnd in this view'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(local.formatFullDate(DateTime.utc(2028, 2, 29))),
+        findsOneWidget,
+      );
+      expect(find.text('Synthetic one-day event'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Exam · 10:00 to 11:00 (school wall time)').hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Synthetic Wednesday exam'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find
+            .text('No published entries from these sources.')
+            .first
+            .hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.scrollUntilVisible(
+        find.text(clippedEnd).hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.text('A multi-day calendar entry shown above spans this date.'),
+        findsWidgets,
+      );
+      expect(
+        find.text(local.formatFullDate(DateTime.utc(2028, 3, 7))),
+        findsNothing,
+      );
+
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Change school date range');
+      expect(find.text('2028-02-29'), findsOneWidget);
+      expect(find.text('View exact class agenda'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path == _agenda).single.queryParameters,
+        {'from': '2028-02-29', 'to': '2028-03-06'},
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(
+        adapter.requests.where((r) => r.path.endsWith('/students')),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final truncated in [false, true]) {
+    testWidgets(
+      'school week never claims a free day with ${truncated ? 'limited' : 'unavailable'} coverage',
+      (tester) async {
+        final adapter = DirectoryAdapter(
+          (r) => r.path == _agenda
+              ? (
+                  200,
+                  {
+                    ..._result(),
+                    'from': '2028-02-29',
+                    'to': '2028-03-06',
+                    'calendar': truncated ? _source([]) : null,
+                    'exams': truncated
+                        ? _source(
+                            List.generate(
+                              50,
+                              (i) => _exam(i, date: '2028-03-06'),
+                            ),
+                            truncated: true,
+                          )
+                        : _source([]),
+                  },
+                )
+              : _standard(r),
+        );
+        await form(tester, adapter);
+        await week(tester, '2028-02-29');
+        await tester.scrollUntilVisible(
+          find
+              .text('No entries shown; source coverage is incomplete.')
+              .first
+              .hitTestable(),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(
+          find.text('No published entries from these sources.'),
+          findsNothing,
+        );
+        expect(adapter.requests.where((r) => r.path == _agenda), hasLength(1));
+      },
+    );
+  }
 
   testWidgets(
     'app lock cancels exact request and suppresses late private payload',
