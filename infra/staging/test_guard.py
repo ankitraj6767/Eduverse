@@ -160,6 +160,21 @@ class GuardTests(unittest.TestCase):
         self.env["STAGE_OIDC_ISSUER"] = "http://id.stage.example.org/realms/eduverse-synthetic"
         self.rejected("STAGE_OIDC_ISSUER")
 
+    def test_staging_sign_in_contract_refuses_ambiguous_inputs_before_mount_reads(self):
+        for key, invalid, diagnostic in (
+            ("STAGE_OIDC_AUDIENCE", self.env["STAGE_OIDC_CLIENT_ID"],
+             "the web client and the API audience must be separate"),
+            ("STAGE_WEB_ORIGIN", self.env["STAGE_WEB_ORIGIN"] + "/auth/callback",
+             "STAGE_WEB_ORIGIN: expected a canonical HTTPS DNS origin"),
+            ("STAGE_OIDC_ISSUER", self.env["STAGE_OIDC_ISSUER"] + "/",
+             "STAGE_OIDC_ISSUER: expected a canonical HTTPS DNS origin or issuer"),
+        ):
+            with self.subTest(key=key):
+                with patch.dict(self.env, {key: invalid}), patch.object(
+                    guard, "checked_file", side_effect=AssertionError("mount read before OIDC validation"),
+                ):
+                    self.rejected(diagnostic)
+
     def test_database_reusing_oidc_host_refused(self):
         self.env["STAGE_DB_HOST"] = "id.stage.example.org"
         self.rejected("three distinct DNS hostnames")
