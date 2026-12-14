@@ -130,8 +130,13 @@ export async function assignedDraftStatus(token: string, x:LearnerKey) {
   const result = await request(token,statusPath(x));
   const parsed = status.safeParse(await readAssignedReportJson(result,normalBytes));
   if (!parsed.success || !sameCohort(x,parsed.data) || parsed.data.studentId !== x.studentId) return unavailable();
-  const {cardId,currentDraftVersion,reviewRevision} = parsed.data;
-  return {...x,cardId,currentDraftVersion,reviewRevision};
+  const {cardId,currentDraftVersion,reviewRevision,approvedVersion,releasedVersion} = parsed.data;
+  // Release records its approved version; approval can advance, withdrawal clears only release.
+  const hasRecordedReview = reviewRevision > 0 || (approvedVersion === null && releasedVersion === null);
+  const matchesRecordedOrder = releasedVersion === null || (approvedVersion !== null && releasedVersion <= approvedVersion);
+  // Keep the same validated preview basis even if these additional pointers are contradictory.
+  return {exact:{...x,cardId,currentDraftVersion,reviewRevision},
+    recorded:hasRecordedReview && matchesRecordedOrder ? {approvedVersion,releasedVersion} : null};
 }
 
 export async function assignedDraftPreview(token: string, raw:AssignedDraftSelection) {

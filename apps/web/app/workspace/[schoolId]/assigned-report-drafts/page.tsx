@@ -42,7 +42,7 @@ export default async function AssignedReportDrafts({params,searchParams}:{
   async function view() {
     if (selected?.step === 'preview') notFound();
     if (selected?.step === 'status') {
-      const exact = await academicView(assignedDraftStatus(token,selected.learner));
+      const {exact,recorded} = await academicView(assignedDraftStatus(token,selected.learner));
       await reprove();
       const {schoolId,yearId,termId,classId} = selected.learner;
       const back = await choice({step:'learners',cohort:{schoolId,yearId,termId,classId},
@@ -50,6 +50,13 @@ export default async function AssignedReportDrafts({params,searchParams}:{
       const ticket = await sealAssignedDraft(key(),token,{step:'preview',exact});
       return <section aria-label="Saved draft selection">
         <p>Saved draft version {exact.currentDraftVersion}. Preview is read-only.</p>
+        {recorded ? <>
+          <dl>
+            <dt>Approved version</dt><dd>{recorded.approvedVersion === null ? 'Not recorded' : 'Version '+recorded.approvedVersion}</dd>
+            <dt>Released version</dt><dd>{recorded.releasedVersion === null ? 'Not recorded' : 'Version '+recorded.releasedVersion}</dd>
+          </dl>
+          <p>These are the recorded review versions, not confirmation of guardian access or delivery.</p>
+        </> : <p role="status">The recorded approval and release versions could not be verified.</p>}
         <AssignedDraftPreviewPanel href={start+'/preview'} ticket={ticket} statusHref={retry}/>
         <p><a href={back}>Back to this learner page</a></p>
       </section>;

@@ -12,14 +12,15 @@ const id = (n:number) => '97ca2295-88fb-4723-b195-'+String(n).padStart(12,'0');
 const schoolId=id(1), cohort={schoolId,yearId:id(2),termId:id(3),classId:id(4)};
 const learner={...cohort,studentId:id(5)};
 const position={cohortsAfter:id(6)+'~'+id(7),learnersAfter:id(8)};
-const exact={...learner,cardId:id(9),currentDraftVersion:2,reviewRevision:0};
+const exact={...learner,cardId:id(9),currentDraftVersion:2,reviewRevision:3};
 const grant='reports.cards.approve';
 const route='/workspace/'+schoolId+'/assigned-report-drafts';
 const pageUrl=new URL('../app/workspace/[schoolId]/assigned-report-drafts/page.tsx',import.meta.url);
 const NOT_FOUND = new Error('fixture not found');
 type Stage = 'start'|'learners'|'status'|'preview'|'foreign';
 
-function fixture(options:{permissions?:string[],latePermissions?:string[],partial?:boolean}={}) {
+function fixture(options:{permissions?:string[],latePermissions?:string[],partial?:boolean,partialStatus?:boolean,
+  recorded?:{approvedVersion:number|null;releasedVersion:number|null}|null}={}) {
   const source=readFileSync(pageUrl,'utf8');
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,
     target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},fileName:pageUrl.pathname});
@@ -66,7 +67,8 @@ function fixture(options:{permissions?:string[],latePermissions?:string[],partia
       },
       assignedDraftStatus:async (_token:string,x:typeof learner)=>{
         trace.push(['exact status',x]);
-        return exact;
+        if(options.partialStatus) throw new RangeError('fixture incomplete status');
+        return {exact,recorded:options.recorded === undefined ? {approvedVersion:2,releasedVersion:1} : options.recorded};
       },
       temporaryAssignedDraftRead:(error:unknown)=>error instanceof RangeError,
     },
@@ -110,6 +112,9 @@ test('the assigned entry renders only verified cohorts; exact status exposes jus
   const status=fixture();
   const html=await status.render('status');
   assert.match(html,/Saved draft version 2/);
+  assert.match(html,/<dt>Approved version<\/dt><dd>Version 2<\/dd>/);
+  assert.match(html,/<dt>Released version<\/dt><dd>Version 1<\/dd>/);
+  assert.match(html,/not confirmation of guardian access or delivery/);
   assert.match(html,/Fixture preview control only/);
   assert.deepEqual(status.trace,['membership',['exact status',learner],'membership']);
   assert.deepEqual([...status.issued.values()],[{step:'learners',cohort,...position},{step:'preview',exact}]);
@@ -139,4 +144,24 @@ test('incomplete cohort page offers only the same selection retry, no empty clai
   assert.doesNotMatch(html,/No assigned classes|Fixture preview control/);
   assert.deepEqual(incomplete.trace,['membership','assigned cohorts']);
   assert.equal(incomplete.issued.size,0);
+});
+
+test('verified missing pointers stay distinct from unverified status without changing preview authority',async()=>{
+  const missing=fixture({recorded:{approvedVersion:2,releasedVersion:null}});
+  const observed=await missing.render('status');
+  assert.match(observed,/<dt>Approved version<\/dt><dd>Version 2<\/dd>/);
+  assert.match(observed,/<dt>Released version<\/dt><dd>Not recorded<\/dd>/);
+  assert.doesNotMatch(observed,/was withdrawn|has never been released|is available to guardians/);
+  const contradictory=fixture({recorded:null});
+  const neutral=await contradictory.render('status');
+  assert.match(neutral,/The recorded approval and release versions could not be verified/);
+  assert.doesNotMatch(neutral,/Approved version<|Released version<|Not recorded/);
+  assert.match(neutral,/Fixture preview control only/);
+  assert.deepEqual([...contradictory.issued.values()],[{step:'learners',cohort,...position},{step:'preview',exact}]);
+  const partial=fixture({partialStatus:true});
+  const unavailable=await partial.render('status');
+  assert.match(unavailable,/Retry this exact selection/);
+  assert.doesNotMatch(unavailable,/Approved version|Released version|Not recorded|Fixture preview control/);
+  assert.deepEqual(partial.trace,['membership',['exact status',learner]]);
+  assert.equal(partial.issued.size,0);
 });

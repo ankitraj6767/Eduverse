@@ -92,3 +92,43 @@ test('normal assigned list parses only its exact cohort and ordered known cursor
     assert.equal(candidate.trace.length,1);
   }
 });
+
+test('the exact assigned status GET preserves separate recorded approval and release versions outside the preview ticket',async()=>{
+  for(const recorded of [{approvedVersion:2,releasedVersion:1},{approvedVersion:2,releasedVersion:null},
+    {approvedVersion:null,releasedVersion:null}]){
+    const {api,trace}=fixture(()=>({...exact,...recorded}));
+    const observed=await api.assignedDraftStatus('one-session',learner);
+    assert.deepEqual(observed,{exact,recorded});
+    const ticket=await api.sealAssignedDraft(key,'one-session',{step:'preview',exact:observed.exact});
+    assert.deepEqual(await api.openAssignedDraft(key,'one-session',schoolId,ticket),{step:'preview',exact});
+    assert.equal(trace.length,1);
+    const [{url,options}]=trace;
+    assert.equal(url.pathname,'/api/v1/schools/'+schoolId+'/academic-years/'+cohort.yearId+'/terms/'+cohort.termId+
+      '/classes/'+cohort.classId+'/students/'+learner.studentId+'/report-review-status');
+    assert.equal(url.search,'');
+    assert.equal(options.method,'GET');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.body,undefined);
+  }
+});
+
+test('contradictory review pointers stay neutral and incomplete or wrong-scope responses provide no selection',async()=>{
+  for(const pointers of [{approvedVersion:1,releasedVersion:2},{approvedVersion:null,releasedVersion:1},
+    {reviewRevision:0,approvedVersion:1,releasedVersion:null}]){
+    const {api,trace}=fixture(()=>({...exact,...pointers}));
+    const result=await api.assignedDraftStatus('one-session',learner);
+    assert.equal(result.recorded,null);
+    assert.equal(result.exact.cardId,exact.cardId);
+    assert.equal(trace.length,1);
+  }
+  const good={...exact,approvedVersion:2,releasedVersion:1};
+  for(const unverified of [
+    {...good,classId:id(20)}, {...good,studentId:id(21)}, {...good,approvedVersion:3},
+    Response.json(good,{status:206,headers:{'Cache-Control':'no-store'}}),
+    Response.json(good,{headers:{'Cache-Control':'no-store','Content-Range':'items 0-0/2'}}),
+  ]){
+    const candidate=fixture(()=>unverified);
+    await assert.rejects(candidate.api.assignedDraftStatus('one-session',learner),candidate.api.IncompleteAssignedReport);
+    assert.equal(candidate.trace.length,1);
+  }
+});
