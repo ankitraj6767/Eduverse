@@ -13,9 +13,9 @@ const CompletionContext = createContext<{
   pendingLesson?: string; mark: (lessonId: string) => void;
 } | null>(null);
 
-export function CourseCompletion({ initial, editable, schoolId, courseId, lessonTargets, children }: {
+export function CourseCompletion({ initial, editable, schoolId, courseId, lessonTargets, continuationHref, children }: {
   initial: LearningProgress | null; editable: boolean; schoolId: string; courseId: string;
-  lessonTargets: readonly { id: string; anchor: string }[]; children: ReactNode;
+  lessonTargets: readonly string[]; continuationHref?: string; children: ReactNode;
 }) {
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [pending, start] = useTransition();
@@ -25,7 +25,8 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, lesson
   const [acknowledged, setAcknowledged] = useState<LearningCompletion[]>([]);
   const completed = new Map((initial ? [...initial.completed, ...acknowledged] : [])
     .map(({ lessonId, completedOn }) => [lessonId, completedOn]));
-  const nextLesson = editable && initial && !locked ? lessonTargets.find(({ id }) => !completed.has(id)) : undefined;
+  const canCheckContinuation = editable && initial && !locked && continuationHref &&
+    lessonTargets.some((id) => !completed.has(id));
   const mark = (lessonId: string) => {
     if (!hydrated || !editable || !initial || locked || pending || completed.has(lessonId)) return;
     setNotice(undefined);
@@ -52,7 +53,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, lesson
     pendingLesson: pending ? pendingLesson : undefined, mark }}>
     {initial ? <p aria-live="polite">{completed.size} of {initial.lessonCount} lessons completed.</p>
       : <p role="status">Lesson completion is unavailable right now. Reload the course to try again.</p>}
-    {nextLesson && <p><a className="button secondary" href={'#' + nextLesson.anchor}>Jump to first incomplete lesson</a></p>}
+    {canCheckContinuation && <p><a className="button secondary" href={continuationHref}>Check first lesson not marked complete</a></p>}
     {children}
   </CompletionContext.Provider>;
 }

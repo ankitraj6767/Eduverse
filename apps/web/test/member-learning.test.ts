@@ -56,8 +56,13 @@ const own=root+'/my-student', ownExact=root+'/my-learning/courses/'+exactId;
 const ownReads=[membership,capability,own,ownExact,ownExact+'/progress'];
 const positions=[1,2,4];
 
-function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200,courseResponse,listingResponse}:
-  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number;courseResponse?:()=>Response;listingResponse?:()=>Response}={}) {
+const privateHeaders = { 'cache-control': 'no-store' };
+const nextPath = ownExact + '/first-unmarked-lesson';
+const continueRoute = 'app/workspace/[schoolId]/my-learning/courses/[courseId]/continue/page.tsx';
+function fixture({allowed=true,enabled=true,status=200,realCompletion=false,completed=[],progressStatus=200,courseResponse,
+    listingResponse,continuationResponse}:
+  {allowed?:boolean;enabled?:boolean;status?:number;realCompletion?:boolean;completed?:number[];progressStatus?:number;
+    courseResponse?:()=>Response;listingResponse?:()=>Response;continuationResponse?:()=>Response}={}) {
   const reads:string[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,opts)=>{
@@ -72,11 +77,15 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
     if(request===linked)return Response.json(allowed?[{studentId:child,displayName:'Fictional linked learner'}]:[]);
     if(request===own)return Response.json({displayName:'Fictional verified learner'});
     const lessons=realCompletion?positions.map(lesson):[lesson(1)];
+    if(request===nextPath){
+      assert.ok(continuationResponse,'No eager continuation lookup on the ordinary course page.');
+      return continuationResponse();
+    }
     if(request===exact||request===ownExact)return courseResponse?.() ??
-      (status===200?Response.json({course:course(25),lessons}):new Response(null,{status}));
+      (status===200?Response.json({course:course(25),lessons},{headers:privateHeaders}):new Response(null,{status}));
     if(request===exact+'/progress'||request===ownExact+'/progress')return progressStatus===200?Response.json({
       lessonCount:lessons.length,completed:completed.map((position)=>({lessonId:lesson(position).id,completedOn:'2026-11-28'})),
-    }):new Response(null,{status:progressStatus});
+    },{headers:privateHeaders}):new Response(null,{status:progressStatus});
     assert.equal(url.pathname,listing);
     assert.equal(url.searchParams.get('limit'),'25');
     const after=url.searchParams.get('after');
@@ -126,7 +135,15 @@ function fixture({allowed=true,enabled=true,status=200,realCompletion=false,comp
   }).then(renderToStaticMarkup),
   renderFocused:(position:number,query:Record<string,string>={})=>Focused({
     params:Promise.resolve({schoolId:school,courseId:exactId,lessonId:lesson(position).id}),searchParams:Promise.resolve(query),
-  }).then(renderToStaticMarkup)};
+  }).then(renderToStaticMarkup),
+  async renderContinue(query:Record<string,string>={}){
+    const {default:Continue}=load(resolve(web,continueRoute)) as {
+      default:(props:{params:Promise<{schoolId:string;courseId:string}>;searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await Continue({
+      params:Promise.resolve({schoolId:school,courseId:exactId}),searchParams:Promise.resolve(query),
+    }));
+  }};
 }
 
 for(const [label,reply] of [
@@ -194,18 +211,78 @@ test('an optional course return anchor cannot alter independently guarded reads'
   }
 });
 
-test('returning learners can jump directly to the first incomplete lesson in the authorized course order',async()=>{
+const originPath = '/workspace/'+school+'/my-learning';
+const fullContinuationReads = [membership,nextPath,ownExact,ownExact+'/progress'];
+const nativeChoice = (position?:number)=>Response.json(position===undefined ?
+  {state:'ALL_MARKED_COMPLETE',lessonId:null,position:null} :
+  {state:'FIRST_NOT_MARKED',lessonId:lesson(position).id,position},{headers:privateHeaders});
+
+test('the normal learner view checks on deliberate navigation, then preserves both focused and inline continuation',async()=>{
   for(const [completed,position] of [[[],1],[[1,4],2],[[1,2],4]] as const){
-    const f=fixture({realCompletion:true,completed:[...completed]});
-    const html=await f.render({view:'self',course:exactId});
-    const label='Jump to first incomplete lesson';
-    const target=html.match(new RegExp('href="#([^"]+)">'+label+'<[/]a>'))?.[1];
-    assert.equal(target,'course-lesson-'+position);
+    const f=fixture({realCompletion:true,completed:[...completed],continuationResponse:()=>nativeChoice(position)});
+    const html=await f.render({view:'self',course:exactId,after:previous});
+    const href=html.match(/href="([^"]+)">Check first lesson not marked complete<[/]a>/)?.[1]?.replaceAll('&amp;','&');
+    assert.ok(href);
+    const url=new URL(href,'https://fixture.example');
+    assert.equal(url.pathname,originPath+'/courses/'+exactId+'/continue');
+    assert.deepEqual([...url.searchParams], [['after',previous]]);
+    assert.ok(!href.includes(lesson(position).id));
+    assert.deepEqual(f.reads.splice(0),ownReads);
+    const continuation=await f.renderContinue(Object.fromEntries(url.searchParams));
+    assert.match(continuation,new RegExp('Lesson '+position+': Synthetic lesson '+position));
+    assert.ok(continuation.includes(awaitedHref(originPath+'/courses/'+exactId+'/lessons/'+lesson(position).id+'?after='+previous)));
+    const target='course-lesson-'+position;
     assert.match(html,new RegExp('<h4 id="'+target+'" tabindex="-1">Synthetic lesson '+position+'<[/]h4>'));
     assert.equal([...html.matchAll(new RegExp('id="'+target+'"','g'))].length,1);
-    assert.ok(!String(target).includes(lesson(position).id));
-    assert.deepEqual(f.reads,ownReads);
+    assert.ok(continuation.includes('#'+target));
+    assert.doesNotMatch(continuation,/Mark Synthetic lesson|timeseries|Every currently published lesson/);
+    assert.deepEqual(f.reads,fullContinuationReads);
   }
+});
+function awaitedHref(url:string){
+  return 'href="'+url.replaceAll('&','&amp;')+'"';
+}
+
+test('a now-marked lesson cannot be suggested from stale native or display evidence; all is not unknown',async()=>{
+  const current=fixture({realCompletion:true,completed:[1],continuationResponse:()=>nativeChoice(2)});
+  assert.match(await current.renderContinue(),/Lesson 2: Synthetic lesson 2/);
+  const stale=fixture({realCompletion:true,completed:[1],continuationResponse:()=>nativeChoice(1)});
+  const staleHtml=await stale.renderContinue();
+  assert.match(staleHtml,/The next lesson could not be verified/);
+  assert.doesNotMatch(staleHtml,/Open this focused lesson|Synthetic lesson|Every currently published lesson/);
+  const genuine=fixture({realCompletion:true,completed:[1,2,4],continuationResponse:()=>nativeChoice()});
+  assert.match(await genuine.renderContinue(),/Every currently published lesson in this course is marked complete/);
+  const wrong=fixture({realCompletion:true,completed:[1],continuationResponse:()=>nativeChoice()});
+  assert.match(await wrong.renderContinue(),/The next lesson could not be verified/);
+  for(const f of [current,stale,genuine,wrong])assert.deepEqual(f.reads,fullContinuationReads);
+});
+
+test('noncanonical continuation has no fallback read and does not disclose a route or lesson; hard native denials persist',async()=>{
+  for(const result of [
+    ()=>Response.json({state:'FIRST_NOT_MARKED',lessonId:lesson(1).id,position:1}),
+    ()=>Response.json({state:'FIRST_NOT_MARKED',lessonId:lesson(1).id,position:1},{status:206,headers:privateHeaders}),
+    ()=>new Response('{"state":"ALL_MARKED_COMPLETE","lessonId":null,"position":null,"position":null}',{
+      headers:{'content-type':'application/json',...privateHeaders},
+    }),
+  ]){
+    const f=fixture({realCompletion:true,continuationResponse:result});
+    const html=await f.renderContinue();
+    assert.match(html,/The next lesson could not be verified/);
+    assert.doesNotMatch(html,/Open this focused lesson|Go to this lesson in my course|Every currently published lesson/);
+    assert.deepEqual(f.reads,[membership,nextPath]);
+  }
+  for(const [status,result] of [[401,signIn],[403,selectorDenied],[404,selectorDenied]] as const){
+    const f=fixture({realCompletion:true,continuationResponse:()=>new Response(null,{status})});
+    await assert.rejects(f.renderContinue(),result);
+    assert.deepEqual(f.reads,[membership,nextPath]);
+    const late=fixture({realCompletion:true,progressStatus:status,continuationResponse:()=>nativeChoice(1)});
+    await assert.rejects(late.renderContinue(),result);
+    assert.deepEqual(late.reads,fullContinuationReads);
+  }
+  const invalid=fixture({realCompletion:true,continuationResponse:()=>nativeChoice(1)});
+  await assert.rejects(invalid.renderContinue({child}),selectorDenied);
+  await assert.rejects(invalid.renderContinue({after:exactId}),selectorDenied);
+  assert.deepEqual(invalid.reads,[]);
 });
 
 test('no learner jump is suggested for completed, unverified, unavailable, guardian or denied progress',async()=>{
@@ -218,7 +295,7 @@ test('no learner jump is suggested for completed, unverified, unavailable, guard
     const f=fixture({realCompletion:true,...opts,completed:'completed' in opts?[...opts.completed]:[]});
     const html=await f.render(input);
     assert.match(html,/Synthetic lesson 4/);
-    assert.doesNotMatch(html,/Jump to first incomplete lesson/);
+    assert.doesNotMatch(html,/Check first lesson not marked complete/);
     assert.deepEqual(f.reads,reads);
   }
   const denied=fixture({realCompletion:true,progressStatus:403});
@@ -249,7 +326,7 @@ test('incomplete exact course replies cannot confirm no lessons or trigger progr
         }),{...init,headers:{'Content-Type':'application/json',...init.headers}})});
       const unavailable=await f.render(input);
       assert.match(unavailable,/Published course unavailable/);
-      assert.doesNotMatch(unavailable,/Synthetic Course|Synthetic lesson|No lessons are available|Jump to first incomplete lesson/);
+      assert.doesNotMatch(unavailable,/Synthetic Course|Synthetic lesson|No lessons are available|Check first lesson not marked complete/);
       assert.equal(cancelled,true);
       assert.deepEqual(f.reads.splice(0),paths.slice(0,4));
       const href=unavailable.match(/href="([^"]+)">Retry this course<[/]a>/)?.[1];

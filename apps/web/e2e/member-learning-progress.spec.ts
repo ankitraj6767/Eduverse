@@ -86,3 +86,55 @@ test('guardian sees exact child history read-only; unavailable or invalid progre
     await request.post(learning, { data: { mode: null } });
   }
 });
+
+test('an open course checks live own progress before continuing, with no completion caused by navigation', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(learning, { data: { mode: 'normal' } });
+  await request.post(controls, { data: { mode: 'normal', reset: true } });
+  const writer = await context.newPage();
+  try {
+    await page.goto(own);
+    await writer.goto(own);
+    await expect(page.getByText('0 of 2 lessons completed.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Check first lesson not marked complete' })).toBeVisible();
+    await writer.getByRole('button', { name: 'Mark First synthetic lesson complete' }).click();
+    await expect(writer.getByText('1 of 2 lessons completed.')).toBeVisible();
+    await expect(page.getByText('0 of 2 lessons completed.')).toBeVisible(); // intentionally leave this tab stale
+
+    await page.getByRole('link', { name: 'Check first lesson not marked complete' }).click();
+    await expect(page.getByRole('heading', { name: 'First lesson not marked complete' })).toBeVisible();
+    await expect(page.getByText('Lesson 2: Second synthetic lesson')).toBeVisible();
+    const focus = page.getByRole('link', { name: 'Open this focused lesson' });
+    await expect(focus).toHaveAttribute('href', base + '/courses/' + course(40) + '/lessons/' + course(97));
+    await expect(page.getByRole('link', { name: 'Go to this lesson in my course' }))
+      .toHaveAttribute('href', own + '#course-lesson-2');
+    await expect(page.getByRole('button', { name: /^Mark .* complete$/ })).toHaveCount(0);
+    await focus.click();
+    await expect(page.getByRole('heading', { name: 'Second synthetic lesson' })).toBeVisible();
+    await expect(page.getByText('Plain material.')).toBeVisible();
+    await expect(page.getByText('First synthetic lesson', { exact: true })).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByRole('heading', { name: 'First lesson not marked complete' })).toBeVisible();
+
+    await writer.getByRole('button', { name: 'Mark Second synthetic lesson complete' }).click();
+    await expect(writer.getByText('2 of 2 lessons completed.')).toBeVisible();
+    await page.getByRole('link', { name: 'Check this course again' }).click();
+    await expect(page.getByText('Every currently published lesson in this course is marked complete.')).toBeVisible();
+    await expect(focus).toHaveCount(0);
+    await request.post(controls, { data: { mode: 'unavailable' } });
+    await page.getByRole('link', { name: 'Check this course again' }).click();
+    await expect(page.getByText('The next lesson could not be verified.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Every currently published lesson', { exact: false })).toHaveCount(0);
+    await expect(focus).toHaveCount(0);
+    const trace = await (await request.get(controls)).json();
+    expect(trace.calls).toEqual([
+      { lessonId: course(96), courseId: course(40) },
+      { lessonId: course(97), courseId: course(40) },
+    ]);
+  } finally {
+    await writer.close();
+    await request.post(controls, { data: { mode: 'normal', reset: true, release: true } });
+    await request.post(learning, { data: { mode: null } });
+  }
+});

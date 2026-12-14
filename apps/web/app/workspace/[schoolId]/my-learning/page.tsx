@@ -11,6 +11,7 @@ import { MEMBER_LEARNING_PAGE, memberLearningQuery, memberLearningUrl, type Memb
 import { ownStudent } from '../../../../lib/student-homework-api';
 import { ownPublishedLessonAnchor, ownPublishedLessonUrl } from '../../../../lib/own-published-lesson';
 import { canCheckOwnCourseExams, ownCoursePublishedExamsUrl } from '../../../../lib/own-course-published-exams';
+import { ownCourseContinuationUrl } from '../../../../lib/own-course-continuation';
 import { readLearningProgress } from '../../../../lib/member-learning-progress-api';
 import { matchesLearningProgress } from '../../../../lib/member-learning-progress-contracts';
 import { HomeworkFrame } from '../homework/frame';
@@ -133,7 +134,9 @@ export default async function MemberLearning({ params, searchParams }: {
       <h3>Lessons</h3>
       {lessons.length ? <CourseCompletion key={school.id + ':' + detail.course.id + ':' + (child ?? 'self')}
         initial={verifiedProgress} editable={view === 'self'} schoolId={school.id} courseId={detail.course.id}
-        lessonTargets={view === 'self' ? lessons.map(({ id, anchor }) => ({ id, anchor })) : []}>
+        lessonTargets={view === 'self' ? lessons.map(({ id }) => id) : []}
+        continuationHref={view === 'self' && own && course === detail.course.id
+          ? ownCourseContinuationUrl(school.id, detail.course.id, after) : undefined}>
         <ol className={styles.lessons} aria-label="Ordered lessons">
           {lessons.map((item) => <li value={item.position} key={item.id}>
             <h4 id={view === 'self' ? item.anchor : undefined} tabIndex={view === 'self' ? -1 : undefined}>{item.title}</h4>

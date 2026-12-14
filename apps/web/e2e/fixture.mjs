@@ -1388,7 +1388,7 @@ const requestHandler = async (request, response) => {
     if (reset) memberLearningCalls.length = 0;
     return json(200, { mode });
   }
-  const learningCompletionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(?:children\/([0-9a-f-]+)\/)?courses\/([0-9a-f-]+)\/(progress|lessons\/([0-9a-f-]+)\/completion)$/);
+  const learningCompletionRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-learning\/(?:children\/([0-9a-f-]+)\/)?courses\/([0-9a-f-]+)\/(progress|first-unmarked-lesson|lessons\/([0-9a-f-]+)\/completion)$/);
   if (learningCompletionRoute && memberLearningMode !== null) {
     const [, tenant, child, courseId, operation, lessonId] = learningCompletionRoute;
     const bearer = request.headers.authorization;
@@ -1396,9 +1396,19 @@ const requestHandler = async (request, response) => {
     if (memberLearningMode === 'unplaced' || memberLearningMode === 'revoked' || memberLearningProgressMode === 'revoked' ||
         (child ? bearer !== 'Bearer ' + familyAccessToken || child !== fixtureStudentId || !familyReportLinked || !learningFixtureCourses.some(({ id }) => id === courseId) :
           bearer !== 'Bearer ' + studentToken || !studentFixtureAccountActive || fixtureOwnLearning.id !== courseId)) return json(404, {});
+    if (operation === 'first-unmarked-lesson') {
+      if (child) return json(404, {});
+      if (request.method !== 'GET' || path.search) return json(405, {});
+      if (memberLearningProgressMode === 'unavailable') return json(503, {});
+      const first = fixtureMemberLessons.find(({ id }) => !learningCompletionSaved.has(id));
+      response.setHeader('Cache-Control', 'no-store');
+      return json(200, first ? { state: 'FIRST_NOT_MARKED', lessonId: first.id, position: first.position } :
+        { state: 'ALL_MARKED_COMPLETE', lessonId: null, position: null });
+    }
     if (operation === 'progress') {
       if (request.method !== 'GET') return json(405, {});
       if (memberLearningProgressMode === 'unavailable') return json(503, {});
+      response.setHeader('Cache-Control', 'no-store');
       const rows = child ? [{ lessonId: fixtureMemberLessons[1].id, completedOn: '2026-11-25' }] :
         fixtureMemberLessons.flatMap(({ id }) => learningCompletionSaved.has(id) ? [learningCompletionSaved.get(id)] : []);
       return json(200, { lessonCount: fixtureMemberLessons.length, completed: memberLearningProgressMode === 'wrong-lesson' ?
@@ -1465,6 +1475,7 @@ const requestHandler = async (request, response) => {
     const rows = memberLearningMode === 'unplaced' ? [] : child ? learningFixtureCourses : [fixtureOwnLearning];
     if (!course) return json(200, rows.filter(({ id }) => id > after).slice(0, limit));
     const found = rows.find(({ id }) => id === course);
+    if (found) response.setHeader('Cache-Control', 'no-store');
     return found ? json(200, { course: found, lessons: memberLearningMode === 'broken' ?
       [fixtureMemberLessons[1], fixtureMemberLessons[0]] : fixtureMemberLessons }) : json(404, {});
   }

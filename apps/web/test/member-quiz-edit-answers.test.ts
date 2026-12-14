@@ -19,6 +19,7 @@ const member = '/api/v1/me/schools', api = '/api/v1/schools/' + school, caps = a
 const coursePath = api + '/my-learning/courses/' + course;
 const paperPath = coursePath + '/quizzes/' + quiz, attempt = paperPath + '/attempt';
 const appCourse='/workspace/'+school+'/my-learning';
+const privateHeaders = { 'cache-control': 'no-store' };
 const denied = new Error('Synthetic private refusal');
 const paper = { quiz: { id: quiz, title: 'Fictional practice quiz', state: 'PUBLISHED', revision: 4 },
   questions: Array.from({ length: 2 }, (_, i) => ({
@@ -47,8 +48,11 @@ function fixture() {
     if (url.pathname === coursePath) return courseStatus === 200 ? Response.json({
       course:{id:course,subjectLabel:'Fictional subject',title:'Original learner course',summary:'Fictional course summary',state:'PUBLISHED'},
       lessons:[{id:id(11),position:1,title:'Fictional next lesson',body:'Fictional next lesson body'}],
-    }) : new Response(null,{status:courseStatus});
-    if (url.pathname === coursePath + '/progress') return Response.json({lessonCount:1,completed:[]});
+    }, { headers: privateHeaders }) : new Response(null,{status:courseStatus});
+    if (url.pathname === coursePath + '/first-unmarked-lesson') return courseStatus === 200 ?
+      Response.json({ state:'FIRST_NOT_MARKED', lessonId:id(11), position:1 }, { headers: privateHeaders }) :
+      new Response(null, { status: courseStatus });
+    if (url.pathname === coursePath + '/progress') return Response.json({lessonCount:1,completed:[]},{headers:privateHeaders});
     assert.equal(url.pathname, paperPath);
     return Response.json({ ...paper, quiz: { ...paper.quiz, revision } });
   };
@@ -92,6 +96,13 @@ function fixture() {
       const {default: Course}=load(resolve(web,'app/workspace/[schoolId]/my-learning/page.tsx')) as
         typeof import('../app/workspace/[schoolId]/my-learning/page');
       return renderToStaticMarkup(await Course({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(searchParams)}));
+    },
+    async renderContinue(searchParams: Record<string,string>) {
+      const {default: Continue}=load(resolve(web,'app/workspace/[schoolId]/my-learning/courses/[courseId]/continue/page.tsx')) as
+        typeof import('../app/workspace/[schoolId]/my-learning/courses/[courseId]/continue/page');
+      return renderToStaticMarkup(await Continue({
+        params:Promise.resolve({schoolId:school,courseId:course}),searchParams:Promise.resolve(searchParams),
+      }));
     },
     async render(searchParams: Record<string, string | string[]>) {
       editorSelection = undefined;
@@ -199,12 +210,24 @@ test('learner returns from an exact verified quiz result to the original publish
   assert.ok(!destination.search.includes(selection)&&!destination.search.includes(quiz));
   const courseView=await f.renderCourse(query);
   assert.match(courseView,/Original learner course/);
-  assert.match(courseView,/href="#course-lesson-1">Jump to first incomplete lesson/);
+  const nextHref=courseView.match(/href="([^"]+)">Check first lesson not marked complete<[/]a>/)?.[1];
+  assert.ok(nextHref);
   assert.match(courseView,/Fictional next lesson/);
+  const next=new URL(nextHref,origin);
+  assert.equal(next.origin+next.pathname,origin+appCourse+'/courses/'+course+'/continue');
+  assert.equal(next.search,'');
   assert.deepEqual(f.calls.splice(0),[member,caps,own,coursePath,coursePath+'/progress']);
+  const checked=await f.renderContinue(Object.fromEntries(next.searchParams));
+  assert.match(checked,/Lesson 1: Fictional next lesson/);
+  assert.ok(checked.includes('href="'+appCourse+'/courses/'+course+'/lessons/'+id(11)+'">Open this focused lesson'));
+  assert.ok(checked.includes('href="'+appCourse+'?view=self&amp;course='+course+'#course-lesson-1">Go to this lesson in my course'));
+  assert.doesNotMatch(checked,/Fictional next lesson body|Confirm exact quiz submission/);
+  assert.deepEqual(f.calls.splice(0),[member,coursePath+'/first-unmarked-lesson',coursePath,coursePath+'/progress']);
   f.changeCourseStatus(404);
   await assert.rejects(f.renderCourse(query),denied);
   assert.deepEqual(f.calls.splice(0),[member,caps,own,coursePath]);
+  await assert.rejects(f.renderContinue({}),denied);
+  assert.deepEqual(f.calls.splice(0),[member,coursePath+'/first-unmarked-lesson']);
   f.setAttemptStatus(503);
   const unavailable=await f.render({selection});
   assert.match(unavailable,/The quiz result is unavailable/);
