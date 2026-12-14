@@ -451,7 +451,7 @@ test('guardian can retry an exact report when the replacement recheck temporaril
 });
 
 for (const mode of ['partial', 'ranged', 'empty', 'denied'] as const)
-  test('exact linked report after a replacement recheck: ' + mode, async ({ page, context, request }) => {
+  test('an exact linked report denies an unverified replacement recheck: ' + mode, async ({ page, context, request }) => {
     await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
     await signIn(page);
     const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
@@ -473,8 +473,7 @@ for (const mode of ['partial', 'ranged', 'empty', 'denied'] as const)
       await selected.click();
       const response = await navigation;
       await expect(page).toHaveURL(entry);
-      const recoverable = mode === 'partial' || mode === 'ranged';
-      expect(response.status()).toBe(recoverable ? 200 : 404);
+      expect(response.status()).toBe(404);
       expect(response.headers()['cache-control']).toContain('no-store');
       await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /Download PDF|Print report card|Check report availability/ })).toHaveCount(0);
@@ -486,22 +485,9 @@ for (const mode of ['partial', 'ranged', 'empty', 'denied'] as const)
 
       const recheck = [...before, childList, childDetail, { ...childList, replacementRecheck: mode }];
       expect(await reportReads(request)).toEqual(recheck);
-      const retry = page.getByRole('link', { name: 'Retry this report', exact: true });
-      const back = page.getByRole('link', { name: 'Back to released reports', exact: true });
-      if (!recoverable) {
-        await expect(retry).toHaveCount(0);
-        await expect(back).toHaveCount(0);
-      } else {
-        const panel = page.getByRole('region', { name: 'Could not verify this released report', exact: true });
-        await expect(panel).toBeVisible();
-        await expect(retry).toHaveAttribute('href', entry);
-        await expect(back).toHaveAttribute('href', family);
-        expect((await request.post(trace, { data: { replacementListOutage: false } })).ok()).toBeTruthy();
-        await retry.click();
-        await expectVerifiedCurrentRelease(page.getByRole('region', { name: 'A newer report version is available', exact: true }), report(family, 3));
-        await expect(page.getByRole('article', { name: 'Released report card' })).toHaveCount(0);
-        expect(await reportReads(request)).toEqual([...recheck, childList]);
-      }
+      await expect(page.getByRole('region', { name: 'Could not verify this released report', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Retry this report', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Back to released reports', exact: true })).toHaveCount(0);
       expect(await (await request.get(pdfTrace)).json()).toEqual(pdfBefore);
       expect(await (await request.get(availabilityTrace)).json()).toEqual(availabilityBefore);
     } finally {
