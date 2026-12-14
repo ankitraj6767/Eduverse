@@ -1427,6 +1427,7 @@ class SchoolDirectoryTest {
             f.verifyRole(publisher,"exams.marks.publish","reports.cards.publish");
             String exactStatus=years+"/terms/"+term+"/classes/"+cls+"/students/"+child+"/report-review-status";
             String preflight=exactStatus+"/preflight";
+            String draftPreview=exactStatus+"/draft-preview";
             String assignedReviewCohorts=school+"/assigned-report-review-cohorts";
             String existingReportLearners=assignedReviewCohorts+"/"+year+"/terms/"+term+"/classes/"+cls+"/existing-report-learners";
             // The new status path never uses the native review's draft- or manager-wide branch.
@@ -1522,6 +1523,48 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1))
                 .andReturn().getResponse();
             String cardId=UUID.fromString(mapper.readTree(drafted.getContentAsString()).path("id").asText()).toString();
+            mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0")).andExpect(status().isUnauthorized());
+            for(var other:java.util.List.of(publisher,author,teacher,guardian)) {
+                mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0").with(other)).andExpect(status().isForbidden());
+            }
+            mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0").with(owner)).andExpect(status().isNotFound());
+            mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0")
+                .header("X-Eduverse-Report-Version","2").with(reviewer)).andExpect(status().isBadRequest());
+            mvc.perform(draftPreviewRequest(draftPreview.replace(school,"/api/v1/schools/"+B),cardId,"1","0").with(reviewer))
+                .andExpect(status().isForbidden());
+            mvc.perform(draftPreviewRequest(draftPreview.replace("/classes/"+cls,"/classes/00000000-0000-4000-8000-000000000001"),
+                cardId,"1","0").with(reviewer)).andExpect(status().isNotFound());
+            mvc.perform(draftPreviewRequest(draftPreview,"00000000-0000-4000-8000-000000000001","1","0").with(reviewer))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.content").doesNotExist());
+            var previewResponse=mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0").with(reviewer))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.content.templateLabel").value("Ordinary Cohort Report"))
+                .andExpect(jsonPath("$.content.sections[0].kind").value("EXAM_RESULTS"))
+                .andExpect(jsonPath("$.content.sections[0].heading").value("Results"))
+                .andExpect(jsonPath("$.content.exams[0].subjectLabel").value("Ordinary Cohort Subject"))
+                .andExpect(jsonPath("$.content.exams[0].examTitle").value("Ordinary Cohort Exam"))
+                .andExpect(jsonPath("$.content.exams[0].points").value(77))
+                .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1))
+                .andReturn().getResponse();
+            var exactPreview=mapper.readTree(previewResponse.getContentAsString());
+            assertThat(exactPreview.size()).isEqualTo(9);
+            assertThat(exactPreview.path("schoolId").asText()).isEqualTo(school.substring(school.lastIndexOf('/')+1));
+            assertThat(exactPreview.path("yearId").asText()).isEqualTo(year);
+            assertThat(exactPreview.path("termId").asText()).isEqualTo(term);
+            assertThat(exactPreview.path("classId").asText()).isEqualTo(cls);
+            assertThat(exactPreview.path("studentId").asText()).isEqualTo(child);
+            assertThat(exactPreview.path("cardId").asText()).isEqualTo(cardId);
+            assertThat(exactPreview.path("currentDraftVersion").asLong()).isEqualTo(1);
+            assertThat(exactPreview.path("reviewRevision").asLong()).isZero();
+            var capturedPreview=exactPreview.path("content");
+            assertThat(capturedPreview.size()).isEqualTo(6);
+            assertThat(capturedPreview.path("studentName").isMissingNode()).isTrue();
+            assertThat(capturedPreview.path("teacherRemarks").isNull()).isTrue();
+            assertThat(capturedPreview.path("principalRemarks").isNull()).isTrue();
+            assertThat(capturedPreview.path("exams").get(0).size()).isEqualTo(6);
+            assertThat(capturedPreview.path("exams").get(0).path("examId").isMissingNode()).isTrue();
+            assertThat(capturedPreview.path("exams").get(0).path("markVersion").isMissingNode()).isTrue();
             mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0")).andExpect(status().isUnauthorized());
             mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0").with(publisher)).andExpect(status().isForbidden());
             mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","0").with(reviewer)).andExpect(status().isForbidden());
@@ -1587,6 +1630,12 @@ class SchoolDirectoryTest {
             assertThat(approved.path("review").path("reviewRevision").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").path("approvedVersion").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").hasNonNull("releasedVersion")).isFalse();
+            mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","0").with(reviewer))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.content").doesNotExist());
+            var samePreview=mvc.perform(draftPreviewRequest(draftPreview,cardId,"1","1").with(reviewer))
+                .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(mapper.readTree(samePreview.getContentAsString()))
+                .isEqualTo(((com.fasterxml.jackson.databind.node.ObjectNode)exactPreview).deepCopy().put("reviewRevision",1));
             mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0").with(reviewer))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.observedState").doesNotExist());
             mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","1").with(reviewer))
@@ -1906,6 +1955,7 @@ class SchoolDirectoryTest {
             assertThat(f.read(exactStatus,publisher)).isEqualTo(finalStatus);
             assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
             mvc.perform(get(assignedReviewCohorts).with(reviewer)).andExpect(status().isForbidden());
+            mvc.perform(draftPreviewRequest(draftPreview,cardId,"2","4").with(reviewer)).andExpect(status().isForbidden());
             mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"2","4").with(reviewer)).andExpect(status().isForbidden());
             mvc.perform(get(existingReportLearners).with(reviewer)).andExpect(status().isForbidden());
             assertThat(f.read(existingReportLearners,publisher).path("learners").size()).isEqualTo(2);
@@ -1937,6 +1987,34 @@ class SchoolDirectoryTest {
         assertThat(ReportReviewIntent.APPROVE.observe(withdrawn))
             .isEqualTo(ReportReviewObservedState.DOES_NOT_MATCH_RECORDED_STATE);
     }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder draftPreviewRequest(
+            String path,String card,String version,String revision) {
+        return get(path).header("X-Eduverse-Report-Card",card).header("X-Eduverse-Report-Version",version)
+            .header("X-Eduverse-Review-Revision",revision);
+    }
+
+    @Test
+    void assignedReviewerDraftPreviewRejectsMalformedAndOversizeCapturedFields() throws Exception {
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        var normal=json.readTree("""
+            {"templateLabel":"Synthetic only","sections":[{"kind":"ATTENDANCE_SUMMARY","heading":"Captured attendance"}],
+             "exams":[],"attendance":[{"status":"PRESENT","recordedDays":1}]}
+            """);
+        assertThat(AssignedReportDraftPreviewService.project(normal).attendance())
+            .containsExactly(new ReviewerAttendancePreview("PRESENT",1));
+        var invalid=json.readTree("""
+            {"templateLabel":"Synthetic only","sections":[{"kind":"ATTENDANCE_SUMMARY","heading":"Captured attendance"}],
+             "exams":[],"attendance":[{"status":"PRESENT","recordedDays":"1"}]}
+            """);
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->AssignedReportDraftPreviewService.project(invalid))
+            .isInstanceOf(IllegalArgumentException.class);
+        var oversized=((com.fasterxml.jackson.databind.node.ObjectNode)normal).deepCopy();
+        oversized.put("templateLabel","x".repeat(121));
+        org.assertj.core.api.Assertions.assertThatThrownBy(()->AssignedReportDraftPreviewService.project(oversized))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
 
     private static void expectExactReportPdf(org.springframework.test.web.servlet.ResultActions result) throws Exception {
         String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
