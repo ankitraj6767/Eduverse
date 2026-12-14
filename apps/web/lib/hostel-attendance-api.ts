@@ -30,6 +30,21 @@ export async function exactRoomRollCall(token:string,scope:RoomRollCallScope,aft
     .parse(await(await response(root(scope)+'/roster'+query(after),token)).json());
   return ordered(rows,after);
 }
+export class UnverifiedCurrentRoomRollCall extends Error {}
+
+// The display page needs a complete roster before it can show even an empty
+// page. Keep the independently exercised action recheck unchanged.
+export async function verifiedCurrentRoomRollCall(token:string,scope:RoomRollCallScope,after?:string){
+  const reply=await response(root(scope)+'/roster'+query(after),token);
+  try{
+    const body=await readPrivateHostelTransferJson(reply,200,16*1024);
+    const rows=z.array(hostelRollCallBed).max(HOSTEL_ATTENDANCE_PAGE+1).parse(body);
+    return ordered(rows,after);
+  }catch{
+    throw new UnverifiedCurrentRoomRollCall();
+  }
+}
+
 export class UnverifiedRoomRollCallHistory extends Error {}
 export async function exactRoomRollCallHistory(token:string,scope:RoomRollCallScope,day:string,after?:string){
   const reply=await response(root(scope)+query(after,day),token);
