@@ -65,7 +65,7 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,academicRosterReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,unmarkedAttendanceTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,academicRosterReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,unmarkedAttendanceTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,caseRevision=admission.revision,stageEventCount=caseOutcome==='ADMITTED'?caseRevision+1:0,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
   enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;academicRosterReply?:()=>Response|undefined;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;unmarkedAttendanceTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
@@ -1202,9 +1202,13 @@ for(const [description,revisions] of malformedHistoryPages){
     const context={caseListAfter:id(97),revisionAfter:'5'};
     let malformed=true;
     const f=fixture({permissions:admissionGrants,stageEventCount:50,caseRevision:49,historyReply:()=>Response.json(
-      (malformed?revisions:[6,9,12]).map(revision=>({
+      malformed ? revisions.map(revision=>({
         revision,occurredAt:stageTime(revision),previousStage:'intake',nextStage:'review',
-      })),
+      })) : Array.from({length:25},(_,index)=>{
+        const revision=6+index;
+        return {revision,occurredAt:stageTime(revision),previousStage:revision%2===0?'review':'intake',
+          nextStage:revision%2===0?'intake':'review'};
+      }),
     )});
     const unavailable=await f.admission(context);
     assert.match(unavailable,/History page temporarily unavailable/);

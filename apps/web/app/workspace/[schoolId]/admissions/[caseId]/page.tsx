@@ -128,7 +128,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
   const newerHistory = events.some((event) => event.revision > record.revision);
   const conflictingStage = events.some((event) =>
     event.revision === record.revision && event.nextStage !== record.stageKey);
-  const historyConflict = newerHistory || conflictingStage;
+  // A valid full page may stop before the current revision. With no look-ahead
+  // and a cursor before it, a terminal page must contain that atomically recorded event.
+  const missingCurrentHistory = !historyUnavailable && events.length <= CASE_PAGE && after < record.revision &&
+    !events.some((event) => event.revision === record.revision);
+  const historyConflict = newerHistory || conflictingStage || missingCurrentHistory;
   // An unavailable receipt cannot be used as proof there is no enrollment.
   const enrolled = enrollmentRead?.kind === 'loaded' ? enrollmentRead.enrolled : null;
   // Unavailable answers must not interrupt a verified enrollment handoff
@@ -185,8 +189,11 @@ export default async function AdmissionCasePage({params, searchParams}: {
         <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Retry this history page</a>
       </section> : historyConflict ? <section className="panel" aria-labelledby="case-changed">
         <h2 id="case-changed">Case status could not be verified</h2>
-        <p role="alert">{newerHistory ? 'The case and its stage history were read at different revisions.'
-          : 'The reported stage does not match the case history.'} Reload this case to see its current stage and available actions.</p>
+        {missingCurrentHistory && !newerHistory && !conflictingStage ? <>
+          <p>Current case snapshot: <strong>{record.stageLabel}</strong> · {outcomeLabels[record.outcome]}</p>
+          <p role="alert">The history page did not confirm this case’s recorded stage revision. Reload this case before continuing.</p>
+        </> : <p role="alert">{newerHistory ? 'The case and its stage history were read at different revisions.'
+          : 'The reported stage does not match the case history.'} Reload this case to see its current stage and available actions.</p>}
         <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Reload this case</a>
       </section> : <>
       <div className="academic-layout">

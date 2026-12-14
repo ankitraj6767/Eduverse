@@ -82,7 +82,9 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       const events=historyRows??(paged
         ?Array.from({length:25},(_,revision)=>approved&&revision===24
           ?{revision,previousStage:second.stageKey,nextStage:'approved',occurredAt:createdAt}
-          :{revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt}) :[]);
+          :{revision,previousStage:null,nextStage:second.stageKey,occurredAt:createdAt})
+        :[{revision:currentCase.revision,previousStage:currentCase.revision ? second.stageKey : null,
+          nextStage:currentCase.stageKey,occurredAt:createdAt}]);
       return Response.json(events.filter(event=>event.revision>Number(url.searchParams.get('after'))));
     }
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
@@ -438,6 +440,63 @@ test('an incomplete history response hides case evidence and retries the identic
       assert.deepEqual(f.calls.filter(x=>x.path===path),[requested,requested]);
     }
   }
+});
+
+test('a complete short history page that misses the current event cannot unlock the selected case',async()=>{
+  const permissions=['admissions.read','admissions.transition','admissions.decide'];
+  const query={caseListAfter:priorCursor,revisionAfter:'22',documentAfter:id(302)};
+  const previous={revision:23,previousStage:second.stageKey,nextStage:second.stageKey,occurredAt:createdAt};
+  for(const events of [[],[previous]]){
+    const f=fixture({permissions,allowMove:true,paged:true});
+    f.setHistoryFailure(Response.json(events));
+    const blocked=await f.detail(query);
+    assert.match(blocked,/Current case snapshot: <strong>Review<[/]strong> · In progress/);
+    assert.match(blocked,/history page did not confirm this case’s recorded stage revision/);
+    assert.doesNotMatch(blocked,/Synthetic move form|Synthetic enrollment form|Continue to class placement|guardian access|issued invoices|Stage history|Application form answers/);
+    const retry=renderedLink(blocked,'Reload this case');
+    // This reviewer has no separate document grant; do not retain that hint.
+    assert.deepEqual(retry,{path:root+'/'+second.id,query:{caseListAfter:priorCursor,revisionAfter:'22'}});
+    assert.deepEqual(renderedLink(blocked,'Admissions'),{path:root,query:{after:priorCursor}});
+    f.setHistoryFailure();
+    const recovered=await f.detail(retry.query);
+    assert.match(recovered,/Current stage/);
+    assert.match(recovered,/Synthetic move form/);
+    const path=caseApi+'/'+second.id+'/history';
+    assert.deepEqual(f.calls.filter(read=>read.path===path),[
+      {path,query:{limit:'25',after:'22'}},{path,query:{limit:'25',after:'22'}},
+    ]);
+  }
+});
+
+test('initial rev zero requires its event but an older full page and an exclusive current cursor remain valid',async()=>{
+  const bad=fixture({allowMove:true,permissions:['admissions.read','admissions.transition']});
+  bad.setHistoryFailure(Response.json([]));
+  assert.match(await bad.detail(),/history page did not confirm this case’s recorded stage revision/);
+  bad.setHistoryFailure();
+  assert.match(await bad.detail(),/Current stage/);
+
+  const paged=fixture({paged:true});
+  paged.setCase({...second,revision:25});
+  assert.match(await paged.detail(),/Next history page/);
+  const past=await paged.detail({revisionAfter:'25'});
+  assert.match(past,/Current stage/);
+  assert.match(past,/There are no events on this page/);
+});
+
+test('already authorized enrollment does not start a downstream handoff from missing terminal stage evidence',async()=>{
+  const permissions=['admissions.read','admissions.enroll','students.read','students.create','academics.read','academics.manage'];
+  const enrollmentResult={caseId:second.id,studentId:id(340),studentNumber:'EXACT-ENROLLED',enrolledAt:createdAt};
+  const f=fixture({permissions,approved:true,enrollmentResult});
+  f.setHistoryFailure(Response.json([], {status:200}));
+  const blocked=await f.detail({caseListAfter:priorCursor,revisionAfter:'0'});
+  assert.match(blocked,/Current case snapshot: <strong>Approved<[/]strong> · Approved/);
+  assert.match(blocked,/history page did not confirm this case’s recorded stage revision/);
+  assert.doesNotMatch(blocked,/EXACT-ENROLLED|Enrollment recorded|Continue to class placement|Synthetic enrollment form|issued invoices|guardian access/);
+  f.setHistoryFailure();
+  const recovered=await f.detail({caseListAfter:priorCursor,revisionAfter:'0'});
+  assert.match(recovered,/EXACT-ENROLLED|Continue to class placement/);
+  assert.match(recovered,/Continue to class placement/);
+  assert.doesNotMatch(recovered,/Synthetic enrollment form/);
 });
 
 test('definitive denial of a selected history page is not turned into a neutral retry',async()=>{

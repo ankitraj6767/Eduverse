@@ -50,7 +50,9 @@ function fixture({status=cleanUnavailable,role=true,gateStatus=200,availabilityS
       stages:[{key:'intake',label:'Intake',entryPoint:true,outcome:'OPEN'},
         {key:'approved',label:'Approved',entryPoint:false,outcome:'ADMITTED'}],
       transitions:[{fromStage:'intake',toStage:'approved'}]});
-    if(path===exact+'/history')return Response.json([]);
+    if(path===exact+'/history')return Response.json([
+      {revision:0,previousStage:null,nextStage:'intake',occurredAt:'2026-11-27T00:00:00Z'},
+    ]);
     if(path===exact+'/form-answers')return new Response(null,{status:404});
     if(path===gate)return gateStatus===200?Response.json({enabled:true}):new Response(null,{status:gateStatus});
     if(path===list){

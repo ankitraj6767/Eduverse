@@ -53,7 +53,8 @@ const cursor=firstPage[23].id;
 assert.equal(firstPage.length,25);
 function fixture(opts:Partial<Options>={}){
   const state:Options={actor:token,permissions:grants,statusCase:200,statusEnrollment:200,caseData:record,enrollmentData:enrolled,
-    list:null,invoiceStatus:200,detail:invoiceDetail,integrityStatus:200,ledger:ledgerView(),historyRows:[],...opts};
+    list:null,invoiceStatus:200,detail:invoiceDetail,integrityStatus:200,ledger:ledgerView(),
+    historyRows:[{revision:record.revision,previousStage:'review',nextStage:record.stageKey,occurredAt:enrolledDate}],...opts};
   const calls:string[]=[],g=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async (url,init)=>{
     assert.ok(url instanceof URL);
@@ -245,6 +246,7 @@ test('fresh school and all current directory grants plus exact current enrollmen
   }
   assert.doesNotMatch(await fixture({permissions:['admissions.read','fees.read']}).admission(),/Review this student.*issued invoices/);
   assert.doesNotMatch(await fixture({statusEnrollment:202}).admission(),/Review this student.*issued invoices/);
+  assert.doesNotMatch(await fixture({historyRows:[]}).admission(),/Review this student.*issued invoices/);
   assert.doesNotMatch(await fixture({historyRows:[{revision:5,previousStage:'review',nextStage:'approved',occurredAt:enrolledDate}]}).admission(),
     /Review this student.*issued invoices/);
   const deniedDirectory=fixture({list:new Response('Never render foreign directory denial',{status:403})});

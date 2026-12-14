@@ -134,9 +134,14 @@ test('conflicting current history cannot open enrollment or expose an enrolled h
   f.reply(()=>new Response(null,{status:404}));
   const older={...matchingHistory[0],revision:1,previousStage:'inquiry',nextStage:'review'};
   f.history([older]);
-  const olderPage=await f.render({documentAfter});
-  assert.match(olderPage,/Synthetic enroll control/);
-  assert.doesNotMatch(olderPage,/Case status could not be verified/);
+  const incompletePage=await f.render({documentAfter});
+  assert.match(incompletePage,/history page did not confirm this case’s recorded stage revision/);
+  assert.doesNotMatch(incompletePage,/Synthetic enroll control|Continue to class placement/);
+
+  f.history([older,...matchingHistory]);
+  const completePage=await f.render({documentAfter});
+  assert.match(completePage,/Synthetic enroll control/);
+  assert.doesNotMatch(completePage,/Case status could not be verified/);
   const allowedCalls=[...f.calls].sort();
 
   const contradicted={...matchingHistory[0],nextStage:'declined'};
