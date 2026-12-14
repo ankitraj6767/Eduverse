@@ -40,8 +40,17 @@ async function request(...args: Parameters<typeof response>) {
 export async function schoolBrand(slug: string) {
   return brandSchema.parse(await request('/api/v1/public/schools/' + encodeURIComponent(slug)));
 }
-export async function memberships(token: string) {
-  return z.array(membershipSchema).parse(await request('/api/v1/me/schools', token));
+export class IncompleteMembershipResponse extends Error {
+  constructor() { super('Incomplete school memberships response'); }
+}
+
+export async function memberships(token: string, options?: {requireCompleteResponse?: boolean}) {
+  const result = await response('/api/v1/me/schools', token);
+  if (options?.requireCompleteResponse && (result.status !== 200 || result.headers.has('Content-Range'))) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteMembershipResponse();
+  }
+  return z.array(membershipSchema).parse(await result.json());
 }
 export const DIRECTORY_LIMIT = 24;
 export async function students(token: string, schoolId: string, cursor: string) {

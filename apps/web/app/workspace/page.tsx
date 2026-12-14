@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ApiError, memberships } from '../../lib/api';
+import { ApiError, IncompleteMembershipResponse, memberships } from '../../lib/api';
 import { sessionToken } from '../../lib/auth';
 import { schoolIdSchema } from '../../lib/contracts';
 import { EduverseMark } from '../mark';
@@ -14,10 +14,11 @@ export default async function Workspace({ searchParams }: { searchParams: Promis
   let schools: Awaited<ReturnType<typeof memberships>> | null = null;
   let accessCheckRetry: string | undefined;
   if (token) {
-    try { schools = await memberships(token); }
+    try { schools = await memberships(token, {requireCompleteResponse: hint.success}); }
     catch (error) {
       if (!(error instanceof ApiError && error.status === 401)) {
-        if (!hint.success || !((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+        if (!hint.success || !(error instanceof IncompleteMembershipResponse ||
+            (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
             (error instanceof DOMException && error.name === 'TimeoutError'))) throw error;
         // This opaque chooser hint is navigation only; fresh membership
         // still has to be established before any school link is shown.

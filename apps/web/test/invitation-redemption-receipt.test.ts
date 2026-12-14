@@ -215,6 +215,36 @@ test('a temporary membership failure after verified redemption retains only a ma
   }
 });
 
+test('a partial membership reply after redemption cannot select a school or claim there are none',async()=>{
+  for (const first of [
+    Response.json([], {status:206}),
+    Response.json([selectedSchool], {headers:{'Content-Range':'items 0-0/2'}}),
+  ]) {
+    const f = fixture(new Response(null,{status:204}), {membershipReplies:[
+      first, Response.json([otherSchool,selectedSchool]),
+    ]});
+    await assert.rejects(f.submit(),f.redirected);
+    const handoff = new URL(f.landings[0]!,origin);
+    const html = await f.workspace(handoff.searchParams.get('joined')??undefined);
+    assert.match(html, /School access could not be checked/);
+    assert.doesNotMatch(html, /Selected school|Synthetic selected school|Synthetic other school|No schools are linked|name="token"|href="\/join-school"/);
+    assert.ok(!html.includes(code));
+    assert.deepEqual(f.fetches,[exact,member]);
+    const retry = html.match(/href="([^"]+)">Check school access again<[/]a>/)?.[1];
+    assert.equal(retry,handoff.pathname+handoff.search);
+    const restored = await f.workspace(new URL(retry!,origin).searchParams.get('joined')??undefined);
+    assert.match(restored,/>Selected school<[/]span>/);
+    assert.ok(restored.indexOf(selectedSchool.displayName)<restored.indexOf(otherSchool.displayName));
+    assert.deepEqual(f.fetches,[exact,member,member]);
+  }
+
+  const empty = fixture(new Response(null,{status:204}),{memberships:[]});
+  const html = await empty.workspace(school);
+  assert.match(html,/No schools are linked yet/);
+  assert.doesNotMatch(html,/Selected school|Check school access again/);
+  assert.deepEqual(empty.fetches,[member]);
+});
+
 test('the manual chooser check never establishes membership or catches invalid scope, denial or malformed data',async()=>{
   const revoked=fixture(new Response(null,{status:204}),{membershipReplies:[
     new Response(null,{status:503}),Response.json([otherSchool]),
