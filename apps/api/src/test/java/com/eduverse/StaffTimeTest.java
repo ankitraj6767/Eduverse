@@ -39,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class StaffTimeTest {
     private static final UUID CEDAR=id(1),WILLOW=id(2),OFF=id(3),EDGE=id(4),RACE=id(5),WAIT=id(6),CLOCK=id(7);
+    private static final UUID HISTORY=id(8);
     private static final String STAFF="staff-time-synth-operator",PEER="staff-time-synth-peer",LEAVE="staff-time-synth-leave";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -47,7 +48,7 @@ class StaffTimeTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(CEDAR,WILLOW,OFF,EDGE,RACE,WAIT,CLOCK)){
+        for(var school:List.of(CEDAR,WILLOW,OFF,EDGE,RACE,WAIT,CLOCK,HISTORY)){
             execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values('%s','synthetic-staff-time-%s','Synthetic school','#123456','%s','en-IN',false)"
                 .formatted(school,school.toString().substring(32),school.equals(EDGE)?"Etc/GMT+12":"Asia/Kolkata"));
             grant(school,STAFF,"staff_time.self",10);grant(school,PEER,"staff_time.self",11);
@@ -223,6 +224,57 @@ class StaffTimeTest {
         act(get(path),STAFF).andExpect(status().isForbidden());
         assertThat(punches(WAIT)).isOne();
         assertThat(audits(WAIT)).isOne();
+    }
+
+    @Test
+    void recordedDaysListsOnlyOwnRecordedDatesInTheCurrentSchoolWindow()throws Exception{
+        var zone=clockSafeZone();
+        execute("update school set timezone='%s' where id='%s'".formatted(zone,HISTORY));
+        var today=today(HISTORY);
+        var current=today;
+        var earliest=today.minusDays(30);
+        var middle=today.minusDays(12);
+        String path=base(HISTORY)+"/recorded-days";
+        assertThat(body(act(get(path),STAFF).andExpect(status().isOk()))).isEqualTo(json.readTree("""
+            {"schoolToday":"%s","days":[]}
+            """.formatted(today)));
+        seedHistoricalCheckIn(HISTORY,STAFF,current,zone,51);
+        seedHistoricalCheckIn(HISTORY,STAFF,earliest,"America/New_York",53);
+        seedHistoricalCheckIn(HISTORY,STAFF,earliest.minusDays(1),zone,55);
+        seedHistoricalCheckIn(HISTORY,STAFF,current.plusDays(1),zone,57);
+        seedHistoricalCheckIn(HISTORY,PEER,middle,zone,59);
+        var beforePunches=punches(HISTORY);
+        var beforeAudits=audits(HISTORY);
+
+        assertThat(body(act(get(path),STAFF).andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(header().string("Cache-Control","no-store")))).isEqualTo(json.readTree("""
+            {"schoolToday":"%s","days":["%s","%s"]}
+            """.formatted(today,current,earliest)));
+        assertThat(body(act(get(path),PEER).andExpect(status().isOk()))).isEqualTo(json.readTree("""
+            {"schoolToday":"%s","days":["%s"]}
+            """.formatted(today,middle)));
+        act(get(day(HISTORY,earliest)),STAFF).andExpect(status().isOk())
+            .andExpect(jsonPath("$.day").value(earliest.toString()))
+            .andExpect(jsonPath("$.timezone").value("America/New_York"));
+        act(get(day(HISTORY,earliest.minusDays(1))),STAFF).andExpect(status().isNotFound());
+        act(get(base(WILLOW)+"/recorded-days"),STAFF).andExpect(status().isOk())
+            .andExpect(jsonPath("$.days").isEmpty());
+        act(get(base(OFF)+"/recorded-days"),STAFF).andExpect(status().isForbidden());
+        act(get(path),LEAVE).andExpect(status().isForbidden());
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+
+        execute("delete from membership_role where school_id='%s' and subject='%s'".formatted(HISTORY,STAFF));
+        act(get(path),STAFF).andExpect(status().isForbidden()).andExpect(jsonPath("$.days").doesNotExist());
+        assertThat(punches(HISTORY)).isEqualTo(beforePunches);
+        assertThat(audits(HISTORY)).isEqualTo(beforeAudits);
+    }
+
+    private static void seedHistoricalCheckIn(UUID school,String actor,LocalDate day,String zone,int tail)throws Exception{
+        execute("""
+            insert into school_staff_time_punch(school_id,staff_subject,school_day,day_id,timezone,action,operation_id,occurred_at)
+            values('%s','%s','%s','%s','%s','CHECK_IN','%s',(timestamp '%s 12:00:00' at time zone '%s'))
+            """.formatted(school,actor,day,id(tail),zone,id(tail+1),day,zone));
     }
 
     private static List<String> fieldNames(JsonNode node){

@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
@@ -30,6 +31,10 @@ class SchoolStaffTime {
     @GetMapping("/capabilities")
     ResponseEntity<StaffTimeCapability> capabilities(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school){
         return response(HttpStatus.OK,service.capabilities(SchoolDirectory.subject(jwt),school));
+    }
+    @GetMapping("/recorded-days")
+    ResponseEntity<StaffTimeRecordedDays> recordedDays(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school){
+        return response(HttpStatus.OK,service.recordedDays(SchoolDirectory.subject(jwt),school));
     }
     @GetMapping(DAY)
     ResponseEntity<OwnStaffTimeDay> own(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
@@ -59,6 +64,8 @@ record StaffTimeOperation(@NotNull UUID operationId){
     @JsonAnySetter void unexpected(String ignored,JsonNode value){throw new IllegalArgumentException("Unexpected time record field");}
 }
 record StaffTimeCapability(boolean enabled,LocalDate schoolToday,String timezone){}
+record StaffTimeRecordedDays(LocalDate schoolToday,List<LocalDate> days){}
+record StaffTimeHistoryWindow(LocalDate schoolToday,String timezone){}
 record OwnStaffTimeDay(UUID id,LocalDate day,String timezone,String state,OffsetDateTime checkedInAt,
     @JsonInclude(JsonInclude.Include.ALWAYS) OffsetDateTime checkedOutAt){}
 record StaffTimeReceipt(UUID id,UUID operationId,LocalDate day,String action,OffsetDateTime occurredAt){}
@@ -86,6 +93,31 @@ class SchoolStaffTimeService {
         var clock=clock(zone);
         schools.require(actor,school,SELF);
         return new StaffTimeCapability(true,clock.schoolDay(),zone);
+    }
+
+    @Transactional(readOnly=true)
+    StaffTimeRecordedDays recordedDays(String actor,UUID school){
+        access(actor,school);
+        var window=historyWindow(school);
+        bindActor(actor);
+        // One CHECK_IN is possible per school/account/date. No absent dates or alternate subject.
+        var days=scope("""
+            select school_day from school_staff_time_punch
+            where school_id=:school and staff_subject=:actor and action='CHECK_IN'
+              and school_day between :earliest and :today
+            order by school_day desc
+            """,actor,school).param("earliest",window.schoolToday().minusDays(30))
+            .param("today",window.schoolToday()).query(LocalDate.class).list();
+        schools.require(actor,school,SELF);
+        if(!window.equals(historyWindow(school)))throw conflict();
+        return new StaffTimeRecordedDays(window.schoolToday(),List.copyOf(days));
+    }
+    private StaffTimeHistoryWindow historyWindow(UUID school){
+        return db.sql("""
+            select (clock_timestamp() at time zone timezone)::date as school_today,timezone
+            from school where id=:school and active
+            """).param("school",school).query(StaffTimeHistoryWindow.class).optional()
+            .orElseThrow(SchoolStaffTimeService::forbidden);
     }
 
     @Transactional(readOnly=true)

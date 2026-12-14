@@ -28,6 +28,34 @@ paths:
                   schoolToday: {type: string, format: date}
                   timezone: {type: string, description: Current school IANA zone}
         '403': {$ref: '#/components/responses/Denied'}
+  /api/v1/schools/{school}/my-staff-time/recorded-days:
+    parameters: [{$ref: '#/components/parameters/School'}]
+    get:
+      operationId: listOwnRecordedStaffTimeDays
+      description: >-
+        Exact own recorded check-in dates from the active school's today through 30 school-local dates
+        ago, newest first. Only dates with a recorded check-in are returned. Missing dates do not mean
+        absence or any attendance status. No other operator, hours, completeness or payroll data.
+      responses:
+        '200':
+          description: Recorded dates for the authenticated account, possibly empty.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolToday, days]
+                properties:
+                  schoolToday: {type: string, format: date}
+                  days:
+                    type: array
+                    maxItems: 31
+                    uniqueItems: true
+                    items: {type: string, format: date}
+        '401': {description: Authentication required.}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: School-local date or timezone changed during the read; no dates returned.}
   /api/v1/schools/{school}/my-staff-time/days/{day}:
     parameters: [{$ref: '#/components/parameters/School'}, {$ref: '#/components/parameters/Day'}]
     get:
