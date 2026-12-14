@@ -98,6 +98,7 @@ part 'staff_exam_schedule_view.dart';
 part 'staff_recorded_marks_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
+part 'staff_report_review_view.dart';
 part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
@@ -155,6 +156,7 @@ enum _WorkspaceArea {
   staffRecordedMarks,
   staffGradeScales,
   staffReportTemplates,
+  staffReportReview,
   reportCards,
   linkedReportCards,
   calendar,
@@ -384,6 +386,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _curriculumObjectives = GlobalKey<_CurriculumObjectivesViewState>();
   final _memberLibrary = GlobalKey<_LibraryWorkspaceEntryState>();
   final _schoolCalendar = GlobalKey<_SchoolCalendarViewState>();
+  final _staffReportReview = GlobalKey<_StaffReportReviewViewState>();
   bool _showInvite = false;
   bool _inviteAccepted = false;
   final _inviteForm = GlobalKey<_SchoolInviteFormState>();
@@ -585,6 +588,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _libraryLoans = null;
       } else if (_attendanceChild != null) {
         _attendanceChild = null;
+      } else if (_staffReportReview.currentState?._back() ?? false) {
+        return;
       } else if (_reportAvailability != null) {
         _reportAvailability = null;
       } else if (_reportCard != null) {
@@ -829,6 +834,11 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.staffReportReview => _StaffReportReviewView(
+                  key: _staffReportReview,
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.reportCards => _reportCardsPage(
                   school,
                   guardian: false,
@@ -1089,6 +1099,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   staffReportTemplates: () => setState(
                     () => _area = _WorkspaceArea.staffReportTemplates,
                   ),
+                  staffReportReview: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadStaffReportReview &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.staffReportReview);
+                    }
+                  },
                   reportCards: () =>
                       setState(() => _area = _WorkspaceArea.reportCards),
                   linkedReportCards: () =>

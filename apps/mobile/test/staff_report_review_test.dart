@@ -1,0 +1,342 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
+import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Offset, Scrollable;
+
+import 'my_children_test.dart' show activeMember, membershipPath;
+import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+
+const _tile = 'Assigned report review';
+const _root = '/api/v1/schools/$schoolId';
+const _cohorts = '$_root/assigned-report-review-cohorts';
+const _year = '82de3719-2e7f-4cb4-9cd5-223d06f0b825';
+const _term = '7891ab15-14b0-438d-b087-f68df2431e04';
+const _classId = 'ac4d1519-7e67-452b-8d2b-7344320519d3';
+const _learners =
+    '$_cohorts/$_year/terms/$_term/classes/$_classId/existing-report-learners';
+const _approve = 'reports.cards.approve';
+const _publish = 'reports.cards.publish';
+
+String _learner(int n) =>
+    'dc72a4ad-2d28-415f-8d2a-${n.toString().padLeft(12, '0')}';
+String _status(int n) =>
+    '$_root/academic-years/$_year/terms/$_term/classes/$_classId/students/'
+    '${_learner(n)}/report-review-status';
+
+Map<String, Object?> _member(String grant) => {
+  ...activeMember,
+  'permissions': [grant],
+};
+const _scope = {
+  'schoolId': schoolId,
+  'yearId': _year,
+  'termId': _term,
+  'classId': _classId,
+};
+Map<String, Object?> _cohort() => {
+  ..._scope,
+  'cursor': '$_term~$_classId',
+  'yearLabel': 'Synthetic year',
+  'termLabel': 'Synthetic term',
+  'classLabel': 'Example class',
+  'section': 'B',
+};
+Map<String, Object?> _page(Iterable<int> ids) => {
+  ..._scope,
+  'learners': [
+    for (final n in ids)
+      {'studentId': _learner(n), 'displayName': 'Example learner $n'},
+  ],
+};
+Map<String, Object?> _recorded(int n) => {
+  ..._scope,
+  'studentId': _learner(n),
+  'cardId': 'bcb1254f-f9fb-430c-b34f-9d7a0424ae14',
+  'currentDraftVersion': 4,
+  'reviewRevision': 5,
+  'approvedVersion': 3,
+  'releasedVersion': null,
+};
+
+class _PrivateAdapter extends DirectoryAdapter {
+  _PrivateAdapter(super.reply);
+  bool validPrivate = true;
+  String? raw;
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path == membershipPath) {
+      return super.fetch(options, data, cancel);
+    }
+    requests.add(options);
+    final (code, body) = await reply(options);
+    return ResponseBody.fromString(
+      raw ?? jsonEncode(body),
+      code,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        if (validPrivate) 'cache-control': ['no-store'],
+      },
+    );
+  }
+
+  List<RequestOptions> get reviewRequests =>
+      requests.where((r) => r.path != membershipPath).toList();
+}
+
+void main() {
+  late WorkspaceSession session;
+  late SchoolDirectory directory;
+  late Dio dio;
+
+  setUp(() {
+    dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    directory = SchoolDirectory(dio, session);
+  });
+
+  tearDown(() {
+    session.dispose();
+    dio.close(force: true);
+  });
+
+  Future<void> signIn(_PrivateAdapter adapter) async {
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+  }
+
+  Future<void> mount(WidgetTester tester, _PrivateAdapter adapter) async {
+    await signIn(adapter);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(activeMember['displayName'] as String));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapVisible(WidgetTester tester, String label) async {
+    final target = find.text(label).hitTestable();
+    for (var step = 0; step < 35 && target.evaluate().isEmpty; step++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+      await tester.pumpAndSettle();
+    }
+    expect(target, findsOneWidget, reason: 'Missing workspace action: $label');
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'assigned report review opens exact routes, pages and Back reread',
+    (tester) async {
+      final adapter = _PrivateAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [_member(_approve)]),
+          _cohorts => (200, [_cohort()]),
+          _learners when r.queryParameters['after'] == _learner(15) => (
+            200,
+            _page([16]),
+          ),
+          _learners when r.queryParameters['after'] == null => (
+            200,
+            _page(List.generate(15, (i) => i + 1)),
+          ),
+          _ when r.path == _status(16) => (200, _recorded(16)),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      expect(adapter.reviewRequests, isEmpty);
+      await tapVisible(tester, _tile);
+      expect(adapter.reviewRequests.map((r) => r.path), [_cohorts]);
+      await tapVisible(tester, 'Example class · B');
+      expect(adapter.reviewRequests.map((r) => r.path), [_cohorts, _learners]);
+      await tapVisible(tester, 'Next page');
+      expect(adapter.reviewRequests.last.queryParameters, {
+        'limit': 15,
+        'after': _learner(15),
+      });
+      await tapVisible(tester, 'Example learner 16');
+      expect(adapter.reviewRequests.last.path, _status(16));
+      expect(find.text('Recorded report review status'), findsOneWidget);
+      expect(find.text('Approved version'), findsOneWidget);
+      expect(find.text(_learner(16)), findsNothing);
+      expect(find.text('Publish'), findsNothing);
+      await tapVisible(tester, 'Back to report learners');
+      expect(adapter.reviewRequests.last.path, _learners);
+      expect(
+        adapter.reviewRequests.last.queryParameters['after'],
+        _learner(15),
+      );
+      expect(find.text('Example learner 16'), findsOneWidget);
+      await tapVisible(tester, 'Back to report cohorts');
+      expect(adapter.reviewRequests.last.path, _cohorts);
+      expect(
+        adapter.reviewRequests.every(
+          (r) =>
+              r.method == 'GET' &&
+              !r.followRedirects &&
+              r.headers['Cache-Control'] == 'no-store',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'explicit native reads bind canonical complete scope and fresh exact role',
+    () async {
+      var grant = _publish;
+      var learnerPage = _page([1]);
+      var recheck = _recorded(1);
+      var code = 200;
+      final adapter = _PrivateAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [_member(grant)]),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, learnerPage),
+          _ when r.path == _status(1) => (code, recheck),
+          _ => (404, null),
+        },
+      );
+      await signIn(adapter);
+      final school = SchoolMembership.fromJson(_member(_publish));
+      final added = SchoolMembership.fromJson(_member('reports.cards.draft'));
+      expect(added.canReadStaffReportReview, isFalse);
+      await expectLater(
+        directory.staffReportReviewCohorts(added, cancel: CancelToken()),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.requests, isEmpty);
+      final cohorts = await directory.staffReportReviewCohorts(
+        school,
+        cancel: CancelToken(),
+      );
+      final cohort = cohorts.rows.single;
+      final page = await directory.staffReportReviewLearners(
+        school,
+        cohort,
+        cancel: CancelToken(),
+      );
+      learnerPage = {
+        ..._page([1]),
+        'classId': _learner(9),
+      };
+      await expectLater(
+        directory.staffReportReviewLearners(
+          school,
+          cohort,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      learnerPage = _page([1, 1]);
+      await expectLater(
+        directory.staffReportReviewLearners(
+          school,
+          cohort,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      learnerPage = _page([1]);
+      Future<StaffReviewPointers> read() => directory.staffReportReviewStatus(
+        school,
+        cohort,
+        page.rows.single,
+        cancel: CancelToken(),
+      );
+      expect(await read(), (
+        draft: 4,
+        revision: 5,
+        approved: 3,
+        released: null,
+      ));
+      recheck = {...recheck, 'studentId': _learner(2)};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      recheck = _recorded(1);
+      adapter.raw = jsonEncode(recheck).replaceFirst(
+        '"approvedVersion":3',
+        '"approvedVersion":1,"approvedVersion":3',
+      );
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.raw = null;
+      adapter.validPrivate = false;
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.validPrivate = true;
+      code = 206;
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      code = 403;
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      final dispatched = adapter.reviewRequests.length;
+      grant =
+          _approve; // An unrelated newly held role cannot replace the visit's grant.
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.reviewRequests, hasLength(dispatched));
+    },
+  );
+
+  testWidgets(
+    'no stale report projection after denial or late protected read',
+    (tester) async {
+      Completer<(int, Object?)>? pending;
+      var status = 200;
+      final adapter = _PrivateAdapter((r) {
+        if (r.path == _status(1)) {
+          final wait = pending;
+          if (wait != null) return wait.future;
+          return (status, _recorded(1));
+        }
+        return switch (r.path) {
+          membershipPath => (200, [_member(_publish)]),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ => (404, null),
+        };
+      });
+      await mount(tester, adapter);
+      await tapVisible(tester, _tile);
+      await tapVisible(tester, 'Example class · B');
+      await tapVisible(tester, 'Example learner 1');
+      expect(find.text('Recorded report review status'), findsOneWidget);
+      status = 403;
+      await tapVisible(tester, 'Refresh report review status');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Approved version'), findsNothing);
+      expect(find.text('Example learner 1'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      await tapVisible(tester, 'Back to report learners');
+      pending = Completer<(int, Object?)>();
+      await tester.tap(find.text('Example learner 1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(adapter.reviewRequests.last.path, _status(1));
+      session.suspendProtectedReads();
+      await tester.pump();
+      pending.complete((200, _recorded(1)));
+      await tester.pumpAndSettle();
+      expect(find.text('Approved version'), findsNothing);
+      expect(find.text('Example learner 1'), findsNothing);
+    },
+  );
+}

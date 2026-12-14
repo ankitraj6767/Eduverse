@@ -18,6 +18,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffGradeScales,
     required this.staffRecordedMarks,
     required this.staffReportTemplates,
+    required this.staffReportReview,
     required this.reportCards,
     required this.linkedReportCards,
     required this.calendar,
@@ -80,6 +81,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffGradeScales;
   final VoidCallback staffRecordedMarks;
   final VoidCallback staffReportTemplates;
+  final VoidCallback staffReportReview;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
   final VoidCallback calendar;
@@ -282,6 +284,14 @@ class _SchoolTools extends StatelessWidget {
               'Read configured template versions and ordered headings.',
           allowed: true,
           open: staffReportTemplates,
+        ),
+      if (school.canReadStaffReportReview)
+        _tool(
+          icon: Icons.fact_check_outlined,
+          label: 'Assigned report review',
+          description: 'Check recorded report versions for an assigned class.',
+          allowed: true,
+          open: staffReportReview,
         ),
       _tool(
         icon: Icons.event_available_outlined,

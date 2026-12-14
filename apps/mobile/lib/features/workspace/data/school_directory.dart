@@ -129,6 +129,7 @@ part 'staff_exam_schedule.dart';
 part 'staff_recorded_marks.dart';
 part 'staff_grade_scales.dart';
 part 'staff_report_templates.dart';
+part 'staff_report_review.dart';
 part 'released_report_cards.dart';
 part 'report_card_availability.dart';
 part 'school_calendar.dart';
@@ -288,6 +289,9 @@ class SchoolMembership {
       permissions.contains('exams.marks.approve') ||
       permissions.contains('exams.marks.publish');
   bool get canReadStaffGradeScales => permissions.contains('exams.manage');
+  bool get canReadStaffReportReview =>
+      permissions.contains('reports.cards.approve') ||
+      permissions.contains('reports.cards.publish');
   bool get canReadStaffReportTemplates =>
       permissions.contains('reports.cards.template') ||
       permissions.contains('reports.cards.draft');
