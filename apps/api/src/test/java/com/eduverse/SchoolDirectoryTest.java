@@ -1,6 +1,10 @@
 package com.eduverse;
 
 import java.sql.DriverManager;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -1138,7 +1142,8 @@ class SchoolDirectoryTest {
         var registrar=jwt().jwt(j->j.subject(registrarSubject).claim("email",registrarEmail).claim("email_verified",true));
         var teacher=jwt().jwt(j->j.subject("ordinary-cohort-attendance").claim("email","cohort-attendance@example.test")
             .claim("email_verified",true));
-        var author=jwt().jwt(j->j.subject("ordinary-cohort-author").claim("email","cohort-author@example.test")
+        final String authorSubject="ordinary-cohort-author";
+        var author=jwt().jwt(j->j.subject(authorSubject).claim("email","cohort-author@example.test")
             .claim("email_verified",true));
         class Fixture {
             com.fasterxml.jackson.databind.JsonNode write(String method,String path,
@@ -1705,10 +1710,22 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.length()").value(0));
             String release="{\"action\":\"RELEASE\",\"version\":1,\"expectedReviewRevision\":1}";
             f.write("PUT",reviewPath,author,release,403);
+            // Observe V1 between the exact transitions: audit rows themselves carry no version.
+            UUID auditSchool=UUID.fromString(school.substring(school.lastIndexOf('/')+1));
+            UUID auditCard=UUID.fromString(cardId), auditLearner=UUID.fromString(child);
+            var expectedDraft=Map.entry("reports.cards.draft-version-created",authorSubject);
+            var expectedApproval=Map.entry("reports.cards.approve",reviewerSubject);
+            var beforeReleaseAudit=firstReportAudit(auditSchool,auditCard,auditLearner);
+            assertThat(beforeReleaseAudit).extracting(FirstReportAudit::attribution)
+                .containsExactlyInAnyOrder(expectedDraft,expectedApproval);
             var released=f.write("PUT",reviewPath,publisher,release,200);
             assertThat(released.path("review").path("reviewRevision").asLong(-1)).isEqualTo(2);
             assertThat(released.path("review").path("releasedVersion").asLong(-1)).isEqualTo(1);
             assertThat(released.path("current").path("id").asText()).isEqualTo(cardId);
+            var afterReleaseAudit=firstReportAudit(auditSchool,auditCard,auditLearner);
+            assertThat(afterReleaseAudit).extracting(FirstReportAudit::attribution)
+                .containsExactlyInAnyOrder(expectedDraft,expectedApproval,Map.entry("reports.cards.release",publisherSubject));
+            assertThat(afterReleaseAudit).containsAll(beforeReleaseAudit);
             for(var actor:java.util.List.of(reviewer,publisher)) {
                 var observed=mvc.perform(get(reviewPath).with(actor)).andExpect(status().isOk())
                     .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
@@ -1984,6 +2001,36 @@ class SchoolDirectoryTest {
         }
     }
 
+
+    private record FirstReportAudit(String action,String actor,OffsetDateTime occurredAt) {
+        Map.Entry<String,String> attribution() { return Map.entry(action,actor); }
+    }
+
+    private static List<FirstReportAudit> firstReportAudit(UUID school,UUID card,UUID learner) throws Exception {
+        // Migration-owner inspection is confined to the disposable PostgreSQL fixture, not an app permission.
+        try(var observer=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+                System.getenv("EDU_MIGRATION_PASSWORD"))) {
+            observer.setReadOnly(true);
+            try(var check=observer.prepareStatement("""
+                    select action,actor_subject,occurred_at from audit_event
+                    where school_id=? and resource_id=? and target_resource_id=?
+                      and action in ('reports.cards.draft-version-created','reports.cards.approve','reports.cards.release')
+                    """)) {
+                check.setObject(1,school);
+                check.setObject(2,card);
+                check.setObject(3,learner);
+                try(var rows=check.executeQuery()) {
+                    var observed=new ArrayList<FirstReportAudit>();
+                    while(rows.next()) {
+                        var occurredAt=rows.getObject(3,OffsetDateTime.class);
+                        assertThat(occurredAt).isNotNull();
+                        observed.add(new FirstReportAudit(rows.getString(1),rows.getString(2),occurredAt));
+                    }
+                    return List.copyOf(observed);
+                }
+            }
+        }
+    }
 
     private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder reportPreflight(
             String path,String intent,String card,String version,String revision) {
