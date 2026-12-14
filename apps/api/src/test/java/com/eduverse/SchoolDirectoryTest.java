@@ -1426,6 +1426,7 @@ class SchoolDirectoryTest {
             f.verifyRole(reviewer,"exams.marks.approve","reports.cards.approve");
             f.verifyRole(publisher,"exams.marks.publish","reports.cards.publish");
             String exactStatus=years+"/terms/"+term+"/classes/"+cls+"/students/"+child+"/report-review-status";
+            String preflight=exactStatus+"/preflight";
             String assignedReviewCohorts=school+"/assigned-report-review-cohorts";
             String existingReportLearners=assignedReviewCohorts+"/"+year+"/terms/"+term+"/classes/"+cls+"/existing-report-learners";
             // The new status path never uses the native review's draft- or manager-wide branch.
@@ -1521,6 +1522,22 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1))
                 .andReturn().getResponse();
             String cardId=UUID.fromString(mapper.readTree(drafted.getContentAsString()).path("id").asText()).toString();
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0")).andExpect(status().isUnauthorized());
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0").with(publisher)).andExpect(status().isForbidden());
+            mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","0").with(reviewer)).andExpect(status().isForbidden());
+            mvc.perform(reportPreflight(preflight,"WITHDRAW",cardId,"1","0").with(publisher)).andExpect(status().isBadRequest());
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0")
+                .header("X-Eduverse-Report-Review-Intent","RELEASE").with(reviewer)).andExpect(status().isBadRequest());
+            var observation=mapper.createObjectNode().put("schoolId",school.substring(school.lastIndexOf('/')+1))
+                .put("yearId",year).put("termId",term).put("classId",cls).put("studentId",child).put("cardId",cardId)
+                .put("currentDraftVersion",1).put("reviewRevision",0).put("intent","APPROVE")
+                .put("observedState","MATCHES_RECORDED_STATE");
+            var seenApproval=mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0").with(reviewer))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+            assertThat(mapper.readTree(seenApproval.getContentAsString())).isEqualTo(observation);
+            mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","0").with(publisher))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.observedState").value("DOES_NOT_MATCH_RECORDED_STATE"));
             for(var actor:java.util.List.of(reviewer,publisher)) {
                 mvc.perform(get(exactStatus).with(actor)).andExpect(status().isOk())
                     .andExpect(header().string("Cache-Control","no-store"))
@@ -1570,6 +1587,19 @@ class SchoolDirectoryTest {
             assertThat(approved.path("review").path("reviewRevision").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").path("approvedVersion").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").hasNonNull("releasedVersion")).isFalse();
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","0").with(reviewer))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.observedState").doesNotExist());
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"1","1").with(reviewer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.observedState").value("DOES_NOT_MATCH_RECORDED_STATE"));
+            var seenRelease=mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","1").with(publisher))
+                .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(mapper.readTree(seenRelease.getContentAsString())).isEqualTo(observation.deepCopy()
+                .put("reviewRevision",1).put("intent","RELEASE"));
+            mvc.perform(reportPreflight(preflight,"RELEASE","00000000-0000-4000-8000-000000000001","1","1")
+                .with(publisher)).andExpect(status().isConflict());
+            mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","1").with(owner)).andExpect(status().isNotFound());
+            mvc.perform(reportPreflight(preflight.replace(school,"/api/v1/schools/"+B),"RELEASE",cardId,"1","1")
+                .with(publisher)).andExpect(status().isForbidden());
             // Starting with the native role-scoped selector, both staff roles can verify the same first approval.
             for(var actor:java.util.List.of(reviewer,publisher)) {
                 mvc.perform(get(reportCohorts).with(actor)).andExpect(status().isOk())
@@ -1865,6 +1895,9 @@ class SchoolDirectoryTest {
             var finalStatus=statusV1.deepCopy().put("currentDraftVersion",2).put("reviewRevision",4)
                 .put("approvedVersion",2).put("releasedVersion",2);
             assertThat(f.read(exactStatus,reviewer)).isEqualTo(finalStatus);
+            mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"2","4").with(publisher))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.observedState").value("DOES_NOT_MATCH_RECORDED_STATE"));
+            mvc.perform(reportPreflight(preflight,"RELEASE",cardId,"1","4").with(publisher)).andExpect(status().isConflict());
             mvc.perform(delete(school+"/roles/"+reviewerRole+"/members").with(owner)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\""+reviewerSubject+"\"}"))
                 .andExpect(status().isNoContent());
@@ -1873,6 +1906,7 @@ class SchoolDirectoryTest {
             assertThat(f.read(exactStatus,publisher)).isEqualTo(finalStatus);
             assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
             mvc.perform(get(assignedReviewCohorts).with(reviewer)).andExpect(status().isForbidden());
+            mvc.perform(reportPreflight(preflight,"APPROVE",cardId,"2","4").with(reviewer)).andExpect(status().isForbidden());
             mvc.perform(get(existingReportLearners).with(reviewer)).andExpect(status().isForbidden());
             assertThat(f.read(existingReportLearners,publisher).path("learners").size()).isEqualTo(2);
             assertThat(f.read(assignedReviewCohorts,publisher)).isEqualTo(expectedCohorts);
@@ -1885,6 +1919,24 @@ class SchoolDirectoryTest {
         }
     }
 
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder reportPreflight(
+            String path,String intent,String card,String version,String revision) {
+        return get(path).header("X-Eduverse-Report-Review-Intent",intent).header("X-Eduverse-Report-Card",card)
+            .header("X-Eduverse-Report-Version",version).header("X-Eduverse-Review-Revision",revision);
+    }
+
+    @Test
+    void assignedReportIntentObservesWithdrawnPointersWithoutClaimingReleaseReadiness() {
+        UUID context=UUID.fromString("00000000-0000-4000-8000-000000000001");
+        var released=new AssignedReportReviewStatus(context,context,context,context,context,context,1,2,1L,1L);
+        var withdrawn=new AssignedReportReviewStatus(context,context,context,context,context,context,1,3,1L,null);
+        assertThat(ReportReviewIntent.RELEASE.observe(released))
+            .isEqualTo(ReportReviewObservedState.DOES_NOT_MATCH_RECORDED_STATE);
+        assertThat(ReportReviewIntent.RELEASE.observe(withdrawn)).isEqualTo(ReportReviewObservedState.MATCHES_RECORDED_STATE);
+        assertThat(ReportReviewIntent.APPROVE.observe(withdrawn))
+            .isEqualTo(ReportReviewObservedState.DOES_NOT_MATCH_RECORDED_STATE);
+    }
 
     private static void expectExactReportPdf(org.springframework.test.web.servlet.ResultActions result) throws Exception {
         String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");

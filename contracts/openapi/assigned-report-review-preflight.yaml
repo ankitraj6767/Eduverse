@@ -1,0 +1,59 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact assigned report intent observation
+  version: 1.0.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/students/{student}/report-review-status/preflight:
+    get:
+      operationId: observeAssignedReportReviewIntent
+      description: >-
+        Read-only version-state test for one explicitly chosen intent, not a
+        readiness or source-freshness check, permission to submit a change, or write receipt.
+        Requires current approval authority for APPROVE or publication authority for RELEASE
+        and current assignment to the same exact school, year, and class.
+        Does not return report contents, another intent, or any competing action.
+        Requires an exact selected card, current version, and review revision.
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Eduverse-Report-Review-Intent, required: true, schema: {type: string, enum: [APPROVE, RELEASE]}}
+        - {in: header, name: X-Eduverse-Report-Card, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: X-Eduverse-Report-Version, required: true, schema: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}}
+        - {in: header, name: X-Eduverse-Review-Revision, required: true, schema: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}}
+      responses:
+        '200':
+          description: Observed predicate on the exact current record, not an action or authorization guarantee.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportReviewPreflightResult'}
+        '400': {description: Invalid or repeated selection field.}
+        '401': {description: Authentication required.}
+        '403': {description: Current exact intent grant required.}
+        '404': {description: No exact assigned report found.}
+        '406': {description: The client does not accept application/json.}
+        '409': {description: The selected card, draft version, or review revision does not match.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    ReportReviewPreflightResult:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, termId, classId, studentId, cardId,
+        currentDraftVersion, reviewRevision, intent, observedState]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        cardId: {type: string, format: uuid}
+        currentDraftVersion: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+        reviewRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+        intent: {type: string, enum: [APPROVE, RELEASE]}
+        observedState: {type: string, enum: [MATCHES_RECORDED_STATE, DOES_NOT_MATCH_RECORDED_STATE]}
