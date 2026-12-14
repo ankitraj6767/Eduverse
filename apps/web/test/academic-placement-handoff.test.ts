@@ -65,10 +65,10 @@ const pagedRoster=academicRows('ROSTER',600),pagedCandidates=academicRows('OPTIO
 const denied=new Error('Synthetic unavailable');
 const full=['academics.read','academics.manage','students.read','attendance.read'];
 const expectedChange={kind:'placement' as const,yearId:year.id,classId:classroom.id};
-function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,unmarkedAttendanceTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
+function fixture({permissions=full,token=originalToken,readStudent=student,readClass=classroom,studentStatus=200,receiptClass=classroom.id,classOptions,existingPlacements=[],placementStatus=200,writeStatus=200,enrollmentStatus=200,receiptCase=admission.id,caseOutcome='ADMITTED',caseStatus=200,caseReply,historyReply,academicRosterReply,commitOnPut=false,enrolledStudentId=student.id,attendancePagingTarget=false,unmarkedAttendanceTarget=false,attendanceRosterFailures=[],academicPaging=false,provenanceRoster=false,stageEventCount=0,caseRevision=admission.revision,reportCohortReply,reportContextReply,extraReportSchool,correctionHandoff}:{
   permissions?:string[];token?:string;readStudent?:typeof student;readClass?:typeof classroom;studentStatus?:number;receiptClass?:string;
   classOptions?:Array<typeof classroom>;existingPlacements?:Array<ReturnType<typeof placed>>;placementStatus?:number|Error|(() => Response);writeStatus?:number|Response;
-  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;unmarkedAttendanceTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
+  enrollmentStatus?:number;receiptCase?:string;caseOutcome?:string;caseStatus?:number;caseReply?:()=>Response;historyReply?:()=>Response;academicRosterReply?:()=>Response|undefined;commitOnPut?:boolean;enrolledStudentId?:string;attendancePagingTarget?:boolean;unmarkedAttendanceTarget?:boolean;attendanceRosterFailures?:readonly (number|Error|Response)[];academicPaging?:boolean;provenanceRoster?:boolean;stageEventCount?:number;caseRevision?:number;
   reportCohortReply?:(query:URLSearchParams)=>Response;reportContextReply?:()=>Response;extraReportSchool?:string;
   correctionHandoff?:{canRequest?:boolean; source?:'matching'|'neighbor'|'denied'};
 }={}){
@@ -124,6 +124,8 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       if(typeof placementStatus==='function')return placementStatus();
       return placementStatus===200?Response.json(existingPlacements):new Response(null,{status:placementStatus});
     }
+    const rosterReply=path===roster?academicRosterReply?.():undefined;
+    if(rosterReply)return rosterReply;
     if(academicPaging && (path===roster || path===students)){
       const after=url.searchParams.get('after')??'';
       const limit=Number(url.searchParams.get('limit'));
@@ -1365,6 +1367,66 @@ test('unavailable classroom recovery does not override denials, malformed data o
   }
 });
 
+
+for(const failure of [502,503,504,'timeout'] as const)
+  test('first placement preserves the exact class and roster cursor after a roster outage: '+failure,async()=>{
+    let unavailable=false;
+    const f=fixture({permissions:[...admissionGrants,'attendance.read'],academicPaging:true,academicRosterReply:()=>{
+      if(!unavailable)return;
+      if(failure==='timeout')throw new DOMException('Private classroom roster failure','TimeoutError');
+      return new Response('Private classroom roster failure',{status:failure});
+    }});
+    const context={caseListAfter:id(84),revisionAfter:'1'};
+    const admissionLink=extract(await f.admission(context),'Continue to class placement');
+    const yearLink=extract(await f.academics(admissionLink.query),'View classes');
+    const classLink=extract(await f.academics(yearLink.query),'Choose class for placement');
+    const query={...classLink.query,after:'ROSTER-024'};
+    unavailable=true;
+    const start=f.calls.length;
+    const html=await f.academics(query);
+    assert.match(html,/Could not check this class roster/);
+    assert.doesNotMatch(html,/Private classroom roster failure|No students are listed|Class roster table|data-kind="placement"|Choose an existing academic year and class|Class attendance|Class agenda|Continue to guardian setup|Check report-card terms/);
+    assert.deepEqual(extract(html,'Check this class roster again'),{path:academics,query});
+    assert.deepEqual(extract(html,'Back to this admission case'),{path:directory+'/admissions/'+admission.id,query:context});
+    const expected=[member,detail,years,classes,placements,roster];
+    assert.deepEqual(f.paths().slice(start),expected);
+    assert.deepEqual(f.prepared,[]);
+
+    unavailable=false;
+    const restored=await f.academics(extract(html,'Check this class roster again').query);
+    assert.match(restored,/data-kind="placement" data-exact="true"/);
+    assert.match(restored,/Synthetic roster learner 25/);
+    assert.doesNotMatch(restored,/Could not check this class roster/);
+    assert.deepEqual(f.paths().slice(start),[...expected,...expected]);
+    assert.ok(f.calls.filter(call=>call.path===roster).every(call=>call.query.after==='ROSTER-024'&&call.query.limit==='25'));
+    assert.equal(f.prepared.length,1);
+    assert.ok(f.calls.every(({method,body})=>method==='GET'&&body===undefined));
+  });
+
+test('exact first placement roster recovery never converts denial or opens another placement path',async()=>{
+  const source=fixture({permissions:admissionGrants});
+  const origin=extract(await source.admission(),'Continue to class placement');
+  const trusted={...origin.query,year:year.id,class:classroom.id};
+  for(const failure of [401,403,404,500]){
+    const f=fixture({permissions:admissionGrants,academicRosterReply:()=>new Response(null,{status:failure})});
+    await assert.rejects(f.academics(trusted),failure===500?{status:500}:denied);
+    assert.deepEqual(f.paths(),[member,detail,years,classes,placements,roster]);
+    assert.deepEqual(f.prepared,[]);
+  }
+  for(const f of [
+    fixture({permissions:admissionGrants,existingPlacements:[placed()],academicRosterReply:()=>new Response(null,{status:503})}),
+    fixture({permissions:full,academicRosterReply:()=>new Response(null,{status:503})}),
+  ]){
+    await assert.rejects(f.academics(trusted),{status:503});
+    assert.deepEqual(f.prepared,[]);
+    assert.ok(f.calls.every(({method})=>method==='GET'));
+  }
+  const healthy=fixture({permissions:admissionGrants,academicRosterReply:()=>Response.json([])});
+  const page=await healthy.academics(trusted);
+  assert.match(page,/No students are listed on this page/);
+  assert.match(page,/data-kind="placement" data-exact="true"/);
+  assert.doesNotMatch(page,/Could not check this class roster/);
+});
 
 test('an incomplete reviewed placement reply cannot establish a saved placement or retry the write',async context=>{
   const pick=fixture({permissions:admissionGrants});

@@ -101,17 +101,24 @@ export default async function AcademicSetup({ params, searchParams }: {
       await sealRecordedPlacementGuardianEntry(key(),token,{
         school:school.id,student:placementStudent.id,year:year.id,classId:selectedClass.id,source:placementEntry.admissionReturn,
       })) : null;
-  const placementReview = placementStudent && year && selectedClass && placementState?.kind === 'empty'
-    ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
-
   const [roster, candidates] = year && selectedClass && canSeeStudents && !placementTemporarilyUnavailable
     ? await Promise.all([
-      authorized(classRoster(token, school.id, year.id, selectedClass.id, after.data)),
+      authorized(classRoster(token, school.id, year.id, selectedClass.id, after.data)).catch((error: unknown) => {
+        const temporary = (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError');
+        // Only this exact admission's initial placement retains a classroom
+        // after a roster outage; the placement proof itself is not missing.
+        if (admissionReturn && placementState?.kind === 'empty' && temporary) return null;
+        throw error;
+      }),
       canManage ? placementStudent ? [placementStudent] : authorized(students(token, school.id, studentAfter.data)) : [],
     ])
     : [[], []];
+  const initialRosterUnavailable = roster === null;
+  const placementReview = !initialRosterUnavailable && placementStudent && year && selectedClass && placementState?.kind === 'empty'
+    ? await sealAcademicPlacement(key(), token, school.id, placementStudent.id, {year:year.id,classId:selectedClass.id}) : undefined;
 
-  const displayedRoster = roster.slice(0,DIRECTORY_LIMIT);
+  const displayedRoster = roster?.slice(0,DIRECTORY_LIMIT) ?? [];
   const placementProvenanceLinks = year && selectedClass && canReadPlacementProvenance(school.permissions)
     ? new Map(await Promise.all(displayedRoster.map(async(row)=>[row.id,placementProvenancePath(school.id,
       await sealPlacementProvenance(key(),token,{school:school.id,year:year.id,cls:selectedClass.id,student:row.id},
@@ -131,10 +138,10 @@ export default async function AcademicSetup({ params, searchParams }: {
   const classAgendaLinks = canRead && visibleYear && !selectedClass && !admissionYearNeedsRecheck
     ? new Map(await Promise.all(classList.map(async(row)=>[row.id,await exactAgendaLink(visibleYear,row.id)] as const)))
     : new Map<string,string>();
-  const selectedAgendaLink = canRead && visibleYear && selectedClass && !placementTemporarilyUnavailable
+  const selectedAgendaLink = canRead && visibleYear && selectedClass && !placementTemporarilyUnavailable && !initialRosterUnavailable
     ? await exactAgendaLink(visibleYear,selectedClass.id) : null;
 
-  const display = canRead && !placementTemporarilyUnavailable ? await academicTerminologyLabels(token, school.id, school.permissions) : DEFAULT_STAFF_TERMINOLOGY;
+  const display = canRead && !placementTemporarilyUnavailable && !initialRosterUnavailable ? await academicTerminologyLabels(token, school.id, school.permissions) : DEFAULT_STAFF_TERMINOLOGY;
   const base = '/workspace/' + school.id + '/academics';
   const url = (values: Record<string, string>) => base + '?' + new URLSearchParams({ ...values, ...(placement ? { placement } : {}) });
   const yearQuery = year ? { year: year.id } : null;
@@ -145,7 +152,7 @@ export default async function AcademicSetup({ params, searchParams }: {
       ...(candidateAfter ? { studentAfter: candidateAfter } : {}) });
   const visibleCandidateCursor = canManage && !placement ? studentAfter.data : '';
   const canReadAttendance = canAccessAttendance(school.permissions);
-  const canViewAttendance = classQuery && canReadAttendance && !placementTemporarilyUnavailable;
+  const canViewAttendance = classQuery && canReadAttendance && !placementTemporarilyUnavailable && !initialRosterUnavailable;
   const recordedClassQuery = year && !selectedClass && currentClassChoice ? { year: year.id, class: currentClassChoice.id } : null;
   const recordedAttendanceReturn = recordedClassQuery && canReadAttendance && placement
     ? await sealAttendancePlacementReturn(key(), token, {
@@ -178,11 +185,11 @@ export default async function AcademicSetup({ params, searchParams }: {
       <p className="eyebrow">{year ? year.label : school.displayName}</p>
       <h1>{selectedClass ? selectedClass.label + ' · ' + selectedClass.section : year ? display.classPlural : 'Academic setup'}</h1>
       {placementStudent && <section className="panel" aria-label="Exact placement student">
-        <p><strong>{currentClass || placementTemporarilyUnavailable || admissionYearNeedsRecheck ? 'Student:' : 'Placing:'}</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
+        <p><strong>{currentClass || placementTemporarilyUnavailable || admissionYearNeedsRecheck || initialRosterUnavailable ? 'Student:' : 'Placing:'}</strong> {placementStudent.displayName} ({placementStudent.studentNumber})</p>
         {currentClass ? <p>{viewingDifferentClass
           ? 'This is not the student’s recorded class. Use the recorded class roster link if it is available.'
           : 'Placement is already recorded for this academic year.'}</p>
-          : !placementTemporarilyUnavailable && !admissionYearNeedsRecheck && <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
+          : !placementTemporarilyUnavailable && !admissionYearNeedsRecheck && !initialRosterUnavailable && <p>Choose an existing academic year and class, then confirm the placement. Nothing is changed by choosing a class.</p>}
         <p><Link className="text-link" prefetch={false} href={'/workspace/' + school.id + '/students/' + placementStudent.id}>Back to this student record</Link></p>
         {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
         {placementReport && <p><Link className="text-link" prefetch={false} href={placementReport}>Check report-card terms for this placement</Link></p>}
@@ -254,7 +261,12 @@ export default async function AcademicSetup({ params, searchParams }: {
         <p role="alert">The current placement could not be checked. Nothing was changed.</p>
         <a className="button secondary" href={pagedClassUrl(classQuery, after.data, '')}>Check this classroom placement again</a>
       </section>}
-      {year && selectedClass && classQuery && !placementTemporarilyUnavailable && <div className="academic-layout">
+      {classQuery && initialRosterUnavailable && <section className="panel" aria-labelledby="admission-first-placement-roster-unavailable">
+        <h2 id="admission-first-placement-roster-unavailable">Could not check this class roster</h2>
+        <p role="alert">This roster could not be verified. No placement was made. You can check the same class again.</p>
+        <a className="button secondary" href={pagedClassUrl(classQuery, after.data, '')}>Check this class roster again</a>
+      </section>}
+      {year && selectedClass && classQuery && !placementTemporarilyUnavailable && roster && <div className="academic-layout">
         <section className="panel" aria-labelledby="roster-heading">
           <h2 id="roster-heading">Class roster</h2>
           {!canSeeStudents ? <p className="hint">Your account does not have access to student records.</p> : <>
