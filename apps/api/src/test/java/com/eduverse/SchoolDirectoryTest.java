@@ -1462,6 +1462,17 @@ class SchoolDirectoryTest {
             assertThat(publishedMark.path("releasedVersion").asLong(-1)).isEqualTo(1);
             assertThat(publishedMark.path("revision").asLong(-1)).isEqualTo(3);
 
+            String reportCohorts=school+"/report-card-cohorts";
+            String reviewPath=report+"/review";
+            // An assigned reviewer or publisher without draft authority discovers existing reports only.
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                mvc.perform(get(reportCohorts).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(0));
+                mvc.perform(get(roster).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(0));
+                mvc.perform(get(reviewPath).with(actor)).andExpect(status().isNotFound());
+            }
+
             String reportTemplate=f.create(school+"/report-card-templates","""
                 {"key":"ordinary-cohort-first-report","label":"Ordinary Cohort Report","expectedVersion":0,
                  "sections":[{"kind":"EXAM_RESULTS","heading":"Results"},{"kind":"ATTENDANCE_SUMMARY","heading":"Attendance"}]}
@@ -1483,11 +1494,29 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1))
                 .andReturn().getResponse();
             String cardId=UUID.fromString(mapper.readTree(drafted.getContentAsString()).path("id").asText()).toString();
-            String reviewPath=report+"/review";
             var approved=f.write("PUT",reviewPath,reviewer,"{\"action\":\"APPROVE\",\"version\":1,\"expectedReviewRevision\":0}",200);
             assertThat(approved.path("review").path("reviewRevision").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").path("approvedVersion").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").hasNonNull("releasedVersion")).isFalse();
+            // Starting with the native role-scoped selector, both staff roles can verify the same first approval.
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                mvc.perform(get(reportCohorts).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].cursor").value(term+"~"+cls))
+                    .andExpect(jsonPath("$[0].yearId").value(year)).andExpect(jsonPath("$[0].termId").value(term))
+                    .andExpect(jsonPath("$[0].classId").value(cls));
+                mvc.perform(get(roster).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].studentId").value(child));
+                var observed=mvc.perform(get(reviewPath).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+                assertThat(mapper.readTree(observed.getContentAsString())).isEqualTo(approved);
+            }
+            for(var actor:java.util.List.of(teacher,guardian)) {
+                mvc.perform(get(reportCohorts).with(actor)).andExpect(status().isForbidden());
+                mvc.perform(get(roster).with(actor)).andExpect(status().isForbidden());
+                mvc.perform(get(reviewPath).with(actor)).andExpect(status().isForbidden());
+            }
             String familyList=school+"/my-report-cards/children/"+linkedChild;
             mvc.perform(get(familyList).with(guardian)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
@@ -1497,6 +1526,11 @@ class SchoolDirectoryTest {
             assertThat(released.path("review").path("reviewRevision").asLong(-1)).isEqualTo(2);
             assertThat(released.path("review").path("releasedVersion").asLong(-1)).isEqualTo(1);
             assertThat(released.path("current").path("id").asText()).isEqualTo(cardId);
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                var observed=mvc.perform(get(reviewPath).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+                assertThat(mapper.readTree(observed.getContentAsString())).isEqualTo(released);
+            }
 
             var family=mvc.perform(get(familyList).with(guardian)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control","no-store"))
