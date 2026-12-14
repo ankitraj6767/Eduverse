@@ -114,10 +114,11 @@ export default async function MyReportCardsPage({ params, searchParams }: {
       if (!isTemporaryReportReadFailure(error)) throw error;
       return undefined;
     });
-    if (fresh === undefined) {
+    if (fresh === undefined || fresh === null) {
+      // An invalid list cannot establish that this verified selection is gone.
       detailUnverified = true;
     } else {
-      const updated = fresh?.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
+      const updated = fresh.slice(0, FAMILY_REPORT_PAGE).find(({ cursor, yearId, termId }) =>
         cursor === selected.cursor && yearId === selected.yearId && termId === selected.termId);
       if (!updated || updated.version <= selected.version) notFound();
       newerRelease = updated;

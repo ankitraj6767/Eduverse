@@ -2179,7 +2179,9 @@ const requestHandler = async (request, response) => {
     if (typeof body.linked === 'boolean') familyReportLinked = body.linked;
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
     if (typeof body.advanceAfterList === 'boolean') guardianReportAdvance = body.advanceAfterList ? 'armed' : 'idle';
-    if (typeof body.replacementListOutage === 'boolean') guardianReplacementListOutage = body.replacementListOutage;
+    if (typeof body.replacementListOutage === 'boolean' ||
+        ['partial', 'ranged', 'empty', 'denied'].includes(body.replacementListOutage))
+      guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
     if (['normal', 'outage', 'partial', 'ranged', 'sibling-only'].includes(body.linkProof))
@@ -2554,6 +2556,15 @@ const requestHandler = async (request, response) => {
       }
       // Fault only the authorized first-page recheck after the release has advanced.
       if (linkedChild && guardianReplacementListOutage && guardianReportAdvance === 'advanced' && !after) {
+        if (typeof guardianReplacementListOutage === 'string') {
+          const mode = guardianReplacementListOutage;
+          familyReportRequests.at(-1).replacementRecheck = mode;
+          if (mode === 'denied') return json(404, {});
+          if (mode === 'empty') return json(200, []);
+          if (mode === 'ranged') response.setHeader('Content-Range', 'items 0-0/2');
+          return json(mode === 'partial' ? 206 : 200,
+            fixtureFamilyReports.slice(0, 1).map(row => currentFixtureFamilyReport(row, linkedChild)));
+        }
         familyReportRequests.at(-1).replacementRecheckUnavailable = true;
         return json(503, { error: 'Synthetic hidden replacement recheck cause' });
       }
