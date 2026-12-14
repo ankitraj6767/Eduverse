@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -11,6 +13,7 @@ import 'package:material_ui/material_ui.dart'
     show AppLifecycleState, Scrollable, Size;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
+import 'class_roster_test.dart' show studentAt;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
@@ -88,6 +91,28 @@ Map<String, Object?> _summary({bool next = true}) => {
   _ => (404, null),
 };
 
+class _PrivateRolloverAdapter extends DirectoryAdapter {
+  _PrivateRolloverAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (code, body) = await reply(options);
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      code,
+      headers: {
+        'content-type': ['application/json'],
+        'cache-control': ['no-store'],
+      },
+    );
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -143,7 +168,11 @@ void main() {
     if (settle) await tester.pumpAndSettle();
   }
 
-  Future<void> open(WidgetTester tester, DirectoryAdapter adapter) async {
+  Future<void> open(
+    WidgetTester tester,
+    DirectoryAdapter adapter, {
+    String entry = 'Academic rollover preview',
+  }) async {
     await signIn(adapter);
     await tester.pumpWidget(
       ProviderScope(
@@ -158,7 +187,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Oak Grove'));
     await tester.pumpAndSettle();
-    await tap(tester, 'Academic rollover preview');
+    await tap(tester, entry);
   }
 
   Future<void> choose(WidgetTester tester) async {
@@ -427,6 +456,128 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('a known placement opens one deliberate exact rollover read', (
+    tester,
+  ) async {
+    const students = '$_base/students';
+    final student = studentAt(1);
+    final placement = '$students/${student['id']}/placements';
+    final exact = '$_preview/students/${student['id']}';
+    final snapshot = _summary()['snapshot']!;
+    final response = {
+      'reason': 'ALREADY_PROMOTED',
+      'canUseManualPromotion': true,
+      'snapshot': snapshot,
+    };
+    var enabled = true;
+    var wrongSource = false, wrongTarget = false, revokeAfterExact = false;
+    var mode = 0;
+    final adapter = _PrivateRolloverAdapter((r) {
+      if (r.path == membershipPath && !enabled) {
+        return (
+          200,
+          [
+            {
+              ..._member,
+              'permissions': ['academics.read', 'students.read'],
+            },
+          ],
+        );
+      }
+      if (r.path == students) return (200, [student]);
+      if (r.path == placement) return (200, [_offering(1)]);
+      if (r.path == _classes(1) && wrongSource) {
+        return (
+          200,
+          [
+            {..._course(1), 'id': _id(91)},
+          ],
+        );
+      }
+      if (r.path == _preview && wrongTarget) {
+        return (200, {..._summary(), 'target': _offering(1)});
+      }
+      if (r.path == exact) {
+        if (revokeAfterExact) enabled = false;
+        return switch (mode) {
+          1 => (409, null),
+          2 => (200, {...response, 'snapshot': List.filled(64, 'f').join()}),
+          3 => (200, {...response, 'studentId': 'must-not-render'}),
+          _ => (200, response),
+        };
+      }
+      return _standard(r);
+    });
+    List<RequestOptions> pointReads() =>
+        adapter.requests.where((r) => r.path == exact).toList();
+    const openExact = 'Review rollover for this placement';
+    const check = 'Check this learner’s rollover record';
+    const recorded = 'A promotion to the selected target was recorded';
+    const unavailable =
+        'The exact rollover record could not be verified. No reason is shown.';
+
+    await open(tester, adapter, entry: 'Student directory');
+    await tap(tester, student['displayName']!);
+    expect(find.text('Placement history'), findsOneWidget);
+    expect(pointReads(), isEmpty);
+    expect(find.text(openExact), findsOneWidget);
+    wrongSource = true;
+    await tap(tester, openExact);
+    expect(find.text('Choose target academic year'), findsNothing);
+    expect(pointReads(), isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    wrongSource = false;
+    await tap(tester, openExact);
+    expect(find.text('Choose target academic year'), findsOneWidget);
+    expect(find.text('Choose source academic year'), findsNothing);
+    await tap(tester, _labels.$2);
+    await tap(tester, 'Grade Eight · Section B');
+    wrongTarget = true;
+    await tap(tester, 'Review this rollover context');
+    expect(find.text(check), findsNothing);
+    expect(pointReads(), isEmpty);
+    wrongTarget = false;
+    await tap(tester, 'Check context again');
+    expect(find.text(check), findsOneWidget);
+    expect(pointReads(), isEmpty);
+
+    await tap(tester, check);
+    expect(find.text(recorded), findsOneWidget);
+    expect(pointReads(), hasLength(1));
+    expect(pointReads().single.queryParameters, {
+      'targetYearId': _id(2),
+      'targetClassId': _id(12),
+      'expectedSnapshot': snapshot,
+      'expectedSchoolDay': '2027-05-31',
+    });
+    expect(find.text(student['id']!), findsNothing);
+    expect(find.text('Promote learner'), findsNothing);
+
+    for (final fault in [1, 2, 3]) {
+      await tap(tester, 'Back to review this rollover context');
+      mode = fault;
+      await tap(tester, check);
+      expect(find.text(unavailable), findsOneWidget);
+      expect(find.text(recorded), findsNothing);
+      expect(find.text('must-not-render'), findsNothing);
+    }
+
+    await tap(tester, 'Back to review this rollover context');
+    mode = 0;
+    revokeAfterExact = true;
+    await tap(tester, check);
+    expect(find.text(unavailable), findsOneWidget);
+    expect(find.text(recorded), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(
+      adapter.requests.where((r) => r.path.startsWith('$_preview/students/')),
+      hasLength(5),
+    );
+    expect(adapter.requests.where((r) => r.path == students), hasLength(1));
+  });
 
   testWidgets('oversized cohort gives a safe explicit no-results receipt', (
     tester,

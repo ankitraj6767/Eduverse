@@ -7,10 +7,14 @@ class _AcademicRolloverView extends StatefulWidget {
     super.key,
     required this.school,
     required this.runtime,
+    this.knownSource,
+    this.knownPlacement,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
+  final RolloverClass? knownSource;
+  final StudentPlacement? knownPlacement;
 
   @override
   State<_AcademicRolloverView> createState() => _AcademicRolloverViewState();
@@ -22,15 +26,24 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   RolloverYear? _targetYear;
   RolloverClass? _targetClass;
   RolloverSelection? _selection;
+  ReviewedLearnerRollover? _reviewedLearner;
+
+  @override
+  void initState() {
+    super.initState();
+    _sourceClass = widget.knownSource;
+  }
 
   bool _back() {
-    if (_selection != null) {
+    if (_reviewedLearner != null) {
+      setState(() => _reviewedLearner = null);
+    } else if (_selection != null) {
       setState(() => _selection = null);
     } else if (_targetClass != null) {
       setState(() => _targetClass = null);
     } else if (_targetYear != null) {
       setState(() => _targetYear = null);
-    } else if (_sourceClass != null) {
+    } else if (_sourceClass != null && widget.knownSource == null) {
       setState(() => _sourceClass = null);
     } else if (_sourceYear != null) {
       setState(() => _sourceYear = null);
@@ -44,14 +57,21 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
     _selection = null;
     _targetClass = null;
     _targetYear = null;
-    _sourceClass = null;
+    _sourceClass = widget.knownSource;
     _sourceYear = null;
+    _reviewedLearner = null;
   });
 
   @override
   Widget build(BuildContext context) {
+    if (_reviewedLearner case final reviewed?) {
+      return _learnerResult(reviewed);
+    }
     if (_selection case final selection?) {
-      return _preview(selection);
+      final placement = widget.knownPlacement;
+      return placement == null
+          ? _preview(selection)
+          : _reviewLearner(selection, placement);
     }
     if (_targetClass case final target?) {
       final source = _sourceClass!;
@@ -62,14 +82,21 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
           0 => _Heading('Review preview selection', widget.school.displayName),
           1 => _RolloverClassLabel(source, descriptor: 'Source class'),
           2 => _RolloverClassLabel(target, descriptor: 'Target class'),
-          3 => const Text(
-            'This is a counts-only preview. It will not move or enroll anyone.',
+          3 => Text(
+            widget.knownPlacement == null
+                ? 'This is a counts-only preview. It will not move or enroll anyone.'
+                : 'Read only for this recorded placement and the selected target. '
+                      'It will not move or enroll anyone.',
           ),
           _ => FilledButton(
             onPressed: selection == null
                 ? null
                 : () => setState(() => _selection = selection),
-            child: const Text('Run cohort preview'),
+            child: Text(
+              widget.knownPlacement == null
+                  ? 'Run cohort preview'
+                  : 'Review this rollover context',
+            ),
           ),
         },
       );
@@ -149,6 +176,105 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
               }
             }),
           ),
+        ),
+      );
+
+  Widget _reviewLearner(
+    RolloverSelection selection,
+    StudentPlacement placement,
+  ) => _WorkspacePager<({ReviewedLearnerRollover? basis}), Never>(
+    key: ObjectKey(selection),
+    load: (_, cancel) async {
+      try {
+        return (
+          basis: await widget.runtime.directory.reviewLearnerRollover(
+            widget.school,
+            placement,
+            selection,
+            cancel: cancel,
+          ),
+        );
+      } on RolloverPreviewIssue {
+        return (basis: null);
+      } on DirectoryFailure catch (error) {
+        if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+        return (basis: null);
+      }
+    },
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'The rollover context could not be verified',
+    content: (result, _, refresh, _) {
+      final basis = result.basis;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _Heading('Review this rollover context', widget.school.displayName),
+          _RolloverClassLabel(selection.source, descriptor: 'Source class'),
+          _RolloverClassLabel(selection.target, descriptor: 'Target class'),
+          if (basis == null) ...[
+            const Text('The current rollover context could not be verified.'),
+            OutlinedButton(
+              onPressed: refresh,
+              child: const Text('Check context again'),
+            ),
+          ] else ...[
+            Text(
+              'School date: ${MaterialLocalizations.of(context).formatFullDate(basis.schoolToday)}',
+            ),
+            OutlinedButton(
+              onPressed: () => setState(() => _reviewedLearner = basis),
+              child: const Text('Check this learner’s rollover record'),
+            ),
+          ],
+          OutlinedButton(
+            onPressed: _startAgain,
+            child: const Text('Change target class'),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _learnerResult(ReviewedLearnerRollover reviewed) =>
+      _WorkspacePager<({RecordedLearnerRolloverReason? reason}), Never>(
+        key: ObjectKey(reviewed),
+        load: (_, cancel) async {
+          try {
+            return (
+              reason: await widget.runtime.directory.readLearnerRollover(
+                widget.school,
+                reviewed,
+                cancel: cancel,
+              ),
+            );
+          } on DirectoryFailure catch (error) {
+            if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+            return (reason: null);
+          }
+        },
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'The exact rollover record could not be verified',
+        content: (data, _, _, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _Heading('Recorded rollover context', widget.school.displayName),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                data.reason?.label ??
+                    'The exact rollover record could not be verified. '
+                        'No reason is shown.',
+              ),
+            ),
+            const Text(
+              'This is a read-only preview, not eligibility, enrollment or a '
+              'confirmation of a change.',
+            ),
+            OutlinedButton(
+              onPressed: _back,
+              child: const Text('Back to review this rollover context'),
+            ),
+          ],
         ),
       );
 

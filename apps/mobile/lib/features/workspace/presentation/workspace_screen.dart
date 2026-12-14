@@ -318,6 +318,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _recordedRecognition = GlobalKey<_StaffRecordedRecognitionViewState>();
   StudentPlacement? _placementProvenance;
   StudentPlacement? _placementTransitionContext;
+  ({StudentPlacement placement, int actor, int epoch})? _placementRollover;
+  final _knownRollover = GlobalKey<_AcademicRolloverViewState>();
   bool _showStudentGraduation = false;
   FamilyAccess? _familyFees;
   FamilyAccess? _familyHomework;
@@ -626,6 +628,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyInvoiceReturnPage = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_placementRollover != null) {
+        if (_knownRollover.currentState?._back() ?? false) return;
+        _placementRollover = null;
       } else if (_placementTransitionContext != null) {
         _placementTransitionContext = null;
       } else if (_placementProvenance != null) {
@@ -1832,6 +1837,32 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     }
     final placement = _studentPlacement;
     if (placement != null) {
+      final rollover = _placementRollover;
+      final session = widget.runtime.session;
+      if (rollover != null &&
+          school.canPreviewAcademicRollover &&
+          !session.protectedReadsSuspended &&
+          session.generation == rollover.actor &&
+          session.protectedReadEpoch == rollover.epoch) {
+        return _WorkspacePager<RolloverClass, Never>(
+          key: ObjectKey(rollover.placement),
+          load: (_, cancel) =>
+              widget.runtime.directory.openLearnerRolloverSource(
+                school,
+                rollover.placement,
+                cancel: cancel,
+              ),
+          signOut: session.signOut,
+          errorTitle: 'The exact source placement could not be verified',
+          content: (source, _, _, _) => _AcademicRolloverView(
+            key: _knownRollover,
+            school: school,
+            runtime: widget.runtime,
+            knownSource: source,
+            knownPlacement: rollover.placement,
+          ),
+        );
+      }
       final transition = _placementTransitionContext;
       if (transition != null && school.canReadPlacementTransitionContext) {
         return _PlacementTransitionContextView(
@@ -1867,6 +1898,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         runtime: widget.runtime,
         openTransitionContext: school.canReadPlacementTransitionContext
             ? (record) => setState(() => _placementTransitionContext = record)
+            : null,
+        openRollover: school.canPreviewAcademicRollover
+            ? (record) => setState(() {
+                _placementRollover = (
+                  placement: record,
+                  actor: session.generation,
+                  epoch: session.protectedReadEpoch,
+                );
+              })
             : null,
         openProvenance: school.canReadPlacementProvenance
             ? (record) => setState(() => _placementProvenance = record)

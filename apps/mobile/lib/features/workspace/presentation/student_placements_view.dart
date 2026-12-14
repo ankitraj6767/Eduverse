@@ -8,6 +8,7 @@ class _StudentPlacementsView extends StatelessWidget {
     this.openGraduation,
     this.openProvenance,
     this.openTransitionContext,
+    this.openRollover,
     super.key,
   });
 
@@ -17,6 +18,7 @@ class _StudentPlacementsView extends StatelessWidget {
   final VoidCallback? openGraduation;
   final ValueChanged<StudentPlacement>? openProvenance;
   final ValueChanged<StudentPlacement>? openTransitionContext;
+  final ValueChanged<StudentPlacement>? openRollover;
 
   @override
   Widget build(
@@ -100,6 +102,11 @@ class _StudentPlacementsView extends StatelessWidget {
                   OutlinedButton(
                     onPressed: () => open(placement),
                     child: const Text('View placement transition context'),
+                  ),
+                if (openRollover case final open?)
+                  OutlinedButton(
+                    onPressed: () => open(placement),
+                    child: const Text('Review rollover for this placement'),
                   ),
                 if (school.canReviewPrivateGraduationDraft)
                   _PrivateGraduationDraftAction(
