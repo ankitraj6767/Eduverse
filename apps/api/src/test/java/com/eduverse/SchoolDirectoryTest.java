@@ -1354,6 +1354,21 @@ class SchoolDirectoryTest {
             mvc.perform(get(school+"/my-classes").with(author)).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].yearId").value(year)).andExpect(jsonPath("$[0].classId").value(cls))
                 .andExpect(jsonPath("$[0].canMarkAttendance").value(false));
+            // The draft author can now independently read the same official source, not write it.
+            mvc.perform(get(attendanceRoster).with(author)).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("Cache-Control",org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(header().doesNotExist("Content-Range"))
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].studentId").value(child))
+                .andExpect(jsonPath("$[0].status").value("PRESENT"))
+                .andExpect(jsonPath("$[0].revision").value(1));
+            String otherDayRoster=years+"/classes/"+cls+"/attendance/"+day.minusDays(1)+"/roster";
+            mvc.perform(get(otherDayRoster).with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].studentId").value(child))
+                .andExpect(jsonPath("$[0].status").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$[0].revision").value(org.hamcrest.Matchers.nullValue()));
             f.write("PUT",attendance,author,mark,403);
             mvc.perform(get(report+"/context").with(teacher)).andExpect(status().isForbidden());
             mvc.perform(get(report+"/context").with(author)).andExpect(status().isOk())
