@@ -85,12 +85,23 @@ export class CorrectionReadResponseError extends Error {
   constructor() { super('Exact attendance response could not be verified'); }
 }
 
-async function exactRow<T>(token: string, endpoint: string, rawId: string, schema: z.ZodType<T>, rowId: (row: T) => string) {
+// Only saved correction rows have the native private JSON receipt envelope.
+function isPrivateCorrectionReceipt(result: Response) {
+  const rawMedia = result.headers.get('Content-Type');
+  const media = rawMedia?.split(';', 1)[0]?.trim().toLowerCase();
+  const directives = (result.headers.get('Cache-Control') ?? '').split(',').map((value) => value.trim().toLowerCase());
+  const privateDirectives = ['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate'];
+  return media === 'application/json' && !rawMedia?.includes(',') &&
+    directives.includes('no-store') && directives.every((directive) => privateDirectives.includes(directive));
+}
+
+async function exactRow<T>(token: string, endpoint: string, rawId: string, schema: z.ZodType<T>, rowId: (row: T) => string,
+    envelope?: (result: Response) => boolean) {
   const id = z.uuid().parse(rawId).toLowerCase();
   const after = correctionExactCursor(id);
   const query = new URLSearchParams({ limit: '1', ...(after ? { after } : {}) });
   const result = await response(endpoint + '?' + query, token);
-  if (result.status !== 200 || result.headers.has('content-range')) {
+  if (result.status !== 200 || result.headers.has('content-range') || (envelope && !envelope(result))) {
     void result.body?.cancel().catch(() => {});
     throw new CorrectionReadResponseError();
   }
@@ -102,7 +113,7 @@ async function exactRow<T>(token: string, endpoint: string, rawId: string, schem
 }
 
 export function exactAttendanceCorrection(token: string, scope: CorrectionScope, id: string) {
-  return exactRow(token, path(scope), id, correctionView, (row) => row.id);
+  return exactRow(token, path(scope), id, correctionView, (row) => row.id, isPrivateCorrectionReceipt);
 }
 
 export function exactOfficialCorrectionMark(token: string, scope: CorrectionScope, studentId: string) {

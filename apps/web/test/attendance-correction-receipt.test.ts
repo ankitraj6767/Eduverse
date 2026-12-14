@@ -66,22 +66,37 @@ test('only complete single exact native rows may corroborate receipt and current
   const api = {} as Api;
   compileFunction(outputText, ['require', 'exports'])(deps, api);
   const path = '/api/v1/schools/' + schoolId + '/academic-years/' + schoolId + '/classes/' + classId + '/attendance/' + date;
-  result = Response.json([{ ...saved, sourceSubject: 'private fixture data' }]);
+  const receiptHeaders = { 'Cache-Control': 'Private, No-Store, max-age=0', 'Content-Type': 'Application/JSON; charset=utf-8' };
+  const correctionRead = (rows: unknown[], init: { status?: number; headers?: Record<string, string> } = {}) =>
+    Response.json(rows, { ...init, headers: { ...receiptHeaders, ...init.headers } });
+  result = correctionRead([{ ...saved, sourceSubject: 'private fixture data' }]);
   assert.deepEqual(await api.exactAttendanceCorrection('signed', scope, id), saved);
   result = Response.json([mark]);
   assert.deepEqual(await api.exactOfficialCorrectionMark('signed', scope, studentId), mark);
   assert.deepEqual(calls, [[path + '/corrections?limit=1&after=' + correctionExactCursor(id), 'signed'],
     [path + '?limit=1&after=' + correctionExactCursor(studentId), 'signed']]);
-  result = Response.json([]);
+  result = correctionRead([]);
   assert.equal(await api.exactAttendanceCorrection('signed', scope, id), null);
-  result = Response.json([{ ...saved, id: 'ffffffff-ffff-4fff-bfff-ffffffffffff' }]);
+  result = correctionRead([{ ...saved, id: 'ffffffff-ffff-4fff-bfff-ffffffffffff' }]);
   assert.equal(await api.exactAttendanceCorrection('signed', scope, id), null);
-  result = Response.json([{ ...saved, id: classId }]);
+  result = correctionRead([{ ...saved, id: classId }]);
   await assert.rejects(api.exactAttendanceCorrection('signed', scope, id), api.CorrectionReadResponseError);
-  result = Response.json([saved], { status: 206 });
+  result = correctionRead([saved], { status: 206 });
   await assert.rejects(api.exactAttendanceCorrection('signed', scope, id), api.CorrectionReadResponseError);
-  result = Response.json([saved], { headers: { 'Content-Range': 'items 0-0/2' } });
+  result = correctionRead([saved], { headers: { 'Content-Range': 'items 0-0/2' } });
   await assert.rejects(api.exactAttendanceCorrection('signed', scope, id), api.CorrectionReadResponseError);
-  result = Response.json([saved, saved]);
+  const invalidHeaders: Record<string, string>[] = [
+    { 'Content-Type': 'application/json' },
+    { 'Content-Type': 'application/json', 'Cache-Control': 'private' },
+    { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, max-age=10' },
+    { 'Cache-Control': 'no-store' },
+    { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' },
+    { 'Content-Type': 'application/json; charset=utf-8, application/json', 'Cache-Control': 'no-store' },
+  ];
+  for (const headers of invalidHeaders) {
+    result = new Response(JSON.stringify([saved]), { headers });
+    await assert.rejects(api.exactAttendanceCorrection('signed', scope, id), api.CorrectionReadResponseError);
+  }
+  result = correctionRead([saved, saved]);
   await assert.rejects(api.exactAttendanceCorrection('signed', scope, id));
 });

@@ -2763,6 +2763,7 @@ const requestHandler = async (request, response) => {
     }
     if (request.method === 'GET' && !operation) {
       if (correctionReadFault === 'history') return json(503, {});
+      response.setHeader('Cache-Control', 'no-store');
       return json(200, page([...fixtureCorrections.values()], 'id').map(view));
     }
     if (request.method === 'POST' && !operation) {

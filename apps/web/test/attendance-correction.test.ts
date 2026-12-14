@@ -438,6 +438,7 @@ test('an uncertain decision can be corroborated without a second PUT or an extra
   let actor = token;
   let approved = false;
   let officialRevision = 2;
+  let savedResponse: 'private' | 'missing-cache' | 401 | 403 | 404 = 'private';
   const trace: string[][] = [];
   const api = {
     ApiError: FixtureApiError,
@@ -458,7 +459,10 @@ test('an uncertain decision can be corroborated without a second PUT or an extra
         return Response.json({canRequest:grants===allowedReader,canDecide:grants===reviewer,
           requiresApprovalForExisting:true,classLabel:'Synthetic class',section:'A',yearLabel:'Synthetic year'});
       }
-      if (url === savedPath) return Response.json(approved?[saved]:[]);
+      if (url === savedPath) {
+        if (typeof savedResponse === 'number') throw new FixtureApiError(savedResponse);
+        return Response.json(approved ? [saved] : [], { headers: savedResponse === 'private' ? { 'Cache-Control': 'no-store' } : {} });
+      }
       if (url === officialPath) {
         assert.equal(grants,allowedReader);
         return Response.json([{studentId:id,status:'PRESENT',revision:officialRevision}]);
@@ -498,10 +502,24 @@ test('an uncertain decision can be corroborated without a second PUT or an extra
 
   grants=allowedReader;
   actor='synthetic-requester-with-ordinary-attendance-read';
+  savedResponse='missing-cache';
+  const unavailable=await read();
+  assert.match(unavailable,/We couldn’t verify this saved correction. Nothing was resent./);
+  assert.match(unavailable,/Check this correction again/);
+  assert.doesNotMatch(unavailable,/Approved|matches this approval/);
+  assert.deepEqual(trace.slice(3),[['GET',path+'/capabilities'],['GET',savedPath]]);
+  for (const code of [401,403,404] as const) {
+    savedResponse=code;
+    const start=trace.length;
+    await assert.rejects(read(),(error:unknown)=>error instanceof FixtureApiError&&error.status===code);
+    assert.deepEqual(trace.slice(start),[['GET',path+'/capabilities'],['GET',savedPath]]);
+  }
+  savedResponse='private';
+  const confirmedReads=trace.length;
   assert.match(await read(),/The current official mark matches this approval: Present/);
   officialRevision=3;
   assert.match(await read(),/A later official mark revision was recorded after this correction/);
-  assert.deepEqual(trace.slice(3),[
+  assert.deepEqual(trace.slice(confirmedReads),[
     ['GET',path+'/capabilities'],['GET',savedPath],['GET',officialPath],
     ['GET',path+'/capabilities'],['GET',savedPath],['GET',officialPath],
   ]);
