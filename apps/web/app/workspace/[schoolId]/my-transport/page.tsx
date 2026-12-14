@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ZodError } from 'zod';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
@@ -38,21 +39,42 @@ export default async function MyTransportStop({ params, searchParams }: {
   const requested = selection ? await openTransportSelection(key(), selection, token, school.id) : null;
   if (selection && !requested) notFound();
 
+  const exactChild = requested?.kind === 'child' ? requested : null;
+  const readExactChildPage = async () => {
+    const rows = await academicView(optional(linkedChildren(token, school.id, exactChild?.after, CHILD_PAGE_SIZE + 1,
+      { requireCompleteResponse: true }))).catch((cause: unknown) => {
+      if ((cause instanceof ApiError && [502, 503, 504].includes(cause.status)) ||
+          (cause instanceof DOMException && cause.name === 'TimeoutError') ||
+          cause instanceof SyntaxError || cause instanceof ZodError) return undefined;
+      throw cause;
+    });
+    if (rows && new Set(rows.map(({ studentId }) => studentId)).size !== rows.length) return undefined;
+    return rows;
+  };
   const [own, links] = await academicView(Promise.all([
     view !== 'children' ? optional(ownStudent(token, school.id)) : null,
-    view !== 'self' ? optional(linkedChildren(token, school.id, requested?.after, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
+    exactChild ? readExactChildPage() :
+      view !== 'self' ? optional(linkedChildren(token, school.id, requested?.after, view === 'children' ? CHILD_PAGE_SIZE + 1 : 1)) : null,
   ]));
   if ((!view && !own && !links?.length) || (view === 'self' && !own) || (view === 'children' && links === null)) notFound();
   const children = links?.slice(0, CHILD_PAGE_SIZE) ?? [];
   const selected = requested?.kind === 'child' ? children.find(({ studentId }) => studentId === requested.studentId) : undefined;
-  if (requested?.kind === 'child' && !selected) notFound();
+  if (exactChild && links !== undefined && !selected) notFound();
   const canRead = view === 'self' || Boolean(selected);
-  const assignment = canRead ? await academicView(currentMemberStop(token, school.id, selected?.studentId)).catch((error: unknown) => {
-    if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
-        (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
-    throw error;
-  }) : null;
-  const picker = view === 'children' && !selected;
+  let assignment = exactChild && links === undefined ? undefined :
+    canRead ? await academicView(currentMemberStop(token, school.id, selected?.studentId)).catch((error: unknown) => {
+      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return undefined;
+      throw error;
+    }) : null;
+  // The native 404 does not distinguish an absent stop from a lost guardian link.
+  // Only in that branch, reprove the same current child before showing absence or onward history.
+  if (assignment === null && exactChild) {
+    const current = await readExactChildPage();
+    if (current === undefined) assignment = undefined;
+    else if (!current?.slice(0, CHILD_PAGE_SIZE).some(({ studentId }) => studentId === exactChild.studentId)) notFound();
+  }
+  const picker = view === 'children' && !exactChild;
   const childOptions = picker ? await Promise.all(children.map(async ({ studentId, displayName }) => ({
     displayName, href: memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
       { kind: 'child', studentId, after: requested?.after })),

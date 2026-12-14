@@ -9,6 +9,7 @@ import { EncryptJWT, jwtDecrypt } from 'jose';
 import ts from 'typescript';
 import * as calendar from '../lib/calendar-event-contracts.ts';
 import { schoolIdSchema } from '../lib/contracts.ts';
+import * as guardian from '../lib/guardian-contracts.ts';
 import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
 import * as reportContracts from '../lib/family-report-card-contracts.ts';
 import * as stop from '../lib/member-transport-contracts.ts';
@@ -51,12 +52,13 @@ class ApiError extends Error {
   constructor(status: number) {super('Synthetic upstream error'); this.status = status;}
 }
 type Options = {session?: string | null; school?: string; enabled?: boolean; linked?: boolean; self?: boolean;
-  absentCurrent?: boolean; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string;media?:string;raw?:string}; tripStatus?: 401|403|404; tripTimezone?:string;
+  absentCurrent?: boolean; linkedReplies?: (typeof child[]|number|Response)[]; assignmentFailure?: number|Error; assignmentEnvelope?:{status:number;range?:string;media?:string;raw?:string}; tripStatus?: 401|403|404; tripTimezone?:string;
   transportCapabilityGate?:Promise<void>; transportCapabilityStatus?:number;
   windowReply?:number; windowDates?:{schoolToday:string;earliestDay:string}; windowRange?:string;
   tripEnvelope?:{status:number;range?:string;empty?:boolean}};
 function fixture(options: Options={}) {
   const calls: unknown[][]=[];
+  const strictLinkedReads: unknown[]=[];
   const userSession = options.session === undefined ? session : options.session;
   const tenant=options.school ?? schoolId;
   const api = {
@@ -115,8 +117,30 @@ function fixture(options: Options={}) {
   const commonDeps = {
     'academic-view':academic, api, auth,
     'calendar-event-contracts':calendar,
-    'guardian-api':{linkedChildren:async (token:string,school:string,after:string|undefined,limit:number)=>{
-      calls.push(['links',token,school,after,limit]); return options.linked===false ? [] : [child,peer];
+    'guardian-api':{linkedChildren:async (token:string,school:string,after:string|undefined,limit:number,
+        strict?: {requireCompleteResponse:true})=>{
+      calls.push(['links',token,school,after,limit]);
+      strictLinkedReads.push(strict);
+      if (options.linkedReplies) {
+        const reply=options.linkedReplies.shift();
+        assert.notEqual(reply,undefined,'Unexpected repeat roster read');
+        if (typeof reply==='number') throw new ApiError(reply);
+        if (reply instanceof Response) {
+          const real=load<typeof import('../lib/guardian-api.ts')>('../lib/guardian-api.ts',{
+            'server-only':{}, zod:external('zod'), './guardian-contracts':guardian,
+            './api':{ApiError,response:async(path:string, bearer:string)=>{
+              assert.equal(path,'/api/v1/schools/'+school+'/my-children?'+new URLSearchParams({
+                limit:String(limit), ...(after?{after}:{}),
+              }));
+              assert.equal(bearer,token);
+              return reply;
+            }},
+          });
+          return real.linkedChildren(token,school,after,limit,strict);
+        }
+        return reply;
+      }
+      return options.linked===false ? [] : [child,peer];
     }},
     'guardian-contracts':{CHILD_PAGE_SIZE},
     'family-report-card-contracts':reportContracts,
@@ -132,7 +156,7 @@ function fixture(options: Options={}) {
     const prefix = route==='stop' ? '../../../../lib/' : '../../../../../lib/';
     const nesting = route==='stop' ? '../' : '../../';
     const deps:Record<string,unknown> = {
-      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'),
+      'next/navigation':navigation,'react/jsx-runtime':external('react/jsx-runtime'), zod:external('zod'),
       [nesting+'homework/frame']:{HomeworkFrame:({children,title}:{children:ReactNode;title:string})=>createElement('main',null,createElement('h1',null,title),children)},
       [nesting+'my-report-cards/print-controls']:{RevalidatePrivatePage:()=>null},
       './stop.module.css':{}, './trips.module.css':{},
@@ -165,7 +189,7 @@ function fixture(options: Options={}) {
       '../app/workspace/[schoolId]/my-children/page.tsx',deps);
     return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId:tenant}),searchParams:Promise.resolve({after})}));
   };
-  return {page,calls,childrenPage};
+  return {page,calls,childrenPage,strictLinkedReads};
 }
 
 const fromHtml = (html:string,label:string) => {
@@ -192,7 +216,11 @@ test('a linked child with no current stop can visit their exact history without 
   assert.equal(await stopTicket.openTransportSelection(key,ticket,session,schoolId),null);
   assert.deepEqual(apiChoice(source,'/assignment'),[['api','/api/v1/schools/'+schoolId+'/my-transport/children/'+selectedId+'/assignment',session]]);
   assert.deepEqual(apiChoice(source,'/trip-window'),[]);
-  assert.deepEqual(source.calls.map(([kind])=>kind),['membership','api','links','api']);
+  assert.deepEqual(source.calls.map(([kind])=>kind),['membership','api','links','api','links']);
+  assert.deepEqual(source.calls.filter(([kind])=>kind==='links'),[
+    ['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1],['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1],
+  ]);
+  assert.deepEqual(source.strictLinkedReads,[{requireCompleteResponse:true},{requireCompleteResponse:true}]);
   const dest=fixture();
   const rendered=await dest.page('trips',queryOf(target));
   assert.match(rendered,/Trips for Synthetic linked child/);
@@ -201,6 +229,34 @@ test('a linked child with no current stop can visit their exact history without 
   assert.ok(dest.calls.some(row=>row[0]==='links'&&row[3]===cursor));
   assert.deepEqual(apiChoice(dest,'/trips?day='+day),[]);
   assert.deepEqual(dest.calls.map(([kind])=>kind),['membership','api','links','api']);
+});
+
+test('an ambiguous child assignment 404 cannot advertise trip history after the exact link disappears',async()=>{
+  const selection=await stopTicket.sealTransportSelection(key,session,schoolId,exact);
+  const query={view:'children',selection};
+  const exactRoster=['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1];
+  for (const latest of [[],[peer],403,404]) {
+    const f=fixture({absentCurrent:true,linkedReplies:[[child,peer],latest]});
+    await assert.rejects(f.page('stop',query),/fixture-not-found/);
+    assert.deepEqual(f.calls.map(([kind])=>kind),['membership','api','links','api','links']);
+    assert.deepEqual(f.calls.filter(([kind])=>kind==='links'),[exactRoster,exactRoster]);
+  }
+  const signedOut=fixture({absentCurrent:true,linkedReplies:[[child,peer],401]});
+  await assert.rejects(signedOut.page('stop',query),/fixture-redirect/);
+  const unavailable: [NonNullable<Options['linkedReplies']>, number][] = [
+    [[Response.json([child],{status:206})],0],
+    [[[child,peer],Response.json([child],{headers:{'Content-Range':'items 0-0/2'}})],1],
+    [[[child,peer],502],1], [[[child,peer],[child,child]],1],
+  ];
+  for (const [linkedReplies, expectedAssignmentReads] of unavailable) {
+    const f=fixture({absentCurrent:true,linkedReplies});
+    const html=await f.page('stop',query);
+    assert.match(html,/Current transport stop unavailable/);
+    assert.doesNotMatch(html,/Synthetic linked child|Synthetic peer child|No current transport stop|No linked children|Recorded transport trips|Next page/);
+    assert.deepEqual(queryOf(fromHtml(html,'Reload this transport stop')),query);
+    assert.equal(apiChoice(f,'/assignment').length,expectedAssignmentReads);
+    assert.deepEqual(apiChoice(f,'/trip-window'),[]);
+  }
 });
 
 test('recorded and current stops stay distinct when returning to the exact selected child',async()=>{
