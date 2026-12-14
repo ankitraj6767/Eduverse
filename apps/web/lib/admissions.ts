@@ -10,8 +10,16 @@ export const CASE_PAGE = 24;
 export async function pipelines(token: string, school: string) {
   return z.array(pipelineSummary).max(100).parse(await (await response(base(school) + '/admission-pipelines', token)).json());
 }
-export async function pipeline(token: string, school: string, id: string) {
-  const value = pipelineView.parse(await (await response(base(school) + '/admission-pipelines/' + schoolIdSchema.parse(id), token)).json());
+export class IncompleteAdmissionPipelineReceipt extends Error {
+  constructor() { super('Incomplete admission pipeline receipt'); }
+}
+export async function pipeline(token: string, school: string, id: string, requireCompleteResponse = false) {
+  const result = await response(base(school) + '/admission-pipelines/' + schoolIdSchema.parse(id), token);
+  if (requireCompleteResponse && (result.status !== 200 || result.headers.has('content-range'))) {
+    void result.body?.cancel().catch(() => {});
+    throw new IncompleteAdmissionPipelineReceipt();
+  }
+  const value = pipelineView.parse(await result.json());
   if (value.id !== id) throw new Error('Unexpected admission pipeline');
   return value;
 }

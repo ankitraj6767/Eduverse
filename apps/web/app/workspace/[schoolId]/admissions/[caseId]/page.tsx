@@ -10,7 +10,7 @@ import { admissionInvoiceReviewPath,canReviewAdmissionInvoices,sealAdmissionInvo
 import { key } from '../../../../../lib/auth';
 import { hasSyntheticDocuments } from '../../../../../lib/admission-document-content-api';
 import { ADMISSION_DOCUMENTS_MANAGE, documentRegisterPaths, documentRegisterQuery } from '../../../../../lib/admission-document-register';
-import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteAdmissionHistoryReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
+import { CASE_PAGE, enrollmentForCaseStatus, history, IncompleteAdmissionCaseReceipt, IncompleteAdmissionHistoryReceipt, IncompleteAdmissionPipelineReceipt, IncompleteEnrollmentReceipt, loadCase, pipeline } from '../../../../../lib/admissions';
 import { admissionStageAnchor, outcomeLabels } from '../../../../../lib/admission-contracts';
 import { admissionNextSteps } from '../../../../../lib/admission-next-steps';
 import { schoolIdSchema } from '../../../../../lib/contracts';
@@ -83,7 +83,12 @@ export default async function AdmissionCasePage({params, searchParams}: {
     }).documentPage(returnDocumentAfter) : null;
   const approved = record.outcome === 'ADMITTED';
   const [workflow, historyPage, enrollmentRead, answersRead, syntheticDocumentsEnabled] = await Promise.all([
-    pipeline(token, school.id, record.pipelineId),
+    pipeline(token, school.id, record.pipelineId, true).catch((error: unknown) => {
+      if (error instanceof IncompleteAdmissionPipelineReceipt ||
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }),
     history(token, school.id, record.id, after).catch((error: unknown) => {
       // The current case verifies that this noninitial cursor is in range,
       // but a temporary history failure cannot corroborate its current stage.
@@ -107,6 +112,15 @@ export default async function AdmissionCasePage({params, searchParams}: {
       }),
     user.has('admissions.documents.manage') ? hasSyntheticDocuments(token, school.id, record.id).catch(() => false) : false,
   ]).catch(onAdmissionError);
+  if (!workflow) return <AdmissionCaseFrame returnToCases={returnToCases}>
+    <p className="eyebrow">Admissions</p>
+    <h1>Admission case</h1>
+    <section className="panel" aria-labelledby="case-pipeline-unavailable">
+      <h2 id="case-pipeline-unavailable">Could not verify this admission pipeline</h2>
+      <p role="alert">No decision or enrollment actions are available until this case’s pipeline can be checked.</p>
+      <a className="button secondary" href={historyUrl(after >= 0 ? after : undefined)}>Check this case’s pipeline again</a>
+    </section>
+  </AdmissionCaseFrame>;
   // Do not require the current revision on an older history page. When it
   // is present, the case and its atomically recorded stage must match.
   const historyUnavailable = historyPage === null;

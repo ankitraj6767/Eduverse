@@ -43,6 +43,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
 }={}){
   let currentEnrollment = enrollmentResult, currentAnswers = answersResult;
   let queueResponse: Response | undefined;
+  let currentPipelineResponse: Response | Error | undefined;
   let currentHistoryFailure: number | Error | Response | undefined;
   let currentCase=approved?{...second,stageKey:'approved',stageLabel:'Approved',outcome:'ADMITTED',revision:paged?24:2}
     :paged?{...second,revision:24}:second;
@@ -86,6 +87,10 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     }
     const workflow=path===summaryApi+'/'+pipelineA.id?pipelineA:path===summaryApi+'/'+pipelineB.id?pipelineB:null;
     assert.ok(workflow,path);
+    if (workflow===pipelineB&&currentPipelineResponse) {
+      if (currentPipelineResponse instanceof Error) throw currentPipelineResponse;
+      return currentPipelineResponse;
+    }
     const key=stageUnlisted?'different-stage':workflow===pipelineA?first.stageKey:second.stageKey;
     return Response.json({...workflow,id:wrongPipeline?pipelineA.id:workflow.id,stages:stages(key),
       transitions:[{fromStage:key,toStage:'approved'}]});
@@ -108,8 +113,8 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>placementKey};
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
-        AdmissionUpdateForm:({operation}:{operation:string})=>{
-          if(allowMove&&operation==='move')return createElement('span',null,'Synthetic move form');
+        AdmissionUpdateForm:({operation,stages}:{operation:string;stages?:{key:string;outcome:string}[]})=>{
+          if(allowMove&&operation==='move')return createElement('span',{'data-stage-keys':stages?.map(stage=>stage.key).join(',')},'Synthetic move form');
           assert.ok(showEnrollmentForm&&operation==='enroll','Reviewer must not see mutations');
           return createElement('span',null,'Synthetic enrollment form');
         },
@@ -127,6 +132,7 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id,...params}),searchParams:Promise.resolve(query)}));
   };
   return {calls,setQueueResponse:(response?:Response)=>{queueResponse=response;},setCase:(record:typeof second)=>{currentCase=record;},
+    setPipelineResponse:(result?:Response|Error)=>{currentPipelineResponse=result;},
     setEnrollmentResult:(result:number|object)=>{currentEnrollment=result;},
     setAnswers:(result:number|object)=>{currentAnswers=result;},
     setHistoryFailure:(result?:number|Error|Response)=>{currentHistoryFailure=result;},
@@ -528,6 +534,49 @@ test('answer read degradation is not authority to show an unverified case or lea
   const changed=await uncertain.detail();
   assert.match(changed,/Case status could not be verified/);
   assert.doesNotMatch(changed,/ENR\.901|Continue to class placement|Application form answers could not be checked/);
+});
+
+for (const mode of ['HTTP 206','ranged 200','HTTP 503'] as const)
+  test('an incomplete decision pipeline never looks like no configured next stage: '+mode,async()=>{
+    const availableStages=[...stages(second.stageKey),{key:'verify',label:'Verify',entryPoint:false,outcome:'OPEN'}];
+    const otherEdge={fromStage:'verify',toStage:'approved'};
+    const incomplete={...pipelineB,stages:availableStages,transitions:[otherEdge]};
+    const healthy={...incomplete,transitions:[{fromStage:second.stageKey,toStage:'verify'},{fromStage:second.stageKey,toStage:'approved'},otherEdge]};
+    const item=caseApi+'/'+second.id, exactPipeline=summaryApi+'/'+pipelineB.id;
+    const authorizedPaths=[member,item,exactPipeline,item+'/history',item+'/form-answers'];
+    const page={caseListAfter:priorCursor,revisionAfter:'23'};
+    const f=fixture({paged:true,allowMove:true,permissions:['admissions.read','admissions.transition','admissions.decide']});
+    f.setPipelineResponse(mode==='HTTP 206'?Response.json(incomplete,{status:206})
+      :mode==='ranged 200'?Response.json(incomplete,{headers:{'Content-Range':'items 0-0/3'}})
+        :new Response('Private synthetic pipeline failure',{status:503}));
+    const unavailable=await f.detail(page);
+    assert.match(unavailable,/Could not verify this admission pipeline/);
+    assert.doesNotMatch(unavailable,/No next stage is configured|Synthetic applicant|Private synthetic pipeline failure|Current stage|Synthetic move form|Synthetic enrollment form|Continue to class placement|guardian access|Open case document status|Stage history|Application form answers/);
+    const retry=renderedLink(unavailable,'Check this case’s pipeline again');
+    assert.deepEqual(retry,{path:root+'/'+second.id,query:page});
+    assert.deepEqual(renderedLink(unavailable,'Admissions'),{path:root,query:{after:priorCursor}});
+    assert.deepEqual(f.paths(),authorizedPaths);
+    f.setPipelineResponse(Response.json(healthy,{headers:{'Content-Type':'Application/JSON; charset=utf-8'}}));
+    const recovered=await f.detail(retry.query);
+    assert.match(recovered,/data-stage-keys="approved,verify">Synthetic move form/);
+    assert.doesNotMatch(recovered,/Could not verify this admission pipeline|No next stage is configured/);
+    assert.deepEqual(f.paths(),[...authorizedPaths,...authorizedPaths]);
+    assert.deepEqual(f.calls.filter(call=>call.path===item+'/history').map(call=>call.query.after),['23','23']);
+  });
+
+test('exact decision pipeline recovery preserves permission denial, unexpected failures and a verified terminal case',async()=>{
+  for(const status of [401,403,404,500]){
+    const f=fixture({allowMove:true,permissions:['admissions.read','admissions.transition','admissions.decide']});
+    f.setPipelineResponse(new Response(null,{status}));
+    await assert.rejects(f.detail(),status===500?{status}:missing);
+  }
+  const wrong=fixture({wrongPipeline:true});
+  await assert.rejects(wrong.detail(),/Unexpected admission pipeline/);
+
+  const terminal=fixture({approved:true,permissions:['admissions.read','admissions.transition','admissions.decide']});
+  const recorded=await terminal.detail();
+  assert.match(recorded,/<h2 id="case-stage">Current stage<\/h2><p><strong>Approved<\/strong>/);
+  assert.doesNotMatch(recorded,/Could not verify this admission pipeline|Synthetic move form|Check this case’s pipeline again/);
 });
 
 test('a later history page outage preserves only the verified exact case and queue navigation',async()=>{
