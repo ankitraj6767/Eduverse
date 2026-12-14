@@ -75,6 +75,9 @@ final class StaffReportReviewObservation {
   final StaffReviewPointers pointers;
   final Set<String> _allowed;
 
+  bool get canPreviewDraft =>
+      _allowed.contains(StaffReportReviewIntent.approval._permission);
+
   List<StaffReportReviewIntent> get checkableIntents =>
       pointers.revision == _staffReviewVersionMax
       ? const []
@@ -83,19 +86,50 @@ final class StaffReportReviewObservation {
             .toList();
 }
 
-final class _StaffReportIntentRead {
-  const _StaffReportIntentRead(this.path, this.intent, this.selected);
+final class _StaffReportSelectionRead {
+  const _StaffReportSelectionRead(this.path, this.intent, this.selected);
   final String path;
-  final StaffReportReviewIntent intent;
+  final StaffReportReviewIntent? intent;
   final StaffReportReviewObservation selected;
 
+  String get permission =>
+      (intent ?? StaffReportReviewIntent.approval)._permission;
+  bool get isDraftPreview => intent == null;
+
   Map<String, String> get headers => {
-    'X-Eduverse-Report-Review-Intent': intent._wire,
+    if (intent case final selectedIntent?)
+      'X-Eduverse-Report-Review-Intent': selectedIntent._wire,
     'X-Eduverse-Report-Card': selected._card,
     'X-Eduverse-Report-Version': selected.pointers.draft.toString(),
     'X-Eduverse-Review-Revision': selected.pointers.revision.toString(),
   };
 }
+
+enum StaffDraftPreviewSection {
+  results,
+  attendance,
+  teacherRemarks,
+  principalRemarks,
+}
+
+typedef StaffDraftPreview = ({
+  String templateLabel,
+  List<({StaffDraftPreviewSection kind, String heading})> sections,
+  List<
+    ({
+      String examTitle,
+      String subjectLabel,
+      String status,
+      String? points,
+      String maximumPoints,
+      String? gradeLabel,
+    })
+  >
+  exams,
+  List<({String status, int recordedDays})> attendance,
+  String? teacherRemarks,
+  String? principalRemarks,
+});
 
 extension StaffReportReviewDirectory on SchoolDirectory {
   _StaffReviewScope _staffReviewScope(SchoolMembership school) =>
@@ -309,7 +343,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
       scope,
       path,
       cancel,
-      exactIntent: _StaffReportIntentRead(path, intent, selected),
+      exactSelection: _StaffReportSelectionRead(path, intent, selected),
       parse: (data, _) {
         final response = _staffReviewFields(data, const {
           'schoolId',
@@ -352,13 +386,63 @@ extension StaffReportReviewDirectory on SchoolDirectory {
     );
   }
 
+  Future<StaffDraftPreview> staffReportDraftPreview(
+    SchoolMembership school,
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _staffReviewScope(school);
+    if (cohort._scope != scope ||
+        !identical(learner._cohort, cohort) ||
+        !identical(selected._learner, learner) ||
+        !selected.canPreviewDraft) {
+      throw _forbidden;
+    }
+    final path =
+        '/api/v1/schools/${school.id}/academic-years/${cohort._year}/terms/'
+        '${cohort._position.$1}/classes/${cohort._position.$2}/students/'
+        '${learner._id}/report-review-status/draft-preview';
+    return _readStaffReview(
+      school,
+      scope,
+      path,
+      cancel,
+      exactSelection: _StaffReportSelectionRead(path, null, selected),
+      parse: (data, _) {
+        final record = _staffReviewFields(data, const {
+          'schoolId',
+          'yearId',
+          'termId',
+          'classId',
+          'studentId',
+          'cardId',
+          'currentDraftVersion',
+          'reviewRevision',
+          'content',
+        });
+        _checkStaffReviewIdentity(record, school, cohort);
+        if (_id(record, 'studentId') != learner._id ||
+            _id(record, 'cardId') != selected._card ||
+            _staffReviewVersion(record['currentDraftVersion']) !=
+                selected.pointers.draft ||
+            _staffReviewVersion(record['reviewRevision'], min: 0) !=
+                selected.pointers.revision) {
+          throw _invalid;
+        }
+        return _parseStaffDraftPreview(record['content']);
+      },
+    );
+  }
+
   Future<T> _readStaffReview<T>(
     SchoolMembership school,
     _StaffReviewScope scope,
     String path,
     CancelToken cancel, {
     Map<String, Object>? query,
-    _StaffReportIntentRead? exactIntent,
+    _StaffReportSelectionRead? exactSelection,
     required T Function(Object?, Set<String>) parse,
   }) async {
     void ensureCurrent() {
@@ -390,7 +474,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
                   member.permissions.contains(intent._permission))
                 intent._permission,
       };
-      final permission = exactIntent?.intent._permission;
+      final permission = exactSelection?.permission;
       if (allowed.isEmpty ||
           (permission != null && !allowed.contains(permission))) {
         throw _forbidden;
@@ -400,11 +484,13 @@ extension StaffReportReviewDirectory on SchoolDirectory {
         query: query,
         cancel: request,
         retryUnauthorized: false,
-        rawJsonByteLimit: _staffReviewWireMax,
+        rawJsonByteLimit: exactSelection?.isDraftPreview == true
+            ? 264 * 1024
+            : _staffReviewWireMax,
         requireCompleteResponse: true,
         requirePrivateNoStore: true,
         requireExactUtf8JsonMediaType: true,
-        exactStaffReportIntent: exactIntent,
+        exactStaffReportSelection: exactSelection,
         parse: (data) {
           ensureCurrent();
           if (data is! String) throw _invalid;
@@ -492,4 +578,143 @@ void _checkStaffReviewIdentity(
       _id(response, 'classId') != cohort._position.$2) {
     throw _invalid;
   }
+}
+
+final _staffDraftDecimal = RegExp(r'^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$');
+
+List<Object?> _staffDraftRows(Object? value, int max) {
+  if (value is! List<Object?> || value.length > max) throw _invalid;
+  return value;
+}
+
+String _staffDraftText(Object? value, int max, {bool paragraph = false}) {
+  if (value is! String || value.trim().isEmpty || value.length > max) {
+    throw _invalid;
+  }
+  final inspected = paragraph ? value.replaceAll(RegExp(r'[\r\n]'), '') : value;
+  if (_staffReviewControls.hasMatch(inspected)) throw _invalid;
+  return value;
+}
+
+String _staffDraftAmount(Object? amount, {bool positive = false}) {
+  if (amount is! num ||
+      !amount.isFinite ||
+      (positive ? amount < 0.01 : amount < 0) ||
+      amount > 999999.99 ||
+      !_staffDraftDecimal.hasMatch(amount.toString())) {
+    throw _invalid;
+  }
+  return amount.toString();
+}
+
+StaffDraftPreview _parseStaffDraftPreview(Object? value) {
+  final content = _staffReviewFields(value, const {
+    'templateLabel',
+    'sections',
+    'exams',
+    'attendance',
+    'teacherRemarks',
+    'principalRemarks',
+  });
+  final kinds = <StaffDraftPreviewSection>{};
+  final sections = _staffDraftRows(content['sections'], 4)
+      .map((value) {
+        final row = _staffReviewFields(value, const {'kind', 'heading'});
+        final kind = switch (row['kind']) {
+          'EXAM_RESULTS' => StaffDraftPreviewSection.results,
+          'ATTENDANCE_SUMMARY' => StaffDraftPreviewSection.attendance,
+          'TEACHER_REMARKS' => StaffDraftPreviewSection.teacherRemarks,
+          'PRINCIPAL_REMARKS' => StaffDraftPreviewSection.principalRemarks,
+          _ => throw _invalid,
+        };
+        if (!kinds.add(kind)) throw _invalid;
+        return (kind: kind, heading: _staffDraftText(row['heading'], 90));
+      })
+      .toList(growable: false);
+  if (sections.isEmpty) throw _invalid;
+
+  final exams = _staffDraftRows(content['exams'], 100)
+      .map((value) {
+        if (!kinds.contains(StaffDraftPreviewSection.results)) throw _invalid;
+        final row = _staffReviewFields(value, const {
+          'examTitle',
+          'subjectLabel',
+          'status',
+          'points',
+          'maximumPoints',
+          'gradeLabel',
+        });
+        final status = switch (row['status']) {
+          'SCORED' => 'Scored',
+          'ABSENT' => 'Absent',
+          'EXEMPT' => 'Exempt',
+          _ => throw _invalid,
+        };
+        final points = row['points'];
+        final maximum = _staffDraftAmount(row['maximumPoints'], positive: true);
+        final grade = row['gradeLabel'];
+        if (row['status'] == 'SCORED'
+            ? points is! num || points > num.parse(maximum)
+            : points != null || grade != null) {
+          throw _invalid;
+        }
+        return (
+          examTitle: _staffDraftText(row['examTitle'], 140),
+          subjectLabel: _staffDraftText(row['subjectLabel'], 100),
+          status: status,
+          points: points == null ? null : _staffDraftAmount(points),
+          maximumPoints: maximum,
+          gradeLabel: grade == null || grade == ''
+              ? null
+              : _staffDraftText(grade, 80),
+        );
+      })
+      .toList(growable: false);
+
+  final attendanceStates = <String>{};
+  final attendance = _staffDraftRows(content['attendance'], 4)
+      .map((value) {
+        if (!kinds.contains(StaffDraftPreviewSection.attendance)) {
+          throw _invalid;
+        }
+        final row = _staffReviewFields(value, const {'status', 'recordedDays'});
+        final status = switch (row['status']) {
+          'PRESENT' => 'Present',
+          'ABSENT' => 'Absent',
+          'LATE' => 'Late',
+          'EXCUSED' => 'Excused',
+          _ => throw _invalid,
+        };
+        final days = row['recordedDays'];
+        if (days is! int ||
+            days < 1 ||
+            days > 2147483647 ||
+            !attendanceStates.add(status)) {
+          throw _invalid;
+        }
+        return (status: status, recordedDays: days);
+      })
+      .toList(growable: false);
+
+  String? remarks(String key, StaffDraftPreviewSection kind) {
+    final value = content[key];
+    if (value == null) return null;
+    if (!kinds.contains(kind)) throw _invalid;
+    return _staffDraftText(value, 1600, paragraph: true);
+  }
+
+  return (
+    templateLabel: _staffDraftText(content['templateLabel'], 120),
+    sections: List.unmodifiable(sections),
+    exams: List.unmodifiable(exams),
+    attendance: List.unmodifiable(attendance),
+    teacherRemarks: remarks(
+      'teacherRemarks',
+      StaffDraftPreviewSection.teacherRemarks,
+    ),
+    principalRemarks: remarks(
+      'principalRemarks',
+      StaffDraftPreviewSection.principalRemarks,
+    ),
+  );
 }

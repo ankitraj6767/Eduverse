@@ -19,6 +19,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   StaffReviewLearner? _learner;
   ({StaffReportReviewObservation status, StaffReportReviewIntent intent})?
   _check;
+  StaffReportReviewObservation? _draftPreview;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
   late final int _generation;
@@ -44,6 +45,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     if (!mounted || _current) return;
     setState(() {
       _check = null;
+      _draftPreview = null;
       _learner = null;
       _cohort = null;
       _learnerPosition = null;
@@ -60,7 +62,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_check != null) {
+      if (_draftPreview != null) {
+        _draftPreview = null;
+      } else if (_check != null) {
         _check = null;
       } else if (_learner != null) {
         _learner = null;
@@ -83,6 +87,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final cohort = _cohort;
     final learner = _learner;
     final check = _check;
+    final preview = _draftPreview;
     if (cohort == null) return _cohorts();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -92,7 +97,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
           child: TextButton(
             onPressed: _back,
             child: Text(
-              check != null
+              check != null || preview != null
                   ? 'Back to recorded report status'
                   : learner == null
                   ? 'Back to report cohorts'
@@ -103,6 +108,8 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         Expanded(
           child: learner == null
               ? _learners(cohort)
+              : preview != null
+              ? _preview(cohort, learner, preview)
               : check == null
               ? _status(cohort, learner)
               : _intentEvidence(cohort, learner, check.status, check.intent),
@@ -282,8 +289,16 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       content: (observed, _, refresh, _) {
         final status = observed.pointers;
         final intents = observed.checkableIntents;
+        final showPreview = observed.canPreviewDraft;
+        bool current() =>
+            mounted &&
+            _current &&
+            _check == null &&
+            _draftPreview == null &&
+            identical(_cohort, cohort) &&
+            identical(_learner, learner);
         return _List(
-          count: 6 + intents.length,
+          count: 6 + intents.length + (showPreview ? 1 : 0),
           item: (_, index) => switch (index) {
             0 => _Heading(
               'Recorded report review status',
@@ -310,26 +325,106 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
               title: const Text('Released version'),
               subtitle: Text(status.released?.toString() ?? 'Not recorded'),
             ),
+            6 when showPreview => OutlinedButton(
+              onPressed: () {
+                if (current()) setState(() => _draftPreview = observed);
+              },
+              child: const Text('Preview saved draft'),
+            ),
             _ => OutlinedButton(
               onPressed: () {
-                if (!mounted ||
-                    !_current ||
-                    _check != null ||
-                    !identical(_cohort, cohort) ||
-                    !identical(_learner, learner)) {
-                  return;
-                }
+                if (!current()) return;
                 setState(
-                  () => _check = (status: observed, intent: intents[index - 6]),
+                  () => _check = (
+                    status: observed,
+                    intent: intents[index - 6 - (showPreview ? 1 : 0)],
+                  ),
                 );
               },
-              child: Text('Check recorded ${intents[index - 6].label} state'),
+              child: Text(
+                'Check recorded ${intents[index - 6 - (showPreview ? 1 : 0)].label} state',
+              ),
             ),
           },
         );
       },
     );
   }
+
+  Widget _preview(
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected,
+  ) => _WorkspacePager<StaffDraftPreview, Never>(
+    key: ValueKey(('saved-review-draft', selected)),
+    load: (_, cancel) => widget.runtime.directory.staffReportDraftPreview(
+      widget.school,
+      cohort,
+      learner,
+      selected,
+      cancel: cancel,
+    ),
+    signOut: _session.signOut,
+    errorTitle: 'Saved draft preview is unavailable',
+    content: (preview, _, _, _) {
+      final rows = <Widget>[
+        _Heading(
+          'Saved draft preview',
+          '${learner.displayName} · ${cohort.termLabel} · Version ${selected.pointers.draft}\n'
+              'Captured report content. Read only; this does not approve or release a report.',
+        ),
+        Text(preview.templateLabel),
+      ];
+      for (final section in preview.sections) {
+        rows.add(Semantics(header: true, child: Text(section.heading)));
+        switch (section.kind) {
+          case StaffDraftPreviewSection.results:
+            if (preview.exams.isEmpty) {
+              rows.add(const Text('No exam results captured.'));
+            }
+            for (final exam in preview.exams) {
+              rows.add(
+                ListTile(
+                  title: Text(exam.examTitle),
+                  subtitle: Text(
+                    [
+                      exam.subjectLabel,
+                      exam.points == null
+                          ? exam.status
+                          : '${exam.points} / ${exam.maximumPoints}',
+                      if (exam.gradeLabel case final grade?) 'Grade: $grade',
+                    ].join(' · '),
+                  ),
+                ),
+              );
+            }
+          case StaffDraftPreviewSection.attendance:
+            if (preview.attendance.isEmpty) {
+              rows.add(const Text('No attendance totals captured.'));
+            }
+            for (final entry in preview.attendance) {
+              rows.add(
+                ListTile(
+                  title: Text(entry.status),
+                  subtitle: Text('${entry.recordedDays} recorded days'),
+                ),
+              );
+            }
+          case StaffDraftPreviewSection.teacherRemarks:
+            rows.add(
+              Text(preview.teacherRemarks ?? 'No teacher remarks captured.'),
+            );
+          case StaffDraftPreviewSection.principalRemarks:
+            rows.add(
+              Text(
+                preview.principalRemarks ?? 'No principal remarks captured.',
+              ),
+            );
+        }
+      }
+      return _List(count: rows.length, item: (_, i) => rows[i]);
+    },
+  );
 
   Widget _intentEvidence(
     StaffReviewCohort cohort,

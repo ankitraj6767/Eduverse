@@ -85,6 +85,39 @@ Map<String, Object?> _intentEvidence(
       : 'DOES_NOT_MATCH_RECORDED_STATE',
 };
 
+String _draftPreview(int n) => '${_status(n)}/draft-preview';
+
+Map<String, Object?> _draftEvidence(int n) => {
+  ..._scope,
+  'studentId': _learner(n),
+  'cardId': _recorded(n)['cardId'],
+  'currentDraftVersion': 4,
+  'reviewRevision': 5,
+  'content': {
+    'templateLabel': 'Synthetic quarterly draft',
+    'sections': [
+      {'kind': 'EXAM_RESULTS', 'heading': 'Captured exam results'},
+      {'kind': 'ATTENDANCE_SUMMARY', 'heading': 'Captured attendance'},
+      {'kind': 'TEACHER_REMARKS', 'heading': 'Review remarks'},
+    ],
+    'exams': [
+      {
+        'examTitle': 'Synthetic exam',
+        'subjectLabel': 'Synthetic subject',
+        'status': 'SCORED',
+        'points': 77.25,
+        'maximumPoints': 100,
+        'gradeLabel': 'Recorded grade',
+      },
+    ],
+    'attendance': [
+      {'status': 'PRESENT', 'recordedDays': 1},
+    ],
+    'teacherRemarks': 'Synthetic saved teacher remark',
+    'principalRemarks': null,
+  },
+};
+
 class _PrivateAdapter extends DirectoryAdapter {
   _PrivateAdapter(super.reply);
   bool validPrivate = true;
@@ -180,6 +213,7 @@ void main() {
             _page(List.generate(15, (i) => i + 1)),
           ),
           _ when r.path == _status(16) => (200, _recorded(16)),
+          _ when r.path == _draftPreview(16) => (200, _draftEvidence(16)),
           _ when r.path == _preflight(16) => (
             200,
             _intentEvidence(16, 'APPROVE'),
@@ -204,6 +238,37 @@ void main() {
       expect(find.text('Approved version'), findsOneWidget);
       expect(find.text(_learner(16)), findsNothing);
       expect(find.text('Publish'), findsNothing);
+      expect(
+        adapter.reviewRequests.where((r) => r.path.endsWith('/draft-preview')),
+        isEmpty,
+      );
+      await tapVisible(tester, 'Preview saved draft');
+      final previewRequest = adapter.reviewRequests.last;
+      expect(previewRequest.path, _draftPreview(16));
+      expect(
+        previewRequest.headers,
+        containsPair('X-Eduverse-Report-Card', _recorded(16)['cardId']),
+      );
+      expect(
+        previewRequest.headers,
+        containsPair('X-Eduverse-Report-Version', '4'),
+      );
+      expect(
+        previewRequest.headers,
+        containsPair('X-Eduverse-Review-Revision', '5'),
+      );
+      expect(
+        previewRequest.headers.containsKey('X-Eduverse-Report-Review-Intent'),
+        isFalse,
+      );
+      expect(find.text('Saved draft preview'), findsOneWidget);
+      expect(find.text('Synthetic quarterly draft'), findsOneWidget);
+      expect(find.textContaining('77.25 / 100'), findsOneWidget);
+      expect(find.text('Approve'), findsNothing);
+      expect(find.text('Release'), findsNothing);
+      await tapVisible(tester, 'Back to recorded report status');
+      expect(adapter.reviewRequests.last.path, _status(16));
+
       expect(
         adapter.reviewRequests.where((r) => r.path.endsWith('/preflight')),
         isEmpty,
@@ -494,4 +559,136 @@ void main() {
       hasLength(3),
     );
   });
+
+  test(
+    'immutable preview validates exact private scoped evidence and approve grant',
+    () async {
+      var grant = _approve;
+      var supplied = _draftEvidence(1);
+      var status = 200;
+      final adapter = _PrivateAdapter(
+        (r) => switch (r.path) {
+          membershipPath => (200, [_member(grant)]),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ when r.path == _status(1) => (200, _recorded(1)),
+          _ when r.path == _draftPreview(1) => (status, supplied),
+          _ => (404, null),
+        },
+      );
+      await signIn(adapter);
+      final school = SchoolMembership.fromJson(_member(_approve));
+      final cohorts = await directory.staffReportReviewCohorts(
+        school,
+        cancel: CancelToken(),
+      );
+      final cohort = cohorts.rows.single;
+      final learners = await directory.staffReportReviewLearners(
+        school,
+        cohort,
+        cancel: CancelToken(),
+      );
+      final learner = learners.rows.single;
+      final selected = await directory.staffReportReviewStatus(
+        school,
+        cohort,
+        learner,
+        cancel: CancelToken(),
+      );
+      Future<StaffDraftPreview> read() => directory.staffReportDraftPreview(
+        school,
+        cohort,
+        learner,
+        selected,
+        cancel: CancelToken(),
+      );
+      final data = await read();
+      expect(data.exams.single.points, '77.25');
+      expect(data.attendance.single.recordedDays, 1);
+      expect(data.teacherRemarks, 'Synthetic saved teacher remark');
+      supplied = {..._draftEvidence(1), 'reviewRevision': 6};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      supplied = {..._draftEvidence(1), 'studentId': _learner(2)};
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      supplied = _draftEvidence(1);
+      (supplied['content'] as Map<String, Object?>)['exams'] = List.generate(
+        101,
+        (_) =>
+            ((_draftEvidence(1)['content'] as Map<String, Object?>)['exams']
+                    as List)
+                .single,
+      );
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      supplied = _draftEvidence(1);
+      (supplied['content'] as Map<String, Object?>)['authorEmail'] =
+          'synthetic@example.test';
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      supplied = _draftEvidence(1);
+      adapter.validPrivate = false;
+      await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
+      adapter.validPrivate = true;
+      status = 409;
+      await expectLater(read(), failure(DirectoryFailureKind.unavailable));
+      final before = adapter.reviewRequests.length;
+      grant = _publish;
+      await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      expect(adapter.reviewRequests, hasLength(before));
+    },
+  );
+
+  testWidgets(
+    'denied and late private preview never retains captured content',
+    (tester) async {
+      Completer<(int, Object?)>? pending;
+      var previewStatus = 200;
+      final adapter = _PrivateAdapter((r) {
+        if (r.path == _draftPreview(1)) {
+          final wait = pending;
+          if (wait != null) return wait.future;
+          return (previewStatus, _draftEvidence(1));
+        }
+        if (r.path == _status(1)) return (200, _recorded(1));
+        return switch (r.path) {
+          membershipPath => (200, [_member(_approve)]),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ => (404, null),
+        };
+      });
+      await mount(tester, adapter);
+      await tapVisible(tester, _tile);
+      await tapVisible(tester, 'Example class · B');
+      await tapVisible(tester, 'Example learner 1');
+      await tapVisible(tester, 'Preview saved draft');
+      expect(find.text('Synthetic quarterly draft'), findsOneWidget);
+      await tapVisible(tester, 'Back to recorded report status');
+      previewStatus = 403;
+      await tapVisible(tester, 'Preview saved draft');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Synthetic quarterly draft'), findsNothing);
+      expect(find.text('Try again'), findsNothing);
+      await tapVisible(tester, 'Back to recorded report status');
+      final wait = pending = Completer<(int, Object?)>();
+      final preview = find.text('Preview saved draft').hitTestable();
+      for (var step = 0; step < 35 && preview.evaluate().isEmpty; step++) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+        await tester.pumpAndSettle();
+      }
+      expect(preview, findsOneWidget);
+      await tester.tap(preview);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(adapter.reviewRequests.last.path, _draftPreview(1));
+      session.suspendProtectedReads();
+      await tester.pump();
+      wait.complete((200, _draftEvidence(1)));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic quarterly draft'), findsNothing);
+      expect(find.text('Example learner 1'), findsNothing);
+      expect(
+        adapter.reviewRequests.where((r) => r.path == _draftPreview(1)),
+        hasLength(3),
+      );
+    },
+  );
 }
