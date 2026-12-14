@@ -1166,13 +1166,14 @@ class SchoolDirectoryTest {
                     .andExpect(jsonPath("$[0].permissions.length()").value(0));
             }
 
-            void giveRole(String label,String subject,String... permissions) throws Exception {
+            String giveRole(String label,String subject,String... permissions) throws Exception {
                 var request=mapper.createObjectNode().put("label",label);
                 var selected=request.putArray("permissions");
                 for(String permission:permissions) selected.add(permission);
                 String id=create(school+"/roles",request.toString());
                 write("PUT",school+"/roles/"+id+"/members",owner,
                     mapper.createObjectNode().put("subject",subject).toString(),204);
+                return id;
             }
 
             // A verified child link is not ownership of the original application or a staff grant.
@@ -1418,11 +1419,18 @@ class SchoolDirectoryTest {
             f.admitStaff(reviewer,reviewerEmail);
             f.admitStaff(publisher,publisherEmail);
             f.giveRole("Ordinary cohort exam entry","ordinary-cohort-author","exams.marks.enter");
-            f.giveRole("Ordinary cohort review",reviewerSubject,"exams.marks.approve","reports.cards.approve");
+            String reviewerRole=f.giveRole("Ordinary cohort review",reviewerSubject,
+                "exams.marks.approve","reports.cards.approve");
             f.giveRole("Ordinary cohort publication",publisherSubject,"exams.marks.publish","reports.cards.publish");
             f.verifyRole(author,"exams.marks.enter","reports.cards.draft");
             f.verifyRole(reviewer,"exams.marks.approve","reports.cards.approve");
             f.verifyRole(publisher,"exams.marks.publish","reports.cards.publish");
+            String exactStatus=years+"/terms/"+term+"/classes/"+cls+"/students/"+child+"/report-review-status";
+            // The new status path never uses the native review's draft- or manager-wide branch.
+            mvc.perform(get(exactStatus)).andExpect(status().isUnauthorized());
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                mvc.perform(get(exactStatus).with(actor)).andExpect(status().isNotFound());
+            }
             for(String target:java.util.List.of(reviewerSubject,publisherSubject)) {
                 f.write("PUT",staff,owner,mapper.createObjectNode().put("subject",target)
                     .put("canMarkAttendance",false).toString(),204);
@@ -1494,6 +1502,14 @@ class SchoolDirectoryTest {
                 .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1))
                 .andReturn().getResponse();
             String cardId=UUID.fromString(mapper.readTree(drafted.getContentAsString()).path("id").asText()).toString();
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                mvc.perform(get(exactStatus).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(jsonPath("$.cardId").value(cardId)).andExpect(jsonPath("$.currentDraftVersion").value(1))
+                    .andExpect(jsonPath("$.reviewRevision").value(0))
+                    .andExpect(jsonPath("$.approvedVersion").value(org.hamcrest.Matchers.nullValue()))
+                    .andExpect(jsonPath("$.releasedVersion").value(org.hamcrest.Matchers.nullValue()));
+            }
             var approved=f.write("PUT",reviewPath,reviewer,"{\"action\":\"APPROVE\",\"version\":1,\"expectedReviewRevision\":0}",200);
             assertThat(approved.path("review").path("reviewRevision").asLong(-1)).isEqualTo(1);
             assertThat(approved.path("review").path("approvedVersion").asLong(-1)).isEqualTo(1);
@@ -1517,6 +1533,23 @@ class SchoolDirectoryTest {
                 mvc.perform(get(roster).with(actor)).andExpect(status().isForbidden());
                 mvc.perform(get(reviewPath).with(actor)).andExpect(status().isForbidden());
             }
+            var statusV1=mapper.createObjectNode().put("schoolId",school.substring(school.lastIndexOf('/')+1))
+                .put("yearId",year).put("termId",term).put("classId",cls).put("studentId",child).put("cardId",cardId)
+                .put("currentDraftVersion",1).put("reviewRevision",1).put("approvedVersion",1).putNull("releasedVersion");
+            for(var actor:java.util.List.of(reviewer,publisher)) {
+                var observed=mvc.perform(get(exactStatus).with(actor)).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+                assertThat(mapper.readTree(observed.getContentAsString())).isEqualTo(statusV1);
+            }
+            for(var actor:java.util.List.of(author,teacher,guardian)) {
+                mvc.perform(get(exactStatus).with(actor)).andExpect(status().isForbidden());
+            }
+            mvc.perform(get(exactStatus).with(owner)).andExpect(status().isNotFound());
+            String wrongClass=exactStatus.replace("/classes/"+cls,"/classes/00000000-0000-4000-8000-000000000001");
+            mvc.perform(get(wrongClass).with(reviewer)).andExpect(status().isNotFound());
+            mvc.perform(get(exactStatus.replace(school,"/api/v1/schools/"+B)).with(reviewer))
+                .andExpect(status().isForbidden());
             String familyList=school+"/my-report-cards/children/"+linkedChild;
             mvc.perform(get(familyList).with(guardian)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
@@ -1743,6 +1776,17 @@ class SchoolDirectoryTest {
             // Revoking one guardian is not an unrelease or any revision edit.
             assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
             assertThat(f.read(report+"?version=1",author).path("content")).isEqualTo(firstSnapshot);
+
+            var finalStatus=statusV1.deepCopy().put("currentDraftVersion",2).put("reviewRevision",4)
+                .put("approvedVersion",2).put("releasedVersion",2);
+            assertThat(f.read(exactStatus,reviewer)).isEqualTo(finalStatus);
+            mvc.perform(delete(school+"/roles/"+reviewerRole+"/members").with(owner)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"subject\":\""+reviewerSubject+"\"}"))
+                .andExpect(status().isNoContent());
+            f.verifyRole(reviewer);
+            mvc.perform(get(exactStatus).with(reviewer)).andExpect(status().isForbidden());
+            assertThat(f.read(exactStatus,publisher)).isEqualTo(finalStatus);
+            assertThat(f.read(reviewPath,publisher)).isEqualTo(secondRelease);
         }
     }
 

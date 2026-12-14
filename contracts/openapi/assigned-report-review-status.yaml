@@ -1,0 +1,63 @@
+openapi: 3.0.3
+info:
+  title: Eduverse exact assigned report review status
+  version: 1.0.0
+  description: >-
+    Opt-in read-only status for one existing report card. Existing cohort,
+    review, release and guardian routes are unchanged.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/terms/{term}/classes/{classId}/students/{student}/report-review-status:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: term, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readAssignedReportReviewStatus
+      description: >-
+        Requires current reports.cards.approve or reports.cards.publish for an
+        active member assigned to the exact class. Draft authorship or
+        school-wide academic management is not an alternate scope. The
+        selected term, class, learner placement and existing current draft
+        must match. No learner name, content, marks, downloads, release
+        actions, or roster discovery. Version pointers describe the recorded
+        review, not current guardian delivery or whether a new release is allowed.
+      responses:
+        '200':
+          description: Exact recorded review pointers for the existing card.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AssignedReportReviewStatus'}
+        '400': {description: Malformed request identifier.}
+        '401': {description: Authentication required.}
+        '403': {description: Current school report review or publication authority required.}
+        '404': {description: Exact assigned selection not found in scope.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    AssignedReportReviewStatus:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, termId, classId, studentId, cardId,
+        currentDraftVersion, reviewRevision, approvedVersion, releasedVersion]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        cardId: {type: string, format: uuid}
+        currentDraftVersion: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+        reviewRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+        approvedVersion: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991, nullable: true}
+        releasedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          nullable: true
+          description: Null means no currently recorded released version; it does not distinguish never released from withdrawn.
