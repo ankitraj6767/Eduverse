@@ -456,6 +456,38 @@ test('an owner receipt with an inexact media type never opens applicant controls
   assert.deepEqual(f.received,ownReads);
 });
 
+test('a truncated owner receipt keeps the same form behind a deliberate read-only retry',async()=>{
+  const sameForm='/schools/'+school+'/apply/'+formKey;
+  for(const publicReply of [form,404,503]){
+    // Even plausible receipt fields in the truncated JSON establish nothing.
+    const body=JSON.stringify({...receipt,outcome:'OPEN'}).slice(0,-1);
+    const state:Fixture={publicReply,ownReply:new Response(body,{headers:{
+      'Content-Type':'Application/JSON; charset=utf-8','Cache-Control':'no-store',
+    }})};
+    const f=fixture(state);
+    const interrupted=await f.render();
+    assert.match(interrupted,/Application status temporarily unavailable/);
+    assert.ok(interrupted.includes('href="'+sameForm+'">Try checking application status again</a>'));
+    assert.ok(!interrupted.includes(reference));
+    assert.doesNotMatch(interrupted,/Application reference|Submitted at|Approved|Under review|not currently accepting|TEST: applicant form|Review application cancellation/);
+    assert.deepEqual(f.received,ownReads);
+    state.ownReply=receipt;
+    const [, , slug, , key]=sameForm.split('/');
+    const restored=await f.render(slug,key);
+    assert.match(restored,/>Approved</);
+    assert.ok(restored.includes(reference));
+    assert.doesNotMatch(restored,/Application status temporarily unavailable|TEST: applicant form/);
+    assert.deepEqual(f.received,[...ownReads,...ownReads]);
+  }
+});
+
+test('an unexpected syntax fault obtaining an owner response is not treated as an incomplete body',async()=>{
+  const upstream=new SyntaxError('Private unexpected transport error');
+  const f=fixture({ownReply:upstream});
+  await assert.rejects(f.render(),error=>error===upstream);
+  assert.deepEqual(f.received,ownReads);
+});
+
 test('denied owner receipt is not downgraded to a transient retry',async()=>{
   const denied=fixture({ownReply:403});
   await assert.rejects(denied.render(),{status:403});

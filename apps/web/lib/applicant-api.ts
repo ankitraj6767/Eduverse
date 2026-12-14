@@ -88,7 +88,15 @@ export async function privateReceipt(token: string, school: string, form: string
       await result.body?.cancel().catch(() => {});
       return { kind: 'unavailable' as const };
     }
-    return { kind: 'found' as const, receipt: receiptSchema.parse(await result.json()) };
+    let body: unknown;
+    try {
+      body = await result.json();
+    } catch (error) {
+      // A truncated body cannot prove either an existing submission or absence.
+      if (error instanceof SyntaxError) return { kind: 'unavailable' as const };
+      throw error;
+    }
+    return { kind: 'found' as const, receipt: receiptSchema.parse(body) };
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return { kind: 'missing' as const };
     if (error instanceof ApiError && error.status === 401) return { kind: 'sign-in' as const };
