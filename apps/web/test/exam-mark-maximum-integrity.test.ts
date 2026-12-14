@@ -27,8 +27,8 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows,
-  sessionReply,rosterReply,reprovedRows,markReply,exactPath=exact}:{
-  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];markReply?:()=>Response;exactPath?:string;
+  sessionReply,rosterReply,reprovedRows,reprovedReply,markReply,exactPath=exact}:{
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];reprovedReply?:()=>Response;markReply?:()=>Response;exactPath?:string;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
@@ -47,6 +47,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     if(path===roster){
       if(++readRoster>1){
         if(confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
+        if(reprovedReply)return reprovedReply();
         if(reprovedRows)return Response.json(reprovedRows);
       }
       return rosterReply?.()??Response.json(rosterRows??(onRoster?[learner]:[]));
@@ -94,6 +95,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
 }
 const normalCalls=[{path:member,query:{}},{path:sessions,query:{limit:'26',after:query.sessionAfter}},
   {path:roster,query:{limit:'26',after:query.after}},{path:exact,query:{}}];
+const verifiedCalls=[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}];
 
 test('exact mark review cannot present a score or approve/release editor when the permanent maximum disagrees',async()=>{
   for(const maximumPoints of [40.24,40.26,100]){
@@ -107,7 +109,7 @@ test('exact mark review cannot present a score or approve/release editor when th
     const url=new URL(href.replaceAll('&amp;','&'),origin);
     assert.equal(url.pathname,app);
     assert.deepEqual(Object.fromEntries(url.searchParams),query);
-    assert.deepEqual(f.calls,normalCalls);
+    assert.deepEqual(f.calls,verifiedCalls);
   }
 });
 
@@ -118,7 +120,7 @@ test('matching cent-precision marks retain recorded, approved and prior released
   assert.match(html,/Version 1 remains released/);
   assert.match(html,/data-mark-maximum="40.25" data-editor-grants="exams.marks.approve,exams.marks.publish"/);
   assert.doesNotMatch(html,alert);
-  assert.deepEqual(f.calls,normalCalls);
+  assert.deepEqual(f.calls,verifiedCalls);
 });
 
 test('a transient exact mark read preserves the authorized selection and offers only a fresh read before editing',async()=>{
@@ -143,10 +145,10 @@ test('a transient exact mark read preserves the authorized selection and offers 
     assert.match(recovered,/Version 1 remains released/);
     assert.match(recovered,/data-editor-grants="exams.marks.enter"/);
     assert.doesNotMatch(recovered,/This mark could not be checked right now/);
-    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+    assert.deepEqual(f.calls,[...normalCalls,...verifiedCalls]);
     f.setMarkStatus(403);
     await assert.rejects(f.render(retry),unavailable);
-    assert.deepEqual(f.calls,[...normalCalls,...normalCalls,...normalCalls]);
+    assert.deepEqual(f.calls,[...normalCalls,...verifiedCalls,...normalCalls]);
   }
 });
 
@@ -186,10 +188,10 @@ test('an interrupted exact mark stream preserves the reviewer’s same read-only
     assert.match(recovered,/The current version is not approved/);
     assert.match(recovered,/35\.25 \/ 40\.25 points/);
     assert.match(recovered,/data-editor-grants="exams.marks.approve"/);
-    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+    assert.deepEqual(f.calls,[...normalCalls,...verifiedCalls]);
     mode='denied';
     await assert.rejects(f.render(Object.fromEntries(retry.searchParams)),unavailable);
-    assert.deepEqual(f.calls,[...normalCalls,...normalCalls,...normalCalls]);
+    assert.deepEqual(f.calls,[...normalCalls,...verifiedCalls,...normalCalls]);
   }
 });
 
@@ -198,6 +200,49 @@ test('an unrelated exact mark body error is not reclassified as an interrupted r
   const f=fixture({markReply:()=>interruptedMarkBody(unexpected,()=>{})});
   await assert.rejects(f.render(),unexpected);
   assert.deepEqual(f.calls,normalCalls);
+});
+
+test('recorded mark readback fails closed if the learner leaves the exact current roster',async()=>{
+  const former=fixture({permissions:['exams.marks.enter'],confirmedRoster:'empty'});
+  await assert.rejects(former.render(),unavailable);
+  assert.deepEqual(former.calls,verifiedCalls);
+  for(const status of [401,403,404]){
+    const denied=fixture({permissions:['exams.marks.enter'],confirmedRoster:status});
+    await assert.rejects(denied.render(),unavailable);
+    assert.deepEqual(denied.calls,verifiedCalls);
+  }
+});
+
+test('positive mark readback cannot treat incomplete or ranged reproof as a current roster',async()=>{
+  for(const reprovedReply of [
+    ()=>Response.json([learner],{status:206}),
+    ()=>Response.json([learner],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>new Response(null,{status:503}),
+  ]){
+    const f=fixture({permissions:['exams.marks.enter'],reprovedReply});
+    const html=await f.render();
+    assert.match(html,/Could not verify the roster for this exact exam/);
+    assert.doesNotMatch(html,/Synthetic learner|35\.25|Current version|Existing mark editor|No mark recorded/);
+    const href=html.match(/href="([^"]+)"[^>]*>Retry this exam marks page/)?.[1];
+    assert.ok(href);
+    assert.deepEqual(Object.fromEntries(new URL(href.replaceAll('&amp;','&'),origin).searchParams),query);
+    assert.deepEqual(f.calls,verifiedCalls);
+  }
+});
+
+test('a complete current roster preserves a recorded zero rather than showing a first mark state',async()=>{
+  const renamed={...learner,studentName:'Synthetic current zero-score learner'};
+  const f=fixture({
+    permissions:['exams.marks.enter'],
+    mark:{...validMark,points:0},
+    reprovedRows:[renamed],
+  });
+  const html=await f.render();
+  assert.match(html,/Synthetic current zero-score learner’s mark/);
+  assert.match(html,/0 \/ 40\.25 points/);
+  assert.match(html,/Existing mark editor/);
+  assert.doesNotMatch(html,/No mark recorded for this student|Synthetic learner’s mark/);
+  assert.deepEqual(f.calls,verifiedCalls);
 });
 
 test('a not-yet-recorded mark remains distinct from a contradictory result',async()=>{
@@ -247,7 +292,7 @@ test('duplicate and out-of-order roster lookahead fail rather than render a mark
   }
   const ordered=fixture({rosterRows:[...visible,{...learner,studentId:id(66)}]});
   assert.match(await ordered.render(),/Current version 2/);
-  assert.deepEqual(ordered.calls,normalCalls);
+  assert.deepEqual(ordered.calls,verifiedCalls);
 });
 
 test('a confirmed authorized empty roster page stays empty without seeking any individual mark',async()=>{
@@ -270,14 +315,14 @@ test('an unapproved current revision cannot be presented as released or used for
   const retry=new URL(href.replaceAll('&amp;','&'),origin);
   assert.equal(retry.pathname,app);
   assert.deepEqual(Object.fromEntries(retry.searchParams),query);
-  assert.deepEqual(f.calls,normalCalls);
+  assert.deepEqual(f.calls,verifiedCalls);
 
   f.setMark({...impossible,approvedVersion:validMark.version});
   const verified=await f.render(Object.fromEntries(retry.searchParams));
   assert.match(verified,/The current version is approved/);
   assert.match(verified,/The current version is released/);
   assert.match(verified,/Existing mark editor/);
-  assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+  assert.deepEqual(f.calls,[...verifiedCalls,...verifiedCalls]);
 });
 
 test('an older release remains visible with a genuinely newer private unapproved draft',async()=>{
@@ -287,7 +332,7 @@ test('an older release remains visible with a genuinely newer private unapproved
   assert.match(html,/Version 1 remains released. The current version is private/);
   assert.match(html,/Existing mark editor/);
   assert.doesNotMatch(html,/This mark’s release status could not be verified|The current version is released/);
-  assert.deepEqual(f.calls,normalCalls);
+  assert.deepEqual(f.calls,verifiedCalls);
 });
 
 test('unverified sessions or roster preserve the exact staff retry without names, scores, editor, or false emptiness',async()=>{
@@ -351,13 +396,15 @@ test('the first-mark view renders only the roster that reconfirmed the selected 
   assert.deepEqual(f.calls,[...normalCalls,{path:roster,query:{limit:'26',after:query.after}}]);
 });
 
-test('a reproof moving the selected student beyond the visible roster never shows a first-mark state',async()=>{
+test('roster reproof cannot open a selected student that moved beyond the visible page',async()=>{
   const earlier=Array.from({length:25},(_,i)=>({studentId:id(41+i),studentName:'Synthetic earlier peer '+String(i+1)}));
   const selected={studentId:id(66),studentName:'Synthetic later selection'};
   const exactSelected=base+'/exam-sessions/'+session.id+'/students/'+selected.studentId+'/mark';
-  const f=fixture({markStatus:404,permissions:['exams.marks.enter'],rosterRows:[selected],reprovedRows:[...earlier,selected],exactPath:exactSelected});
-  await assert.rejects(f.render({...query,student:selected.studentId}),unavailable);
-  assert.deepEqual(f.paths(),[member,sessions,roster,exactSelected,roster]);
+  for(const markStatus of [404,200]){
+    const f=fixture({markStatus,permissions:['exams.marks.enter'],rosterRows:[selected],reprovedRows:[...earlier,selected],exactPath:exactSelected});
+    await assert.rejects(f.render({...query,student:selected.studentId}),unavailable);
+    assert.deepEqual(f.paths(),[member,sessions,roster,exactSelected,roster]);
+  }
 });
 
 
@@ -388,7 +435,7 @@ test('unverified selected mark bodies and rate limits preserve exact class, subj
     assert.match(recovered,/35\.25 \/ 40\.25 points/);
     assert.match(recovered,/data-editor-grants="exams.marks.enter"/);
     assert.doesNotMatch(recovered,/This mark could not be checked right now/);
-    assert.deepEqual(f.calls,[...normalCalls,...normalCalls]);
+    assert.deepEqual(f.calls,[...normalCalls,...verifiedCalls]);
   }
 });
 

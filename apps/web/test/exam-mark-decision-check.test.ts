@@ -24,6 +24,7 @@ const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id, exams=base+
 const roster=base+'/exam-sessions/'+exam.id+'/mark-roster';
 const mark=base+'/exam-sessions/'+exam.id+'/students/'+learner.studentId+'/mark';
 const expected=[member,exams+'?limit=26&after='+sessionAfter,roster+'?limit=26&after='+after,mark];
+const verifiedSource=[...expected,roster+'?limit=26&after='+after];
 const selectionQuery={exam:exam.id,sessionAfter,after,student:learner.studentId};
 const denied=new Error('Synthetic out of scope'), signIn=new Error('Synthetic sign-in');
 const main='app/workspace/[schoolId]/exam-marks/page.tsx', status='app/workspace/[schoolId]/exam-marks/decision-check/page.tsx';
@@ -86,14 +87,14 @@ function fixture(options:Partial<Options>={}){
 }
 const currentSelection=(path:URL)=>path.searchParams.get('selection')!;
 
-test('the authorized mark review prepares an exact approval check without extra reads; later observation proves only current same-version state',async()=>{
+test('the authorized mark review reproves the roster before offering a check; the later observation proves only current same-version state',async()=>{
   const f=fixture();
   await f.source();
   const approval=f.exactPath('APPROVE'), selection=currentSelection(approval);
   assert.equal(approval.pathname,'/workspace/'+school.id+'/exam-marks/decision-check');
   assert.deepEqual([...approval.searchParams.keys()],['selection']);
   assert.doesNotMatch(approval.href,new RegExp(learner.studentId));
-  assert.deepEqual(f.calls,expected);
+  assert.deepEqual(f.calls,verifiedSource);
   assert.deepEqual(Object.keys(f.links()??{}),['APPROVE']);
   f.settings.mark=approve;
   const html=await f.decision(selection);
@@ -104,7 +105,7 @@ test('the authorized mark review prepares an exact approval check without extra 
   const href=html.match(/href="([^"]+)"[^>]*>Back to the selected mark<[/]a>/)?.[1];
   assert.ok(href);
   assert.deepEqual(Object.fromEntries(new URL(href.replaceAll('&amp;','&'),origin).searchParams),selectionQuery);
-  assert.deepEqual(f.calls,[...expected,...expected]);
+  assert.deepEqual(f.calls,[...verifiedSource,...expected]);
 });
 
 test('a newer current mark or contradictory points/maximum never confirms the earlier reviewed decision',async()=>{

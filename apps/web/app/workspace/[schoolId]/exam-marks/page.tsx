@@ -66,9 +66,10 @@ export default async function ExamMarksPage({ params, searchParams }: {
     markUnavailable = true;
     return null;
   }) : null;
-  // The exact mark endpoint uses 404 for both no mark and a disappeared session/assignment.
-  // Confirm this learner is still on the same authorized page before showing a first-mark state.
-  if (session && student && mark === null && !markUnavailable) {
+  // The exact mark read may still find a historical mark after the learner
+  // leaves this class. On either a complete mark or ambiguous 404, reprove
+  // this learner on the same current authorized page before showing an editor.
+  if (session && student && !markUnavailable) {
     const current = await markPageRead(markRoster(token, school.id, session.id, query.after));
     if (current === null) return <UnverifiedMarkPage school={school} query={query} scope="roster" />;
     const verifiedPage = current.slice(0, MARK_PAGE);
