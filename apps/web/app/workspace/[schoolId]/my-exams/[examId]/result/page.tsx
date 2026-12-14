@@ -12,6 +12,7 @@ import { ownExamPrintUrl, personalExamResultUrl, pointsText, releasedExamPointsP
 import { ownStudent } from '../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
+import { RetainedExamResultGuard } from './history-guard';
 
 export const metadata: Metadata = { title: 'Released exam result', robots: { index: false, follow: false } };
 export const dynamic = 'force-dynamic';
@@ -96,7 +97,8 @@ export default async function LinkedExamResult({ params, searchParams }: {
     equalChooserNames.set(spoken, (equalChooserNames.get(spoken) ?? 0) + 1);
   }
 
-  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result">
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private exam results" title="Released exam result"
+    beforeMain={result ? <RetainedExamResultGuard /> : undefined}>
     <p><a className="text-link" href={back}>Back to exam calendar</a></p>
     <section className={'panel ' + styles.panel} aria-labelledby="released-exam-title">
       <h2 id="released-exam-title">{emptyChildPage ? 'No linked children on this page' :

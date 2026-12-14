@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {compileFunction} from 'node:vm';
-import {createElement,type ReactNode} from 'react';
+import {Fragment,createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import * as contracts from '../lib/contracts.ts';
@@ -47,7 +47,7 @@ const examDate='2027-05-03';
 const lib='../../../../../../lib/';
 const token='synthetic-linked-result';
 const requireModule=createRequire(import.meta.url);
-function load<T>(path:string,dependencies:Record<string,unknown>):T {
+function load<T>(path:string,dependencies:Record<string,unknown>,globals:{view?:unknown;document?:unknown}={}):T {
   const file=new URL(path,import.meta.url);
   const {outputText,diagnostics}=ts.transpileModule(readFileSync(file,'utf8'),{
     fileName:file.pathname,reportDiagnostics:true,
@@ -55,10 +55,10 @@ function load<T>(path:string,dependencies:Record<string,unknown>):T {
   });
   assert.deepEqual(diagnostics,[]);
   const exports={} as T;
-  compileFunction(outputText,['require','exports'])((name:string)=>{
+  compileFunction(outputText,['require','exports','window','document'])((name:string)=>{
     if(Object.hasOwn(dependencies,name))return dependencies[name];
     return requireModule(name);
-  },exports);
+  },exports,globals.view,globals.document);
   return exports;
 }
 class FixtureApiError extends Error {
@@ -66,11 +66,32 @@ class FixtureApiError extends Error {
   constructor(status:number){super('Synthetic endpoint result');this.status=status;}
 }
 const missingPage = new Error('Synthetic unavailable fixture route');
+function examHistory() {
+  type Listener=(event:Pick<PageTransitionEvent,'persisted'>)=>void;
+  const listeners=new Map<string,Listener>(), effects:(()=>void|(()=>void))[]=[];
+  const style=new Map<string,[string,string]>();
+  const content={hidden:false,inert:false,style:{setProperty:(name:string,value:string,priority:string)=>style.set(name,[value,priority])}};
+  const status={hidden:true};
+  let reloads=0;
+  const assertConcealed=()=>{
+    assert.equal(content.hidden,true);
+    assert.equal(content.inert,true);
+    assert.deepEqual(style.get('display'),['none','important']);
+    assert.equal(status.hidden,false);
+  };
+  return {effects,listeners,content,status,reloads:()=>reloads,assertConcealed,
+    event:(type:string,persisted:boolean)=>listeners.get(type)?.({persisted}),
+    document:{getElementById:(name:string)=>name==='content'?content:name==='checking-current-exam-result-access'?status:null},
+    view:{addEventListener:(name:string,fn:Listener)=>listeners.set(name,fn),
+      removeEventListener:(name:string,fn:Listener)=>{if(listeners.get(name)===fn)listeners.delete(name);},
+      location:{reload(){assertConcealed();reloads++;}}},
+  };
+}
 async function renderResult(view:'family'|'self',selected:boolean,available:boolean,options:{
   laterEmpty?:boolean;firstEmpty?:boolean;examUnavailable?:boolean;startOnFirstPage?:boolean;calls?:unknown[][];
   resultFailure?:Error; resultEnvelope?:ResponseInit; route?:Record<string,string>; payload?:unknown;
   childProofFailure?:Error; calendarProofFailure?:Error;
-  childRows?:{studentId:string;displayName:string}[];
+  childRows?:{studentId:string;displayName:string}[]; history?:ReturnType<typeof examHistory>;
 }={}){
   const calls=options.calls??[];
   const source='../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx';
@@ -84,7 +105,14 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
       return Response.json(options.payload??{...scored,gradeLabel:'Fixture grade'},options.resultEnvelope);
     }},
   });
+  const guardSource='../app/workspace/[schoolId]/my-exams/[examId]/result/history-guard.tsx';
+  const history=options.history;
+  const guard=existsSync(new URL(guardSource,import.meta.url))?load<Record<string,unknown>>(guardSource,{
+    react:{useLayoutEffect:(effect:()=>void|(()=>void))=>history?.effects.push(effect)},
+    '../../../private-history':load('../app/workspace/[schoolId]/private-history.ts',{}),
+  },history):{};
   const page=load<typeof import('../app/workspace/[schoolId]/my-exams/[examId]/result/page.tsx')>(source,{
+    './history-guard':guard,
     'next/navigation':{notFound:()=>{throw missingPage;}},
     [lib+'academic-view']:{academicView:(r:Promise<unknown>)=>r,signedSchool:async(school:string)=>{
       assert.equal(school,id);return {school:{id,displayName:'Fixture school'},token};
@@ -109,7 +137,8 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
     [lib+'student-homework-api']:{ownStudent:async(key:string,school:string)=>{
       calls.push(['student',key,school]);return {studentId:child,displayName:'Synthetic own learner'};
     }},
-    '../../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
+    '../../../homework/frame':{HomeworkFrame:({children,beforeMain}:{children:ReactNode;beforeMain?:ReactNode})=>
+      createElement(Fragment,null,beforeMain,createElement('main',{id:'content'},children))},
     '../../../homework/homework.module.css':{},
   });
   const rendered=await page.default({
@@ -121,6 +150,45 @@ async function renderResult(view:'family'|'self',selected:boolean,available:bool
   return {html:renderToStaticMarkup(rendered),calls};
 }
 const resultBase='/api/v1/schools/'+id+'/my-exams/'+id;
+test('a retained released guardian exam result is concealed before ordinary same-URL authority is checked',async()=>{
+  const history=examHistory();
+  const {html,calls}=await renderResult('family',true,true,{history});
+  assert.match(html,/<p id="checking-current-exam-result-access"[^>]*hidden=""[^>]*>Checking current exam result access…<[/]p><main id="content"/);
+  assert.ok(html.includes(learnerName));
+  assert.match(html,/Fixture grade/);
+  assert.equal(history.effects.length,1);
+  const remove=history.effects[0]!();
+  assert.deepEqual(calls.map(([kind])=>kind),['children','calendar','result']);
+  for(const type of ['pagehide','pageshow'])history.event(type,false);
+  assert.equal(history.content.hidden,false);
+  assert.equal(history.reloads(),0);
+  history.event('pagehide',true);
+  history.assertConcealed();
+  assert.equal(history.reloads(),0);
+  history.event('pageshow',true);
+  history.event('pageshow',true);
+  assert.equal(history.reloads(),1);
+  assert.deepEqual(calls.map(([kind])=>kind),['children','calendar','result']);
+  const fresh:unknown[][]=[];
+  await assert.rejects(renderResult('family',true,true,{history,childRows:[],calls:fresh}),missingPage);
+  assert.deepEqual(fresh,[['children',token,id,childAfter]]);
+  if(typeof remove==='function')remove();
+  assert.equal(history.listeners.size,0);
+});
+
+test('the existing own released result and print link stay available; a chooser or missing result is not a retained score',async()=>{
+  const own=await renderResult('self',true,true);
+  assert.match(own.html,/checking-current-exam-result-access/);
+  assert.match(own.html,/Open print view for my result/);
+  assert.deepEqual(own.calls.map(([kind])=>kind),['student','calendar','result']);
+  const choice=await renderResult('family',false,true);
+  const denied=await renderResult('family',true,false);
+  for(const state of [choice,denied]){
+    assert.doesNotMatch(state.html,/checking-current-exam-result-access|Fixture grade/);
+  }
+  assert.deepEqual(choice.calls.map(([kind])=>kind),['children','calendar']);
+});
+
 test('an unavailable selected guardian result renders no prior learner or exam context and keeps exact recovery links',async()=>{
   const unavailable=await renderResult('family',true,false);
   assert.deepEqual(unavailable.calls,[['children',token,id,childAfter],['calendar',token,id,after],
