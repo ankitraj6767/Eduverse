@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
-import {createElement,type ReactNode} from 'react';
+import {Children,createElement,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 
@@ -35,12 +35,13 @@ const paths:Record<string,unknown>={
   [placementPath]:[recordedPlacement],
 };
 function fixture({permissions=grants,payload={},session=token,headerOrigin=origin,unconfirmedForm=false,
-  pauseGuardian=false,finalMembership}:{
+  pauseGuardian=false,finalMembership,inviteReplies,revokeReply}:{
   pauseGuardian?:boolean;finalMembership?:()=>Response;
+  inviteReplies?:readonly (()=>Response)[];revokeReply?:(id:string)=>Response|Promise<Response>;
   permissions?:string[];payload?:Record<string,unknown>;session?:string;headerOrigin?:string;unconfirmedForm?:boolean;
 }={}){
   const trace:string[]=[], cache=new Map<string,Record<string,unknown>>();
-  let currentPermissions=permissions, membershipReads=0;
+  let currentPermissions=permissions, membershipReads=0, issued=0;
   let requestedGuardian=()=>{}, releaseGuardian=()=>{};
   const guardianRequested=new Promise<void>(resolve=>{requestedGuardian=resolve;});
   const heldGuardian=new Promise<void>(resolve=>{releaseGuardian=resolve;});
@@ -60,9 +61,16 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     if(path===invitePath){
       assert.equal(options?.method,'POST');
       assert.deepEqual(JSON.parse(String(options.body)),{email:'verified.guardian@example.test'});
+      const reply=inviteReplies?.[issued++];
+      if(reply)return reply();
       if(payload[path] instanceof Error)throw payload[path];
       if(payload[path] instanceof Response)return payload[path];
       return Response.json({id:id(7),expiresAt:'2090-06-01T00:00:00Z',token:savedCode},{status:201,headers:{'Cache-Control':'no-store'}});
+    }
+    if(path.startsWith(invitePath+'/')&&revokeReply){
+      assert.equal(options?.method,'DELETE');
+      assert.equal(options?.body,undefined);
+      return revokeReply(path.slice(invitePath.length+1));
     }
     assert.equal(options?.method,'GET');
     if(payload[path] instanceof Error)throw payload[path];
@@ -70,7 +78,14 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     assert.ok(path in payload||path in paths,'unexpected '+path);
     return Response.json(payload[path]??paths[path]);
   };
-  let actionIndex=0;
+  let actionIndex=0,hookIndex=0;
+  const slots:unknown[]=[];
+  const lifecycleActions:((fields:FormData)=>Promise<void>)[]=[];
+  const hook=(initial:unknown)=>{
+    const index=hookIndex++;
+    if(!Object.hasOwn(slots,index))slots[index]=initial;
+    return index;
+  };
   const redirects:string[]=[];
   function load(file:string):Record<string,unknown>{
     const memoized=cache.get(file);
@@ -89,6 +104,22 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
       if(name==='next/cache')return {revalidatePath:()=>{}};
       if(name==='next/link')return ({children,href}:{children:ReactNode;href:string})=>createElement('a',{href},children);
       if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(name==='react'&&inviteReplies&&file.endsWith('/guardians/forms.tsx'))return {...external(name),
+        useSyncExternalStore:()=>true,
+        useRef:(initial:unknown)=>slots[hook({current:initial})],
+        useState:(initial:unknown)=>{
+          const index=hook(initial);
+          return [slots[index],(value:unknown)=>{
+            slots[index]=typeof value==='function'?value(slots[index]):value;
+          }];
+        },
+        useActionState:(callback:(state:unknown,fields:FormData)=>Promise<unknown>,initial:unknown)=>{
+          const index=hook(initial);
+          const action=async(fields:FormData)=>{slots[index]=await callback(slots[index],fields);};
+          lifecycleActions.push(action);
+          return [slots[index],action,false];
+        },
+      };
       if(name==='react'&&unconfirmedForm)return {...external(name),useActionState:(_action:unknown,initial:unknown)=>{
         const issue=initial&&typeof initial==='object'&&'kind' in initial&&initial.kind==='idle'&&++actionIndex===1;
         return [issue?{kind:'unconfirmed',message:'Could not confirm invitation'}:initial,()=>{},false];
@@ -114,6 +145,19 @@ function fixture({permissions=grants,payload={},session=token,headerOrigin=origi
     school,student,source:returnContext,caseRevision:2,enrolledAt,
   });
   return {trace,seal,redirects,guardianRequested,releaseGuardian,setPermissions:(value:string[])=>{currentPermissions=value;},
+    lifecycle(selection:string){
+      hookIndex=0;
+      lifecycleActions.length=0;
+      const retry='/workspace/'+school+'/admissions/'+caseId+'/guardian-access?selection='+selection;
+      const tree=GuardianInviteForm({schoolId:school,studentId,admission:{selection,retry}});
+      const html=renderToStaticMarkup(tree);
+      function hideControl(node:ReactNode):(()=>void)|undefined{
+        if(!isValidElement<{children?:ReactNode;onClick?:()=>void}>(node))return;
+        if(node.type==='button'&&node.props.children==='Hide code')return node.props.onClick;
+        return Children.toArray(node.props.children).map(hideControl).find(Boolean);
+      }
+      return {html,retry,issue:lifecycleActions[0]!,revoke:lifecycleActions[1]!,hide:hideControl(tree)};
+    },
     renderRecoveryForm(admission?:{selection:string;retry:string}){
     actionIndex=0;
     return renderToStaticMarkup(createElement(GuardianInviteForm,{schoolId:school,studentId,...(admission?{admission}:{})}));
@@ -360,6 +404,91 @@ test('uncertain ordinary or admissions issue renders only the scoped readback ac
   assert.ok(admissions.includes(followup));
   assert.doesNotMatch(admissions,/Issue guardian invitation|Private invitation code/);
   assert.deepEqual(f.trace,[]);
+});
+
+const revokeText='Pending invitation revoked.';
+function issueFields(){
+  const fields=new FormData();
+  fields.set('email','verified.guardian@example.test');
+  fields.set('confirmEnrollment','yes');
+  return fields;
+}
+function revokeFields(){
+  const fields=new FormData();
+  fields.set('confirm','on');
+  return fields;
+}
+const secondCode='B'.repeat(43);
+function issuedInvite(inviteId:string,code:string){
+  return Response.json({id:inviteId,expiresAt:'2090-06-01T00:00:00Z',token:code},
+    {status:201,headers:{'Cache-Control':'no-store'}});
+}
+for(const outcome of ['confirmed','unconfirmed'] as const)
+  test('a previous invitation revocation cannot describe a later '+outcome+' admission issuance',async()=>{
+    const f=fixture({inviteReplies:[()=>issuedInvite(id(7),savedCode),()=>outcome==='confirmed'
+      ?issuedInvite(id(8),secondCode):new Response(null,{status:503})],
+      revokeReply:inviteId=>{
+        assert.equal(inviteId,id(7));
+        return new Response(null,{status:204});
+      }});
+    const selection=await f.seal();
+    await f.lifecycle(selection).issue(issueFields());
+    const first=f.lifecycle(selection);
+    assert.ok(first.html.includes(savedCode));
+    await first.revoke(revokeFields());
+    const retired=f.lifecycle(selection);
+    assert.ok(retired.html.includes(revokeText));
+    assert.ok(!retired.html.includes(savedCode));
+    await retired.issue(issueFields());
+    const latest=f.lifecycle(selection);
+    assert.ok(!latest.html.includes(savedCode));
+    if(outcome==='confirmed'){
+      assert.ok(latest.html.includes(secondCode));
+      assert.match(latest.html,/Invitation created. Share the one-time code privately/);
+    }else{
+      assert.ok(!latest.html.includes(secondCode));
+      assert.match(latest.html,/Invitation creation could not be confirmed/);
+      assert.ok(latest.html.includes(latest.retry));
+      assert.doesNotMatch(latest.html,/Issue guardian invitation|Private invitation code/);
+    }
+    assert.ok(!latest.html.includes(revokeText));
+    assert.deepEqual(f.trace.filter(entry=>/^(POST|DELETE) /.test(entry)),[
+      'POST '+invitePath,'DELETE '+invitePath+'/'+id(7),'POST '+invitePath,
+    ]);
+  });
+
+test('a pending revoke that settles after a newer deliberate issue cannot clear its exact code',async()=>{
+  let requested=()=>{},release=()=>{};
+  const revokeStarted=new Promise<void>(resolve=>{requested=resolve;});
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const f=fixture({inviteReplies:[()=>issuedInvite(id(7),savedCode),()=>issuedInvite(id(8),secondCode)],
+    revokeReply:async inviteId=>{
+      assert.equal(inviteId,id(7));
+      requested();
+      await held;
+      return new Response(null,{status:204});
+    }});
+  const selection=await f.seal();
+  await f.lifecycle(selection).issue(issueFields());
+  const first=f.lifecycle(selection);
+  const revocation=first.revoke(revokeFields());
+  try {
+    await Promise.race([revokeStarted,revocation.then(()=>assert.fail('Exact revoke did not reach the synthetic API'))]);
+    assert.ok(first.hide);
+    first.hide();
+    await f.lifecycle(selection).issue(issueFields());
+    assert.ok(f.lifecycle(selection).html.includes(secondCode));
+  } finally {
+    release();
+    await revocation;
+  }
+  const final=f.lifecycle(selection).html;
+  assert.ok(final.includes(secondCode));
+  assert.ok(!final.includes(savedCode));
+  assert.ok(!final.includes(revokeText));
+  assert.deepEqual(f.trace.filter(entry=>/^(POST|DELETE) /.test(entry)),[
+    'POST '+invitePath,'DELETE '+invitePath+'/'+id(7),'POST '+invitePath,
+  ]);
 });
 
 test('placement entry rechecks the recorded class and same enrolled learner before opening ordinary guardian setup',async()=>{
