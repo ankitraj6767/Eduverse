@@ -26,12 +26,13 @@ test('Enter hands focus to exact application status when creation is not confirm
   const status = form.getByRole('link', { name: 'Check application status', exact: true });
   await expect(status).toBeFocused();
   await expect(status).toHaveAccessibleDescription(/We could not confirm submission/);
-  await expect(status).toHaveAttribute('href', application);
+  await expect(status).toHaveAttribute('href', application + '?view=receipt');
   await expect(form.getByRole('button', { name: 'Submit application', exact: true })).toBeDisabled();
 
   // Keyboard activation reads the exact existing receipt; it must not resend the application.
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Application status', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Check application receipt', exact: true })).toBeVisible();
+  await expect(page.getByRole('form', { name: 'Application details', exact: true })).toHaveCount(0);
   await expect(page.getByText(receipt, { exact: true })).toBeVisible();
   expect(await (await request.get(fixture)).json()).toEqual({ attempts: 1, committed: true });
 });

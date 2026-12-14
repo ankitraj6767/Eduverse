@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { applyForSchool, type ApplicationState } from './actions';
-import type { FormQuestion } from '../../../../../lib/applicant-contracts';
+import { applicantReceiptCheckPath, type FormQuestion } from '../../../../../lib/applicant-contracts';
 
 const subscribe = () => () => {};
 const spokenLabel = (label:string) => label.normalize('NFC').trim().replace(/\s+/gu,' ').toLowerCase();
@@ -70,7 +70,8 @@ export function ApplicantForm({slug, formKey, questions}: {slug:string;formKey:s
     <button className="button" type="submit" disabled={disabled}>{saving?'Submitting…':'Submit application'}</button>
     {state.message&&<p id="application-submission-result" role={state.kind==='success'?'status':'alert'} className={state.kind==='success'?'success':'alert'}>{state.message}</p>}
     {statusCheck && <a ref={checkStatus} className="button secondary"
-      aria-describedby={state.message ? 'application-submission-result' : undefined} href={'/schools/'+encodeURIComponent(slug)+'/apply/'+encodeURIComponent(formKey)}>
+      aria-describedby={state.message ? 'application-submission-result' : undefined} href={state.kind==='unconfirmed' ? applicantReceiptCheckPath({slug,formKey})
+        : '/schools/'+encodeURIComponent(slug)+'/apply/'+encodeURIComponent(formKey)}>
       Check application status
     </a>}
   </form>;

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
-import { formRoute, verifiedApplicantStatusPath } from '../lib/applicant-contracts.ts';
+import { applicantReceiptCheckPath, applicantSignInView, formRoute, verifiedApplicantStatusPath } from '../lib/applicant-contracts.ts';
 import { schoolJoinPath, joinSchoolId } from '../lib/invitation-join-contracts.ts';
 import { flowSchema, seal, sessionSchema, unseal } from '../lib/session-crypto.ts';
 
@@ -27,8 +27,9 @@ class ResponseStub extends Response {
 }
 type RequestStub = { headers:Headers; nextUrl:URL; cookies:{get:(name:string)=>{value:string}|undefined} };
 
-function fixture() {
+function fixture({oneUseCode=false}={}) {
   const calls:string[] = [];
+  let codeConsumed=false;
   const mockOidc = {
     randomPKCECodeVerifier:()=>verifier,randomState:()=>state,randomNonce:()=>nonce,
     buildAuthorizationUrl:(_config:unknown, params:Record<string,string>)=>{
@@ -44,6 +45,8 @@ function fixture() {
       assert.equal(url.origin+url.pathname,callbackUrl);
       assert.deepEqual(flow,{pkceCodeVerifier:verifier,expectedState:state,expectedNonce:nonce});
       if(url.searchParams.get('state')!==state)throw new Error('mismatched state');
+      if(oneUseCode&&codeConsumed)throw new Error('used synthetic authorization code');
+      codeConsumed=true;
       return {access_token:'synthetic-token',token_type:'bearer',expires_in:120};
     },
   };
@@ -65,7 +68,7 @@ function fixture() {
       if(specifier==='openid-client')return mockOidc;
       if(specifier==='next/server')return {NextResponse:ResponseStub};
       if(specifier.endsWith('/auth'))return auth;
-      if(specifier.endsWith('/applicant-contracts'))return {formRoute,verifiedApplicantStatusPath};
+      if(specifier.endsWith('/applicant-contracts'))return {applicantReceiptCheckPath,applicantSignInView,formRoute,verifiedApplicantStatusPath};
       if(specifier.endsWith('/invitation-join-contracts'))return {schoolJoinPath,joinSchoolId};
       if(specifier.endsWith('/session-crypto'))return {seal};
       return external(specifier);
@@ -77,9 +80,9 @@ function fixture() {
     start:(query:string, from=origin)=>login({
       headers:new Headers({origin:from}),nextUrl:new URL('/auth/login?'+query,origin),cookies:{get:()=>undefined},
     }),
-    finish:(cookie:string, returnedState=state)=>callback({
+    finish:(cookie:string|undefined, returnedState=state)=>callback({
       headers:new Headers(),nextUrl:new URL('/auth/callback?code=synthetic&state='+returnedState,origin),
-      cookies:{get:(name)=>name==='flow' ? {value:cookie}:undefined},
+      cookies:{get:(name)=>name==='flow'&&cookie!==undefined ? {value:cookie}:undefined},
     }),
   };
 }
@@ -117,6 +120,9 @@ test('wrong origin or malformed, duplicate, cross-intent status resumes stop bef
   for(const query of [
     values+'&applyView=https%3A%2F%2Fother.example',
     values+'&applyView=verified-status&applyView=verified-status',
+    values+'&applyView=receipt-check&applyView=verified-status',
+    values+'&applyView=receipt-check&applySchool=another-school',
+    values+'&applyView=receipt-check&join=1',
     values+'&applyView=verified-status&applySchool=another-school',
     values+'&applyView=verified-status&applyForm=another-form',
     values+'&applyView=verified-status&join=1',
@@ -143,4 +149,40 @@ test('callback rejects altered or invalid signed flows, and does not create a se
     assert.equal(denied.cookies.has('session'),false);
   }
   assert.deepEqual(f.calls,['config','grant']);
+});
+
+test('receipt-only sign-in flow seals and resumes the same exact receipt check, not intake',async()=>{
+  const f=fixture();
+  const started=await f.start(values+'&applyView=receipt-check&next=https://other.example');
+  assert.equal(started.status,303);
+  assert.equal(new URL(started.headers.get('Location')!).searchParams.get('scope'),'openid email');
+  const flow=started.cookies.get('flow')!;
+  assert.deepEqual((await unseal(flow,'flow',secret,flowSchema))?.application,{...applicant,view:'receipt-check'});
+  const resumed=await f.finish(flow);
+  assert.equal(resumed.headers.get('Location'),origin+applicantReceiptCheckPath(applicant));
+  assert.equal(resumed.cookies.get('flow'),'');
+});
+
+test('receipt-only return denies absent, expired or wrong-state resumes and an already consumed code',async()=>{
+  const f=fixture({oneUseCode:true});
+  const start=await f.start(values+'&applyView=receipt-check');
+  const cookie=start.cookies.get('flow')!;
+  const expired=await seal({...sealedScope,application:{...applicant,view:'receipt-check'}},'flow',-60,secret);
+  const failure=(reply:ResponseStub)=>{
+    assert.equal(reply.headers.get('Location'),origin+'/workspace?signin=failed');
+    assert.equal(reply.cookies.get('flow'),'');
+    assert.equal(reply.cookies.has('session'),false);
+  };
+  failure(await f.finish(undefined));
+  failure(await f.finish(expired));
+  assert.deepEqual(f.calls,['config']);
+  failure(await f.finish(cookie,''));
+  assert.deepEqual(f.calls,['config','config','grant']);
+  const accepted=await f.finish(cookie);
+  assert.equal(accepted.headers.get('Location'),origin+applicantReceiptCheckPath(applicant));
+  assert.equal(accepted.cookies.get('flow'),'');
+  failure(await f.finish(undefined));
+  // Even an old retained flow cannot resume once the provider has consumed the code.
+  failure(await f.finish(cookie));
+  assert.deepEqual(f.calls,['config','config','grant','config','grant','config','grant']);
 });

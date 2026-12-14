@@ -6,7 +6,7 @@ import { hasOtherPublishedForms, IncompletePublishedApplicationForm, privateRece
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
-import { formRoute, SCHOOL_ADMISSION_LIST_ID, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
+import { applicantReceiptCheckPath, formRoute, SCHOOL_ADMISSION_LIST_ID, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
 import { sessionToken } from '../../../../../lib/auth';
 import { EduverseMark } from '../../../../mark';
 import { ApplicantForm } from './form';
@@ -20,25 +20,64 @@ function isTemporaryReadFailure(error:unknown) {
     (error instanceof DOMException&&error.name==='TimeoutError');
 }
 
-export default async function PublicApplicationPage({params}: {params:Promise<{slug:string;formKey:string}>}) {
+function temporaryReceipt(error:unknown) {
+  if (isTemporaryReadFailure(error) || (error instanceof ApiError && error.status===429) ||
+      (error instanceof TypeError && error.message==='fetch failed' && error.cause instanceof Error) ||
+      (error instanceof DOMException && error.name==='AbortError')) return {kind:'unavailable' as const};
+  throw error;
+}
+
+async function receiptCheck(slug:string,formKey:string,token:string|null) {
+  const scope={slug,formKey}, here=applicantReceiptCheckPath(scope);
+  const observed=token ? await privateReceipt(token,slug,formKey).catch(temporaryReceipt) : {kind:'sign-in' as const};
+  const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey,applyView:'receipt-check'});
+  return <div className="page-shell">
+    <RevalidatePrivatePage/>
+    <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link></header>
+    <main id="content" tabIndex={-1} className="workspace-main">
+      <h1>Check application receipt</h1>
+      <section className="panel" aria-label="Private application receipt">
+        {observed.kind==='found'?<>
+          <p role="status">A submission receipt was found for this form.</p>
+          <dl>
+            <dt>Application reference</dt><dd><code>{observed.receipt.reference}</code></dd>
+            <dt>Submitted at</dt><dd><time dateTime={observed.receipt.submittedAt}>{submittedAt.format(new Date(observed.receipt.submittedAt))} UTC</time></dd>
+          </dl>
+          <p>This confirms a recorded submission, not the current application outcome or which attempt was accepted.</p>
+          <p><a className="text-link" href={verifiedApplicantStatusPath(scope)}>Check verified status only</a></p>
+        </>:observed.kind==='sign-in'?<>
+          <p role="status">Sign in with the same verified account you used to apply.</p>
+          <form action={signIn} method="post"><button className="button" type="submit">Sign in to check this receipt</button></form>
+        </>:<>
+          <p role="status">{observed.kind==='missing'
+            ? 'No receipt was available when we checked. This does not confirm that submission failed.'
+            : 'We couldn’t verify the receipt. This does not confirm that submission failed.'}</p>
+          <p><a className="button secondary" href={here}>Check this receipt again</a></p>
+        </>}
+      </section>
+    </main>
+  </div>;
+}
+
+export default async function PublicApplicationPage({params,searchParams}: {
+  params:Promise<{slug:string;formKey:string}>;
+  searchParams?:Promise<Record<string,string|string[]|undefined>>;
+}) {
   const route = formRoute.safeParse(await params);
   if (!route.success) notFound();
   const {slug,formKey}=route.data;
+  const query=(await searchParams)??{};
+  const view=query.view;
+  if (view!==undefined && (view!=='receipt' || Object.keys(query).length!==1)) notFound();
   const token=await sessionToken();
+  if (view==='receipt') return receiptCheck(slug,formKey,token);
   const [published,receiptRead]=await Promise.all([
     publishedForm(slug,formKey).then((form)=>({kind:'loaded' as const,form})).catch((error:unknown)=>{
       if (error instanceof IncompletePublishedApplicationForm || isTemporaryReadFailure(error))
         return {kind:'unavailable' as const,error};
       throw error;
     }),
-    token?privateReceipt(token,slug,formKey).catch((error:unknown)=>{
-      // No verified status is not the same as a missing receipt.
-      if (isTemporaryReadFailure(error) || (error instanceof ApiError && error.status===429) ||
-          (error instanceof TypeError && error.message==='fetch failed' && error.cause instanceof Error) ||
-          (error instanceof DOMException && error.name==='AbortError'))
-        return {kind:'unavailable' as const};
-      throw error;
-    }):null,
+    token?privateReceipt(token,slug,formKey).catch(temporaryReceipt):null,
   ]);
   const receipt=receiptRead?.kind==='found'?receiptRead.receipt:null;
   const signInAgain=receiptRead?.kind==='sign-in';

@@ -4,6 +4,11 @@ export const applicantSchool = z.string().max(63).regex(/^[a-z0-9]+(-[a-z0-9]+)*
 export const applicantFormKey = z.string().max(48).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
 export const questionKey = z.string().regex(/^[a-z][a-z0-9-]{0,23}$/);
 export const formRoute = z.object({slug: applicantSchool, formKey: applicantFormKey});
+export const applicantSignInView = z.enum(['verified-status','receipt-check']);
+export function applicantReceiptCheckPath(scope: z.output<typeof formRoute>) {
+  const {slug,formKey}=formRoute.parse(scope);
+  return '/schools/'+slug+'/apply/'+formKey+'?view=receipt';
+}
 export const SCHOOL_ADMISSION_LIST_ID = 'school-open-applications';
 const title = z.string().min(1).max(100);
 export const publicFormSummary = z.object({formKey: applicantFormKey, title});

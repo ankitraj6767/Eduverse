@@ -2,7 +2,7 @@ import * as oidc from 'openid-client';
 import { NextRequest, NextResponse } from 'next/server';
 import { appOrigin, callbackUrl, cookieName, cookieOptions, flowTtl, key, oidcConfig } from '../../../lib/auth';
 import { seal } from '../../../lib/session-crypto';
-import { formRoute } from '../../../lib/applicant-contracts';
+import { applicantSignInView, formRoute } from '../../../lib/applicant-contracts';
 import { joinSchoolId } from '../../../lib/invitation-join-contracts';
 
 export async function POST(request: NextRequest) {
@@ -17,12 +17,13 @@ export async function POST(request: NextRequest) {
       return new NextResponse('Invalid school invitation sign-in selection.',{status:400});
     const application = formRoute.safeParse({slug:query.get('applySchool'),formKey:query.get('applyForm')});
     const views = query.getAll('applyView');
-    // A status bookmark may only resume this exact, validated form, never a caller-supplied URL.
-    if(views.length&&(views.length!==1||views[0]!=='verified-status'||query.has('join')||query.has('joinSchool')||
+    const view = applicantSignInView.safeParse(views[0]);
+    // A private check may only resume this exact validated form, never a caller-supplied URL.
+    if(views.length&&(views.length!==1||!view.success||query.has('join')||query.has('joinSchool')||
       query.getAll('applySchool').length!==1||query.getAll('applyForm').length!==1||!application.success))
       return new NextResponse('Invalid application sign-in selection.',{status:400});
     const applicationFlow = application.success
-      ? {...application.data, view: views.length ? 'verified-status' : undefined}
+      ? {...application.data, view: view.data}
       : undefined;
     const config = await oidcConfig();
     const verifier = oidc.randomPKCECodeVerifier();

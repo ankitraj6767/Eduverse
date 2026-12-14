@@ -139,10 +139,14 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       const {default:Page}=load(resolve(web,managedPage+'page.tsx')) as typeof import('../app/workspace/[schoolId]/admissions/forms/page');
       return renderToStaticMarkup(await Page({params:Promise.resolve({schoolId}),searchParams:Promise.resolve({verifyPublic})}));
     },
-    async renderFreshStatus(applicationSlug=slug,applicationFormKey=formKey){
+    async renderFreshStatus(applicationSlug=slug,applicationFormKey=formKey,view?:string|string[],
+      extraQuery:Record<string,string>={}){
       options={ready:false};
       const {default:Page}=load(resolve(web,source+'page.tsx')) as typeof import('../app/schools/[slug]/apply/[formKey]/page');
-      return renderToStaticMarkup(await Page({params:Promise.resolve({slug:applicationSlug,formKey:applicationFormKey})}));
+      return renderToStaticMarkup(await Page({
+        params:Promise.resolve({slug:applicationSlug,formKey:applicationFormKey}),
+        searchParams:view===undefined?undefined:Promise.resolve({view,...extraQuery}),
+      }));
     },
     apply:(fields=input(),rawSchool=slug,rawForm=formKey)=>applyForSchool(rawSchool,rawForm,{kind:'idle'},fields),
     form(renderOpts:Options){
@@ -187,6 +191,9 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
 }
 const submitDisabled=/<button(?=[^>]*type="submit")(?=[^>]*disabled="")[^>]*>/;
 const reloadMarkup=new RegExp('href="'+formPage+'">\\s*Check application status\\s*</a>');
+const receiptEntry=formPage+'?view=receipt';
+const receiptCheckMarkup=new RegExp('href="'+formPage+'\\?view=receipt">\\s*Check application status\\s*</a>');
+const anyStatusMarkup=new RegExp(reloadMarkup.source+'|'+receiptCheckMarkup.source);
 test('uncertain acknowledgement keeps the actual intake form locked with a fixed status read',async()=>{
   for(const reply of [503,new DOMException('Private timeout','TimeoutError'),{...exactReceipt,reference:'malformed'}]){
     const f=fixture(reply);
@@ -198,7 +205,7 @@ test('uncertain acknowledgement keeps the actual intake form locked with a fixed
     assert.match(rendered.html,submitDisabled);
     assert.match(rendered.html,/<fieldset[^>]*disabled=""/);
     assert.match(rendered.html,/role="alert"/);
-    assert.match(rendered.html,reloadMarkup);
+    assert.match(rendered.html,receiptCheckMarkup);
     assert.doesNotMatch(rendered.html,/Private upstream detail|Private timeout|malformed|APP-[A-Z0-9]+/);
     assert.deepEqual(await rendered.submitQueued(result,input()),result);
     assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Choice A'}})]]);
@@ -233,7 +240,7 @@ test('known rejections still allow correction, while unsent origin/route/consent
     const rendered=f.form({state});
     assert.equal(rendered.blocked,false);
     assert.doesNotMatch(rendered.html,submitDisabled);
-    assert.doesNotMatch(rendered.html,reloadMarkup);
+    assert.doesNotMatch(rendered.html,anyStatusMarkup);
   }
   const noConsent=input(); noConsent.delete('reviewed');
   for(const [f,fields,s] of [[fixture(),noConsent,slug],[fixture({},{signed:false}),input(),slug],
@@ -246,7 +253,7 @@ test('known rejections still allow correction, while unsent origin/route/consent
     const rendered=fixture().form(options);
     assert.ok(rendered.blocked);
     assert.match(rendered.html,submitDisabled);
-    assert.doesNotMatch(rendered.html,reloadMarkup);
+    assert.doesNotMatch(rendered.html,anyStatusMarkup);
   }
 });
 
@@ -260,7 +267,7 @@ test('a rejected browser request cannot trigger a queued applicant retry',async(
   assert.equal(f.clientCalls(),1);
   const locked=f.form({state:reply});
   assert.ok(locked.blocked);
-  assert.match(locked.html,reloadMarkup);
+  assert.match(locked.html,receiptCheckMarkup);
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(f.invalidations,[]);
 });
@@ -275,26 +282,25 @@ test('non-200 success envelopes cannot confirm submission; only the later exact 
     assert.deepEqual(f.reads,[]);
     const locked=f.form({state:result});
     assert.ok(locked.blocked);
-    assert.match(locked.html,reloadMarkup);
+    assert.match(locked.html,receiptCheckMarkup);
     assert.doesNotMatch(locked.html,/Application received|APP-[A-Z0-9]+/);
     assert.equal(await locked.submitQueued(result,input()),result);
     assert.equal(f.writes.length,1);
     assert.deepEqual(f.invalidations,[]);
 
-    const readback=await f.renderFreshStatus();
-    assert.match(readback,/Application status/);
+    const readback=await f.renderFreshStatus(slug,formKey,'receipt');
+    assert.match(readback,/Check application receipt/);
     assert.match(readback,new RegExp(exactReceipt.reference));
-    assert.match(readback,/Approval is not confirmation of enrollment/);
-    assert.doesNotMatch(readback,/Submit application/);
-    assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
+    assert.doesNotMatch(readback,/Submit application|>Approved<|Under review/);
+    assert.deepEqual(f.reads,[[mine,'Bearer '+token]]);
     assert.equal(f.writes.length,1);
   }
 
   const absent=fixture(exactReceipt,{writeCode:202});
   assert.equal((await absent.apply()).kind,'unconfirmed');
-  const readback=await absent.renderFreshStatus();
-  assert.doesNotMatch(readback,/Application received|Application reference|APP-[A-Z0-9]+/);
-  assert.deepEqual(absent.reads,[[formApi,null],[mine,'Bearer '+token]]);
+  const readback=await absent.renderFreshStatus(slug,formKey,'receipt');
+  assert.doesNotMatch(readback,/Application received|Application reference|APP-[A-Z0-9]+|Submit application/);
+  assert.deepEqual(absent.reads,[[mine,'Bearer '+token]]);
   assert.equal(absent.writes.length,1);
 });
 
@@ -498,7 +504,7 @@ test('status-only outcomes replace draft field nodes without echoing the values 
     assert.notEqual(status.fieldsetKey,source.fieldsetKey);
     assert.ok(status.blocked);
     assert.match(status.html,submitDisabled);
-    assert.match(status.html,reloadMarkup);
+    assert.match(status.html,expected==='success'?reloadMarkup:receiptCheckMarkup);
     assert.doesNotMatch(status.html,/Synthetic applicant|APP-[A-Z0-9]+|checked=""/);
     assert.equal(f.writes.length,1);
   }
@@ -617,7 +623,7 @@ test('an unconfirmed keyboard submission focuses only the exact status link afte
   assert.equal(terminal.commitFocus('body'),1);
   assert.match(terminal.html,/aria-describedby="application-submission-result"[^>]*>\s*Check application status/);
   assert.match(terminal.html,/<p id="application-submission-result" role="alert"/);
-  assert.match(terminal.html,reloadMarkup);
+  assert.match(terminal.html,receiptCheckMarkup);
   assert.equal(terminal.commitFocus('body'),1);
   assert.equal(await terminal.submitQueued(result,input()),result);
   assert.equal(f.writes.length,1);
@@ -638,7 +644,7 @@ test('status focus does not steal from another control or activate on permission
     const result=await f.form({focusOwner:'inside'}).submitQueued({kind:'idle'},input());
     assert.equal(result.kind,'error');
     const failed=f.form({state:result,simulateSubmit:false});
-    assert.doesNotMatch(failed.html,reloadMarkup);
+    assert.doesNotMatch(failed.html,anyStatusMarkup);
     assert.equal(failed.commitFocus('body'),0);
     assert.equal(failed.focusedDetails(),false);
   }
@@ -659,7 +665,7 @@ test('definite applicant validation returns keyboard focus to the preserved draf
   assert.match(correction.html,/<h2(?=[^>]*id="application-detail")(?=[^>]*tabindex="-1")(?=[^>]*aria-describedby="application-submission-result")[^>]*>Application details<[/]h2>/i);
   assert.ok(correction.html.indexOf('>Application details</h2>') < correction.html.indexOf('name="applicantName"'),'the first input follows the heading');
   assert.match(correction.html,/<p id="application-submission-result" role="alert"[^>]*>Check that you answered all required questions/);
-  assert.doesNotMatch(correction.html,reloadMarkup);
+  assert.doesNotMatch(correction.html,anyStatusMarkup);
   assert.equal(correction.fieldsetKey,initial.fieldsetKey,'validation must not replace the draft controls');
   assert.deepEqual(correction.resetAttempt(),{prevented:true,reviewed:false},'only explicit review is cleared');
   assert.deepEqual(f.writes,[[upstream,JSON.stringify({applicantName:'Synthetic applicant',answers:{attendance:'Choice A'}})]]);
@@ -704,19 +710,19 @@ test('after uncertain application submission, ranged owner read never presents t
   const unconfirmed=await original.submitQueued({kind:'idle'},input());
   assert.equal(unconfirmed.kind,'unconfirmed');
   const statusEntry=f.form({state:unconfirmed}).html;
-  assert.ok(statusEntry.includes('href="/schools/'+slug+'/apply/'+formKey+'"'));
+  assert.match(statusEntry,receiptCheckMarkup);
   assert.match(statusEntry,/>\s*Check application status\s*<[/]a>/);
   assert.deepEqual(f.reads,[]);
-  const neutral=await f.renderFreshStatus();
-  assert.match(neutral,/Application status temporarily unavailable/);
-  assert.match(neutral,new RegExp('href="/schools/'+slug+'/apply/'+formKey+'"[^>]*>Try checking application status again'));
+  const neutral=await f.renderFreshStatus(slug,formKey,'receipt');
+  assert.match(neutral,/We couldn’t verify the receipt/);
+  assert.ok(neutral.includes('href="'+receiptEntry+'">Check this receipt again</a>'));
   assert.doesNotMatch(neutral,/Application reference|Approved|Under review|APP-|Submit application|Review application cancellation/);
-  assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token]]);
-  const verified=await f.renderFreshStatus();
+  assert.deepEqual(f.reads,[[mine,'Bearer '+token]]);
+  const verified=await f.renderFreshStatus(slug,formKey,'receipt');
   assert.match(verified,new RegExp(exactReceipt.reference));
   assert.doesNotMatch(verified,new RegExp(rangedReceipt.reference));
-  assert.match(verified,/Under review/);
-  assert.deepEqual(f.reads,[[formApi,null],[mine,'Bearer '+token],[formApi,null],[mine,'Bearer '+token],[mine+'/cancellation','Bearer '+token]]);
+  assert.doesNotMatch(verified,/Under review|>Approved<|Submit application/);
+  assert.deepEqual(f.reads,[[mine,'Bearer '+token],[mine,'Bearer '+token]]);
   assert.equal(f.writes.length,1);
   assert.deepEqual(f.invalidations,[]);
 });
@@ -732,4 +738,48 @@ test('a partial anonymous list cannot certify a configured form as listed or not
   assert.deepEqual(f.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],
     [managedApi,'Bearer '+token],[publicFormsApi,null]]);
   assert.equal(f.writes.length,0);
+});
+
+test('the real ambiguous-submit status link stays read-only across an initial genuine missing receipt and later receipt',async()=>{
+  let observations=0;
+  const f=fixture(503,{publicDefinition:formView,readback:()=>++observations===1
+    ? new Response(null,{status:404}) : Response.json(exactReceipt)});
+  const state=await f.apply();
+  assert.equal(state.kind,'unconfirmed');
+  const entry=f.form({state}).html.match(/href="([^"]+)">\s*Check application status\s*<\/a>/)?.[1];
+  assert.equal(entry,receiptEntry);
+  const target=new URL(entry!,origin);
+  const view=target.searchParams.get('view')!;
+  const missing=await f.renderFreshStatus(slug,formKey,view);
+  assert.match(missing,/No receipt was available when we checked/);
+  assert.ok(missing.includes('href="'+receiptEntry+'">Check this receipt again</a>'));
+  assert.doesNotMatch(missing,/Application details|Submit application|Application reference|APP-[A-Z0-9]+/);
+  assert.doesNotMatch(missing,new RegExp('href="'+formPage+'"'));
+  const found=await f.renderFreshStatus(slug,formKey,view);
+  assert.match(found,new RegExp(exactReceipt.reference));
+  assert.doesNotMatch(found,/Submit application|Under review|>Approved<|Review application cancellation/);
+  assert.deepEqual(f.reads,[[mine,'Bearer '+token],[mine,'Bearer '+token]]);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.invalidations,[]);
+});
+
+test('receipt check has no public reads, resumption or private leakage on unrelated or ambiguous input',async()=>{
+  const invalid=fixture();
+  for(const view of [['receipt','receipt'],['receipt','other'],'wrong','receipt ','']){
+    await assert.rejects(invalid.renderFreshStatus(slug,formKey,view),notFound);
+  }
+  await assert.rejects(invalid.renderFreshStatus(slug,formKey,'receipt',{reference:exactReceipt.reference}),notFound);
+  assert.deepEqual(invalid.reads,[]);
+  for(const config of [{signed:false},{readback:401}]){
+    const f=fixture(exactReceipt,config);
+    const html=await f.renderFreshStatus(slug,formKey,'receipt');
+    assert.match(html,/applyView=receipt-check/);
+    assert.match(html,/same verified account/);
+    assert.doesNotMatch(html,/Application reference|Submit application|APP-[A-Z0-9]+/);
+    assert.deepEqual(f.reads,config.signed===false?[]:[[mine,'Bearer '+token]]);
+    assert.deepEqual(f.writes,[]);
+  }
+  const denied=fixture(exactReceipt,{readback:403});
+  await assert.rejects(denied.renderFreshStatus(slug,formKey,'receipt'),{status:403});
+  assert.deepEqual(denied.reads,[[mine,'Bearer '+token]]);
 });
