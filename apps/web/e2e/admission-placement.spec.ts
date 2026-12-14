@@ -310,17 +310,38 @@ test('same-case staff release and linked guardian Web selection keep the origina
 
     const family=await guardian.newPage();
     const familyBase=base+'/my-report-cards';
-    let browserPdfRequests=0;
+    const linkedList=familyBase+'?'+new URLSearchParams({mode:'children',child:ids.student});
+    let browserPdfRequests=0, browserReportRequests=0;
     family.on('request',request=>{
       const target=new URL(request.url());
+      if(target.origin===origin&&target.pathname===familyBase)browserReportRequests++;
       if(target.origin===origin&&target.pathname===familyBase+'/pdf')browserPdfRequests++;
     });
     await guardian.addCookies([{name:'fixture-family',value:'enabled',domain:'127.0.0.1',path:'/authorize',httpOnly:true}]);
     await family.goto('/workspace');
     await family.getByRole('button',{name:'Continue to school sign-in'}).click();
     await expect(family.getByRole('heading',{name:'Choose a school'})).toBeVisible();
-    await family.goto(familyBase+'?mode=children');
-    await family.getByRole('link',{name:'View reports for '+labels.name,exact:true}).click();
+    const school=family.getByRole('link',{name:/Fictional Enrolled Placement School/});
+    await expect(school).toHaveAttribute('href',base);
+    await school.click();
+    await expect(family).toHaveURL(origin+base);
+    const myChildren=family.getByRole('link',{name:'My children',exact:true});
+    await expect(myChildren).toHaveAttribute('href',base+'/my-children');
+    await myChildren.click();
+    await expect(family).toHaveURL(origin+base+'/my-children');
+    const roster=family.getByRole('region',{name:'Linked students',exact:true});
+    await expect(roster.getByRole('listitem')).toHaveCount(1);
+    const childReportLink=roster.getByRole('listitem').filter({hasText:labels.name})
+      .getByRole('link',{name:'View released reports for '+labels.name,exact:true});
+    await expect(childReportLink).toHaveAttribute('href',linkedList);
+    await expect(childReportLink).toHaveAttribute('referrerpolicy','no-referrer');
+    expect(browserReportRequests).toBe(0);
+    expect(browserPdfRequests).toBe(0);
+    const beforeFamilyChoice=await observed();
+    expect(beforeFamilyChoice.linkedReportReads).toEqual([]);
+    expect(beforeFamilyChoice.linkedPdfReads).toEqual([]);
+    await childReportLink.click();
+    await expect(family).toHaveURL(origin+linkedList);
     await expect(family.getByText('No released report cards are available on this page.',{exact:true})).toBeVisible();
     await expect(family.getByRole('button',{name:'Download PDF'})).toHaveCount(0);
     expect((await observed()).linkedPdfReads).toEqual([]);
@@ -356,17 +377,17 @@ test('same-case staff release and linked guardian Web selection keep the origina
 
     await family.reload();
     const card=family.getByRole('link',{name:'Open report card for '+reportTerm+', Synthetic exam report, version 1',exact:true});
-    const target=new URL((await card.getAttribute('href'))!,origin);
-    const cursor=target.searchParams.get('report');
-    expect(target.searchParams.get('child')).toBe(ids.student);
-    expect(target.searchParams.get('version')).toBe('1');
-    expect(cursor).toBeTruthy();
+    const detail=linkedList+'&'+new URLSearchParams({report:ids.report,version:'1'});
+    await expect(card).toHaveAttribute('href',detail);
+    expect((await observed()).linkedReportReads).toEqual([]);
+    expect(browserPdfRequests).toBe(0);
     await card.click();
+    await expect(family).toHaveURL(origin+detail);
     await expect(family.getByRole('main')).toContainText(labels.name);
     await expect(family.getByRole('main')).toContainText(labels.original);
     await expect(family.getByRole('main')).toContainText(/82\.5/);
     await expect(family.getByRole('main')).toContainText('Present');
-    const selected={child:ids.student,cursor,version:1};
+    const selected={child:ids.student,cursor:ids.report,version:1};
     expect((await observed()).linkedReportReads).toEqual([selected]);
     expect((await observed()).linkedPdfReads).toEqual([]);
     expect(browserPdfRequests).toBe(0);
@@ -375,7 +396,7 @@ test('same-case staff release and linked guardian Web selection keep the origina
     const response=family.waitForResponse(item=>{
       const requested=new URL(item.url());
       return requested.origin===origin&&requested.pathname===familyBase+'/pdf'&&
-        requested.searchParams.get('child')===ids.student&&requested.searchParams.get('report')===cursor&&
+        requested.searchParams.get('child')===ids.student&&requested.searchParams.get('report')===ids.report&&
         requested.searchParams.get('version')==='1';
     });
     const download=family.waitForEvent('download');

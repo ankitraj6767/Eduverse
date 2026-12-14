@@ -7,7 +7,7 @@ export const placementHealth = '/health/enrolled-placement';
 export const placementControl = 'x-eduverse-synthetic-enrolled-placement';
 const id = (n) => '9de6005c-7acc-4711-bd10-' + String(n).padStart(12, '0');
 export const ids = Object.freeze({ school: id(1), foreign: id(2), caseId: id(3), pipeline: id(4),
-  student: id(5), year: id(6), original: id(7), other: id(8), term: id(9), exam: id(10), unlinked: id(13) });
+  student: id(5), year: id(6), original: id(7), other: id(8), term: id(9), exam: id(10), report: id(12), unlinked: id(13) });
 export const labels = Object.freeze({ name: 'Synthetic Enrolled Placement Learner', number: 'FIX-PLACED-1',
   year: 'Fixture enrollment school year', original: 'Fixture enrolled original class', other: 'Fixture enrolled other class' });
 
@@ -36,7 +36,7 @@ const cohort = {cursor:ids.term+'~'+ids.original, yearId:ids.year, yearLabel:lab
   termLabel:reportTerm, classId:ids.original, classLabel:labels.original, section:'A'};
 const reportContext = {studentName:student.displayName, termLabel:reportTerm, classId:ids.original,
   classLabel:labels.original, section:'A', startsOn:'2026-06-01', endsOn:'2026-12-31'};
-const reportDraft = {id:id(12), templateId:template.id, cardRevision:1, version:1, content:{
+const reportDraft = {id:ids.report, templateId:template.id, cardRevision:1, version:1, content:{
   studentName:student.displayName, termLabel:reportTerm, classLabel:labels.original, section:'A', templateLabel:template.label,
   sections:template.sections, exams:[{examId:ids.exam,markVersion:1,examTitle:'Synthetic original-class mathematics',
     subjectLabel:'Mathematics',status:'SCORED',points:82.5,maximumPoints:100}], attendance:[],
