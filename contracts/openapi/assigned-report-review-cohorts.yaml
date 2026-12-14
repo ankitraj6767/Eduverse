@@ -1,0 +1,54 @@
+openapi: 3.0.3
+info:
+  title: Eduverse assigned existing report review cohorts
+  version: 1.0.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/assigned-report-review-cohorts:
+    get:
+      operationId: listAssignedExistingReportReviewCohorts
+      description: >-
+        Opt-in cohort discovery for an active member with current reports.cards.approve or
+        reports.cards.publish and exact class assignment. Each listed school, year, term,
+        and class has an existing current report draft for a learner placed in that class.
+        Draft authorship and school-wide management are not alternate scopes.
+        Includes no learners, cards, statuses, counts, report content, or actions.
+        A full page is not a total; use its last cursor as after for another bounded read.
+        An empty page describes only the requested cursor range. Existing selectors are unchanged.
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, schema: {type: integer, default: 20, minimum: 1, maximum: 25}}
+        - {in: query, name: after, schema: {type: string, minLength: 73, maxLength: 73}}
+      responses:
+        '200':
+          description: Exact assigned existing-report cohort page, ordered by term and class IDs.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 25
+                items: {$ref: '#/components/schemas/AssignedReportReviewCohort'}
+        '400': {description: Invalid school identifier, page limit or after cursor.}
+        '401': {description: Authentication required.}
+        '403': {description: Current effective school report review or publication authority required.}
+        '409': {description: The observed page changed during this read. Retry the same selection explicitly.}
+        '406': {description: The client does not accept application/json.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    AssignedReportReviewCohort:
+      type: object
+      additionalProperties: false
+      required: [schoolId, cursor, yearId, yearLabel, termId, termLabel, classId, classLabel, section]
+      properties:
+        schoolId: {type: string, format: uuid}
+        cursor: {type: string, minLength: 73, maxLength: 73}
+        yearId: {type: string, format: uuid}
+        yearLabel: {type: string}
+        termId: {type: string, format: uuid}
+        termLabel: {type: string}
+        classId: {type: string, format: uuid}
+        classLabel: {type: string}
+        section: {type: string}
