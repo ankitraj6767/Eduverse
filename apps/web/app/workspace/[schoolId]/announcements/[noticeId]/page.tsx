@@ -42,12 +42,18 @@ export default async function StaffAnnouncementDetail({params,searchParams}:{
   </HomeworkFrame>;
   if((!canManage&&item.state!=='PUBLISHED')||(editing&&item.state!=='DRAFT'))notFound();
   const target=editing?null:nextAnnouncementState(item.state);
+  const publishedAt=item.publishedAt===null?null:new Date(item.publishedAt);
+  const firstPublication=publishedAt&&Number.isFinite(publishedAt.getTime())
+    ? publishedAt.toISOString().slice(0,19).replace('T',' ')+' UTC' : null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={item.title} caption="Staff announcements">
     <Link className="text-link" prefetch={false} href={back}>Back to announcements for this audience</Link>
     <section className={'panel attendance-roster '+styles.panel} aria-labelledby="review-exact-announcement">
       <h2 id="review-exact-announcement">Exact announcement text</h2>
       <p><strong>Audience:</strong> {audience}</p>
       <p><strong>Status:</strong> {item.state==='DRAFT'?'Private draft':item.state==='PUBLISHED'?'Published in Eduverse':'Withdrawn permanently'}</p>
+      {firstPublication&&item.publishedAt&&<p><strong>First published in Eduverse:</strong>{' '}
+        <time dateTime={item.publishedAt}>{firstPublication}</time>
+      </p>}
       <p className={styles.instructions}>{item.body}</p>
       {canManage&&item.state==='DRAFT'&&(editing
         ? <EditAnnouncementDraft scope={scope} announcement={item} editUrl={edit} savedUrl={saved}/>

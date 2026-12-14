@@ -460,3 +460,34 @@ test('a created private draft and any unconfirmed save keep the same exact class
   await first.create();
   assert.deepEqual(announcementHref(await first.renderList(),'Open created announcement draft').query,query);
 });
+
+test('the exact staff notice shows the same recorded first publication before and after withdrawal, never a delivery time',async()=>{
+  const first='2026-11-26T14:30:27.123456+05:30';
+  const shown=/<time dateTime="2026-11-26T14:30:27\.123456\+05:30">2026-11-26 09:00:27 UTC<\/time>/i;
+  const original={...published,publishedAt:first,revision:4};
+  for(const [current,status,manage] of [
+    [original,'Published in Eduverse',false],
+    [{...original,state:'WITHDRAWN',revision:5},'Withdrawn permanently',true],
+  ] as const){
+    const f=announcementFixture({reply:Response.json(current,{headers:{'Cache-Control':'no-store'}}),manage});
+    const html=await f.render({id,query:{...query,listAfter:anchor}});
+    assert.match(html,new RegExp('<strong>Status:</strong> '+status));
+    assert.match(html,/First published in Eduverse:/);
+    assert.match(html,shown);
+    assert.doesNotMatch(html,/withdrawn at|delivered at|sent at/i);
+    assert.deepEqual(announcementHref(html,'Back to announcements for this audience').query,{...query,after:anchor});
+    assert.deepEqual(f.calls.map(({method,path})=>[method,path]),reads.map(path=>['GET',path]));
+  }
+});
+
+test('never-published, invalid and unauthorized announcement records do not show a first publication',async()=>{
+  const draft=announcementFixture({reply:Response.json(item,{headers:{'Cache-Control':'no-store'}})});
+  assert.doesNotMatch(await draft.render(),/First published in Eduverse|<time /);
+  assert(draft.calls.every(({method})=>method==='GET'));
+  const malformed=announcementFixture({reply:Response.json({...published,publishedAt:null},{headers:{'Cache-Control':'no-store'}})});
+  await assert.rejects(malformed.render());
+  const deniedRead=announcementFixture({manage:false,reply:Response.json({...published,state:'WITHDRAWN'},
+    {headers:{'Cache-Control':'no-store'}})});
+  await assert.rejects(deniedRead.render(),denied);
+  assert([...malformed.calls,...deniedRead.calls].every(({method})=>method==='GET'));
+});
