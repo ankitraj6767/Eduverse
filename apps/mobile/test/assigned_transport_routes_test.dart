@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -150,6 +150,92 @@ class _AssignedDayAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+const _managerArchivePath = '$_base/archived-trip-routes';
+const _managerArchiveClockPath = '$_base/trip-capabilities';
+final _archiveExactDay = '$_base/routes/${_id(2)}/trips';
+const _managerArchiveEntry = 'Archived transport routes';
+
+class _ManagerArchiveAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+  List<String> grants = [_tripManage];
+  bool removeRouteAfterRead = false;
+  bool ranged = false;
+  bool dropGrantAfterRead = false;
+  bool changeZoneAfterRead = false;
+  bool omitManagerBranch = false;
+  bool archiveRanged = false;
+  bool ignoreArchiveBound = false;
+  Future<void> Function()? pauseTripResponse;
+  int tripReads = 0;
+  List<Map<String, Object?>> routes = [
+    {'id': _id(2), 'label': 'Synthetic archived route'},
+  ];
+  List<Map<String, Object?>> records = [_trip(1, 'PICKUP', 'ENDED')];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final cursor = options.queryParameters['after'] as String?;
+    if (path == _archiveExactDay) {
+      tripReads++;
+      await pauseTripResponse?.call();
+    }
+    final (status, body) = switch (path) {
+      membershipPath => (
+        200,
+        [
+          _member(tripReads > 0 && dropGrantAfterRead ? [_tripGrant] : grants),
+        ],
+      ),
+      _managerArchivePath => (
+        200,
+        tripReads > 0 && removeRouteAfterRead
+            ? []
+            : ignoreArchiveBound
+            ? routes
+            : routes
+                  .where(
+                    (row) =>
+                        cursor == null ||
+                        (row['id'] as String).compareTo(cursor) > 0,
+                  )
+                  .take(20)
+                  .toList(),
+      ),
+      _managerArchiveClockPath => (
+        200,
+        {
+          'canRead': true,
+          'canPlan': !omitManagerBranch,
+          'schoolToday': _today,
+          'timezone': changeZoneAfterRead && tripReads > 0 ? 'UTC' : _zone,
+        },
+      ),
+      _ when path == _archiveExactDay => (200, records),
+      _ => (404, null),
+    };
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+        if ((path == _archiveExactDay && ranged) ||
+            (path == _managerArchivePath && archiveRanged))
+          'content-range': ['bytes 0-7/100'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -214,6 +300,266 @@ void main() {
     await tester.pumpAndSettle();
     if (choose) await tap(tester, _entry);
   }
+
+  final archiveManager = SchoolMembership.fromJson(_member([_tripManage]));
+
+  testWidgets('manager deliberately opens the exact archived day from Mobile', (
+    tester,
+  ) async {
+    final adapter = _ManagerArchiveAdapter();
+    await open(tester, adapter, choose: false);
+    expect(
+      adapter.requests.where((r) => r.path == _managerArchivePath),
+      isEmpty,
+    );
+    await tap(tester, _managerArchiveEntry);
+    expect(find.text('Synthetic archived route'), findsOneWidget);
+    expect(adapter.tripReads, 0);
+    await tap(tester, 'Synthetic archived route');
+    expect(adapter.tripReads, 0);
+    await tester.enterText(find.byType(TextField), _today);
+    await tap(tester, 'Read archived trips for this date');
+    expect(find.text('Pickup · Recorded as Ended'), findsOneWidget);
+    expect(
+      find.text(
+        'Recorded service date: $_today\nCurrent school timezone: $_zone',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(_id(2)), findsNothing);
+    expect(find.text(_id(121)), findsNothing);
+    expect(adapter.tripReads, 1);
+    expect(
+      adapter.requests
+          .singleWhere((r) => r.path == _archiveExactDay)
+          .queryParameters,
+      {'from': _today, 'to': _today, 'limit': 3},
+    );
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(
+      adapter.requests.where(
+        (r) =>
+            r.path == _routes ||
+            r.path == '$_base/trip-routes' ||
+            r.path.contains('/riders'),
+      ),
+      isEmpty,
+    );
+
+    adapter.tripReads = 0;
+    adapter.changeZoneAfterRead = true;
+    await tap(tester, 'Check the same school date again');
+    expect(
+      find.text('Archived trip records could not be verified'),
+      findsOneWidget,
+    );
+    expect(find.text('Pickup · Recorded as Ended'), findsNothing);
+    expect(
+      find.text('No trip records for this exact school date.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a late manager archive page cannot survive workspace relock', (
+    tester,
+  ) async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final adapter = _ManagerArchiveAdapter()
+      ..pauseTripResponse = () async {
+        entered.complete();
+        await release.future;
+      };
+    await open(tester, adapter, choose: false);
+    await tap(tester, _managerArchiveEntry);
+    await tap(tester, 'Synthetic archived route');
+    await tester.enterText(find.byType(TextField), _today);
+    await tap(tester, 'Read archived trips for this date', settle: false);
+    for (var i = 0; i < 40 && !entered.isCompleted; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(entered.isCompleted, isTrue);
+    final old = adapter.requests.singleWhere((r) => r.path == _archiveExactDay);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(old.cancelToken?.isCancelled, isTrue);
+    release.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Pickup · Recorded as Ended'), findsNothing);
+    expect(find.text('Synthetic archived route'), findsNothing);
+    expect(adapter.tripReads, 1);
+  });
+
+  testWidgets('assigned-only staff never open manager archive discovery', (
+    tester,
+  ) async {
+    final adapter = _ManagerArchiveAdapter()
+      ..grants = [_permission, _tripGrant];
+    await open(tester, adapter, choose: false);
+    expect(find.text(_managerArchiveEntry), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _managerArchivePath),
+      isEmpty,
+    );
+    expect(adapter.tripReads, 0);
+  });
+
+  test('archive cursor is typed, bounded, and keeps empty distinct', () async {
+    final adapter = _ManagerArchiveAdapter()
+      ..routes = [
+        for (var i = 1; i <= 21; i++)
+          {'id': _id(i), 'label': 'Synthetic archive $i'},
+      ];
+    await start(adapter);
+    final first = await directory.managerArchivedRoutes(
+      archiveManager,
+      cancel: CancelToken(),
+    );
+    expect(first.routes, hasLength(20));
+    expect(first.next, isNotNull);
+    final second = await directory.managerArchivedRoutes(
+      archiveManager,
+      after: first.next,
+      cancel: CancelToken(),
+    );
+    expect(second.routes.single.label, 'Synthetic archive 21');
+    expect(second.next, isNull);
+    expect(
+      adapter.requests
+          .where((r) => r.path == _managerArchivePath)
+          .last
+          .queryParameters,
+      {'limit': 20, 'after': _id(20)},
+    );
+    adapter.routes = [];
+    final empty = await directory.managerArchivedRoutes(
+      archiveManager,
+      after: first.next,
+      cancel: CancelToken(),
+    );
+    expect(empty.routes, isEmpty);
+    expect(empty.next, isNull);
+    final calls = adapter.requests.length;
+    await expectLater(
+      directory.managerArchivedRoutes(
+        SchoolMembership.fromJson(otherMember),
+        after: first.next,
+        cancel: CancelToken(),
+      ),
+      forbidden,
+    );
+    expect(adapter.requests.length, calls);
+    expect(adapter.tripReads, 0);
+  });
+
+  test(
+    'manager archive refuses partial, foreign shape, overflow, and cursor reuse',
+    () async {
+      final adapter = _ManagerArchiveAdapter()
+        ..routes = [
+          for (var i = 1; i <= 21; i++)
+            {'id': _id(i), 'label': 'Synthetic archive $i'},
+        ];
+      await start(adapter);
+      Future<ManagerArchivedRoutePage> read({
+        ManagerArchivedRouteCursor? after,
+      }) => directory.managerArchivedRoutes(
+        archiveManager,
+        after: after,
+        cancel: CancelToken(),
+      );
+      final first = await read();
+      adapter.archiveRanged = true;
+      await expectLater(read(), invalid);
+      adapter.archiveRanged = false;
+      adapter.ignoreArchiveBound = true;
+      await expectLater(read(), invalid); // 21 rows is not a valid native page.
+      adapter.routes = [
+        {'id': _id(20), 'label': 'Repeated selected boundary'},
+      ];
+      await expectLater(read(after: first.next), invalid);
+      adapter.routes = [
+        {'id': _id(2), 'label': 'Later route'},
+        {'id': _id(1), 'label': 'Earlier route'},
+      ];
+      await expectLater(read(), invalid);
+      adapter.routes = [
+        {'id': _id(2), 'label': 'Synthetic archive', 'state': 'PUBLISHED'},
+      ];
+      await expectLater(read(), invalid);
+      expect(adapter.tripReads, 0);
+    },
+  );
+
+  test(
+    'manager exact day denies lost scope and refuses partial or foreign date',
+    () async {
+      final adapter = _ManagerArchiveAdapter();
+      await start(adapter);
+      final page = await directory.managerArchivedRoutes(
+        archiveManager,
+        cancel: CancelToken(),
+      );
+      final route = page.routes.single;
+      Future<ManagerArchivedTripDay> read() => directory.managerArchivedTripDay(
+        archiveManager,
+        route,
+        _today,
+        cancel: CancelToken(),
+      );
+      adapter.omitManagerBranch = true;
+      await expectLater(read(), forbidden);
+      expect(adapter.tripReads, 0);
+      adapter.omitManagerBranch = false;
+      adapter.ranged = true;
+      await expectLater(read(), invalid);
+      adapter.ranged = false;
+      adapter.records = [
+        {..._trip(1, 'PICKUP', 'ENDED'), 'serviceOn': _tomorrow},
+      ];
+      await expectLater(read(), invalid);
+      adapter.records = [_trip(1, 'PICKUP', 'READY')];
+      await expectLater(read(), invalid);
+      adapter.records = [
+        _trip(1, 'PICKUP', 'ENDED'),
+        _trip(2, 'PICKUP', 'CANCELLED'),
+      ];
+      await expectLater(read(), invalid);
+      adapter.records = [
+        _trip(2, 'PICKUP', 'ENDED'),
+        _trip(1, 'DROP_OFF', 'CANCELLED'),
+      ];
+      await expectLater(read(), invalid);
+      adapter.records = [
+        _trip(1, 'PICKUP', 'ENDED'),
+        _trip(2, 'DROP_OFF', 'CANCELLED'),
+        _trip(3, 'DROP_OFF', 'ENDED'),
+      ];
+      await expectLater(read(), invalid);
+      adapter.records = [
+        _trip(1, 'PICKUP', 'ENDED'),
+        _trip(2, 'DROP_OFF', 'CANCELLED'),
+      ];
+      expect((await read()).records, [
+        (direction: 'PICKUP', state: 'ENDED'),
+        (direction: 'DROP_OFF', state: 'CANCELLED'),
+      ]);
+      adapter.records = [];
+      expect((await read()).records, isEmpty);
+      adapter.removeRouteAfterRead = true;
+      adapter.tripReads = 0;
+      await expectLater(read(), forbidden);
+      expect(adapter.tripReads, 1);
+      adapter.removeRouteAfterRead = false;
+      adapter.dropGrantAfterRead = true;
+      adapter.tripReads = 0;
+      await expectLater(read(), forbidden);
+      expect(adapter.tripReads, 1);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
 
   test(
     'strict assignedOnly on all three transport paths, including transient broad server grant',

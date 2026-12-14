@@ -29,6 +29,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffCirculation,
     required this.learning,
     required this.transport,
+    required this.managerTransportArchive,
     required this.assignedTransportRoutes,
     required this.assignedTripClosure,
     required this.campusCatalogue,
@@ -92,6 +93,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffCirculation;
   final VoidCallback learning;
   final VoidCallback transport;
+  final VoidCallback managerTransportArchive;
   final VoidCallback assignedTransportRoutes;
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
@@ -581,6 +583,15 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read your own follow-ups and recorded states.',
           allowed: true,
           open: staffFollowups,
+        ),
+      if (school.canReadManagerTransportArchive)
+        _tool(
+          icon: Icons.route_outlined,
+          label: 'Archived transport routes',
+          description:
+              'Check recorded trips for an exact archived route and school date.',
+          allowed: true,
+          open: managerTransportArchive,
         ),
       if (school.canReadAssignedTransportRoutes)
         _tool(

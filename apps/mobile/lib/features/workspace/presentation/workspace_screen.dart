@@ -166,6 +166,7 @@ enum _WorkspaceArea {
   staffCirculation,
   learning,
   transport,
+  managerTransportArchive,
   assignedTransportRoutes,
   assignedTripClosure,
   campusCatalogue,
@@ -376,6 +377,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _campusCatalogue = GlobalKey<_CampusCatalogueViewState>();
   final _staffCirculation = GlobalKey<_StaffCirculationViewState>();
   final _libraryReturnFences = <StaffLibraryReturnFence>[];
+  final _managerTransportArchive =
+      GlobalKey<_ManagerTransportArchiveViewState>();
   final _assignedTransportRoutes =
       GlobalKey<_AssignedTransportRoutesViewState>();
   final _assignedTripClosure = GlobalKey<_AssignedTripClosureViewState>();
@@ -508,6 +511,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_campusCatalogue.currentState?._back() ?? false) {
         return;
       } else if (_assignedTripClosure.currentState?._back() ?? false) {
+        return;
+      } else if (_managerTransportArchive.currentState?._back() ?? false) {
         return;
       } else if (_assignedTransportRoutes.currentState?._back() ?? false) {
         return;
@@ -879,6 +884,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.managerTransportArchive =>
+                  _ManagerTransportArchiveView(
+                    key: _managerTransportArchive,
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.assignedTransportRoutes =>
                   _AssignedTransportRoutesView(
                     key: _assignedTransportRoutes,
@@ -1198,6 +1209,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
+                  managerTransportArchive: () => setState(
+                    () => _area = _WorkspaceArea.managerTransportArchive,
+                  ),
                   assignedTransportRoutes: () => setState(
                     () => _area = _WorkspaceArea.assignedTransportRoutes,
                   ),

@@ -351,3 +351,241 @@ extension AssignedTransportDirectory on SchoolDirectory {
     );
   }
 }
+
+typedef _ManagerArchiveScope = (SchoolDirectory, String, int, int);
+const _archivedRoutePageSize = 20;
+
+class ManagerArchivedRouteCursor {
+  const ManagerArchivedRouteCursor._(this._scope, this._last);
+  final _ManagerArchiveScope _scope;
+  final String _last;
+}
+
+class ManagerArchivedRoute {
+  const ManagerArchivedRoute._(this._scope, this._id, this.label, this._after);
+  final _ManagerArchiveScope _scope;
+  final String _id;
+  final String label;
+  final ManagerArchivedRouteCursor? _after;
+}
+
+typedef ManagerArchivedRoutePage = ({
+  List<ManagerArchivedRoute> routes,
+  ManagerArchivedRouteCursor? next,
+});
+
+typedef ManagerArchivedTripDay = ({
+  String currentZone,
+  String day,
+  List<({String direction, String state})> records,
+});
+
+extension ManagerArchivedTransportDirectory on SchoolDirectory {
+  _ManagerArchiveScope _managerArchiveScope(SchoolMembership school) =>
+      (this, school.id, _session.generation, _session.protectedReadEpoch);
+
+  String _managerArchiveRoot(SchoolMembership school) =>
+      '/api/v1/schools/${school.id}/transport';
+
+  void _requireManagerArchive(
+    SchoolMembership school,
+    _ManagerArchiveScope scope,
+    CancelToken cancel,
+  ) {
+    if (cancel.isCancelled) throw _unavailable;
+    if (_session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended ||
+        !school.canReadManagerTransportArchive ||
+        scope != _managerArchiveScope(school)) {
+      throw _forbidden;
+    }
+  }
+
+  Future<void> _proveManagerArchive(
+    SchoolMembership school,
+    _ManagerArchiveScope scope,
+    CancelToken cancel,
+  ) async {
+    _requireManagerArchive(school, scope, cancel);
+    final membership = await _readMemberships(
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    );
+    _requireManagerArchive(school, scope, cancel);
+    if (!membership.any(
+      (member) =>
+          member.id == school.id && member.canReadManagerTransportArchive,
+    )) {
+      throw _forbidden;
+    }
+  }
+
+  Future<String> _managerArchiveWire(
+    SchoolMembership school,
+    _ManagerArchiveScope scope,
+    String path,
+    CancelToken cancel, {
+    Map<String, Object>? query,
+    required int bytes,
+  }) async {
+    _requireManagerArchive(school, scope, cancel);
+    final raw = await _read<String>(
+      '${_managerArchiveRoot(school)}/$path',
+      query: query,
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: bytes,
+      parse: (body) => body is String ? body : throw _invalid,
+    );
+    _requireManagerArchive(school, scope, cancel);
+    return raw;
+  }
+
+  Future<ManagerArchivedRoutePage> _managerArchivePage(
+    SchoolMembership school,
+    _ManagerArchiveScope scope,
+    ManagerArchivedRouteCursor? after,
+    CancelToken cancel,
+  ) async {
+    if (after != null && after._scope != scope) throw _forbidden;
+    final wire = await _managerArchiveWire(
+      school,
+      scope,
+      'archived-trip-routes',
+      cancel,
+      query: {'limit': _archivedRoutePageSize, 'after': ?after?._last},
+      bytes: 20 * 1024,
+    );
+    var previous = after?._last;
+    final routes = <ManagerArchivedRoute>[];
+    for (final row in _FlatAssignedTripJson.list(
+      wire,
+      _archivedRoutePageSize,
+    )) {
+      if (!_assignedTripKeys(row, const {'id', 'label'})) throw _invalid;
+      final id = _id(row);
+      if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
+      previous = id;
+      routes.add(
+        ManagerArchivedRoute._(scope, id, _assignedRouteLabel(row), after),
+      );
+    }
+    return (
+      routes: List<ManagerArchivedRoute>.unmodifiable(routes),
+      next: routes.length == _archivedRoutePageSize
+          ? ManagerArchivedRouteCursor._(scope, routes.last._id)
+          : null,
+    );
+  }
+
+  Future<ManagerArchivedRoutePage> managerArchivedRoutes(
+    SchoolMembership school, {
+    ManagerArchivedRouteCursor? after,
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _managerArchiveScope(school);
+    if (after != null && after._scope != scope) throw _forbidden;
+    await _proveManagerArchive(school, scope, request);
+    final page = await _managerArchivePage(school, scope, after, request);
+    await _proveManagerArchive(school, scope, request);
+    return page;
+  });
+
+  Future<({String today, String zone})> _managerArchiveClock(
+    SchoolMembership school,
+    _ManagerArchiveScope scope,
+    CancelToken cancel,
+  ) async {
+    final wire = await _managerArchiveWire(
+      school,
+      scope,
+      'trip-capabilities',
+      cancel,
+      bytes: 1024,
+    );
+    final row = _FlatAssignedTripJson.object(wire);
+    if (!_assignedTripKeys(row, const {
+          'canRead',
+          'canPlan',
+          'schoolToday',
+          'timezone',
+        }) ||
+        row['canRead'] is! bool ||
+        row['canPlan'] is! bool) {
+      throw _invalid;
+    }
+    if (row['canRead'] != true || row['canPlan'] != true) throw _forbidden;
+    final today = _date(row, 'schoolToday');
+    return (today: _schoolDatePath(today), zone: _staffTimeZone(row));
+  }
+
+  Future<void> _proveArchivedRoute(
+    SchoolMembership school,
+    ManagerArchivedRoute selected,
+    CancelToken cancel,
+  ) async {
+    await _proveManagerArchive(school, selected._scope, cancel);
+    final page = await _managerArchivePage(
+      school,
+      selected._scope,
+      selected._after,
+      cancel,
+    );
+    if (!page.routes.any(
+      (route) => route._id == selected._id && route.label == selected.label,
+    )) {
+      throw _forbidden;
+    }
+  }
+
+  Future<ManagerArchivedTripDay> managerArchivedTripDay(
+    SchoolMembership school,
+    ManagerArchivedRoute selected,
+    String day, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = selected._scope;
+    final date = _date({'day': day}, 'day');
+    if (_schoolDatePath(date) != day) throw _invalidDate;
+    await _proveArchivedRoute(school, selected, request);
+    final before = await _managerArchiveClock(school, scope, request);
+    if (day.compareTo(before.today) > 0) throw _invalidDate;
+    // The native persisted key permits one record per direction on this exact day.
+    // Request both possible rows plus an overflow detector, never follow a cursor.
+    final wire = await _managerArchiveWire(
+      school,
+      scope,
+      'routes/${selected._id}/trips',
+      request,
+      query: {'from': day, 'to': day, 'limit': 3},
+      bytes: 4096,
+    );
+    String? previous;
+    final directions = <String>{};
+    final records = <({String direction, String state})>[];
+    for (final row in _FlatAssignedTripJson.list(wire, 2)) {
+      final trip = _parseAssignedTrip(row, day);
+      if ((trip.state != 'ENDED' && trip.state != 'CANCELLED') ||
+          (previous != null && trip.id.compareTo(previous) <= 0) ||
+          !directions.add(trip.direction)) {
+        throw _invalid;
+      }
+      previous = trip.id;
+      records.add((direction: trip.direction, state: trip.state));
+    }
+    await _proveArchivedRoute(school, selected, request);
+    final after = await _managerArchiveClock(school, scope, request);
+    if (before != after) throw _unavailable;
+    await _proveManagerArchive(school, scope, request);
+    return (
+      currentZone: after.zone,
+      day: day,
+      records: List<({String direction, String state})>.unmodifiable(records),
+    );
+  });
+}

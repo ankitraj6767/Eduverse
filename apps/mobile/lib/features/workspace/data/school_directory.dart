@@ -222,6 +222,8 @@ class SchoolMembership {
   bool get canRequestStaffLeave => permissions.contains('leave.request');
   bool get canReadCampusCatalogue =>
       permissions.contains('campuses.directory.read');
+  bool get canReadManagerTransportArchive =>
+      permissions.contains('transport.trips.manage');
   bool get canReadAssignedTransportRoutes =>
       permissions.contains('transport.routes.assigned') &&
       !permissions.contains('transport.routes.read') &&

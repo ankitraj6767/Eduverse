@@ -230,3 +230,252 @@ class _AssignedTransportRoutesViewState
     );
   }
 }
+
+class _ManagerTransportArchiveView extends StatefulWidget {
+  const _ManagerTransportArchiveView({
+    super.key,
+    required this.school,
+    required this.runtime,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_ManagerTransportArchiveView> createState() =>
+      _ManagerTransportArchiveViewState();
+}
+
+class _ManagerTransportArchiveViewState
+    extends State<_ManagerTransportArchiveView> {
+  final _dateInput = TextEditingController();
+  ManagerArchivedRoute? _route;
+  String? _day;
+  bool _badDate = false;
+  ({ManagerArchivedRouteCursor after, int page})? _position;
+  late (SchoolMembership, WorkspaceSession, int, int) _bound;
+
+  (SchoolMembership, WorkspaceSession, int, int) get _scope {
+    final session = widget.runtime.session;
+    return (
+      widget.school,
+      session,
+      session.generation,
+      session.protectedReadEpoch,
+    );
+  }
+
+  bool get _current =>
+      _bound == _scope &&
+      widget.school.canReadManagerTransportArchive &&
+      widget.runtime.session.phase == SessionPhase.signedIn &&
+      !widget.runtime.session.protectedReadsSuspended;
+
+  @override
+  void initState() {
+    super.initState();
+    _bound = _scope;
+    widget.runtime.session.addListener(_scopeChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ManagerTransportArchiveView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime.session, widget.runtime.session)) {
+      oldWidget.runtime.session.removeListener(_scopeChanged);
+      widget.runtime.session.addListener(_scopeChanged);
+    }
+    if (_bound != _scope) _clear();
+  }
+
+  void _clear() {
+    _route = null;
+    _day = null;
+    _badDate = false;
+    _position = null;
+    _dateInput.clear();
+  }
+
+  void _scopeChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  bool _back() {
+    if (_day != null) {
+      setState(() => _day = null);
+      return true;
+    }
+    if (_route != null) {
+      setState(() {
+        _route = null;
+        _badDate = false;
+        _dateInput.clear();
+      });
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  void dispose() {
+    widget.runtime.session.removeListener(_scopeChanged);
+    _dateInput.dispose();
+    super.dispose();
+  }
+
+  void _chooseDay() {
+    if (!_current || _route == null) return;
+    final raw = _dateInput.text;
+    final parsed = RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(raw)
+        ? DateTime.tryParse(raw)
+        : null;
+    if (parsed == null ||
+        parsed.year < 1 ||
+        parsed.toIso8601String().substring(0, 10) != raw) {
+      setState(() => _badDate = true);
+      return;
+    }
+    setState(() {
+      _badDate = false;
+      _day = raw;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final runtime = widget.runtime;
+    final route = _route;
+    final day = _day;
+    if (!_current) {
+      return const SizedBox.shrink();
+    }
+    if (route != null && day != null) {
+      return Column(
+        children: [
+          TextButton(
+            onPressed: _back,
+            child: const Text('Back to school date'),
+          ),
+          Expanded(
+            child: _WorkspacePager<ManagerArchivedTripDay, Never>(
+              key: ValueKey((route, day, runtime.session.protectedReadEpoch)),
+              load: (_, cancel) => runtime.directory.managerArchivedTripDay(
+                school,
+                route,
+                day,
+                cancel: cancel,
+              ),
+              signOut: runtime.session.signOut,
+              errorTitle: 'Archived trip records could not be verified',
+              content: (data, page, first, _) => _List(
+                count: 3 + (data.records.isEmpty ? 1 : data.records.length),
+                item: (_, index) => switch (index) {
+                  0 => _Heading('Archived trip records', route.label),
+                  1 => Text(
+                    'Recorded service date: ${data.day}\n'
+                    'Current school timezone: ${data.currentZone}',
+                  ),
+                  2 => _WorkspacePageStart(
+                    page: page,
+                    first: first,
+                    label: 'Check the same school date again',
+                  ),
+                  _ =>
+                    data.records.isEmpty
+                        ? const Text(
+                            'No trip records for this exact school date.',
+                          )
+                        : _archivedTripRecord(data.records[index - 3]),
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    if (route != null) {
+      return _List(
+        count: 4,
+        item: (_, index) => switch (index) {
+          0 => _Heading('Choose a school date', route.label),
+          1 => TextButton(
+            onPressed: _back,
+            child: const Text('Back to archives'),
+          ),
+          2 => TextField(
+            controller: _dateInput,
+            decoration: InputDecoration(
+              labelText: 'School date (YYYY-MM-DD)',
+              errorText: _badDate ? 'Enter a valid calendar date.' : null,
+            ),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _chooseDay(),
+          ),
+          _ => FilledButton(
+            onPressed: _chooseDay,
+            child: const Text('Read archived trips for this date'),
+          ),
+        },
+      );
+    }
+    return _WorkspacePager<
+      ManagerArchivedRoutePage,
+      ManagerArchivedRouteCursor
+    >(
+      key: ValueKey((school, runtime.session.protectedReadEpoch)),
+      initialPosition: _position,
+      keepPositionOnRefresh: true,
+      load: (after, cancel) => runtime.directory.managerArchivedRoutes(
+        school,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Archived routes could not be verified',
+      content: (data, page, first, next) => _List(
+        count: 3 + data.routes.length,
+        item: (_, index) {
+          if (index == 0) {
+            return const _Heading('Archived transport routes', 'Read only');
+          }
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh this archive page',
+            );
+          }
+          if (index == data.routes.length + 2) {
+            final cursor = data.next;
+            if (data.routes.isEmpty) {
+              return const Text('No archived routes on this verified page.');
+            }
+            return cursor == null
+                ? const SizedBox.shrink()
+                : TextButton(
+                    onPressed: () {
+                      _position = (after: cursor, page: page + 1);
+                      next(cursor);
+                    },
+                    child: const Text('Next archive page'),
+                  );
+          }
+          final selected = data.routes[index - 2];
+          return ListTile(
+            title: Text(selected.label),
+            subtitle: const Text('Choose an exact school date'),
+            onTap: () {
+              if (_current) setState(() => _route = selected);
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _archivedTripRecord(({String direction, String state}) record) {
+    final direction = record.direction == 'PICKUP' ? 'Pickup' : 'Drop-off';
+    final state = record.state == 'ENDED' ? 'Ended' : 'Cancelled';
+    return Text('$direction · Recorded as $state');
+  }
+}
