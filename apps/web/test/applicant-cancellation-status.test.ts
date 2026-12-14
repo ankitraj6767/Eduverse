@@ -15,7 +15,7 @@ const base='app/schools/[slug]/apply/[formKey]/';
 const slug='cedar-school',formKey='synthetic-cycle',owner='synthetic-owner';
 const app='/schools/'+slug+'/apply/'+formKey;
 const upstream='/api/v1/public/schools/'+slug+'/admission-forms/'+formKey;
-const status=upstream+'/my-application',cancellation=status+'/cancellation';
+const status=upstream+'/my-application',cancellation=status+'/cancellation',verifiedStatus=status+'/verified-status';
 const origin='http://127.0.0.1:8080',secret=new Uint8Array(32).fill(19);
 const notFound=new Error('Synthetic notFound');
 const reference='APP-'+'B'.repeat(32);
@@ -36,8 +36,8 @@ function statusAnchor(node:ReactNode):StatusAnchor|undefined {
     if(nested)return nested;
   }
 }
-function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus,contextEnvelope,writeEnvelope}:{
-  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;contextEnvelope?:(current:Context,read:number)=>Response;writeEnvelope?:(receipt:{outcome:string;revision:number})=>Response;
+function fixture({token=owner,context=initial,reply=200,mode='uncertain',replaced=false,client=false,browserLost=false,firstReceiptOutcome,lateReadStatus,writeStatus,verifiedReadStatus,contextEnvelope,writeEnvelope}:{
+  token?:string|null;context?:Context;reply?:number;mode?:Mode;replaced?:boolean;client?:boolean;browserLost?:boolean;firstReceiptOutcome?:string;lateReadStatus?:number;writeStatus?:number;verifiedReadStatus?:number;contextEnvelope?:(current:Context,read:number)=>Response;writeEnvelope?:(receipt:{outcome:string;revision:number})=>Response;
 }={}){
   const modules=new Map<string,Record<string,unknown>>();
   const issued:string[]=[];
@@ -63,9 +63,17 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
       assert.equal(bearer,null);
       return new Response(null,{status:404}); // exact published form is already closed
     }
-    assert.ok(path===cancellation||path===status,path);
+    assert.ok(path===cancellation||path===status||path===verifiedStatus,path);
     assert.equal(bearer,'Bearer '+token);
     if(token!==owner||replaced)return new Response(null,{status:404});
+    if(path===verifiedStatus){
+      assert.equal(method,'GET');
+      assert.equal(init?.body,undefined);
+      const headers={'Cache-Control':'no-store'};
+      return verifiedReadStatus===undefined
+        ? Response.json({outcome:active.outcome,submittedAt:'2026-11-20T12:30:00Z'},{headers})
+        : new Response(null,{status:verifiedReadStatus,headers});
+    }
     if(path===status){
       const outcome=firstReceiptOutcome??active.outcome;
       firstReceiptOutcome=undefined;
@@ -142,6 +150,10 @@ function fixture({token=owner,context=initial,reply=200,mode='uncertain',replace
   };
   const render=async(path:string,params?:{slug:string;formKey:string})=>renderToStaticMarkup(await route(path,params));
   return {issued,calls,keyReads:()=>keyReads,browserCalls:()=>browserCalls,review:(params?:{slug:string;formKey:string})=>render('cancel/',params),status:()=>render(''),
+    followOutcomeCheck(href:string|undefined){
+      assert.equal(href,app+'/status');
+      return render('status/');
+    },
     async mount(){
       const tree=await route('cancel/');
       return (view:CancellationState={kind:'idle'},waiting=false)=>{
@@ -324,15 +336,37 @@ test('a signed original receipt keeps its reference but does not announce a disp
     assert.match(stale,/aria-describedby="application-outcome-unverified"/);
     assert.match(stale,/<time dateTime="2026-11-20T12:30:00Z">/i);
     assert.doesNotMatch(stale,/Under review|>Withdrawn<|>Approved<|>Not approved<|While your application is under review|Review application cancellation|Unexpected intake form/);
-    assert.ok(stale.includes('href="'+app+'">Check application status again</a>'));
+    const recovery=stale.match(/href="([^"]+)">Check application status again<[/]a>/)?.[1];
     assert.deepEqual(f.calls.map(({path,method,bearer})=>[path,method,bearer]),[
       [upstream,'GET',null],[status,'GET','Bearer '+owner],[cancellation,'GET','Bearer '+owner],
     ]);
-    const verified=await f.status();
+    const verified=await f.followOutcomeCheck(recovery);
     assert.ok(verified.includes('>'+label+'<'));
-    assert.ok(verified.includes(reference));
-    assert.doesNotMatch(verified,/Check application status again|We couldn’t verify the current application outcome/);
-    assert.deepEqual(f.calls.slice(3).map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET']]);
+    assert.doesNotMatch(verified,new RegExp(reference));
+    assert.doesNotMatch(verified,/Unexpected intake form|Review application cancellation|Check application status again|We couldn’t verify the current application outcome/);
+    assert.deepEqual(f.calls.slice(3),[{path:verifiedStatus,method:'GET',bearer:'Bearer '+owner,body:undefined}]);
+
+    const signedOriginal=await f.status();
+    assert.ok(signedOriginal.includes('>'+label+'<'));
+    assert.ok(signedOriginal.includes(reference));
+    assert.doesNotMatch(signedOriginal,/Check application status again|We couldn’t verify the current application outcome/);
+    assert.deepEqual(f.calls.slice(4).map(({path,method})=>[path,method]),[[upstream,'GET'],[status,'GET']]);
+  }
+});
+
+test('the disputed outcome recovery never falls back to intake if verified access is lost or unavailable',async()=>{
+  for(const statusCode of [401,403,404,503]){
+    const f=fixture({context:withdrawn,firstReceiptOutcome:'OPEN',verifiedReadStatus:statusCode});
+    const stale=await f.status();
+    const recovery=stale.match(/href="([^"]+)">Check application status again<[/]a>/)?.[1];
+    if(statusCode===404)await assert.rejects(f.followOutcomeCheck(recovery),notFound);
+    else{
+      const latest=await f.followOutcomeCheck(recovery);
+      if(statusCode===503)assert.match(latest,/We couldn’t verify the current status/);
+      else assert.match(latest,/applyView=verified-status/);
+      assert.doesNotMatch(latest,new RegExp(reference+'|Unexpected intake form|Review application cancellation|>Withdrawn<'));
+    }
+    assert.deepEqual(f.calls.slice(3),[{path:verifiedStatus,method:'GET',bearer:'Bearer '+owner,body:undefined}]);
   }
 });
 

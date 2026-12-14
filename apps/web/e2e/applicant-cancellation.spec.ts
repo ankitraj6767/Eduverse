@@ -119,19 +119,43 @@ test('conflicting signed receipt outcome stays neutral until an exact manual sta
     await expect(page.getByRole('link',{name:'Review application cancellation',exact:true})).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
     const retry=panel.getByRole('link',{name:'Check application status again',exact:true});
-    await expect(retry).toHaveAttribute('href',status);
+    await expect(retry).toHaveAttribute('href',status+'/status');
     await expect(retry).toHaveAccessibleDescription(message);
     const originalRead={resource:'receipt',method:'GET',original:true};
     const exactContext={resource:'cancellation',method:'GET',original:true};
     expect((await get(request)).events).toEqual([originalRead,exactContext]);
 
+    const exactStatus={resource:'verified-status',method:'GET',original:true};
+    expect((await set(request,{watchStatus:true})).ok()).toBeTruthy();
     await retry.click();
-    await expect(page).toHaveURL(new RegExp(status+'$'));
-    await expect(panel.getByText('Withdrawn',{exact:true})).toBeVisible();
-    await expect(panel.getByText(reference,{exact:true})).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(status+'/status$'));
+    const verified=page.getByRole('region',{name:'Application status details'});
+    await expect(verified.getByText('Withdrawn',{exact:true})).toBeVisible();
+    await expect(verified.getByText(reference,{exact:true})).toHaveCount(0);
+    await expect(verified.locator('time')).toHaveAttribute('datetime','2026-11-27T08:15:00Z');
     await expect(alert).toHaveCount(0);
     await expect(retry).toHaveCount(0);
-    expect((await get(request)).events).toEqual([originalRead,exactContext,originalRead]);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Review application cancellation',exact:true})).toHaveCount(0);
+    expect((await get(request)).events).toEqual([originalRead,exactContext]);
+    expect((await get(request)).statusReads).toEqual([exactStatus]);
+
+    await set(request,{watchStatus:true,verifiedReply:404});
+    expect((await page.goto(status+'/status'))?.status()).toBe(404);
+    await expect(page.getByText(reference,{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    expect((await get(request)).statusReads).toEqual([exactStatus]);
+
+    await set(request,{watchStatus:true,verifiedReply:401});
+    await page.goto(status+'/status');
+    await expect(page.getByText('Withdrawn',{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Submit application',exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'Sign in with your verified account',exact:true}).click();
+    await expect(page).toHaveURL(new RegExp(status+'/status$'));
+    await expect(verified.getByText('Withdrawn',{exact:true})).toBeVisible();
+    await expect(page.getByText(reference,{exact:true})).toHaveCount(0);
+    expect((await get(request)).events).toEqual([originalRead,exactContext]);
+    expect((await get(request)).statusReads).toEqual([exactStatus,exactStatus]);
   }finally{await set(request,{mode:'off',reset:true});}
 });
 

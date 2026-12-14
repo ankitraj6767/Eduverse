@@ -123,7 +123,7 @@ export default async function PublicApplicationPage({params,searchParams}: {
         <h2 id="submission-status">Application status</h2>
         {outcomeUnverified?<>
           <p id="application-outcome-unverified" role="alert">We couldn’t verify the current application outcome. The receipt below is still your submission record.</p>
-          <p><a className="button secondary" aria-describedby="application-outcome-unverified" href={statusUrl}>Check application status again</a></p>
+          <p><a className="button secondary" aria-describedby="application-outcome-unverified" href={privateStatusUrl}>Check application status again</a></p>
         </>:<p className="lead">{status[receipt.outcome]}</p>}
         <dl>
           <dt>Application reference</dt><dd><code>{receipt.reference}</code></dd>

@@ -2321,7 +2321,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
   if (applicantVerifiedStatusBookmarkFixture.handle({path,request,response,json,origin,accessToken,familyAccessToken})) return;
   if (path.pathname === '/health/applicant-cancellation') return applicantCancellationFixture.health(request,read,json);
-  if (await applicantCancellationFixture.handle({path,request,json,read,accessToken})) return;
+  if (await applicantCancellationFixture.handle({path,request,response,json,read,accessToken})) return;
   if (path.pathname === '/health/applicant-submission-focus') return applicantSubmissionFocusFixture.health(request,json);
   if (path.pathname === '/health/staff-admission-decision') return staffAdmissionDecisionFixture.health(request,json);
   if (await applicantSubmissionFocusFixture.handle({path,request,json,read,accessToken})) return;
