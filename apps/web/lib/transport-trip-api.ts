@@ -26,8 +26,55 @@ export async function staffOperableTripRoutes(token:string,school:string,after?:
 export class ContradictoryStaffTripWindow extends Error {
   constructor(){super('The route trip window has conflicting service date and direction records');}
 }
-export async function staffTrips(token:string,scope:TripScope,from:string,to:string,after?:string){
-  const rows=z.array(exactTrip).max(TRIP_PAGE+1).parse(await(await response(routePath(scope)+page(after,{from,to}),token)).json());
+export class IncompleteArchivedTripWindow extends Error {
+  constructor(){super('The exact archived trip page could not be verified');}
+}
+
+const archivedTripLimit=8192;
+const archivedPrivateDirectives=new Set(['private','no-store','no-cache','max-age=0','must-revalidate']);
+async function readArchivedTripWindow(reply:Response){
+  const cache=reply.headers.get('cache-control')?.split(',').map(value=>value.trim().toLowerCase());
+  const media=reply.headers.get('content-type')?.trim();
+  const length=reply.headers.get('content-length');
+  if(reply.status!==200||reply.headers.has('content-range')||
+     !cache?.includes('no-store')||!cache.every(value=>archivedPrivateDirectives.has(value))||
+     !media||!/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)||
+     (length!==null&&(!/^[0-9]{1,4}$/.test(length)||Number(length)>archivedTripLimit))){
+    void reply.body?.cancel().catch(()=>{});
+    throw new IncompleteArchivedTripWindow();
+  }
+  const reader=reply.body?.getReader();
+  if(!reader)throw new IncompleteArchivedTripWindow();
+  try{
+    const utf8=new TextDecoder('utf-8',{fatal:true});
+    let body='',size=0;
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>archivedTripLimit)throw new IncompleteArchivedTripWindow();
+      body+=utf8.decode(value,{stream:true});
+    }
+    if(length!==null&&reply.headers.get('content-encoding')===null&&size!==Number(length))
+      throw new IncompleteArchivedTripWindow();
+    return z.array(exactTrip.strict()).max(TRIP_PAGE+1).parse(JSON.parse(body+utf8.decode()));
+  }catch{
+    throw new IncompleteArchivedTripWindow();
+  }finally{
+    void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+
+export async function staffTrips(token:string,scope:TripScope,from:string,to:string,after?:string,
+    {requireCompleteArchive=false}:{requireCompleteArchive?:boolean}={}){
+  const reply=await response(routePath(scope)+page(after,{from,to}),token);
+  const rows=requireCompleteArchive
+    ? await readArchivedTripWindow(reply)
+    : z.array(exactTrip).max(TRIP_PAGE+1).parse(await reply.json());
+  if(requireCompleteArchive&&rows.some((row,index)=>row.id.toLowerCase()!==row.id||
+      row.id<=(index?rows[index-1].id:after??'')||row.serviceOn<from||row.serviceOn>to))
+    throw new IncompleteArchivedTripWindow();
   if(rows.some(({serviceOn})=>serviceOn<from||serviceOn>to))throw new Error('Trip outside exact date window');
   ordered(rows,({id})=>id,after);
   // The native route has one record per school-local service date and direction,

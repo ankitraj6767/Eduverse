@@ -2,7 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {transportId} from '../../../../../lib/transport-staff-contracts';
-import {ContradictoryStaffTripWindow,staffTrips} from '../../../../../lib/transport-trip-api';
+import {ContradictoryStaffTripWindow,IncompleteArchivedTripWindow,staffTrips} from '../../../../../lib/transport-trip-api';
 import {staffTripPath,tripCalendarShift,tripDirectionLabel,tripListQuery,tripStateLabel,TRIP_PAGE,type TripScope}
   from '../../../../../lib/transport-trip-contracts';
 import {HomeworkFrame} from '../../homework/frame';
@@ -26,8 +26,8 @@ export default async function RouteTrips({params,searchParams}:{
   const {school,token,route,canPlan,schoolToday,timezone}=await exactTripRouteAccess(scope);
   const from=query.success?query.data.from??tripCalendarShift(schoolToday,-7):tripCalendarShift(schoolToday,-7);
   const to=query.success?query.data.to??tripCalendarShift(schoolToday,7):tripCalendarShift(schoolToday,7);
-  const all=query.success?await academicView(staffTrips(token,scope,from,to,query.data.after)).catch((cause:unknown)=>{
-    if(cause instanceof ContradictoryStaffTripWindow)return null;
+  const all=query.success?await academicView(staffTrips(token,scope,from,to,query.data.after,{requireCompleteArchive:route.state==='ARCHIVED'})).catch((cause:unknown)=>{
+    if(cause instanceof ContradictoryStaffTripWindow||cause instanceof IncompleteArchivedTripWindow)return null;
     throw cause;
   }):[];
   const rows=all?.slice(0,TRIP_PAGE)??[],next=all!==null&&all.length>TRIP_PAGE&&rows.at(-1)?.id;
