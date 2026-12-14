@@ -37,6 +37,7 @@ final class StaffClassNotice {
     this.body,
     this.state,
     this._revision,
+    this.firstPublishedAt,
   );
 
   final StaffClassNoticeChoice _choice;
@@ -44,6 +45,7 @@ final class StaffClassNotice {
   final String body;
   final StaffClassNoticeState state;
   final int _revision;
+  final DateTime? firstPublishedAt;
 
   bool _sameDraft(StaffClassNotice current) =>
       state == StaffClassNoticeState.draft &&
@@ -414,10 +416,11 @@ StaffClassNotice _parseStaffClassNotice(
     'WITHDRAWN' => StaffClassNoticeState.withdrawn,
     _ => throw _invalid,
   };
+  DateTime? firstPublishedAt;
   if (state == StaffClassNoticeState.draft) {
     if (row['publishedAt'] != null) throw _invalid;
   } else {
-    _directoryInstant(row, 'publishedAt');
+    firstPublishedAt = _directoryInstant(row, 'publishedAt');
   }
   return StaffClassNotice._(
     StaffClassNoticeChoice._(scope, id, title),
@@ -425,5 +428,6 @@ StaffClassNotice _parseStaffClassNotice(
     body,
     state,
     revision,
+    firstPublishedAt,
   );
 }

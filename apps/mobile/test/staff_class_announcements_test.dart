@@ -413,6 +413,67 @@ void main() {
     expect(adapter.requests.skip(start).every((request) => request.method == 'GET'), isTrue);
   });
 
+  testWidgets(
+    'manual exact class notice check shows its original publication, not withdrawal or delivery',
+    (tester) async {
+      const label = 'First published in Eduverse:';
+      const timestamp = '$label 2028-02-29 12:34:56.123456 UTC';
+      const first = '2028-02-29T18:04:56.123456+05:30';
+      final publication = find.text(timestamp);
+
+      await openDrafts(tester);
+      await tap(tester, _title);
+      expect(find.textContaining(label), findsNothing);
+      expect(find.text(_body), findsOneWidget);
+      final start = adapter.requests.length;
+
+      adapter.row = {
+        ..._notice(state: 'PUBLISHED', revision: 4),
+        'publishedAt': first,
+      };
+      await tap(tester, 'Check this announcement');
+      expect(
+        find.text('Current status: published in Eduverse'),
+        findsOneWidget,
+      );
+      expect(publication, findsOneWidget);
+      expect(find.text(_publish), findsNothing);
+
+      adapter.row = {
+        ..._notice(state: 'WITHDRAWN', revision: 5),
+        'publishedAt': first,
+      };
+      await tap(tester, 'Check this announcement');
+      expect(find.text('Current status: withdrawn'), findsOneWidget);
+      expect(publication, findsOneWidget);
+      expect(find.text(_publish), findsNothing);
+
+      adapter.row = {...adapter.row, 'publishedAt': null};
+      await tap(tester, 'Check this announcement');
+      expect(
+        find.text('This announcement could not be verified.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(label), findsNothing);
+      expect(find.text(_body), findsNothing);
+
+      adapter.assigned = false;
+      adapter.row = {
+        ..._notice(state: 'WITHDRAWN', revision: 5),
+        'publishedAt': first,
+      };
+      await tap(tester, 'Check this announcement');
+      expect(find.textContaining(label), findsNothing);
+      expect(find.text(_body), findsNothing);
+
+      final checks = adapter.requests.skip(start).toList();
+      expect(checks.where((request) => request.path == _detail), hasLength(3));
+      expect(checks.where((request) => request.path == _root), isEmpty);
+      expect(checks.every((request) => request.method == 'GET'), isTrue);
+      expect(adapter.writes, isEmpty);
+    },
+  );
+
   testWidgets('incomplete exact draft exposes no body, confirmation or write', (tester) async {
     await openDrafts(tester);
     adapter.brokenPath = _detail;

@@ -177,6 +177,12 @@ class _StaffClassAnnouncementsViewState
       if (_busy) return const _Busy();
       final exact = _exact;
       final result = _result;
+      final publishedAt = exact?.firstPublishedAt;
+      final firstPublishedAt = publishedAt
+          ?.toUtc()
+          .toIso8601String()
+          .replaceFirst('T', ' ')
+          .replaceFirst('Z', ' UTC');
       final canPublish = exact != null &&
           directory.canOfferStaffClassPublication(school, assigned, exact);
       return _page([
@@ -189,6 +195,8 @@ class _StaffClassAnnouncementsViewState
             StaffClassNoticeState.published => 'Current status: published in Eduverse',
             StaffClassNoticeState.withdrawn => 'Current status: withdrawn',
           }),
+          if (firstPublishedAt != null)
+            Text('First published in Eduverse: $firstPublishedAt'),
           Text(exact.title, style: Theme.of(context).textTheme.titleLarge),
           Text(exact.body),
           if (canPublish) ...[
