@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -17,6 +18,7 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 const _grant = 'staff_time.self';
 const _root = '/api/v1/schools/$schoolId/my-staff-time';
 const _cap = '$_root/capabilities';
+const _recorded = '$_root/recorded-days';
 const _today = '2028-02-29';
 const _prior = '2028-02-28';
 const _day = '$_root/days/$_today';
@@ -66,6 +68,41 @@ Map<String, Object?> _receipt(RequestOptions request, StaffTimeAction action) =>
   _old => (200, _entry(day: _prior)),
   _ => (404, null),
 };
+
+class _RecordedDaysAdapter extends DirectoryAdapter {
+  _RecordedDaysAdapter(
+    this.recorded, [
+    FutureOr<(int, Object?)> Function(RequestOptions) reply = _standard,
+  ]) : super(reply);
+  final FutureOr<ResponseBody> Function(RequestOptions) recorded;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    if (options.path != _recorded) return super.fetch(options, data, cancel);
+    requests.add(options);
+    return recorded(options);
+  }
+}
+
+ResponseBody _recordedBody(
+  String json, {
+  int status = 200,
+  String media = 'application/json; charset=UTF-8',
+  String cache = 'no-store',
+  bool ranged = false,
+}) => ResponseBody.fromString(
+  json,
+  status,
+  headers: {
+    Headers.contentTypeHeader: [media],
+    'cache-control': [cache],
+    if (ranged) 'content-range': ['bytes 0-10/11'],
+  },
+);
 
 void main() {
   late WorkspaceSession session;
@@ -350,6 +387,199 @@ void main() {
       final date = StaffTimeDate.today(await directory.staffTimeWindow(school));
       session.suspendProtectedReads();
       await expectLater(directory.ownStaffTime(school, date), forbidden);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'explicit recorded dates open only the exact existing entry, read-only even today',
+    (tester) async {
+      var priorUnavailable = false;
+      final adapter = _RecordedDaysAdapter(
+        (_) => _recordedBody(
+          '{"schoolToday":"$_today","days":["$_today","$_prior"]}',
+        ),
+        (r) => switch (r.path) {
+          _day => (200, _entry()),
+          _old when priorUnavailable => (404, null),
+          _ => _standard(r),
+        },
+      );
+      await open(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _recorded), isEmpty);
+      expect(adapter.requests.where((r) => r.path == _old), isEmpty);
+      final before = adapter.requests.length;
+      await tap(tester, 'Find recorded school dates');
+      expect(find.text('Recorded school dates'), findsOneWidget);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        _recorded,
+        _cap,
+      ]);
+      final authorized = adapter.requests[before];
+      expect(authorized.method, 'GET');
+      expect(authorized.followRedirects, isFalse);
+      expect(authorized.headers['Cache-Control'], 'no-store');
+      expect(authorized.queryParameters, isEmpty);
+
+      final todayLabel = find.textContaining('February 29').hitTestable();
+      await tester.ensureVisible(todayLabel);
+      await tester.tap(todayLabel);
+      await tester.pumpAndSettle();
+      expect(find.text('This recorded entry is read-only.'), findsOneWidget);
+      expect(find.text('Review check out'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _old), isEmpty);
+
+      await tap(tester, 'Back to recorded dates');
+      expect(adapter.requests.where((r) => r.path == _recorded), hasLength(2));
+      final priorLabel = find.textContaining('February 28').hitTestable();
+      await tester.ensureVisible(priorLabel);
+      final beforePrior = adapter.requests.length;
+      await tester.tap(priorLabel);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.skip(beforePrior).map((r) => r.path), [
+        _cap,
+        _old,
+        _cap,
+      ]);
+      expect(find.text('This recorded entry is read-only.'), findsOneWidget);
+      expect(find.text(_id), findsNothing);
+      priorUnavailable = true;
+      await tap(tester, 'Refresh staff time');
+      expect(find.text('Recorded entry unavailable'), findsOneWidget);
+      expect(
+        find.text('No time entry is recorded for this school day.'),
+        findsNothing,
+      );
+      expect(find.textContaining('Check-in:'), findsNothing);
+
+      await tap(tester, 'Back to recorded dates');
+      await tap(tester, 'Back to staff time');
+      await tester.scrollUntilVisible(
+        find.text('Review check out').hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Review check out'), findsOneWidget);
+      expect(find.text('This recorded entry is read-only.'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'recorded dates require canonical bounded private JSON, verified school day and newest-first exact dates',
+    () async {
+      late ResponseBody wire;
+      final adapter = _RecordedDaysAdapter((_) => wire);
+      await signIn(adapter);
+      final window = await directory.staffTimeWindow(school);
+      Future<List<StaffTimeDate>> read() => directory.recordedStaffTimeDays(
+        school,
+        window,
+        cancel: CancelToken(),
+      );
+
+      wire = _recordedBody('{"schoolToday":"$_today","days":[]}');
+      expect(await read(), isEmpty);
+      for (final candidate in [
+        _recordedBody(
+          '{"schoolToday":"$_today","days":["$_prior"]}',
+          cache: 'public',
+        ),
+        _recordedBody(
+          '{"schoolToday":"$_today","days":["$_prior"]}',
+          ranged: true,
+        ),
+        _recordedBody(
+          '{"schoolToday":"$_today","days":["$_prior"]}',
+          status: 206,
+        ),
+        _recordedBody(
+          '{"schoolToday":"$_today","days":["$_prior"]}',
+          media: 'application/json, text/plain',
+        ),
+        _recordedBody('{"schoolToday":"$_today","days":[],"days":["$_prior"]}'),
+        _recordedBody(
+          '{"schoolToday":"$_today","days":[],"actor":"synthetic"}',
+        ),
+        _recordedBody('{"schoolToday":"$_prior","days":["$_prior"]}'),
+        _recordedBody('{"schoolToday":"$_today","days":["$_prior","$_today"]}'),
+        _recordedBody('{"schoolToday":"$_today","days":["$_prior","$_prior"]}'),
+        _recordedBody('{"schoolToday":"$_today","days":["2028-01-29"]}'),
+        _recordedBody('{"schoolToday":"$_today","days":["2028-03-01"]}'),
+        _recordedBody('{"schoolToday":"$_today","days":[]} ${' ' * 1050}'),
+      ]) {
+        wire = candidate;
+        final count = adapter.requests.length;
+        await expectLater(read(), invalid);
+        expect(adapter.requests.skip(count).map((r) => r.path), [_recorded]);
+      }
+      wire = _recordedBody('{}', status: 403);
+      await expectLater(read(), forbidden);
+      wire = _recordedBody('{}', status: 409);
+      await expectLater(read(), failure(DirectoryFailureKind.unavailable));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'a valid recorded dates body is withheld after capabilities denial, timezone change or school switch',
+    () async {
+      (int, Object?) capability = (200, _capability());
+      final adapter = _RecordedDaysAdapter(
+        (_) => _recordedBody('{"schoolToday":"$_today","days":["$_prior"]}'),
+        (r) => r.path == _cap ? capability : _standard(r),
+      );
+      await signIn(adapter);
+      final window = await directory.staffTimeWindow(school);
+      Future<List<StaffTimeDate>> read(SchoolMembership selected) => directory
+          .recordedStaffTimeDays(selected, window, cancel: CancelToken());
+
+      capability = (403, null);
+      await expectLater(read(school), forbidden);
+      capability = (200, _capability(zone: 'Asia/Kathmandu'));
+      await expectLater(
+        read(school),
+        failure(DirectoryFailureKind.invalidDate),
+      );
+      final count = adapter.requests.length;
+      await expectLater(
+        read(
+          SchoolMembership.fromJson({
+            ...otherMember,
+            'permissions': [_grant],
+          }),
+        ),
+        failure(DirectoryFailureKind.signInRequired),
+      );
+      expect(adapter.requests, hasLength(count));
+    },
+  );
+
+  testWidgets(
+    'relock cancels a late recorded dates read without restoring its titles or exact entry',
+    (tester) async {
+      final pending = Completer<ResponseBody>();
+      final adapter = _RecordedDaysAdapter((_) => pending.future);
+      await open(tester, adapter);
+      await tap(tester, 'Find recorded school dates', settle: false);
+      for (var i = 0; i < 30 && adapter.requests.last.path != _recorded; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final request = adapter.requests.last;
+      expect(request.path, _recorded);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(request.cancelToken?.isCancelled, isTrue);
+      pending.complete(
+        _recordedBody('{"schoolToday":"$_today","days":["$_prior"]}'),
+      );
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Recorded school dates'), findsNothing);
+      expect(find.textContaining('February 28'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _old), isEmpty);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );

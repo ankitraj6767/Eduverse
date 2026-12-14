@@ -16,6 +16,8 @@ class _OwnStaffTimeScreen extends StatefulWidget {
 class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
   StaffTimeDate? _date;
   StaffTimeWindow? _historyWindow;
+  StaffTimeWindow? _recordedWindow;
+  StaffTimeDate? _recordedDate;
   OwnStaffTimeView? _observed;
   ReviewedStaffTime? _review;
   StaffTimeRetry? _retry;
@@ -35,6 +37,10 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
         _observed = null;
         _issue = StaffTimeIssue.unconfirmed;
       });
+      return true;
+    }
+    if (_recordedWindow != null) {
+      _backFromRecordedDays();
       return true;
     }
     if (_historyWindow != null ||
@@ -59,12 +65,22 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
     _unknown = null;
     _issue = null;
     _historyWindow = null;
+    _recordedWindow = null;
+    _recordedDate = null;
     _readEpoch++;
   }
 
   void _today() => setState(() {
     _clearPrivateStage();
     _date = null;
+  });
+
+  void _backFromRecordedDays() => setState(() {
+    if (_recordedDate != null) {
+      _recordedDate = null;
+    } else {
+      _clearPrivateStage();
+    }
   });
 
   void _reload() => setState(_clearPrivateStage);
@@ -234,6 +250,12 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
         }),
       );
     }
+    if (_recordedWindow case final window?) {
+      final selected = _recordedDate;
+      return selected == null
+          ? _recordedDays(window)
+          : _recordedEntry(selected);
+    }
     if (_observed case final result?) return _entryScreen(result, _reload);
     return KeyedSubtree(
       key: ValueKey(_readEpoch),
@@ -273,6 +295,79 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
     );
   }
 
+  Widget _recordedDays(StaffTimeWindow window) =>
+      _WorkspacePager<List<StaffTimeDate>, Never>(
+        key: ValueKey(window),
+        load: (_, cancel) => widget.runtime.directory.recordedStaffTimeDays(
+          widget.school,
+          window,
+          cancel: cancel,
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'Recorded school dates could not be loaded',
+        content: (days, _, _, _) => _List(
+          count: days.isEmpty ? 4 : days.length + 3,
+          item: (context, index) {
+            if (index == 0) {
+              return const _Heading('Recorded school dates', 'My staff time');
+            }
+            if (index == 1) {
+              return const Text(
+                'Only school dates with a recorded check-in are shown.',
+              );
+            }
+            if (index == 2) {
+              return Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: _backFromRecordedDays,
+                  child: const Text('Back to staff time'),
+                ),
+              );
+            }
+            if (days.isEmpty) {
+              return const Text(
+                'No check-in dates are recorded in this window.',
+              );
+            }
+            final date = days[index - 3];
+            return ListTile(
+              title: Text(_schoolDate(context, date.day)),
+              onTap: () {
+                if (!identical(_recordedWindow, window) ||
+                    _recordedDate != null ||
+                    widget.runtime.session.protectedReadsSuspended) {
+                  return;
+                }
+                setState(() => _recordedDate = date);
+              },
+            );
+          },
+        ),
+      );
+
+  Widget _recordedEntry(StaffTimeDate date) =>
+      _WorkspacePager<({OwnStaffTimeView view}), Never>(
+        key: ValueKey(date),
+        load: (_, cancel) async {
+          final view = await widget.runtime.directory.ownStaffTime(
+            widget.school,
+            date,
+            cancel: cancel,
+          );
+          return (view: view);
+        },
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'The recorded entry could not be loaded',
+        content: (result, _, first, _) => result.view.entry == null
+            ? _Notice(
+                'Recorded entry unavailable',
+                'The selected school date could not be verified.',
+                actions: [('Back to recorded dates', _backFromRecordedDays)],
+              )
+            : _entryScreen(result.view, first, recordedReadOnly: true),
+      );
+
   String _schoolDate(BuildContext context, DateTime day) =>
       '${MaterialLocalizations.of(context).formatFullDate(day)} (school date)';
 
@@ -283,7 +378,11 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
         '${unit(utc.hour)}:${unit(utc.minute)}:${unit(utc.second)} UTC';
   }
 
-  Widget _entryScreen(OwnStaffTimeView view, VoidCallback refresh) {
+  Widget _entryScreen(
+    OwnStaffTimeView view,
+    VoidCallback refresh, {
+    bool recordedReadOnly = false,
+  }) {
     final entry = view.entry;
     final action = view.canCheckIn
         ? StaffTimeAction.checkIn
@@ -291,7 +390,7 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
         ? StaffTimeAction.checkOut
         : null;
     return _List(
-      count: 7,
+      count: recordedReadOnly ? 6 : 8,
       item: (context, index) => switch (index) {
         0 => _Heading(
           'My staff time',
@@ -324,6 +423,9 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
                     ),
                   ),
                 ),
+        3 when recordedReadOnly => const Text(
+          'This recorded entry is read-only.',
+        ),
         3 =>
           !view.date.isToday
               ? const Text('Earlier school dates are read-only.')
@@ -351,6 +453,13 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
           first: refresh,
           label: 'Refresh staff time',
         ),
+        5 when recordedReadOnly => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: _backFromRecordedDays,
+            child: const Text('Back to recorded dates'),
+          ),
+        ),
         5 => Align(
           alignment: AlignmentDirectional.centerStart,
           child: OutlinedButton(
@@ -360,6 +469,23 @@ class _OwnStaffTimeScreenState extends State<_OwnStaffTimeScreen> {
               _historyWindow = view.date.window;
             }),
             child: const Text('Read another school date'),
+          ),
+        ),
+        6 => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () {
+              if (_recordedWindow != null ||
+                  widget.runtime.session.protectedReadsSuspended) {
+                return;
+              }
+              setState(() {
+                _date = view.date;
+                _observed = null;
+                _recordedWindow = view.date.window;
+              });
+            },
+            child: const Text('Find recorded school dates'),
           ),
         ),
         _ => const Text(

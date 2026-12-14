@@ -50,6 +50,51 @@ String _staffTimeZone(Map<String, Object?> row) {
   return zone;
 }
 
+List<StaffTimeDate> _parseRecordedStaffTimeDays(
+  Object? raw,
+  StaffTimeWindow window,
+) {
+  if (raw is! String) throw _invalid;
+  final keys = <String>{};
+  var previous = '';
+  var depth = 0;
+  for (final match in releasedResultJsonToken.allMatches(raw)) {
+    final token = match[0]!;
+    if (token == '{' || token == '[') {
+      if (++depth > 2) throw _invalid;
+    } else if (token == '}' || token == ']') {
+      if (--depth < 0) throw _invalid;
+    } else if (token == ':') {
+      if (depth != 1 ||
+          !previous.startsWith('"') ||
+          !keys.add(jsonDecode(previous) as String)) {
+        throw _invalid;
+      }
+    }
+    previous = token;
+  }
+  if (depth != 0 || keys.length != 2) throw _invalid;
+  final value = jsonDecode(raw);
+  if (value is! Map<String, Object?> ||
+      value.length != 2 ||
+      _date(value, 'schoolToday') != window.schoolToday ||
+      value['days'] is! List<Object?>) {
+    throw _invalid;
+  }
+  final recorded = value['days']! as List<Object?>;
+  if (recorded.length > 31) throw _invalid;
+  final dates = <StaffTimeDate>[];
+  for (final rawDay in recorded) {
+    final day = _date({'day': rawDay}, 'day');
+    if (!window._contains(day) ||
+        (dates.isNotEmpty && !day.isBefore(dates.last.day))) {
+      throw _invalid;
+    }
+    dates.add(StaffTimeDate._(window, day));
+  }
+  return List.unmodifiable(dates);
+}
+
 class StaffTimeEntry {
   const StaffTimeEntry._(
     this._key,
@@ -220,6 +265,59 @@ extension OwnStaffTimeDirectory on SchoolDirectory {
     );
     if (scope != _staffTimeScope(school)) throw _forbidden;
     return window;
+  }
+
+  Future<List<StaffTimeDate>> recordedStaffTimeDays(
+    SchoolMembership school,
+    StaffTimeWindow window, {
+    required CancelToken cancel,
+  }) async {
+    if (!school.canReadOwnStaffTime) throw _forbidden;
+    void ensureCurrent() {
+      if (window._scope != _staffTimeScope(school) ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended) {
+        throw _signedOut;
+      }
+      if (cancel.isCancelled) throw _unavailable;
+    }
+
+    ensureCurrent();
+    final request = CancelToken();
+    CancelToken? forward = request;
+    unawaited(cancel.whenCancel.then<void>((_) => forward?.cancel()));
+
+    Future<List<StaffTimeDate>> read() async {
+      final dates = await _read<List<StaffTimeDate>>(
+        '${_staffTimeRoot(school)}/recorded-days',
+        cancel: request,
+        retryUnauthorized: false,
+        rawJsonByteLimit: 1024,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        parse: (raw) => _parseRecordedStaffTimeDays(raw, window),
+      );
+      ensureCurrent();
+      // The exact list has no timezone field. Recheck the same native
+      // capabilities (effective grant, date and zone) before showing it.
+      await _reproveStaffTimeDate(school, StaffTimeDate.today(window), request);
+      ensureCurrent();
+      return dates;
+    }
+
+    try {
+      return await read().timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          request.cancel();
+          throw _unavailable;
+        },
+      );
+    } finally {
+      forward = null;
+      if (!request.isCancelled) request.cancel();
+    }
   }
 
   Future<void> _reproveStaffTimeDate(
