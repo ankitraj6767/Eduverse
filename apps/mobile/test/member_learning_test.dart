@@ -82,6 +82,20 @@ const _examAction = 'Check class and subject exams';
 const _neutralExam = 'Published examinations could not be verified';
 const _emptyExam = 'No published examinations were returned in this schedule.';
 String get _examRead => '$_courses/${_courseId(1)}/published-exams';
+String _resultRead(int n) =>
+    '/api/v1/schools/$schoolId/my-exams/${_examRow(n)['id']}/result';
+const _checkResult = 'Check my released result for this exam';
+const _retryResult = 'Check this exact result again';
+const _unverifiedResult =
+    'The released result could not be verified. No result is shown.';
+const _missingResult = 'No released result was available when checked.';
+const _releasedWire = {
+  'version': 2,
+  'status': 'SCORED',
+  'points': 34.25,
+  'maximumPoints': 40,
+  'gradeLabel': 'Synthetic verified grade',
+};
 
 Map<String, Object?> _examRow([int n = 1]) => {
   'id': '90283ddb-f8a0-45b2-992d-${n.toString().padLeft(12, '0')}',
@@ -119,7 +133,11 @@ class _ExactExamAdapter extends DirectoryAdapter {
     Stream<Uint8List>? data,
     Future<void>? cancel,
   ) async {
-    if (options.path != _examRead) return super.fetch(options, data, cancel);
+    if (options.path != _examRead &&
+        options.path != _resultRead(1) &&
+        options.path != _resultRead(2)) {
+      return super.fetch(options, data, cancel);
+    }
     requests.add(options);
     expect(options.method, 'GET');
     expect(options.followRedirects, isFalse);
@@ -256,6 +274,192 @@ void main() {
       expect(adapter.requests, hasLength(count));
     },
   );
+
+  test(
+    'a sealed current course result rejects foreign and expired scope',
+    () async {
+      final adapter = _ExactExamAdapter((r) {
+        if (r.path == _courses) return (200, [_course(1), _course(2)]);
+        if (r.path == _examRead) return (200, _examWire());
+        return _standard(r);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final access = await directory.learningAccess(school);
+      final courses = (await directory.learningCourses(school, access)).courses;
+      final exact = (await directory.ownCourseExamSchedule(
+        school,
+        access,
+        courses.first,
+        cancel: CancelToken(),
+      ))!;
+      final exam = exact.exams.single;
+      final before = adapter.requests.length;
+      final denied = failure(DirectoryFailureKind.forbidden);
+      await expectLater(
+        directory.readOwnCourseExamResult(
+          school,
+          access,
+          courses.last,
+          exact,
+          exam,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      await expectLater(
+        directory.readOwnCourseExamResult(
+          SchoolMembership.fromJson(otherMember),
+          access,
+          courses.first,
+          exact,
+          exam,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      session.suspendProtectedReads();
+      await expectLater(
+        directory.readOwnCourseExamResult(
+          school,
+          access,
+          courses.first,
+          exact,
+          exam,
+          cancel: CancelToken(),
+        ),
+        denied,
+      );
+      expect(adapter.requests, hasLength(before));
+    },
+  );
+
+  testWidgets('own course exam deliberately checks the exact released result', (
+    tester,
+  ) async {
+    final first = _examRow();
+    final second = {..._examRow(2), 'startsAt': '12:00', 'endsAt': '12:40'};
+    const chooseSecond =
+        'Check published exam 2: $_exactExamTitle, $_schoolDay, 12:00–12:40';
+    var status = 200;
+    var resultSeen = false;
+    var rollAfterResult = false;
+    var denyAfterResult = false;
+    var wrongBeforeResult = false;
+    Object? release = _releasedWire;
+    Completer<(int, Object?)>? pending;
+    final adapter = _ExactExamAdapter((r) {
+      if (r.path == _student && denyAfterResult && resultSeen) {
+        return (403, null);
+      }
+      if (r.path == _examRead) {
+        return (
+          200,
+          wrongBeforeResult
+              ? _examWire(rows: [first])
+              : rollAfterResult && resultSeen
+              ? {..._examWire(rows: []), 'fromSchoolDay': '2028-03-01'}
+              : _examWire(rows: [first, second]),
+        );
+      }
+      if (r.path == _resultRead(2)) {
+        resultSeen = true;
+        return pending?.future ?? (status, status == 404 ? null : release);
+      }
+      return _standard(r);
+    });
+    List<RequestOptions> resultReads() =>
+        adapter.requests.where((r) => r.path.contains('/my-exams/')).toList();
+    List<String> since(int offset) =>
+        adapter.requests.skip(offset).map((r) => r.path).toList();
+
+    await open(tester, adapter);
+    await tapList(tester, 'My learning courses');
+    await tapList(tester, 'Synthetic course 1');
+    await tapList(tester, _examAction);
+    expect(find.text(_checkResult), findsNothing);
+    await tapList(tester, chooseSecond);
+    expect(find.text(_exactExamTitle), findsOneWidget);
+    expect(resultReads(), isEmpty);
+    expect(find.text(_checkResult), findsOneWidget);
+    final at = adapter.requests.length;
+    await tapList(tester, _checkResult);
+    expect(find.text('Points: 34.25 out of 40.00'), findsOneWidget);
+    expect(find.text('Grade: Synthetic verified grade'), findsOneWidget);
+    expect(find.text('Released version: 2'), findsOneWidget);
+    expect(since(at), [
+      _student,
+      _examRead,
+      _student,
+      _resultRead(2),
+      _student,
+      _examRead,
+      _student,
+    ]);
+
+    status = 404;
+    final atMissing = adapter.requests.length;
+    await tapList(tester, _retryResult);
+    expect(find.text(_missingResult), findsOneWidget);
+    expect(find.text('Grade: Synthetic verified grade'), findsNothing);
+    expect(since(atMissing).where((p) => p == _examRead), hasLength(2));
+
+    status = 206;
+    await tapList(tester, _retryResult);
+    expect(find.text(_unverifiedResult), findsOneWidget);
+    expect(find.text(_missingResult), findsNothing);
+    status = 200;
+    release = {..._releasedWire, 'studentId': 'must-not-be-exposed'};
+    await tapList(tester, _retryResult);
+    expect(find.text(_unverifiedResult), findsOneWidget);
+    expect(find.text('must-not-be-exposed'), findsNothing);
+    release = _releasedWire;
+
+    resultSeen = false;
+    rollAfterResult = true;
+    await tapList(tester, _retryResult);
+    expect(find.text(_unverifiedResult), findsOneWidget);
+    expect(find.text('Grade: Synthetic verified grade'), findsNothing);
+    rollAfterResult = false;
+
+    resultSeen = false;
+    denyAfterResult = true;
+    await tapList(tester, _retryResult);
+    expect(find.text(_unverifiedResult), findsOneWidget);
+    expect(find.text('Grade: Synthetic verified grade'), findsNothing);
+    denyAfterResult = false;
+
+    final previous = resultReads().length;
+    wrongBeforeResult = true;
+    await tapList(tester, _retryResult);
+    expect(find.text(_unverifiedResult), findsOneWidget);
+    expect(resultReads(), hasLength(previous));
+    wrongBeforeResult = false;
+    await tapList(tester, 'Back to the selected exam schedule');
+    expect(find.text(_checkResult), findsOneWidget);
+    expect(find.text('Grade: Synthetic verified grade'), findsNothing);
+    expect(resultReads().every((r) => r.path == _resultRead(2)), isTrue);
+
+    final late = Completer<(int, Object?)>();
+    pending = late;
+    await tapList(tester, _checkResult, settle: false);
+    await tester.pump();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    final blockedRead = resultReads().last;
+    expect(adapter.requests.last, same(blockedRead));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(blockedRead.cancelToken?.isCancelled, isTrue);
+    late.complete((200, _releasedWire));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Grade: Synthetic verified grade'), findsNothing);
+    expect(find.text(_retryResult), findsNothing);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 
   test(
     'selected learner exam requires complete private JSON and does not substitute other routes',

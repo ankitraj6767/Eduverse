@@ -43,6 +43,25 @@ final class OwnCourseExamSchedule {
   final List<OwnCourseExam> exams;
   final bool truncated;
 
+  /// A result check may only use the exact selected row from this schedule.
+  String? matchingOwnResultPath(
+    String school,
+    String course,
+    OwnCourseExam selection,
+  ) {
+    final current = currentMatchFor(selection);
+    if (!_matches(_uuid, school) ||
+        course != _courseId ||
+        current == null ||
+        current.title != selection.title ||
+        current.examOn != selection.examOn ||
+        current.startsAt != selection.startsAt ||
+        current.endsAt != selection.endsAt) {
+      return null;
+    }
+    return '/api/v1/schools/$school/my-exams/${current._id}/result';
+  }
+
   /// Only use a just-verified schedule for the current own course. An earlier
   /// row's display fields never act as identity or as a fallback.
   OwnCourseExam? currentMatchFor(OwnCourseExam selection) {

@@ -26,6 +26,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   bool _showQuizzes = false;
   bool _showOwnCourseExams = false;
   OwnCourseExam? _ownCourseExamSelection;
+  ({OwnCourseExamSchedule schedule, OwnCourseExam exam})? _ownCourseResult;
   final _quizzes = GlobalKey<_CourseQuizzesViewState>();
 
   bool _closeQuizzes() {
@@ -50,6 +51,7 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
         !identical(oldWidget.child, widget.child) ||
         !identical(oldWidget.course, widget.course)) {
       _ownCourseExamSelection = null;
+      _ownCourseResult = null;
       _showOwnCourseExams = false;
     }
   }
@@ -73,6 +75,10 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
 
   bool _backInsideCourse() {
     if (_showOwnCourseExams) {
+      if (_ownCourseResult != null) {
+        setState(() => _ownCourseResult = null);
+        return true;
+      }
       if (_ownCourseExamSelection != null) {
         setState(() => _ownCourseExamSelection = null);
         return true;
@@ -114,6 +120,73 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
     });
   }
 
+  Widget _ownCourseResultReader(
+    ({OwnCourseExamSchedule schedule, OwnCourseExam exam}) selected,
+  ) {
+    final runtime = widget.runtime;
+    return _WorkspacePager<
+      ({bool verified, ReleasedExamResult? result}),
+      Never
+    >(
+      key: ValueKey((widget.school.id, widget.course, selected)),
+      load: (_, cancel) async {
+        try {
+          return (
+            verified: true,
+            result: await runtime.directory.readOwnCourseExamResult(
+              widget.school,
+              widget.access,
+              widget.course,
+              selected.schedule,
+              selected.exam,
+              cancel: cancel,
+            ),
+          );
+        } on DirectoryFailure catch (failure) {
+          if (failure.kind == DirectoryFailureKind.signInRequired) rethrow;
+          return (verified: false, result: null);
+        }
+      },
+      signOut: runtime.session.signOut,
+      errorTitle: 'Released result could not be checked',
+      content: (data, _, retry, _) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _Heading(
+            'Released result for this course exam',
+            widget.school.displayName,
+            announceTitle: true,
+          ),
+          if (data.verified && data.result != null) ...[
+            Text(selected.exam.title),
+            _ReleasedExamDetails(data.result),
+          ] else
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                data.verified
+                    ? 'No released result was available when checked.'
+                    : 'The released result could not be verified. '
+                          'No result is shown.',
+              ),
+            ),
+          const Text(
+            'This check is limited to the current course schedule. '
+            'Use the Exam calendar for older releases.',
+          ),
+          OutlinedButton(
+            onPressed: retry,
+            child: const Text('Check this exact result again'),
+          ),
+          OutlinedButton(
+            onPressed: _backInsideCourse,
+            child: const Text('Back to the selected exam schedule'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _ownCourseExamReader() {
     final runtime = widget.runtime;
     final selection = _ownCourseExamSelection;
@@ -150,12 +223,18 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
                 widget.school.displayName,
                 announceTitle: true,
               ),
-              if (exam != null) ...[
+              if (schedule != null && exam != null) ...[
                 Text(exam.title),
                 Text('${exam.examOn} · ${exam.startsAt}–${exam.endsAt}'),
                 const Text(
                   'This exam is shown in the current published schedule. '
                   'Times are local to the school.',
+                ),
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _ownCourseResult = (schedule: schedule, exam: exam);
+                  }),
+                  child: const Text('Check my released result for this exam'),
                 ),
               ] else
                 Semantics(
@@ -491,7 +570,10 @@ class _LearningCourseDetailViewState extends State<_LearningCourseDetailView> {
   @override
   Widget build(BuildContext context) {
     if (_showOwnCourseExams && widget.child == null) {
-      return _ownCourseExamReader();
+      final selected = _ownCourseResult;
+      return selected == null
+          ? _ownCourseExamReader()
+          : _ownCourseResultReader(selected);
     }
     if (_showQuizzes) {
       return _CourseQuizzesView(

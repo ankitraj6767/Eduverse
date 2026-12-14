@@ -7,6 +7,8 @@ typedef _LearningScope = (
   int epoch,
 );
 
+final _observedOwnCourseExamScopes = Expando<_LearningScope>();
+
 class LearningAccess {
   const LearningAccess._(this._scope);
   final _LearningScope _scope;
@@ -334,7 +336,92 @@ extension MemberLearningDirectory on SchoolDirectory {
     if (!current()) throw _forbidden;
     if (schedule != null) await requireOwnLearner();
     if (!current()) throw _forbidden;
+    if (schedule != null) _observedOwnCourseExamScopes[schedule] = scope;
     return schedule;
+  }
+
+  /// Intentional own learner observation; never fabricates a calendar selector.
+  Future<ReleasedExamResult?> readOwnCourseExamResult(
+    SchoolMembership school,
+    LearningAccess access,
+    PublishedLearningCourse course,
+    OwnCourseExamSchedule observed,
+    OwnCourseExam exam, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _learningScope(school);
+    bool current() =>
+        !cancel.isCancelled &&
+        !_session.protectedReadsSuspended &&
+        _session.phase == SessionPhase.signedIn &&
+        scope == _learningScope(school);
+    if (!current() ||
+        access._scope != scope ||
+        course._scope != scope ||
+        course._child != null ||
+        _observedOwnCourseExamScopes[observed] != scope) {
+      throw _forbidden;
+    }
+    final path = observed.matchingOwnResultPath(
+      school.id,
+      course._courseId,
+      exam,
+    );
+    if (path == null) throw _forbidden;
+
+    Future<void> requireSameSchedule() async {
+      final fresh = await ownCourseExamSchedule(
+        school,
+        access,
+        course,
+        cancel: cancel,
+      );
+      if (!current() ||
+          fresh == null ||
+          fresh.fromSchoolDay != observed.fromSchoolDay ||
+          fresh.matchingOwnResultPath(school.id, course._courseId, exam) !=
+              path) {
+        throw _forbidden;
+      }
+    }
+
+    await requireSameSchedule();
+    final result = await _read<ReleasedExamResult?>(
+      path,
+      cancel: cancel,
+      onNotFound: () => null,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: maxReleasedExamResultBytes,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final result = _parseReleasedExamResult(raw);
+        final keys = _examFieldTokens(raw).keys;
+        if (keys.length != 5 ||
+            !keys.toSet().containsAll({
+              'version',
+              'status',
+              'points',
+              'maximumPoints',
+              'gradeLabel',
+            })) {
+          throw _invalid;
+        }
+        final grade = result.gradeLabel;
+        if (grade != null &&
+            grade.runes.any((r) => r < 32 || (r >= 127 && r <= 159))) {
+          throw _invalid;
+        }
+        return result;
+      },
+    );
+    // Both schedule observations independently recheck the own learner in the
+    // same signed session. An exact result 404 is ambiguous without this.
+    await requireSameSchedule();
+    if (!current()) throw _forbidden;
+    return result;
   }
 
   Future<LearningCourseDetail> learningCourseDetail(
