@@ -295,6 +295,20 @@ extension StaffLeaveReviewDirectory on SchoolDirectory {
     return current;
   }
 
+  Future<OwnStaffLeaveState> readRecordedStaffLeaveState(
+    SchoolMembership school,
+    StaffLeaveQueueEntry selected, {
+    required CancelToken cancel,
+  }) async {
+    final current = await _currentLeaveReviewRow(school, selected, cancel);
+    if (current._revision < selected._revision ||
+        (current._revision == selected._revision &&
+            current.state != selected.state)) {
+      throw _invalid;
+    }
+    return current.state;
+  }
+
   _LeaveReviewKey _leaveDecisionKey(
     SchoolMembership school,
     StaffLeaveQueueEntry row,

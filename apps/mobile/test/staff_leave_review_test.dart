@@ -43,6 +43,7 @@ class _LeaveReviewAdapter implements HttpClientAdapter {
   bool granted = true, enabled = true, foreign = false, own = false;
   bool partial = false, ranged = false, uncached = false, duplicate = false;
   bool loseReply = false, wrongReceipt = false, revokeAtReceipt = false;
+  bool revokeAtExactRead = false;
   int revision = 0;
   String state = 'PENDING';
 
@@ -110,6 +111,7 @@ class _LeaveReviewAdapter implements HttpClientAdapter {
     }
     if (path == _exact && request.method == 'GET') {
       if (own) return _json(null, status: 404);
+      if (revokeAtExactRead) granted = false;
       return _json(_row(foreign ? _otherId : _id), controlRecord: true);
     }
     if (path == '$_exact/decision' && request.method == 'PUT') {
@@ -346,6 +348,124 @@ void main() {
       expect(adapter.writes, hasLength(1));
     },
   );
+
+  test(
+    'recorded state refuses a foreign, inconsistent or revoked exact read',
+    () async {
+      adapter.revision = 2;
+      final selected = await entry();
+      adapter.state = 'WITHDRAWN';
+      await expectLater(
+        directory.readRecordedStaffLeaveState(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      adapter.revision = 1;
+      await expectLater(
+        directory.readRecordedStaffLeaveState(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      adapter.revision = 3;
+      adapter.foreign = true;
+      await expectLater(
+        directory.readRecordedStaffLeaveState(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      adapter.foreign = false;
+      expect(
+        await directory.readRecordedStaffLeaveState(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        OwnStaffLeaveState.withdrawn,
+      );
+      adapter.revokeAtExactRead = true;
+      await expectLater(
+        directory.readRecordedStaffLeaveState(
+          school,
+          selected,
+          cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(adapter.writes, isEmpty);
+    },
+  );
+
+  testWidgets('staff reviewer explicitly checks a request resolved elsewhere', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Oak Grove'));
+    await tester.pumpAndSettle();
+    final link = find.text('Review staff leave').hitTestable();
+    await tester.scrollUntilVisible(
+      link,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(find.text(_person), findsOneWidget);
+    expect(find.text('Review request'), findsOneWidget);
+    expect(
+      adapter.requests.where((request) => request.path == _exact),
+      isEmpty,
+    );
+
+    adapter.state = 'APPROVED';
+    adapter.revision++;
+    final check = find.text('Check recorded state');
+    expect(check, findsOneWidget);
+    await tester.ensureVisible(check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(find.text('Current recorded state: Approved.'), findsOneWidget);
+    expect(
+      find.text('This check does not record or confirm any decision.'),
+      findsOneWidget,
+    );
+    expect(find.text('Review approval'), findsNothing);
+    expect(find.text('Confirm approval'), findsNothing);
+    expect(find.text('Check this exact decision'), findsNothing);
+    expect(
+      adapter.requests.where((request) => request.path == _exact),
+      hasLength(1),
+    );
+    expect(adapter.writes, isEmpty);
+
+    await tester.tap(find.text('Back to pending requests'));
+    await tester.pumpAndSettle();
+    expect(find.text(_person), findsNothing);
+    expect(find.text('Current recorded state: Approved.'), findsNothing);
+    expect(
+      find.text('No pending requests were returned for this page.'),
+      findsOneWidget,
+    );
+    expect(adapter.writes, isEmpty);
+  });
 
   testWidgets(
     'ordinary staff reviewer confirms separately and recovers with GET only',

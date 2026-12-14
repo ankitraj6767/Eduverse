@@ -23,7 +23,7 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
   StaffLeaveDecisionReview? _review, _readback;
   StaffLeaveChoice? _choice;
   CancelToken? _operation;
-  bool _inReview = false;
+  bool _inReview = false, _inRecordedState = false;
   String? _status;
 
   @override
@@ -57,6 +57,7 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
     _choice = null;
     _status = null;
     _inReview = false;
+    _inRecordedState = false;
   }
 
   void _sessionChanged() {
@@ -101,6 +102,7 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
       _choice = null;
       _status = null;
       _inReview = false;
+      _inRecordedState = false;
     });
     StaffLeaveReviewPage? page;
     try {
@@ -119,6 +121,40 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
       if (page == null) {
         _status = 'The leave review queue could not be verified.';
       }
+    });
+  }
+
+  Future<void> _readRecordedState(StaffLeaveQueueEntry entry) async {
+    if (!_current ||
+        _operation != null ||
+        _inReview ||
+        !(_page?.rows.any((row) => identical(row, entry)) ?? false)) {
+      return;
+    }
+    final cancel = CancelToken();
+    setState(() {
+      _operation = cancel;
+      _page = null;
+      _status = null;
+      _inReview = true;
+      _inRecordedState = true;
+    });
+    OwnStaffLeaveState? state;
+    try {
+      state = await _runtime.directory.readRecordedStaffLeaveState(
+        _school,
+        entry,
+        cancel: cancel,
+      );
+    } catch (_) {
+      // Missing authority or an incomplete exact read is not an outcome.
+    }
+    if (!_accept(cancel)) return;
+    setState(() {
+      _operation = null;
+      _status = state == null
+          ? 'The current state of this exact request could not be verified.'
+          : 'Current recorded state: ${state.label}.';
     });
   }
 
@@ -242,8 +278,12 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
       children: [
         _Heading(
           'Review staff leave',
-          '${_school.displayName} · Pending requests',
+          _inRecordedState
+              ? '${_school.displayName} · Read only'
+              : '${_school.displayName} · Pending requests',
         ),
+        if (_inRecordedState)
+          const Text('This check does not record or confirm any decision.'),
         if (_status case final status?)
           Semantics(liveRegion: true, child: Text(status)),
         if (_operation != null)
@@ -260,19 +300,31 @@ class _StaffLeaveReviewViewState extends State<_StaffLeaveReviewView> {
               const Text('No pending requests were returned for this page.'),
             for (final entry in page.rows)
               Card(
-                child: ListTile(
-                  title: Text(entry.staffLabel),
-                  subtitle: Text(_subtitle(context, entry)),
-                  trailing:
-                      _runtime.directory.canOfferStaffLeaveDecision(
-                        _school,
-                        entry,
-                      )
-                      ? TextButton(
-                          onPressed: () => _prepare(entry),
-                          child: const Text('Review request'),
-                        )
-                      : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ListTile(
+                      title: Text(entry.staffLabel),
+                      subtitle: Text(_subtitle(context, entry)),
+                      trailing:
+                          _runtime.directory.canOfferStaffLeaveDecision(
+                            _school,
+                            entry,
+                          )
+                          ? TextButton(
+                              onPressed: () => _prepare(entry),
+                              child: const Text('Review request'),
+                            )
+                          : null,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: TextButton(
+                        onPressed: () => _readRecordedState(entry),
+                        child: const Text('Check recorded state'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             if (page.next case final next?)
