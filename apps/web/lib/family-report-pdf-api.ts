@@ -6,7 +6,7 @@ import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES } from './report-card-pdf-cont
 
 const privatePdfCacheDirectives = new Set(['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate']);
 
-function hasExactPrivatePdfCacheControl(headers: Headers) {
+export function hasExactPrivatePdfCacheControl(headers: Headers) {
   const directives = headers.get('cache-control')?.split(',').map(part => part.trim().toLowerCase()) ?? [];
   const distinct = new Set(directives);
   return distinct.has('no-store') && distinct.size === directives.length &&

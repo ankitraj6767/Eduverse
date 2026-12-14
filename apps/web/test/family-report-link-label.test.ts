@@ -119,7 +119,8 @@ function fixture({rows=[subject,alternative],linked=true,linkedChildren=[child],
     if(list instanceof Error)throw list;
     if(list instanceof Response)return list;
     if(typeof list==='number')return new Response('Synthetic private refusal',{status:list});
-    return typeof list==='string'?new Response(list):Response.json(list.map((row)=>({...row,privateIdentity:canary})));
+    return typeof list==='string'?new Response(list):Response.json(list.map((row)=>({...row,privateIdentity:canary})),
+      {headers:{'Cache-Control':'no-store'}});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);

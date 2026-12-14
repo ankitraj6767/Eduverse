@@ -47,7 +47,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       const links = await reportLinkedChildren(token, id.data, query.childAfter, CHILD_PAGE_SIZE + 1);
       if (!query.child || !links.slice(0, CHILD_PAGE_SIZE).some(({ studentId }) => studentId === query.child)) return unavailable();
     }
-    const reports = await releasedReportSummaries(token, id.data, query.child, query.after);
+    const reports = await releasedReportSummaries(token, id.data, query.child, query.after, {forPdfReproof: true});
     const chosen = reports.slice(0, FAMILY_REPORT_PAGE)
       .find(({ cursor, version }) => cursor === query.report && version === query.version);
     if (!chosen) return unavailable();

@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
 import { linkedChildren } from './guardian-api';
+import { hasExactPrivatePdfCacheControl } from './family-report-pdf-api';
 import {
   FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportCard, familyReportSummary, orderedLinkedReportChildren, parseReleasedReportPage, type FamilyReportSummary,
 } from './family-report-card-contracts';
@@ -18,10 +19,12 @@ export async function reportLinkedChildren(token: string, school: string, after?
   return rows;
 }
 
-export async function releasedReportSummaries(token: string, school: string, child?: string, after?: string) {
+export async function releasedReportSummaries(token: string, school: string, child?: string, after?: string,
+    verification?: {forPdfReproof?: boolean}) {
   const options = new URLSearchParams({ limit: String(FAMILY_REPORT_PAGE + 1), ...(after ? { after: z.uuid().parse(after) } : {}) });
   const result = await response(root(school) + '/my-report-cards' + childPath(child) + '?' + options, token);
-  if (!isCompleteReportJson(result)) {
+  // A cached list is not a current basis for requesting PDF generation.
+  if (!isCompleteReportJson(result) || (verification?.forPdfReproof && !hasExactPrivatePdfCacheControl(result.headers))) {
     void result.body?.cancel().catch(() => {});
     throw new InvalidReleasedReportPage();
   }

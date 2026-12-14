@@ -10,6 +10,7 @@ import * as pdfContracts from '../lib/report-card-pdf-contracts.ts';
 
 const bridge = new URL('../app/workspace/[schoolId]/my-report-cards/pdf/route.ts', import.meta.url);
 const transport = new URL('../lib/family-report-pdf-api.ts', import.meta.url);
+const selection = new URL('../lib/family-report-card-api.ts', import.meta.url);
 const compile = (file: URL) => {
   const { outputText, diagnostics } = ts.transpileModule(readFileSync(file, 'utf8'), {
     fileName: file.pathname, reportDiagnostics: true,
@@ -20,6 +21,7 @@ const compile = (file: URL) => {
 };
 const runBridge = compile(bridge);
 const runTransport = compile(transport);
+const runSelection = compile(selection);
 const id = (n: number) => 'fd080000-0000-4000-8000-' + String(n).padStart(12, '0');
 const [school, child, cursor, year, term] = [1, 2, 3, 4, 5].map(id);
 const origin = 'https://family.example.test';
@@ -38,6 +40,8 @@ type Input = {
   children?: string[];
   upstreamHeaders?: Record<string, string>;
   response?: (options: RequestInit) => Promise<Response>;
+  listReply?: Response;
+  own?: boolean;
 };
 
 // Test the exact Web route and its actual PDF adapter with controlled authorization data.
@@ -63,6 +67,21 @@ function fixture(input: Input = {}) {
     throw new Error('Unexpected PDF transport dependency: ' + name);
   }, adapter, outbound, { env: { EDUVERSE_API_ORIGIN: upstream } });
 
+  const listReads: [string, string][] = [];
+  const summaries = {} as Pick<typeof import('../lib/family-report-card-api.ts'), 'releasedReportSummaries'>;
+  if (input.listReply) runSelection((name: string) => {
+    if (name === 'server-only' || name === './guardian-api') return {};
+    if (name === 'zod') return zod;
+    if (name === './family-report-card-contracts') return reportContracts;
+    if (name === './family-report-pdf-api') return adapter;
+    if (name === './api') return { response: async (path: string, token: string) => {
+      listReads.push([path, token]);
+      if (!input.listReply!.ok) throw new ApiError(input.listReply!.status);
+      return input.listReply;
+    } };
+    throw new Error('Unexpected report list dependency: ' + name);
+  }, summaries, outbound, { env: {} });
+
   const route = {} as Bridge;
   runBridge((name: string) => {
     if (name.endsWith('/lib/api')) return { ApiError, memberships: async () => [{ id: school }] };
@@ -70,22 +89,27 @@ function fixture(input: Input = {}) {
     if (name.endsWith('/contracts')) return { schoolIdSchema: zod.z.uuid() };
     if (name.endsWith('/family-report-card-api')) return {
       reportLinkedChildren: async () => (input.children ?? [child]).map(studentId => ({ studentId })),
-      releasedReportSummaries: async () => input.summaries ?? [report],
+      releasedReportSummaries: input.listReply ? summaries.releasedReportSummaries : async () => input.summaries ?? [report],
     };
     if (name.endsWith('/family-report-card-contracts')) return reportContracts;
     if (name.endsWith('/family-report-pdf-api')) return adapter;
     if (name.endsWith('/guardian-contracts')) return guardianContracts;
     if (name.endsWith('/report-card-pdf-contracts')) return pdfContracts;
-    if (name.endsWith('/student-homework-api')) return { ownStudent: async () => assert.fail('guardian request became an own-student request') };
+    if (name.endsWith('/student-homework-api')) return { ownStudent: async (token: string, tenant: string) => {
+      assert.equal(input.own, true, 'guardian request became an own-student request');
+      assert.deepEqual([token, tenant], ['synthetic-report-token', school]);
+    } };
     throw new Error('Unexpected PDF route dependency: ' + name);
   }, route, outbound, { env: {} });
   const get = (signal?: AbortSignal) => {
     const nextUrl = new URL('/workspace/' + school + '/my-report-cards/pdf', origin);
-    nextUrl.search = new URLSearchParams({ mode: 'children', child, report: cursor, version: '2' }).toString();
+    nextUrl.search = new URLSearchParams({
+      ...(input.own ? {mode: 'student'} : {mode: 'children', child}), report: cursor, version: '2',
+    }).toString();
     const req = new Request(nextUrl, { signal, headers: { 'Sec-Fetch-Site': 'same-origin' } });
     return route.GET(Object.assign(req, { nextUrl }), { params: Promise.resolve({ schoolId: school }) });
   };
-  return { get, reads };
+  return { get, reads, listReads };
 }
 
 async function assertNeutral(res: Response, code: number) {
@@ -134,6 +158,51 @@ test('guardian download forwards only the exact current report and returns its u
   assert.equal(headers.get('X-Eduverse-Report-Cursor'), cursor);
   assert.equal(headers.get('X-Eduverse-Report-Version'), '2');
   assert.equal(headers.get('Accept'), 'application/pdf');
+});
+
+test('a PDF click requires the exact current native list envelope before asking to generate bytes', async () => {
+  const listPath = '/api/v1/schools/' + school + '/my-report-cards/children/' + child +
+    '?limit=' + String(reportContracts.FAMILY_REPORT_PAGE + 1);
+  for (const [status, cacheControl, expected, rows] of [
+    [200, null, 503, [report]],
+    [200, 'public, no-store', 503, [report]],
+    [200, 's-maxage=600, no-store', 503, [report]],
+    [200, 'ext="stale, no-store"', 503, [report]],
+    [200, 'no-store', 200, [report]],
+    [200, 'private, NO-STORE', 200, [report]],
+    [200, 'no-store', 404, []],
+    [401, null, 401, []],
+    [403, null, 404, []],
+    [404, null, 404, []],
+  ] as const) {
+    const headers = new Headers();
+    if (cacheControl !== null) headers.set('Cache-Control', cacheControl);
+    const { get, reads, listReads } = fixture({listReply: Response.json(rows, {status, headers})});
+    const result = await get();
+    if (expected === 200) {
+      assert.equal(result.status, 200);
+      assert.deepEqual(new Uint8Array(await result.arrayBuffer()), pdf);
+      assert.equal(reads.length, 1);
+    } else {
+      await assertNeutral(result, expected);
+      assert.deepEqual(reads, []);
+    }
+    assert.deepEqual(listReads, [[listPath, 'synthetic-report-token']]);
+  }
+});
+
+test('the own-student PDF uses a fresh list without adding the linked-child PDF marker requirement', async () => {
+  const ownList = '/api/v1/schools/' + school + '/my-report-cards?limit=' + String(reportContracts.FAMILY_REPORT_PAGE + 1);
+  const {get, reads, listReads} = fixture({own:true, listReply: Response.json([report], {headers:{'Cache-Control':'no-store'}}),
+    response: async () => new Response(pdf,{headers:{'Content-Type':'application/pdf','Cache-Control':'no-store'}})});
+  const result = await get();
+  assert.equal(result.status,200);
+  assert.deepEqual(new Uint8Array(await result.arrayBuffer()),pdf);
+  assert.deepEqual(listReads,[[ownList,'synthetic-report-token']]);
+  assert.equal(reads.length,1);
+  const [[url, options]] = reads;
+  assert.equal(url,upstream+'/api/v1/schools/'+school+'/academic-years/'+year+'/terms/'+term+'/my-report-card/pdf?version=2');
+  assert.equal(new Headers(options.headers).has('X-Eduverse-Report-Cursor'),false);
 });
 
 test('a version-only upstream acknowledgment never returns PDF bytes or triggers another request', async () => {
