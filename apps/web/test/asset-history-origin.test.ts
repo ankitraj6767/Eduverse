@@ -21,7 +21,7 @@ const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id+'/inventory/
 const categoryList=base+'/categories',items=categoryList+'/'+category+'/items';
 const exact=items+'/'+asset,history=exact+'/state-events';
 const categoryCursor=id(24),assetCursor=id(64);
-const denied=new Error('Synthetic not found'),changedOn='2026-11-27',changedAt='2026-11-26T21:00:00Z';
+const denied=new Error('Synthetic not found'),signIn=new Error('Synthetic sign in'),changedOn='2026-11-27',changedAt='2026-11-26T21:00:00Z';
 const event=(revision:number,beforeState:AssetState,afterState:AssetState)=>({
   id:id(100+revision),assetRevision:revision,beforeState,afterState,changedOn,changedAt,
 });
@@ -31,6 +31,7 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
   rows?:ReturnType<typeof event>[];state?:AssetState;revision?:number;canRead?:boolean;canManage?:boolean;
 }={}){
   let exactReply:(()=>Response)|undefined;
+  let historyReply:(()=>Response)|undefined;
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -62,7 +63,7 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
     assert.equal(path,history);
     assert.equal(url.searchParams.get('limit'),'25');
     const after=Number(url.searchParams.get('after'));
-    return Response.json(rows.filter(row=>row.assetRevision>after).slice(0,25));
+    return historyReply?.()??Response.json(rows.filter(row=>row.assetRevision>after).slice(0,25),{headers:{'Cache-Control':'no-store'}});
   };
   function load(file:string):Record<string,unknown>{
     const cached=cache.get(file);
@@ -75,7 +76,7 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
     cache.set(file,module.exports);
     const importPath=(name:string):unknown=>{
       if(name==='server-only')return {};
-      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:()=>{throw denied;}};
+      if(name==='next/navigation')return {notFound:()=>{throw denied;},redirect:(path:string)=>{assert.equal(path,'/workspace');throw signIn;}};
       if(name==='next/link')return ({children,href}:{children?:ReactNode;href:string})=>createElement('a',{href},children);
       if(name.endsWith('.module.css'))return {assets:'assets',actions:'actions',history:'history'};
       if(!name.startsWith('.'))return external(name);
@@ -95,7 +96,8 @@ function fixture({rows=[],state='AVAILABLE',revision=0,canRead=true,canManage=fa
   };
   const renderSelection=async(selection:string)=>renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),
     searchParams:Promise.resolve({selection})}));
-  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,revokeRead(){canRead=false;},setExactReply(reply?:()=>Response){exactReply=reply;},async render(after?:number,ownerToken=token){
+  return {calls,paths:()=>calls.map(({path})=>path),renderSelection,revokeRead(){canRead=false;},setExactReply(reply?:()=>Response){exactReply=reply;},
+    setHistoryReply(reply?:()=>Response){historyReply=reply;},async render(after?:number,ownerToken=token){
     return renderSelection(await sealAssetRegister(key,ownerToken,school.id,{kind:'history',asset,category,after}));
   }};
 }
@@ -314,6 +316,56 @@ test('exact asset history with a different resulting state at the same revision 
   f.revokeRead();
   await assert.rejects(f.renderSelection(retry),denied);
   assert.deepEqual(f.paths().slice(-2),[member,base+'/capabilities']);
+});
+
+test('partial exact state-event envelopes never establish empty history or a continuation',async()=>{
+  const lookahead=Array.from({length:25},(_,i)=>i%2===0?event(i+3,'AVAILABLE','OUT_OF_SERVICE'):event(i+3,'OUT_OF_SERVICE','AVAILABLE'));
+  const selectedPage={path:history,query:{limit:'25',after:'2'}};
+  const catalogueReturn={category,categoryAfter:categoryCursor,after:assetCursor};
+  const choice={kind:'history',asset,category,after:2,categoryAfter:categoryCursor,catalogueReturn} as const;
+  const selection=await sealAssetRegister(key,token,school.id,choice);
+  for(const wire of [
+    ()=>Response.json([],{status:206}),
+    ()=>Response.json(lookahead,{headers:{'Content-Range':'items 0-24/40'}}),
+    ()=>Response.json([],{status:202}),
+    ()=>Response.json(lookahead,{headers:{'Content-Type':'text/plain'}}),
+  ]){
+    const f=fixture({rows:[opening],state:'OUT_OF_SERVICE',revision:4});
+    f.setHistoryReply(wire);
+    const unverified=await f.renderSelection(selection);
+    assert.match(unverified,/Could not verify this exact asset history page/);
+    assert.match(unverified,/Synthetic asset \(TAG-1\)/);
+    assert.doesNotMatch(unverified,/No state changes are listed|Available to Out of service|Out of service to Available|Next page|First page/);
+    assert.deepEqual(f.calls.at(-1),selectedPage);
+    const recheck=fromLink(unverified,'Recheck this exact history page');
+    assert.equal(recheck,selection);
+    assert.notEqual(fromLink(unverified,'Back to asset details'),selection);
+    f.setHistoryReply();
+    const recovered=await f.renderSelection(recheck);
+    assert.match(recovered,/Available to Out of service.*Revision 3/);
+    assert.doesNotMatch(recovered,/Could not verify this exact asset history page/);
+    assert.deepEqual(f.calls.filter(call=>call.path===history),[selectedPage,selectedPage]);
+    f.revokeRead();
+    await assert.rejects(f.renderSelection(recheck),denied);
+    assert.deepEqual(f.paths().slice(-2),[member,base+'/capabilities']);
+  }
+});
+
+test('exact history denial and malformed complete records never become an envelope retry or an empty result',async()=>{
+  for(const code of [401,403,404]){
+    const f=fixture();
+    f.setHistoryReply(()=>new Response(null,{status:code}));
+    await assert.rejects(f.render(2),code===401?signIn:denied);
+    assert.deepEqual(f.calls.at(-1),{path:history,query:{limit:'25',after:'2'}});
+  }
+  const bad=fixture();
+  bad.setHistoryReply(()=>Response.json([{revision:3}]));
+  await assert.rejects(bad.render(2),{name:'ZodError'});
+  const complete=fixture();
+  complete.setHistoryReply(()=>Response.json([],{headers:{'Content-Type':'Application/JSON; charset=utf-8','Cache-Control':'no-store'}}));
+  const html=await complete.render();
+  assert.match(html,/No state changes are listed on this page/);
+  assert.doesNotMatch(html,/Recheck this exact history page/);
 });
 
 test('history checks the lookahead without leaking transitions or coordinates on identical-revision disagreement',async()=>{

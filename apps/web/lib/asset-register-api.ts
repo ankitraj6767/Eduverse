@@ -34,10 +34,12 @@ export async function getExactAsset(token: string, school: string, category: str
   if (item.id !== id || item.categoryId !== category) throw new Error('Unexpected exact asset');
   return item;
 }
+function hasWholeAssetJsonEnvelope(res: Response, status = 200) {
+  return res.status === status && !res.headers.has('content-range') &&
+    res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+}
 async function wholePrivateAssetJson(res: Response, status = 200): Promise<unknown> {
-  if (res.status !== status || res.headers.has('content-range') ||
-      res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json' ||
-      res.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store') {
+  if (!hasWholeAssetJsonEnvelope(res, status) || res.headers.get('cache-control')?.trim().toLowerCase() !== 'no-store') {
     void res.body?.cancel().catch(() => {});
     throw new Error('Private asset response could not be verified');
   }
@@ -66,9 +68,16 @@ export async function verifyAssetStateEvent(token: string, school: string,
     && row.beforeState === review.verifiedFrom && row.afterState === review.state;
 }
 
+export class IncompleteAssetHistory extends Error {
+  constructor() { super('Incomplete asset history response'); }
+}
 export async function getAssetHistory(token: string, school: string, category: string, asset: string, after = 0) {
-  const rows = z.array(assetEvent).max(ASSET_PAGE + 1).parse(await (await response(
-    page(exact(school, category, asset) + '/state-events', String(after)), token)).json());
+  const res = await response(page(exact(school, category, asset) + '/state-events', String(after)), token);
+  if (!hasWholeAssetJsonEnvelope(res)) {
+    void res.body?.cancel().catch(() => {});
+    throw new IncompleteAssetHistory();
+  }
+  const rows = z.array(assetEvent).max(ASSET_PAGE + 1).parse(await res.json());
   if (!orderedAssetEvents(rows, after)) throw new Error('Unexpected asset history');
   return rows;
 }

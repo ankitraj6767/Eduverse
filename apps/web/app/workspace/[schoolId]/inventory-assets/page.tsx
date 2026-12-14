@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { ApiError } from '../../../../lib/api';
 import { key } from '../../../../lib/auth';
-import { getAssetCapabilities, getAssetTagLookupCapabilities, getAssetCategories, getAssetHistory, getCategoryAssets, getExactAsset, getVerifiedTagAssetDetail } from '../../../../lib/asset-register-api';
+import { getAssetCapabilities, getAssetTagLookupCapabilities, getAssetCategories, getAssetHistory, getCategoryAssets, getExactAsset, getVerifiedTagAssetDetail, IncompleteAssetHistory } from '../../../../lib/asset-register-api';
 import { ASSET_PAGE, assetQuery, assetRegisterUrl, assetStateText, type AssetChoice } from '../../../../lib/asset-register-contracts';
 import { openAssetRegister, sealAssetRegister } from '../../../../lib/asset-register-ticket';
 import { HomeworkFrame } from '../homework/frame';
@@ -80,12 +80,17 @@ export default async function InventoryAssets({ params, searchParams }: {
       </HomeworkFrame>;
     }
   }
-  const events = exact && view?.kind === 'history' ? await academicView(getAssetHistory(token, school.id, exact.categoryId, exact.id, view.after)) : [];
+  const historyPage = exact && view?.kind === 'history' ?
+    await academicView(getAssetHistory(token, school.id, exact.categoryId, exact.id, view.after)).catch((error: unknown) => {
+      if (error instanceof IncompleteAssetHistory) return null;
+      throw error;
+    }) : [];
+  const events = historyPage ?? [];
   const categoryPage = categories.slice(0, ASSET_PAGE);
   const itemPage = items.slice(0, ASSET_PAGE);
   // A state transition and its resulting exact revision are recorded together.
   // A rename can skip a history revision, and a later read can see a newer event.
-  const historyContradiction = exact !== null && events.some(({ assetRevision, afterState }) =>
+  const historyUnverified = historyPage === null || exact !== null && events.some(({ assetRevision, afterState }) =>
     assetRevision === exact.revision && afterState !== exact.state);
   const eventPage = events.slice(0, ASSET_PAGE);
   const categoryLinks = view?.kind === 'categories' ? await Promise.all(categoryPage.map(async (item) => ({
@@ -104,8 +109,8 @@ export default async function InventoryAssets({ params, searchParams }: {
     categories.length > categoryPage.length ? link({ kind: 'categories', after: categoryPage.at(-1)!.id }) : null,
     view?.kind === 'catalog' && items.length > itemPage.length ? link({ ...view, after: itemPage.at(-1)!.id }) : null,
     view?.kind === 'catalog' && view.after ? link({ ...view, after: undefined }) : null,
-    view?.kind === 'history' && !historyContradiction && events.length > eventPage.length ? link({ ...view, after: eventPage.at(-1)!.assetRevision, catalogueReturn }) : null,
-    view?.kind === 'history' && !historyContradiction && view.after ? link({ ...view, after: undefined, catalogueReturn }) : null,
+    view?.kind === 'history' && !historyUnverified && events.length > eventPage.length ? link({ ...view, after: eventPage.at(-1)!.assetRevision, catalogueReturn }) : null,
+    view?.kind === 'history' && !historyUnverified && view.after ? link({ ...view, after: undefined, catalogueReturn }) : null,
     view?.kind === 'history' ? link({ kind: 'detail', category: view.category, asset: view.asset, categoryAfter: view.categoryAfter, catalogueReturn }) : null,
     capability.canManage && view?.kind === 'catalog' && category && category.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'category-target', category: category.id, categoryAfter: view.categoryAfter, expectedRevision: category.revision }) : null,
@@ -171,7 +176,7 @@ export default async function InventoryAssets({ params, searchParams }: {
         <h2 id="asset-history">Asset state history</h2>
         <p>{exact.label} ({exact.tag})</p>
         {currentAsset && <p><a href={currentAsset}>Back to asset details</a></p>}
-        {historyContradiction ? <>
+        {historyUnverified ? <>
           <p role="status">Could not verify this exact asset history page. No state changes are shown.</p>
           {selection && <p><a className="button secondary" href={assetRegisterUrl(school.id, selection)}>Recheck this exact history page</a></p>}
         </> : eventPage.length ? <ol className={styles.history}>{eventPage.map(({ assetRevision, beforeState, afterState, changedOn }) =>
