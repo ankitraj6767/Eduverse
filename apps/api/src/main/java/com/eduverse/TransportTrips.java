@@ -39,6 +39,11 @@ class TransportTrips {
         @RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return result(HttpStatus.OK,trips.routes(SchoolDirectory.subject(jwt),school,limit,after));
     }
+    @GetMapping("/archived-trip-routes")
+    ResponseEntity<List<ArchivedTransportTripRoute>> archivedRoutes(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @RequestParam(defaultValue="20") @Min(1) @Max(20) int limit,@RequestParam(required=false) UUID after) {
+        return result(HttpStatus.OK,trips.archivedRoutes(SchoolDirectory.subject(jwt),school,limit,after));
+    }
     @GetMapping(ROUTE)
     ResponseEntity<List<TransportTrip>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID route,
         @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(defaultValue="40") @Min(1) @Max(100) int limit,
@@ -126,6 +131,7 @@ record TransportRider(UUID studentId,String studentName,String stopLabel,String 
 record TransportTripCapabilities(boolean canRead,boolean canPlan,LocalDate schoolToday,String timezone) {}
 record TransportTripRoute(UUID id,String code,String label,String state) {}
 record TransportDay(LocalDate schoolToday,String timezone) {}
+record ArchivedTransportTripRoute(UUID id,String label) {}
 record TransportTripAccess(boolean broad,String routeState,OffsetDateTime grantStartedAt) {}
 record TransportOperationTime(OffsetDateTime happenedAt,LocalDate schoolToday) {}
 
@@ -176,6 +182,24 @@ class TransportTripService {
         if(after!=null) q.param("after",after);
         if(!broad) q.param("actor",actor);
         return q.query(TransportTripRoute.class).list();
+    }
+    @Transactional
+    List<ArchivedTransportTripRoute> archivedRoutes(String actor,UUID school,int limit,UUID after) {
+        schools.scope(school);
+        schools.require(actor,school,MANAGE);
+        SchoolModuleService.lock(db,school,"transport",true);
+        schools.require(actor,school,MANAGE);
+        // Match the existing broad history eligibility, without its published or assigned branches.
+        var q=db.sql("""
+            select r.id,r.label from transport_route r
+            where r.school_id=:school and r.state='ARCHIVED'
+                and exists(select 1 from transport_trip t where t.school_id=r.school_id and t.route_id=r.id)
+            """+(after==null?"":" and r.id>:after")+" order by r.id limit :limit")
+            .param("school",school).param("limit",limit);
+        if(after!=null) q.param("after",after);
+        var archived=q.query(ArchivedTransportTripRoute.class).list();
+        schools.require(actor,school,MANAGE);
+        return archived;
     }
     @Transactional
     List<TransportTrip> list(String actor,UUID school,UUID route,LocalDate from,LocalDate to,int limit,UUID after) {

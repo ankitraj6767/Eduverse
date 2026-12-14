@@ -116,6 +116,89 @@ class TransportHistoryAccessTest {
     }
 
     @Test
+    void archivedRouteSelectorIsManagerOnlyMinimalAndAdvancesPastExactArchive() throws Exception {
+        String other="a5200000-0000-4000-8000-000000000090";
+        String first="a5200000-0000-4000-8000-000000000091";
+        String noHistory="a5200000-0000-4000-8000-000000000092";
+        String second="a5200000-0000-4000-8000-000000000093";
+        String foreign="a5200000-0000-4000-8000-000000000094";
+        String role="a5200000-0000-4000-8000-000000000095";
+        String actor="transport-test-archive-manager";
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                    values ('%2$s','synthetic-transport-foreign','Synthetic other school','#164E63','UTC','en-IN',false);
+                insert into school_module_setting(school_id,module_key,enabled,revision)
+                    values ('%2$s','transport',true,1);
+                insert into transport_route(school_id,id,code,label,state) values
+                    ('%1$s','%3$s','ARCH-A','Synthetic first archive','ARCHIVED'),
+                    ('%1$s','%4$s','ARCH-EMPTY','Synthetic archive without trips','ARCHIVED'),
+                    ('%1$s','%5$s','ARCH-B','Synthetic second archive','ARCHIVED'),
+                    ('%2$s','%6$s','ARCH-OTHER','Synthetic other archive','ARCHIVED');
+                insert into transport_trip(school_id,route_id,id,service_on,direction,state,started_at,closed_at)
+                    select r.school_id,r.id,gen_random_uuid(),'%7$s','PICKUP','ENDED',
+                        clock_timestamp()-interval '5 minutes',clock_timestamp()-interval '4 minutes'
+                    from transport_route r where (r.school_id='%1$s' and r.id in ('%3$s','%5$s'))
+                        or (r.school_id='%2$s' and r.id='%6$s');
+                insert into school_membership(school_id,subject) values ('%1$s','%8$s');
+                insert into school_role(school_id,id,label) values ('%1$s','%9$s','Synthetic archive selector manager');
+                insert into role_permission(school_id,role_id,permission) values ('%1$s','%9$s','transport.trips.manage');
+                insert into membership_role(school_id,role_id,subject) values ('%1$s','%9$s','%8$s');
+                """.formatted(SCHOOL,other,first,noHistory,second,foreign,today.minusDays(1),actor,role));
+        }
+        String path=ROOT+"/transport/archived-trip-routes";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        request(get(path),EARLY,null).andExpect(status().isForbidden());
+        request(get(path.replace(SCHOOL,other)),actor,null).andExpect(status().isForbidden());
+        request(get(path).param("limit","21"),actor,null).andExpect(status().isBadRequest());
+        request(get(path).param("after","not-a-route-uuid"),actor,null).andExpect(status().isBadRequest());
+
+        request(get(path),actor,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().json("""
+                [{"id":"%s","label":"Synthetic first archive"},{"id":"%s","label":"Synthetic second archive"}]
+                """.formatted(first,second),org.springframework.test.json.JsonCompareMode.STRICT));
+        request(get(path).param("limit","1"),actor,null).andExpect(status().isOk())
+            .andExpect(content().json("[{\"id\":\""+first+"\",\"label\":\"Synthetic first archive\"}]",
+                org.springframework.test.json.JsonCompareMode.STRICT));
+        request(get(path).param("limit","1").param("after",first),actor,null).andExpect(status().isOk())
+            .andExpect(content().json("[{\"id\":\""+second+"\",\"label\":\"Synthetic second archive\"}]",
+                org.springframework.test.json.JsonCompareMode.STRICT));
+        request(get(path).param("limit","1").param("after",second),actor,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().json("[]",org.springframework.test.json.JsonCompareMode.STRICT));
+
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("delete from role_permission where school_id='"+SCHOOL+"' and role_id='"+role+
+                "' and permission='transport.trips.manage'");
+        }
+        request(get(path).param("after",first),actor,null).andExpect(status().isForbidden());
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("insert into role_permission(school_id,role_id,permission) values ('"+SCHOOL+"','"+role+
+                "','transport.trips.manage')");
+            sql.execute("update school_membership set active=false where school_id='"+SCHOOL+"' and subject='"+actor+"'");
+        }
+        request(get(path),actor,null).andExpect(status().isForbidden());
+
+        String otherPath=path.replace(SCHOOL,other);
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("""
+                insert into school_membership(school_id,subject) values ('%1$s','%2$s');
+                insert into school_role(school_id,id,label) values ('%1$s','%3$s','Synthetic other archive manager');
+                insert into role_permission(school_id,role_id,permission) values ('%1$s','%3$s','transport.trips.manage');
+                insert into membership_role(school_id,role_id,subject) values ('%1$s','%3$s','%2$s');
+                """.formatted(other,actor,role));
+        }
+        request(get(otherPath),actor,null).andExpect(status().isOk())
+            .andExpect(content().json("[{\"id\":\""+foreign+"\",\"label\":\"Synthetic other archive\"}]",
+                org.springframework.test.json.JsonCompareMode.STRICT));
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("update school_module_setting set enabled=false,revision=revision+1 where school_id='"+other+
+                "' and module_key='transport'");
+        }
+        request(get(otherPath),actor,null).andExpect(status().isForbidden());
+    }
+
+    @Test
     void exactCurrentDelegationAndVerifiedLinksBoundHistoricalRiders() throws Exception {
         request(get(TRIPS+"/"+OLD+"/riders"),EARLY,null).andExpect(status().isOk())
             .andExpect(jsonPath("$[0].studentId").value(STUDENT));

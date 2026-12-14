@@ -569,6 +569,61 @@ paths:
           description: Authentication required
         '403':
           description: Assigned-only access not available
+  /api/v1/schools/{school}/transport/archived-trip-routes:
+    parameters:
+    - name: school
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: listManagerArchivedTransportTripRoutes
+      summary: Select archived routes with recorded trips for exact school history
+      description: >
+        Requires current active membership, the enabled transport module, and literal
+        transport.trips.manage for this school. Never uses an assigned supervisor
+        branch. Only archived route ID and display label are returned, ordered by
+        ascending UUID; a complete empty page is valid. No trip rows, dates,
+        rider details, codes, actions, or totals.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 20
+      - name: after
+        in: query
+        description: Exclusive UUID keyset bound from the previous page.
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Complete bounded private archive selector page
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/ArchivedTransportTripRoute'
+        '400':
+          description: Invalid limit or UUID
+        '401':
+          description: Authentication required
+        '403':
+          description: No current effective school manager authority or transport is disabled
   /api/v1/schools/{school}/transport/assigned-trip-routes:
     parameters:
     - $ref: '#/components/parameters/AssignedSchool'
@@ -956,6 +1011,18 @@ components:
           type: string
           format: date
         timezone:
+          type: string
+    ArchivedTransportTripRoute:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
           type: string
     TransportTripRoute:
       type: object
