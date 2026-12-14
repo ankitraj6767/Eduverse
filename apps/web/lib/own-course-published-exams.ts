@@ -38,16 +38,19 @@ export function canCheckOwnCourseExams(view: unknown, ownIdentityVerified: boole
 }
 
 export function ownCourseExamPageInput(courseId: unknown, search: Record<string, unknown>) {
-  if (!isId(courseId) || Object.keys(search).some((key) => key !== 'after' && key !== 'exam')) return null;
-  const { after, exam } = search;
+  if (!isId(courseId) || Object.keys(search).some((key) => key !== 'after' && key !== 'exam' && key !== 'check')) return null;
+  const { after, exam, check } = search;
   if (after !== undefined && (!isId(after) || after >= courseId)) return null;
   if (exam !== undefined && !isId(exam)) return null;
-  return { courseId, after: isId(after) ? after : undefined, ...(isId(exam) ? { exam } : {}) };
+  if (check !== undefined && (check !== 'result' || !isId(exam))) return null;
+  return { courseId, after: isId(after) ? after : undefined, ...(isId(exam) ? { exam } : {}),
+    ...(check === 'result' ? { checkResult: true as const } : {}) };
 }
 
-export function ownCoursePublishedExamsUrl(school: string, course: string, after?: string, exam?: string) {
+export function ownCoursePublishedExamsUrl(school: string, course: string, after?: string, exam?: string, checkResult = false) {
   const path = '/workspace/' + school + '/my-learning/courses/' + course + '/published-exams';
-  const query = new URLSearchParams({ ...(isId(after) && after < course ? { after } : {}), ...(isId(exam) ? { exam } : {}) });
+  const query = new URLSearchParams({ ...(isId(after) && after < course ? { after } : {}), ...(isId(exam) ? { exam } : {}),
+    ...(isId(exam) && checkResult ? { check: 'result' } : {}) });
   return query.size ? path + '?' + query : path;
 }
 
@@ -67,6 +70,10 @@ export async function verifiedOwnCoursePublishedExams(response: Response, expect
   }
   let data: unknown;
   try { data = await response.json(); } catch { return null; }
+  return parseOwnCoursePublishedExams(data, expectedCourse);
+}
+
+export function parseOwnCoursePublishedExams(data: unknown, expectedCourse: string): OwnCourseExamSchedule | null {
   if (!exactKeys(data, ['courseId', 'fromSchoolDay', 'exams', 'truncated']) ||
       !isId(expectedCourse) || data.courseId !== expectedCourse || !isDay(data.fromSchoolDay) ||
       !Array.isArray(data.exams) || data.exams.length > limit || typeof data.truncated !== 'boolean' ||
@@ -88,4 +95,58 @@ export async function verifiedOwnCoursePublishedExams(response: Response, expect
       examOn: row.examOn, startsAt: row.startsAt, endsAt: row.endsAt });
   }
   return { courseId: expectedCourse, fromSchoolDay: data.fromSchoolDay, exams, truncated: data.truncated };
+}
+
+/** Bounded private response for the exact opt-in result and both scope observations. */
+export async function ownCourseExamPrivateJson(response: Response, maxBytes: number): Promise<unknown> {
+  const mime = response.headers.get('content-type')?.trim();
+  const cache = response.headers.get('cache-control')?.split(',').map((part) => part.trim().toLowerCase());
+  const allowed = ['private', 'no-store', 'no-cache', 'max-age=0', 'must-revalidate'];
+  if (response.status !== 200 || response.headers.has('content-range') ||
+      !mime || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(mime) ||
+      !cache?.includes('no-store') || cache.some((part) => !allowed.includes(part))) {
+    void response.body?.cancel().catch(() => {});
+    throw Error('Incomplete private own course exam read');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw Error('Incomplete private own course exam read');
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let bytes = 0, raw = '';
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      bytes += next.value.byteLength;
+      if (bytes > maxBytes) throw Error('Oversized private own course exam read');
+      raw += decoder.decode(next.value, { stream: true });
+    }
+    raw += decoder.decode();
+    const groups: (Set<string> | null)[] = [];
+    let previous = '';
+    for (const [token] of raw.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:]/g)) {
+      if (token === '{' || token === '[') {
+        if (groups.length >= 3) throw Error('Invalid private own course exam shape');
+        groups.push(token === '{' ? new Set() : null);
+      } else if (token === '}' || token === ']') {
+        if (!groups.length) throw Error('Invalid private own course exam shape');
+        groups.pop();
+      } else if (token === ':') {
+        const keys = groups.at(-1);
+        if (!keys || !previous.startsWith('"')) throw Error('Invalid private own course exam field');
+        const key = JSON.parse(previous) as string;
+        if (keys.has(key)) throw Error('Duplicate private own course exam field');
+        keys.add(key);
+      }
+      previous = token;
+    }
+    return JSON.parse(raw) as unknown;
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export function samePublishedCourseExam(first: PublishedClassSubjectExam, second: PublishedClassSubjectExam) {
+  return first.id === second.id && first.title === second.title && first.subjectLabel === second.subjectLabel &&
+    first.examOn === second.examOn && first.startsAt === second.startsAt && first.endsAt === second.endsAt;
 }

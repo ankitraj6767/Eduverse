@@ -155,3 +155,71 @@ test('learner checks one published exam, sees a neutral missing selection, then 
     expect(await trace()).toEqual([exactRead(404)]);
   } finally { await set(null); }
 });
+
+test('the exact own course exam deliberately checks one current release and never displays a stale or uncertain grade', async ({ page, context, request }) => {
+  const set = async (mode: string | null) => {
+    expect((await request.post(controls, { data: { mode, reset: true } })).ok()).toBe(true);
+  };
+  const trace = async () => (await (await request.get(controls)).json());
+  const exam = 'ab04f9a2-4c27-4580-af50-000000000001';
+  const point = selectedSchedule + '?exam=' + exam;
+  const target = point + '&check=result';
+  const resultRead = (status: number) => ({ school, exam, method: 'GET', hasQuery: false, own: true, status });
+  const check = page.getByRole('link', { name: 'Check my released result for this exam', exact: true });
+  const retry = page.getByRole('link', { name: 'Check this exact result again', exact: true });
+  const score = page.getByText('34.25 out of 40.00', { exact: true });
+
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  try {
+    await set('result-released');
+    await page.goto(point);
+    await expect(check).toHaveAttribute('href', target);
+    await check.focus();
+    expect(await trace()).toEqual([exactRead(200)]);
+    await check.press('Enter');
+    await expect(page).toHaveURL(target);
+    await expect(score).toBeVisible();
+    await expect(page.getByText('Synthetic released grade', { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: /print|download/i })).toHaveCount(0);
+    const back = page.getByRole('link', { name: 'Back to the selected exam schedule' });
+    await expect(back).toHaveAttribute('href', point);
+    expect(await trace()).toEqual([exactRead(200), exactRead(200), resultRead(200), exactRead(200)]);
+
+    for (const [mode, status, message, readAfter] of [
+      ['result-missing', 404, 'No released result was available when checked.', true],
+      ['result-outage', 503, 'The released result could not be verified. No result is shown.', false],
+      ['result-partial', 206, 'The released result could not be verified. No result is shown.', false],
+      ['result-stale', 200, 'The released result could not be verified. No result is shown.', true],
+    ] as const) {
+      await set(mode);
+      await retry.click();
+      await expect(page.getByRole('status')).toHaveText(message);
+      await expect(score).toHaveCount(0);
+      await expect(page.getByText('Synthetic released grade', { exact: true })).toHaveCount(0);
+      expect(await trace()).toEqual([exactRead(200), resultRead(status), ...(readAfter ? [exactRead(200)] : [])]);
+    }
+    await set('result-released');
+    await back.click();
+    await expect(page).toHaveURL(point);
+    await expect(check).toBeVisible(); // normal schedule affordance remains after the result check
+    await set('result-released');
+    await page.goto(selectedSchedule + '?exam=ab04f9a2-4c27-4580-af50-000000000009&check=result');
+    await expect(page.getByRole('status')).toHaveText('This exam was not verified in the current course schedule. No result was read.');
+    expect(await trace()).toEqual([exactRead(200)]);
+    await set('wrong-course');
+    await page.goto(target);
+    await expect(page.getByRole('status')).toHaveText('The released result could not be verified. No result is shown.');
+    expect(await trace()).toEqual([exactRead(200)]);
+    await set('result-late-denied');
+    expect((await page.goto(target))?.status()).toBe(404);
+    await expect(score).toHaveCount(0);
+    expect(await trace()).toEqual([exactRead(200), resultRead(200), exactRead(404)]);
+    await set('revoked');
+    expect((await page.goto(target))?.status()).toBe(404);
+    await expect(score).toHaveCount(0);
+    expect(await trace()).toEqual([exactRead(404)]);
+  } finally { await set(null); }
+});

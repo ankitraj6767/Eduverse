@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canCheckOwnCourseExams, ownCourseExamPageInput, ownCoursePublishedExamsApiPath,
-  ownCoursePublishedExamsUrl, verifiedOwnCoursePublishedExams,
+  ownCourseExamPrivateJson, ownCoursePublishedExamsUrl, samePublishedCourseExam, verifiedOwnCoursePublishedExams,
 } from '../lib/own-course-published-exams.ts';
 
 const id = (n: number) => '722f0000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -82,4 +82,39 @@ test('wrong course or incomplete, unordered or impossible native shape fails clo
     { ...schedule, exams: [{ ...exam(10), title: '' }] },
   ]) assert.equal(await verifiedOwnCoursePublishedExams(reply(body), course), null);
   assert.equal(await verifiedOwnCoursePublishedExams(reply(), id(5)), null);
+});
+
+test('result checks require an exact deliberate session selector and never reinterpret the return cursor', () => {
+  const check = { after: cursor, exam: exam(10).id, check: 'result' };
+  assert.deepEqual(ownCourseExamPageInput(course, check),
+    { courseId: course, after: cursor, exam: exam(10).id, checkResult: true });
+  assert.equal(ownCoursePublishedExamsUrl(school, course, cursor, exam(10).id, true),
+    `/workspace/${school}/my-learning/courses/${course}/published-exams?after=${cursor}&exam=${exam(10).id}&check=result`);
+  for (const invalid of [{ check: 'result' }, { ...check, check: ['result'] }, { ...check, child: id(8) },
+    { ...check, after: course }, { ...check, after: id(9) }, { ...check, exam: '/my-exams' }])
+    assert.equal(ownCourseExamPageInput(course, invalid), null);
+  assert.equal(samePublishedCourseExam(exam(10), { ...exam(10) }), true);
+  assert.equal(samePublishedCourseExam(exam(10), { ...exam(10), id: id(11) }), false);
+  assert.equal(samePublishedCourseExam(exam(10), { ...exam(10), examOn: fromSchoolDay }), false);
+  assert.equal(samePublishedCourseExam(exam(10), { ...exam(10), endsAt: '09:35' }), false);
+});
+
+test('the result scope reader requires bounded complete private canonical JSON and does not await late cleanup', async () => {
+  assert.deepEqual(await ownCourseExamPrivateJson(reply(schedule, {
+    headers: { 'content-type': 'application/json; charset=UTF-8', 'cache-control': 'private, no-store' },
+  }), 1024), schedule);
+  for (const bad of [
+    reply(schedule, { status: 206 }),
+    reply(schedule, { headers: { ...headers, 'content-range': '' } }),
+    reply(schedule, { headers: { ...headers, 'content-type': 'application/json; charset=UTF-8, text/plain' } }),
+    reply(schedule, { headers: { ...headers, 'cache-control': 'no-store, public' } }),
+    new Response('{"version":1,"version":2}', { headers }),
+  ]) await assert.rejects(ownCourseExamPrivateJson(bad, 1024));
+  let cancelled = false;
+  const long = new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(2048)); },
+    cancel() { cancelled = true; return new Promise<void>(() => {}); },
+  }), { headers });
+  await assert.rejects(ownCourseExamPrivateJson(long, 1024), /Oversized/);
+  assert.equal(cancelled, true);
 });
