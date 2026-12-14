@@ -102,7 +102,7 @@ test('assigned teacher reviews exact draft edits, publishes without notification
 
   await publish.getByLabel('I reviewed this exact announcement and audience.').check();
   await publish.getByRole('button',{name:'Publish in Eduverse'}).click();
-  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Published in Eduverse',{exact:false})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Status: Published in Eduverse',{exact:true})).toBeVisible();
   await expect(page.getByText('Edit private draft',{exact:true})).toHaveCount(0);
   const withdraw=page.getByRole('form',{name:'Review announcement withdrawal'});
   await expect(withdraw.getByRole('button',{name:'Withdraw announcement'})).toBeDisabled();
@@ -162,7 +162,7 @@ test('incomplete publication stays unconfirmed until staff manually reads the sa
   expect(readback.headers()['cache-control']).toContain('no-store');
   await expect(page.getByRole('link',{name:'Back to announcements for this audience'}))
     .toHaveAttribute('href',teacher+base+scope+'&after='+listAfter);
-  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Published in Eduverse',{exact:false})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Exact announcement text'}).getByText('Status: Published in Eduverse',{exact:true})).toBeVisible();
   await expect(publish).toHaveCount(0);
   await expect(page.getByRole('form',{name:'Review announcement withdrawal'}).getByRole('button',{name:'Withdraw announcement'})).toBeDisabled();
   expect(await(await request.get(reply)).json()).toEqual({attempts:1});
