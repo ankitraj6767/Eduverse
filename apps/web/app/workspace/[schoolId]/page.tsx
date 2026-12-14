@@ -88,7 +88,7 @@ import { ASSIGNED_CAMPUS_READ, assignedCampusPath } from '../../../lib/assigned-
 import { canUseStaffTerminology, staffTerminologyPath } from '../../../lib/staff-terminology-contracts';
 import { CALENDAR_MANAGE, CALENDAR_READ } from '../../../lib/calendar-event-contracts';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_DRAFT } from '../../../lib/report-template-contracts';
-import { REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
+import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT } from '../../../lib/report-card-draft-contracts';
 import { REPORT_CARD_REVIEW_READ } from '../../../lib/report-card-review-contracts';
 import { EduverseMark } from '../../mark';
 import { NewStudent } from './new-student';
@@ -295,6 +295,8 @@ export default async function Directory({ params, searchParams }: {
         {hasReportTemplates && <Link className="button secondary" href={base + '/report-card-templates'} prefetch={false}>Report card templates <span aria-hidden="true">→</span></Link>}
         {hasReportCards && <Link className="button secondary" href={base + '/report-cards'} prefetch={false}>
           {hasReportDrafts ? 'Report card drafts' : 'Report card review'} <span aria-hidden="true">→</span></Link>}
+        {school.permissions.includes(REPORT_CARD_APPROVE) && <a className="button secondary" href={base + '/assigned-report-drafts'}>
+          Assigned report drafts <span aria-hidden="true">→</span></a>}
         {hasStaffLearning && <Link className="button secondary" href={base + '/learning-courses'} prefetch={false}>Class learning courses <span aria-hidden="true">→</span></Link>}
         {hasStaffAnnouncements && <Link className="button secondary" href={base + '/announcements'} prefetch={false}>Staff announcements <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
