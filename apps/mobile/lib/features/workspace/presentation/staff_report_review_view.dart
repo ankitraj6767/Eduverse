@@ -17,6 +17,8 @@ class _StaffReportReviewView extends StatefulWidget {
 class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   StaffReviewCohort? _cohort;
   StaffReviewLearner? _learner;
+  ({StaffReportReviewObservation status, StaffReportReviewIntent intent})?
+  _check;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
   late final int _generation;
@@ -41,6 +43,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   void _guard() {
     if (!mounted || _current) return;
     setState(() {
+      _check = null;
       _learner = null;
       _cohort = null;
       _learnerPosition = null;
@@ -57,7 +60,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_learner != null) {
+      if (_check != null) {
+        _check = null;
+      } else if (_learner != null) {
         _learner = null;
       } else {
         _cohort = null;
@@ -77,6 +82,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     }
     final cohort = _cohort;
     final learner = _learner;
+    final check = _check;
     if (cohort == null) return _cohorts();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -86,14 +92,20 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
           child: TextButton(
             onPressed: _back,
             child: Text(
-              learner == null
+              check != null
+                  ? 'Back to recorded report status'
+                  : learner == null
                   ? 'Back to report cohorts'
                   : 'Back to report learners',
             ),
           ),
         ),
         Expanded(
-          child: learner == null ? _learners(cohort) : _status(cohort, learner),
+          child: learner == null
+              ? _learners(cohort)
+              : check == null
+              ? _status(cohort, learner)
+              : _intentEvidence(cohort, learner, check.status, check.intent),
         ),
       ],
     );
@@ -257,7 +269,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   }
 
   Widget _status(StaffReviewCohort cohort, StaffReviewLearner learner) {
-    return _WorkspacePager<StaffReviewPointers, Never>(
+    return _WorkspacePager<StaffReportReviewObservation, Never>(
       key: ObjectKey(learner),
       load: (_, cancel) => widget.runtime.directory.staffReportReviewStatus(
         widget.school,
@@ -267,35 +279,102 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       ),
       signOut: _session.signOut,
       errorTitle: 'Report review status could not be loaded',
-      content: (status, _, refresh, _) => _List(
-        count: 6,
-        item: (_, index) => switch (index) {
-          0 => _Heading(
-            'Recorded report review status',
-            '${learner.displayName} · ${cohort.termLabel} · Read only',
+      content: (observed, _, refresh, _) {
+        final status = observed.pointers;
+        final intents = observed.checkableIntents;
+        return _List(
+          count: 6 + intents.length,
+          item: (_, index) => switch (index) {
+            0 => _Heading(
+              'Recorded report review status',
+              '${learner.displayName} · ${cohort.termLabel} · Read only',
+            ),
+            1 => _WorkspacePageStart(
+              page: 1,
+              first: refresh,
+              label: 'Refresh report review status',
+            ),
+            2 => ListTile(
+              title: const Text('Current draft version'),
+              subtitle: Text('${status.draft}'),
+            ),
+            3 => ListTile(
+              title: const Text('Recorded review revision'),
+              subtitle: Text('${status.revision}'),
+            ),
+            4 => ListTile(
+              title: const Text('Approved version'),
+              subtitle: Text(status.approved?.toString() ?? 'Not recorded'),
+            ),
+            5 => ListTile(
+              title: const Text('Released version'),
+              subtitle: Text(status.released?.toString() ?? 'Not recorded'),
+            ),
+            _ => OutlinedButton(
+              onPressed: () {
+                if (!mounted ||
+                    !_current ||
+                    _check != null ||
+                    !identical(_cohort, cohort) ||
+                    !identical(_learner, learner)) {
+                  return;
+                }
+                setState(
+                  () => _check = (status: observed, intent: intents[index - 6]),
+                );
+              },
+              child: Text('Check recorded ${intents[index - 6].label} state'),
+            ),
+          },
+        );
+      },
+    );
+  }
+
+  Widget _intentEvidence(
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation status,
+    StaffReportReviewIntent intent,
+  ) {
+    final pointers = status.pointers;
+    final explanation = switch (intent) {
+      StaffReportReviewIntent.approval =>
+        pointers.approved == pointers.draft
+            ? 'This draft is the currently approved version.'
+            : 'This draft is not the currently approved version.',
+      StaffReportReviewIntent.release =>
+        pointers.approved != pointers.draft
+            ? 'This draft is not the currently approved version.'
+            : pointers.released == pointers.draft
+            ? 'This draft is the currently released version.'
+            : 'This draft is approved and is not the currently released version.',
+    };
+    return _WorkspacePager<bool, Never>(
+      key: ValueKey((status, intent)),
+      load: (_, cancel) =>
+          widget.runtime.directory.checkStaffReportReviewIntent(
+            widget.school,
+            cohort,
+            learner,
+            status,
+            intent,
+            cancel: cancel,
           ),
-          1 => _WorkspacePageStart(
-            page: 1,
-            first: refresh,
-            label: 'Refresh report review status',
+      signOut: _session.signOut,
+      errorTitle: 'Recorded report state could not be checked',
+      content: (matched, _, _, _) => _List(
+        count: 1,
+        item: (_, _) => Semantics(
+          liveRegion: true,
+          child: _Heading(
+            'Recorded ${intent.label} state',
+            '${learner.displayName} · ${cohort.termLabel} · Version ${status.pointers.draft}\n'
+                '${matched ? 'Recorded state matches this check.' : 'Recorded state does not match this check.'}\n'
+                '$explanation\n'
+                'Read only. This does not approve or release a report or confirm readiness.',
           ),
-          2 => ListTile(
-            title: const Text('Current draft version'),
-            subtitle: Text('${status.draft}'),
-          ),
-          3 => ListTile(
-            title: const Text('Recorded review revision'),
-            subtitle: Text('${status.revision}'),
-          ),
-          4 => ListTile(
-            title: const Text('Approved version'),
-            subtitle: Text(status.approved?.toString() ?? 'Not recorded'),
-          ),
-          _ => ListTile(
-            title: const Text('Released version'),
-            subtitle: Text(status.released?.toString() ?? 'Not recorded'),
-          ),
-        },
+        ),
       ),
     );
   }

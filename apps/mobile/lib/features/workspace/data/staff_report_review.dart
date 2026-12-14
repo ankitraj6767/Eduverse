@@ -53,6 +53,50 @@ typedef StaffReviewPointers = ({
   int? released,
 });
 
+enum StaffReportReviewIntent {
+  approval('APPROVE', 'reports.cards.approve', 'approval'),
+  release('RELEASE', 'reports.cards.publish', 'release');
+
+  const StaffReportReviewIntent(this._wire, this._permission, this.label);
+  final String _wire;
+  final String _permission;
+  final String label;
+}
+
+final class StaffReportReviewObservation {
+  const StaffReportReviewObservation._(
+    this._learner,
+    this._card,
+    this.pointers,
+    this._allowed,
+  );
+  final StaffReviewLearner _learner;
+  final String _card;
+  final StaffReviewPointers pointers;
+  final Set<String> _allowed;
+
+  List<StaffReportReviewIntent> get checkableIntents =>
+      pointers.revision == _staffReviewVersionMax
+      ? const []
+      : StaffReportReviewIntent.values
+            .where((intent) => _allowed.contains(intent._permission))
+            .toList();
+}
+
+final class _StaffReportIntentRead {
+  const _StaffReportIntentRead(this.path, this.intent, this.selected);
+  final String path;
+  final StaffReportReviewIntent intent;
+  final StaffReportReviewObservation selected;
+
+  Map<String, String> get headers => {
+    'X-Eduverse-Report-Review-Intent': intent._wire,
+    'X-Eduverse-Report-Card': selected._card,
+    'X-Eduverse-Report-Version': selected.pointers.draft.toString(),
+    'X-Eduverse-Review-Revision': selected.pointers.revision.toString(),
+  };
+}
+
 extension StaffReportReviewDirectory on SchoolDirectory {
   _StaffReviewScope _staffReviewScope(SchoolMembership school) =>
       (this, school, _session.generation, _session.protectedReadEpoch);
@@ -74,7 +118,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
         if (after != null)
           'after': '${after._position.$1}~${after._position.$2}',
       },
-      parse: (data) {
+      parse: (data, _) {
         if (data is! List<Object?> || data.length > _staffReviewPageSize) {
           throw _invalid;
         }
@@ -143,7 +187,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
       '${cohort._position.$2}/existing-report-learners',
       cancel,
       query: {'limit': _staffReviewPageSize, 'after': ?after?._id},
-      parse: (data) {
+      parse: (data, _) {
         final response = _staffReviewFields(data, const {
           'schoolId',
           'yearId',
@@ -183,7 +227,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
     );
   }
 
-  Future<StaffReviewPointers> staffReportReviewStatus(
+  Future<StaffReportReviewObservation> staffReportReviewStatus(
     SchoolMembership school,
     StaffReviewCohort cohort,
     StaffReviewLearner learner, {
@@ -200,7 +244,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
       '${cohort._position.$1}/classes/${cohort._position.$2}/students/'
       '${learner._id}/report-review-status',
       cancel,
-      parse: (data) {
+      parse: (data, allowed) {
         final response = _staffReviewFields(data, const {
           'schoolId',
           'yearId',
@@ -214,7 +258,7 @@ extension StaffReportReviewDirectory on SchoolDirectory {
           'releasedVersion',
         });
         _checkStaffReviewIdentity(response, school, cohort);
-        _id(response, 'cardId');
+        final card = _id(response, 'cardId');
         if (_id(response, 'studentId') != learner._id) throw _invalid;
         final draft = _staffReviewVersion(response['currentDraftVersion']);
         final revision = _staffReviewVersion(
@@ -231,12 +275,79 @@ extension StaffReportReviewDirectory on SchoolDirectory {
             (released != null && released > draft)) {
           throw _invalid;
         }
-        return (
+        return StaffReportReviewObservation._(learner, card, (
           draft: draft,
           revision: revision,
           approved: approved,
           released: released,
-        );
+        ), allowed);
+      },
+    );
+  }
+
+  Future<bool> checkStaffReportReviewIntent(
+    SchoolMembership school,
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected,
+    StaffReportReviewIntent intent, {
+    required CancelToken cancel,
+  }) async {
+    final scope = _staffReviewScope(school);
+    if (cohort._scope != scope ||
+        !identical(learner._cohort, cohort) ||
+        !identical(selected._learner, learner) ||
+        !selected.checkableIntents.contains(intent)) {
+      throw _forbidden;
+    }
+    final path =
+        '/api/v1/schools/${school.id}/academic-years/${cohort._year}/terms/'
+        '${cohort._position.$1}/classes/${cohort._position.$2}/students/'
+        '${learner._id}/report-review-status/preflight';
+    return _readStaffReview(
+      school,
+      scope,
+      path,
+      cancel,
+      exactIntent: _StaffReportIntentRead(path, intent, selected),
+      parse: (data, _) {
+        final response = _staffReviewFields(data, const {
+          'schoolId',
+          'yearId',
+          'termId',
+          'classId',
+          'studentId',
+          'cardId',
+          'currentDraftVersion',
+          'reviewRevision',
+          'intent',
+          'observedState',
+        });
+        _checkStaffReviewIdentity(response, school, cohort);
+        final pointers = selected.pointers;
+        if (_id(response, 'studentId') != learner._id ||
+            _id(response, 'cardId') != selected._card ||
+            response['intent'] != intent._wire ||
+            _staffReviewVersion(response['currentDraftVersion']) !=
+                pointers.draft ||
+            _staffReviewVersion(response['reviewRevision'], min: 0) !=
+                pointers.revision) {
+          throw _invalid;
+        }
+        final matched = switch (response['observedState']) {
+          'MATCHES_RECORDED_STATE' => true,
+          'DOES_NOT_MATCH_RECORDED_STATE' => false,
+          _ => throw _invalid,
+        };
+        final agrees = switch (intent) {
+          StaffReportReviewIntent.approval =>
+            pointers.approved != pointers.draft,
+          StaffReportReviewIntent.release =>
+            pointers.approved == pointers.draft &&
+                pointers.released != pointers.draft,
+        };
+        if (matched != agrees) throw _invalid;
+        return matched;
       },
     );
   }
@@ -247,7 +358,8 @@ extension StaffReportReviewDirectory on SchoolDirectory {
     String path,
     CancelToken cancel, {
     Map<String, Object>? query,
-    required T Function(Object?) parse,
+    _StaffReportIntentRead? exactIntent,
+    required T Function(Object?, Set<String>) parse,
   }) async {
     void ensureCurrent() {
       if (_session.phase != SessionPhase.signedIn ||
@@ -270,15 +382,17 @@ extension StaffReportReviewDirectory on SchoolDirectory {
       );
       ensureCurrent();
       if (request.isCancelled) throw _unavailable;
-      final grants = school.permissions;
-      if (!current.any(
-        (member) =>
-            member.id == school.id &&
-            ((grants.contains('reports.cards.approve') &&
-                    member.permissions.contains('reports.cards.approve')) ||
-                (grants.contains('reports.cards.publish') &&
-                    member.permissions.contains('reports.cards.publish'))),
-      )) {
+      final allowed = <String>{
+        for (final member in current)
+          if (member.id == school.id)
+            for (final intent in StaffReportReviewIntent.values)
+              if (school.permissions.contains(intent._permission) &&
+                  member.permissions.contains(intent._permission))
+                intent._permission,
+      };
+      final permission = exactIntent?.intent._permission;
+      if (allowed.isEmpty ||
+          (permission != null && !allowed.contains(permission))) {
         throw _forbidden;
       }
       final result = await _read<T>(
@@ -290,10 +404,11 @@ extension StaffReportReviewDirectory on SchoolDirectory {
         requireCompleteResponse: true,
         requirePrivateNoStore: true,
         requireExactUtf8JsonMediaType: true,
+        exactStaffReportIntent: exactIntent,
         parse: (data) {
           ensureCurrent();
           if (data is! String) throw _invalid;
-          return parse(_decodeStaffReview(data));
+          return parse(_decodeStaffReview(data), Set.unmodifiable(allowed));
         },
       );
       ensureCurrent();

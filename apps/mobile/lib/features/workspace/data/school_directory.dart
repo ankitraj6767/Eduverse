@@ -841,9 +841,20 @@ class SchoolDirectory {
     bool requireJsonMediaType = false,
     bool requireExactUtf8JsonMediaType = false,
     ExactReleasedReportRead? exactReleasedReport,
+    _StaffReportIntentRead? exactStaffReportIntent,
     required T Function(Object?) parse,
   }) async {
     if (exactReleasedReport != null && exactReleasedReport.path != path) {
+      throw _invalid;
+    }
+    if (exactStaffReportIntent != null &&
+        (exactStaffReportIntent.path != path ||
+            exactReleasedReport != null ||
+            retryUnauthorized ||
+            !requireCompleteResponse ||
+            !requirePrivateNoStore ||
+            !requireExactUtf8JsonMediaType ||
+            rawJsonByteLimit == null)) {
       throw _invalid;
     }
     void checkPrivateNoStore(Response<Object?> response) {
@@ -914,6 +925,7 @@ class SchoolDirectory {
           followRedirects: false,
           headers: {
             ...?exactReleasedReport?.headers,
+            ...?exactStaffReportIntent?.headers,
             'Authorization': 'Bearer ${lease.token}',
             'Accept': 'application/json',
             'Cache-Control': 'no-store',

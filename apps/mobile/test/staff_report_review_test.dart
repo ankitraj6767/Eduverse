@@ -67,6 +67,24 @@ Map<String, Object?> _recorded(int n) => {
   'releasedVersion': null,
 };
 
+String _preflight(int n) => '${_status(n)}/preflight';
+
+Map<String, Object?> _intentEvidence(
+  int n,
+  String intent, {
+  bool matches = true,
+}) => {
+  ..._scope,
+  'studentId': _learner(n),
+  'cardId': _recorded(n)['cardId'],
+  'currentDraftVersion': 4,
+  'reviewRevision': 5,
+  'intent': intent,
+  'observedState': matches
+      ? 'MATCHES_RECORDED_STATE'
+      : 'DOES_NOT_MATCH_RECORDED_STATE',
+};
+
 class _PrivateAdapter extends DirectoryAdapter {
   _PrivateAdapter(super.reply);
   bool validPrivate = true;
@@ -162,6 +180,10 @@ void main() {
             _page(List.generate(15, (i) => i + 1)),
           ),
           _ when r.path == _status(16) => (200, _recorded(16)),
+          _ when r.path == _preflight(16) => (
+            200,
+            _intentEvidence(16, 'APPROVE'),
+          ),
           _ => (404, null),
         },
       );
@@ -182,6 +204,36 @@ void main() {
       expect(find.text('Approved version'), findsOneWidget);
       expect(find.text(_learner(16)), findsNothing);
       expect(find.text('Publish'), findsNothing);
+      expect(
+        adapter.reviewRequests.where((r) => r.path.endsWith('/preflight')),
+        isEmpty,
+      );
+      await tapVisible(tester, 'Check recorded approval state');
+      expect(adapter.reviewRequests.last.path, _preflight(16));
+      expect(
+        adapter.reviewRequests.last.headers,
+        containsPair('X-Eduverse-Report-Review-Intent', 'APPROVE'),
+      );
+      expect(
+        adapter.reviewRequests.last.headers,
+        containsPair('X-Eduverse-Report-Card', _recorded(16)['cardId']),
+      );
+      expect(
+        adapter.reviewRequests.last.headers,
+        containsPair('X-Eduverse-Report-Version', '4'),
+      );
+      expect(
+        adapter.reviewRequests.last.headers,
+        containsPair('X-Eduverse-Review-Revision', '5'),
+      );
+      expect(find.text('Recorded approval state'), findsOneWidget);
+      expect(
+        find.textContaining('This does not approve or release'),
+        findsOneWidget,
+      );
+      expect(find.text('Check recorded release state'), findsNothing);
+      await tapVisible(tester, 'Back to recorded report status');
+      expect(adapter.reviewRequests.last.path, _status(16));
       await tapVisible(tester, 'Back to report learners');
       expect(adapter.reviewRequests.last.path, _learners);
       expect(
@@ -210,12 +262,15 @@ void main() {
       var learnerPage = _page([1]);
       var recheck = _recorded(1);
       var code = 200;
+      var intentPayload = _intentEvidence(1, 'RELEASE', matches: false);
+      var intentCode = 200;
       final adapter = _PrivateAdapter(
         (r) => switch (r.path) {
           membershipPath => (200, [_member(grant)]),
           _cohorts => (200, [_cohort()]),
           _learners => (200, learnerPage),
           _ when r.path == _status(1) => (code, recheck),
+          _ when r.path == _preflight(1) => (intentCode, intentPayload),
           _ => (404, null),
         },
       );
@@ -260,18 +315,57 @@ void main() {
         failure(DirectoryFailureKind.invalidResponse),
       );
       learnerPage = _page([1]);
-      Future<StaffReviewPointers> read() => directory.staffReportReviewStatus(
-        school,
-        cohort,
-        page.rows.single,
-        cancel: CancelToken(),
-      );
-      expect(await read(), (
+      Future<StaffReportReviewObservation> read() =>
+          directory.staffReportReviewStatus(
+            school,
+            cohort,
+            page.rows.single,
+            cancel: CancelToken(),
+          );
+      final observed = await read();
+      expect(observed.pointers, (
         draft: 4,
         revision: 5,
         approved: 3,
         released: null,
       ));
+      expect(observed.checkableIntents, [StaffReportReviewIntent.release]);
+      Future<bool> check(StaffReportReviewIntent intent) =>
+          directory.checkStaffReportReviewIntent(
+            school,
+            cohort,
+            page.rows.single,
+            observed,
+            intent,
+            cancel: CancelToken(),
+          );
+      await expectLater(
+        check(StaffReportReviewIntent.approval),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(
+        adapter.reviewRequests.where((r) => r.path == _preflight(1)),
+        isEmpty,
+      );
+      expect(await check(StaffReportReviewIntent.release), isFalse);
+      intentPayload = {...intentPayload, 'intent': 'APPROVE'};
+      await expectLater(
+        check(StaffReportReviewIntent.release),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      intentPayload = {
+        ..._intentEvidence(1, 'RELEASE', matches: false),
+        'reviewRevision': 6,
+      };
+      await expectLater(
+        check(StaffReportReviewIntent.release),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      intentCode = 409;
+      await expectLater(
+        check(StaffReportReviewIntent.release),
+        failure(DirectoryFailureKind.unavailable),
+      );
       recheck = {...recheck, 'studentId': _learner(2)};
       await expectLater(read(), failure(DirectoryFailureKind.invalidResponse));
       recheck = _recorded(1);
@@ -292,6 +386,10 @@ void main() {
       grant =
           _approve; // An unrelated newly held role cannot replace the visit's grant.
       await expectLater(read(), failure(DirectoryFailureKind.forbidden));
+      await expectLater(
+        check(StaffReportReviewIntent.release),
+        failure(DirectoryFailureKind.forbidden),
+      );
       expect(adapter.reviewRequests, hasLength(dispatched));
     },
   );
@@ -339,4 +437,61 @@ void main() {
       expect(find.text('Example learner 1'), findsNothing);
     },
   );
+
+  testWidgets('literal intent denial and late result never retain evidence', (
+    tester,
+  ) async {
+    var replyStatus = 200;
+    Completer<(int, Object?)>? pending;
+    final adapter = _PrivateAdapter((r) {
+      if (r.path == _preflight(1)) {
+        final wait = pending;
+        if (wait != null) return wait.future;
+        return (replyStatus, _intentEvidence(1, 'RELEASE', matches: false));
+      }
+      if (r.path == _status(1)) return (200, _recorded(1));
+      return switch (r.path) {
+        membershipPath => (200, [_member(_publish)]),
+        _cohorts => (200, [_cohort()]),
+        _learners => (200, _page([1])),
+        _ => (404, null),
+      };
+    });
+    await mount(tester, adapter);
+    await tapVisible(tester, _tile);
+    await tapVisible(tester, 'Example class · B');
+    await tapVisible(tester, 'Example learner 1');
+    expect(find.text('Check recorded approval state'), findsNothing);
+    await tapVisible(tester, 'Check recorded release state');
+    expect(find.text('Recorded release state'), findsOneWidget);
+    expect(find.textContaining('does not match this check'), findsOneWidget);
+    await tapVisible(tester, 'Back to recorded report status');
+    replyStatus = 403;
+    await tapVisible(tester, 'Check recorded release state');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.textContaining('does not match this check'), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    await tapVisible(tester, 'Back to recorded report status');
+    pending = Completer<(int, Object?)>();
+    final check = find.text('Check recorded release state').hitTestable();
+    for (var step = 0; step < 35 && check.evaluate().isEmpty; step++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -150));
+      await tester.pumpAndSettle();
+    }
+    expect(check, findsOneWidget);
+    await tester.tap(check);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(adapter.reviewRequests.last.path, _preflight(1));
+    session.suspendProtectedReads();
+    await tester.pump();
+    pending.complete((200, _intentEvidence(1, 'RELEASE', matches: false)));
+    await tester.pumpAndSettle();
+    expect(find.text('Recorded release state'), findsNothing);
+    expect(find.text('Example learner 1'), findsNothing);
+    expect(
+      adapter.reviewRequests.where((r) => r.path == _preflight(1)),
+      hasLength(3),
+    );
+  });
 }
