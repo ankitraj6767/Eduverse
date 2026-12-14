@@ -63,6 +63,19 @@ enum StaffReportReviewIntent {
   final String label;
 }
 
+/// An in-memory comparison point, not access authority.
+final class StaffReportReviewContinuity {
+  const StaffReportReviewContinuity._(
+    this._learner,
+    this._card,
+    this._pointers,
+  );
+
+  final StaffReviewLearner _learner;
+  final String _card;
+  final StaffReviewPointers _pointers;
+}
+
 final class StaffReportReviewObservation {
   const StaffReportReviewObservation._(
     this._learner,
@@ -74,6 +87,24 @@ final class StaffReportReviewObservation {
   final String _card;
   final StaffReviewPointers pointers;
   final Set<String> _allowed;
+
+  StaffReportReviewContinuity? continuationOf(
+    StaffReportReviewContinuity? previous,
+  ) {
+    if (previous != null) {
+      final prior = previous._pointers;
+      if (!identical(_learner, previous._learner) ||
+          _card != previous._card ||
+          pointers.draft < prior.draft ||
+          pointers.revision < prior.revision ||
+          (pointers.revision == prior.revision &&
+              (pointers.approved != prior.approved ||
+                  pointers.released != prior.released))) {
+        return null;
+      }
+    }
+    return StaffReportReviewContinuity._(_learner, _card, pointers);
+  }
 
   bool get canPreviewDraft =>
       _allowed.contains(StaffReportReviewIntent.approval._permission);

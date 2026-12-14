@@ -20,6 +20,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   ({StaffReportReviewObservation status, StaffReportReviewIntent intent})?
   _check;
   StaffReportReviewObservation? _draftPreview;
+  StaffReportReviewContinuity? _statusContinuity;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
   late final int _generation;
@@ -46,6 +47,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     setState(() {
       _check = null;
       _draftPreview = null;
+      _statusContinuity = null;
       _learner = null;
       _cohort = null;
       _learnerPosition = null;
@@ -68,6 +70,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         _check = null;
       } else if (_learner != null) {
         _learner = null;
+        _statusContinuity = null;
       } else {
         _cohort = null;
         _learnerPosition = null;
@@ -265,7 +268,12 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
                 title: Text(row.displayName),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
-                  if (current()) setState(() => _learner = row);
+                  if (current()) {
+                    setState(() {
+                      _statusContinuity = null;
+                      _learner = row;
+                    });
+                  }
                 },
               ),
             );
@@ -276,14 +284,33 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   }
 
   Widget _status(StaffReviewCohort cohort, StaffReviewLearner learner) {
+    final school = widget.school;
+    final runtime = widget.runtime;
     return _WorkspacePager<StaffReportReviewObservation, Never>(
       key: ObjectKey(learner),
-      load: (_, cancel) => widget.runtime.directory.staffReportReviewStatus(
-        widget.school,
-        cohort,
-        learner,
-        cancel: cancel,
-      ),
+      load: (_, cancel) async {
+        final observed = await runtime.directory.staffReportReviewStatus(
+          school,
+          cohort,
+          learner,
+          cancel: cancel,
+        );
+        if (!mounted ||
+            !_current ||
+            cancel.isCancelled ||
+            !identical(widget.school, school) ||
+            !identical(widget.runtime, runtime) ||
+            !identical(_cohort, cohort) ||
+            !identical(_learner, learner)) {
+          throw const DirectoryFailure(DirectoryFailureKind.forbidden);
+        }
+        final next = observed.continuationOf(_statusContinuity);
+        if (next == null) {
+          throw const DirectoryFailure(DirectoryFailureKind.invalidResponse);
+        }
+        _statusContinuity = next;
+        return observed;
+      },
       signOut: _session.signOut,
       errorTitle: 'Report review status could not be loaded',
       content: (observed, _, refresh, _) {

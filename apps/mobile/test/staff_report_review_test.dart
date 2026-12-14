@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Offset, Scrollable;
+import 'package:material_ui/material_ui.dart' show ListTile, Offset, Scrollable;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -196,6 +196,124 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('same report refresh cannot resurrect older published pointers', (
+    tester,
+  ) async {
+    var firstStatus = {
+      ..._recorded(1),
+      'approvedVersion': 4,
+      'releasedVersion': 4,
+    };
+    var responseStatus = 200;
+    final adapter = _PrivateAdapter((r) {
+      if (r.path == _status(1)) return (responseStatus, firstStatus);
+      if (r.path == _status(2)) {
+        return (
+          200,
+          {..._recorded(2), 'cardId': '423c6ab4-de21-4e03-97ba-738c56d16d1a'},
+        );
+      }
+      if (r.path == _draftPreview(1)) {
+        return (
+          200,
+          {..._draftEvidence(1), 'currentDraftVersion': 5, 'reviewRevision': 6},
+        );
+      }
+      return switch (r.path) {
+        membershipPath => (200, [_member(_approve)]),
+        _cohorts => (200, [_cohort()]),
+        _learners => (200, _page([1, 2])),
+        _ => (404, null),
+      };
+    });
+    Finder value(String title, String expected) => find.descendant(
+      of: find.ancestor(of: find.text(title), matching: find.byType(ListTile)),
+      matching: find.text(expected),
+    );
+    void expectUnavailable() {
+      expect(
+        find.text('Report review status could not be loaded'),
+        findsOneWidget,
+      );
+      expect(find.text('Current draft version'), findsNothing);
+      expect(find.text('Released version'), findsNothing);
+      expect(find.text('Preview saved draft'), findsNothing);
+      expect(find.text('Check recorded approval state'), findsNothing);
+    }
+
+    await mount(tester, adapter);
+    await tapVisible(tester, _tile);
+    await tapVisible(tester, 'Example class · B');
+    await tapVisible(tester, 'Example learner 1');
+    expect(value('Released version', '4'), findsOneWidget);
+
+    // A new draft does not rewrite already recorded approval/publication.
+    firstStatus = {...firstStatus, 'currentDraftVersion': 5};
+    await tapVisible(tester, 'Refresh report review status');
+    expect(value('Current draft version', '5'), findsOneWidget);
+    expect(value('Released version', '4'), findsOneWidget);
+
+    firstStatus = {...firstStatus, 'reviewRevision': 6, 'approvedVersion': 5};
+    await tapVisible(tester, 'Refresh report review status');
+    expect(value('Approved version', '5'), findsOneWidget);
+    expect(value('Released version', '4'), findsOneWidget);
+    final beforeWithdrawal = firstStatus;
+    await tapVisible(tester, 'Preview saved draft');
+    expect(find.text('Synthetic quarterly draft'), findsOneWidget);
+    firstStatus = {
+      ...firstStatus,
+      'reviewRevision': 7,
+      'releasedVersion': null,
+    };
+    final afterWithdrawal = firstStatus;
+    await tapVisible(tester, 'Back to recorded report status');
+    expect(value('Released version', 'Not recorded'), findsOneWidget);
+
+    firstStatus = beforeWithdrawal;
+    await tapVisible(tester, 'Refresh report review status');
+    expectUnavailable();
+
+    for (final response in [
+      {...afterWithdrawal, 'releasedVersion': 4},
+      {
+        ...afterWithdrawal,
+        'reviewRevision': 8,
+        'currentDraftVersion': 4,
+        'approvedVersion': 4,
+      },
+      {...afterWithdrawal, 'cardId': '01ed0b4f-f57d-4f1d-a400-99ea85d85b98'},
+    ]) {
+      firstStatus = response;
+      await tapVisible(tester, 'Try again');
+      expectUnavailable();
+    }
+
+    firstStatus = {
+      ...afterWithdrawal,
+      'reviewRevision': 8,
+      'releasedVersion': 5,
+    };
+    await tapVisible(tester, 'Try again');
+    expect(value('Released version', '5'), findsOneWidget);
+    responseStatus = 403;
+    await tapVisible(tester, 'Refresh report review status');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text('Released version'), findsNothing);
+    await tapVisible(tester, 'Back to report learners');
+    await tapVisible(tester, 'Example learner 2');
+    expect(value('Current draft version', '4'), findsOneWidget);
+    expect(value('Released version', 'Not recorded'), findsOneWidget);
+    expect(
+      adapter.reviewRequests.where((r) => r.path == _status(2)),
+      hasLength(1),
+    );
+    expect(
+      adapter.reviewRequests.where((r) => r.path == _draftPreview(1)),
+      hasLength(1),
+    );
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 
   testWidgets(
     'assigned report review opens exact routes, pages and Back reread',
