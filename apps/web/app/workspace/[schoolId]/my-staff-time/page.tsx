@@ -4,8 +4,8 @@ import {notFound,redirect} from 'next/navigation';
 import {academicView} from '../../../../lib/academic-view';
 import {memberships} from '../../../../lib/api';
 import {key} from '../../../../lib/auth';
-import {ownStaffTimeCapability,ownStaffTimeDay} from '../../../../lib/my-staff-time-api';
-import {STAFF_TIME_SELF,oldestStaffTimeDay,staffTimeDateAllowed,staffTimeLocalClock,staffTimePath,staffTimeRecordedInterval,staffTimeQuery,staffTimeSchool,type StaffTimeAction} from '../../../../lib/my-staff-time-contracts';
+import {ownRecordedStaffTime,ownRecordedTimeUnavailable,ownStaffTimeCapability,ownStaffTimeDay} from '../../../../lib/my-staff-time-api';
+import {STAFF_TIME_SELF,oldestStaffTimeDay,staffTimeDateAllowed,staffTimeLocalClock,staffTimePath,staffTimeRecordedInterval,staffTimeQuery,staffTimeRecordedQuery,staffTimeSchool,type StaffTimeAction} from '../../../../lib/my-staff-time-contracts';
 import {ownStaffTimeSession} from '../../../../lib/my-staff-time-session';
 import {sealOwnStaffTime} from '../../../../lib/my-staff-time-ticket';
 import {HomeworkFrame} from '../homework/frame';
@@ -25,8 +25,14 @@ export default async function MyStaffTimePage({params,searchParams}:{
   if(!session)redirect('/workspace');
   const school=(await academicView(memberships(session.token))).find((entry)=>entry.id===selectedSchool.data);
   if(!school?.permissions.includes(STAFF_TIME_SELF))notFound();
+  const raw=await searchParams;
+  if(raw.view==='recorded'||(Array.isArray(raw.view)&&raw.view.includes('recorded'))){
+    const recorded=staffTimeRecordedQuery.safeParse(raw);
+    if(!recorded.success)notFound();
+    return recordedStaffTimePage(school,session.token,recorded.data.day);
+  }
   const caps=await academicView(ownStaffTimeCapability(session.token,school.id));
-  const query=staffTimeQuery.safeParse(await searchParams);
+  const query=staffTimeQuery.safeParse(raw);
   const day=query.success?(query.data.day??caps.schoolToday):null;
   const allowed=!!day&&staffTimeDateAllowed(day,caps.schoolToday);
   const current=day===caps.schoolToday;
@@ -56,6 +62,7 @@ export default async function MyStaffTimePage({params,searchParams}:{
           <button type="submit" className="button secondary">Show my record</button>
           {!current&&<a href={root} className="button secondary">Show today</a>}
         </form>}
+      <a href={root+'?view=recorded'} className="button secondary">Find recorded school dates</a>
       {!allowed&&<p role="alert" className="alert">Choose an exact date within the school’s 30-day history window.</p>}
     </section>
     {allowed&&day&&<section className="panel" aria-labelledby="time-own">
@@ -79,5 +86,34 @@ export default async function MyStaffTimePage({params,searchParams}:{
       </>}
     </section>}
     {ticket&&action&&day&&<StaffTimeReview ticket={ticket} action={action} day={day} timezone={caps.timezone}/>}
+  </HomeworkFrame>;
+}
+
+async function recordedStaffTimePage(school:{id:string;displayName:string},token:string,day?:string){
+  const root=staffTimePath(school.id),list=root+'?view=recorded';
+  const data=await academicView(ownRecordedStaffTime(token,school.id,day)).catch((cause:unknown)=>{
+    if(ownRecordedTimeUnavailable(cause))return null;
+    throw cause;
+  });
+  return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school workspace" title="My staff time">
+    <RevalidatePrivatePage/>
+    <section className="panel" aria-labelledby="time-recorded">
+      <h2 id="time-recorded">{day?'Recorded school-day entry':'Recorded school dates'}</h2>
+      {!data?<p role="alert">The recorded {day?'entry':'dates'} could not be verified.</p>:data.record?<>
+        <p>Read-only entry for <time dateTime={data.record.day}>{data.record.day}</time>.</p>
+        <p>Recorded timezone: {data.record.timezone}.</p>
+        <dl className={styles.times}>
+          <div><dt>Check-in</dt><dd><time dateTime={data.record.checkedInAt}>{staffTimeLocalClock(data.record.checkedInAt,data.record.timezone)}</time></dd></div>
+          <div><dt>Check-out</dt><dd>{data.record.checkedOutAt
+            ? <time dateTime={data.record.checkedOutAt}>{staffTimeLocalClock(data.record.checkedOutAt,data.record.timezone)}</time>:'Not recorded'}</dd></div>
+        </dl>
+      </>:<>
+        <p>Only school dates with a recorded check-in are shown.</p>
+        {data.days.length===0?<p>No check-in dates are recorded in this window.</p>:
+          <ul>{data.days.map((date)=><li key={date}><a href={list+'&day='+encodeURIComponent(date)}><time dateTime={date}>{date}</time></a></li>)}</ul>}
+      </>}
+      {!data&&<p><a href={day?list+'&day='+encodeURIComponent(day):list}>Retry the same read</a></p>}
+      <p><a href={day?list:root}>{day?'Back to recorded dates':'Back to staff time'}</a></p>
+    </section>
   </HomeworkFrame>;
 }

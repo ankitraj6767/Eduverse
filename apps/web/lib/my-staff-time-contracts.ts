@@ -53,6 +53,9 @@ export function staffTimeRecordedInterval(record:Pick<z.output<typeof staffTimeR
 }
 
 export const staffTimeReceipt=z.strictObject({id:z.uuid(),operationId:z.uuid(),day:staffTimeDate,action:staffTimeAction,occurredAt:instant});
+export const staffTimeRecordedQuery=z.strictObject({view:z.literal('recorded'),day:staffTimeDate.optional()});
+export const staffTimeRecordedDates=z.strictObject({schoolToday:staffTimeDate,days:z.array(staffTimeDate).max(31)})
+  .refine(({schoolToday,days})=>days.every((day,index)=>staffTimeDateAllowed(day,schoolToday)&&(index===0||day<days[index-1]!)));
 export const staffTimeQuery=z.strictObject({day:staffTimeDate.optional()});
 export const staffTimeAttempt=z.strictObject({
   school:staffTimeSchool,day:staffTimeDate,timezone:staffTimeZone,action:staffTimeAction,operationId:z.uuid(),entry:z.uuid().nullable(),

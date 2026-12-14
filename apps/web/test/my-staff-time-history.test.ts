@@ -17,9 +17,11 @@ const school='b472777a-9863-43c1-bb19-000000000001',entry='b472777a-9863-43c1-bb
 const api='/api/v1/schools/'+school+'/my-staff-time',root='/workspace/'+school+'/my-staff-time';
 const denied=new Error('Synthetic not found');
 
-const cap=(schoolToday=today,zone=timezone)=>Response.json({enabled:true,schoolToday,timezone:zone});
-async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=cap}:{
-  hasGrant?:boolean;clock?:()=>Response;
+const privateHeaders={'cache-control':'no-store'};
+const cap=(schoolToday=today,zone=timezone)=>Response.json({enabled:true,schoolToday,timezone:zone},{headers:privateHeaders});
+const recorded=(days:string[]=[],schoolToday=today)=>Response.json({schoolToday,days},{headers:privateHeaders});
+async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=cap,recordedResponse}:{
+  hasGrant?:boolean;clock?:()=>Response;recordedResponse?:()=>Response;
 }={}){
   const env={EDUVERSE_API_ORIGIN:origin,EDUVERSE_WEB_ORIGIN:'https://eduverse.example',
     EDUVERSE_SESSION_KEY:Buffer.alloc(32,65).toString('base64url')};
@@ -38,6 +40,10 @@ async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=c
     if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
       permissions:hasGrant?['staff_time.self']:[]}]);
     if(url.pathname===api+'/capabilities')return capReads++===0?cap():clock();
+    if(url.pathname===api+'/recorded-days'){
+      assert.ok(recordedResponse,'No eager recorded-dates request is allowed.');
+      return recordedResponse();
+    }
     assert.ok(url.pathname.startsWith(api+'/days/'));
     return dayResponse(url.pathname.slice((api+'/days/').length));
   };
@@ -62,10 +68,13 @@ async function fixture(dayResponse:(day:string)=>Response,{hasGrant=true,clock=c
     return mod.exports;
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/my-staff-time/page.tsx')) as typeof import('../app/workspace/[schoolId]/my-staff-time/page.tsx');
-  return {calls,async render(day?:string){
+  async function renderQuery(query:Record<string,string|string[]|undefined>){
     calls.length=0;capReads=0;
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(day===undefined?{}:{day})}));
-  }};
+    return renderToStaticMarkup(await route.default({
+      params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query),
+    }));
+  }
+  return {calls,renderQuery,render:(day?:string)=>renderQuery(day===undefined?{}:{day})};
 }
 const reads=[member,api+'/capabilities'];
 const dayRead=(day:string)=>[...reads,api+'/days/'+day];
@@ -208,4 +217,98 @@ test('only an authorized complete pair shows an interval; open records do not im
   const wrongDate=await fixture(()=>Response.json({id:entry,day:today,timezone,state:'CLOSED',
     checkedInAt:today+'T08:30:00Z',checkedOutAt:today+'T09:30:00Z'}));
   await assert.rejects(wrongDate.render(oldest),/Unexpected own time date/);
+});
+
+const listRead=[...reads,api+'/recorded-days',api+'/capabilities'];
+const recordedQuery={view:'recorded'};
+const exact=(day:string)=>Response.json({
+  id:entry,day,timezone:recordZone,state:'OPEN',checkedInAt:day+'T08:30:00Z',checkedOutAt:null,
+},{headers:privateHeaders});
+
+test('only a deliberate recorded dates link reveals date keys without details or write controls',async()=>{
+  const f=await fixture(day=>{
+    assert.equal(day,today);
+    return Response.json({id:entry,day,timezone,state:'OPEN',checkedInAt:day+'T08:30:00Z',checkedOutAt:null});
+  },{recordedResponse:()=>recorded([today,oldest])});
+  const normal=await f.render(today);
+  assert.match(normal,/Find recorded school dates/);
+  assert.match(normal,/Synthetic review: CHECK_OUT/);
+  assert.deepEqual(f.calls,currentReviewReads);
+  const html=await f.renderQuery(recordedQuery);
+  assert.match(html,/Recorded school dates/);
+  assert.match(html,/Only school dates with a recorded check-in/);
+  assert.ok(html.includes(root+'?view=recorded&amp;day='+today));
+  assert.ok(html.includes(root+'?view=recorded&amp;day='+oldest));
+  assert.doesNotMatch(html,/Synthetic review|Recorded timezone|08:30:00|CHECK_IN/);
+  assert.deepEqual(f.calls,listRead);
+});
+
+test('a listed today opens only the exact own record and stays read-only',async()=>{
+  const f=await fixture(day=>{
+    assert.equal(day,today);
+    return exact(day);
+  },{recordedResponse:()=>recorded([today,oldest])});
+  const html=await f.renderQuery({...recordedQuery,day:today});
+  assert.match(html,/Read-only entry/);
+  assert.match(html,/Recorded timezone: Europe\/London/);
+  assert.match(html,/Back to recorded dates/);
+  assert.doesNotMatch(html,/Synthetic review|Check the current school date/);
+  assert.deepEqual(f.calls,[...reads,api+'/recorded-days',api+'/days/'+today,api+'/capabilities']);
+  const forged=await f.renderQuery({...recordedQuery,day:'2026-11-26'});
+  assert.match(forged,/The recorded entry could not be verified/);
+  assert.match(forged,/Retry the same read/);
+  assert.doesNotMatch(forged,/Synthetic review|Recorded timezone|08:30:00|No check-in/);
+  assert.deepEqual(f.calls,[...reads,api+'/recorded-days']);
+  await assert.rejects(f.renderQuery({...recordedQuery,view:['recorded','other']}),err=>err===denied);
+  assert.deepEqual(f.calls,[member]);
+});
+
+test('empty is explicit while invalid, public, partial or stale responses reveal no dates',async()=>{
+  const noDetails=()=>assert.fail('Unverified list must not read detail.');
+  const empty=await fixture(noDetails,{recordedResponse:()=>recorded()});
+  assert.match(await empty.renderQuery(recordedQuery),/No check-in dates are recorded in this window/);
+  assert.deepEqual(empty.calls,listRead);
+  const sample=JSON.stringify({schoolToday:today,days:[oldest]});
+  for(const make of [
+    ()=>new Response(sample,{headers:{'content-type':'application/json'}}),
+    ()=>new Response(sample,{headers:{'content-type':'application/json','cache-control':'public, no-store'}}),
+    ()=>new Response(sample,{headers:{'content-type':'application/json, text/plain',...privateHeaders}}),
+    ()=>new Response(sample,{headers:{'content-type':'application/json','content-range':'bytes 0-1/2',...privateHeaders}}),
+    ()=>new Response(sample,{status:206,headers:{'content-type':'application/json',...privateHeaders}}),
+    ()=>new Response(sample+' '.repeat(1024),{headers:{'content-type':'application/json',...privateHeaders}}),
+    ()=>new Response('{"schoolToday":"'+today+'","days":[],"days":["'+oldest+'"]}',{
+      headers:{'content-type':'application/json',...privateHeaders},
+    }),
+    ()=>recorded([oldest,today]),
+    ()=>recorded([oldest,oldest]),
+    ()=>recorded(['2026-10-27']),
+    ()=>recorded([oldest],'2026-11-28'),
+    ()=>new Response(null,{status:409}),
+  ]){
+    const f=await fixture(noDetails,{recordedResponse:make});
+    const html=await f.renderQuery(recordedQuery);
+    assert.match(html,/The recorded dates could not be verified/);
+    assert.doesNotMatch(html,/No check-in|2026-10-28|Retry.*Review|Synthetic review|Recorded timezone/);
+    assert.deepEqual(f.calls,[...reads,api+'/recorded-days']);
+  }
+});
+
+test('no grant, native denial or a changed final clock never renders the previous date or entry',async()=>{
+  const noDetails=()=>assert.fail('Denied list must not read detail.');
+  const ungranted=await fixture(noDetails,{hasGrant:false,recordedResponse:()=>recorded([oldest])});
+  await assert.rejects(ungranted.renderQuery(recordedQuery),err=>err===denied);
+  assert.deepEqual(ungranted.calls,[member]);
+  for(const status of [401,403,404]){
+    const rejected=await fixture(noDetails,{recordedResponse:()=>new Response(null,{status})});
+    await assert.rejects(rejected.renderQuery(recordedQuery),err=>err===denied);
+    assert.deepEqual(rejected.calls,[...reads,api+'/recorded-days']);
+    const late=await fixture(exact,{recordedResponse:()=>recorded([today]),clock:()=>new Response(null,{status})});
+    await assert.rejects(late.renderQuery({...recordedQuery,day:today}),err=>err===denied);
+    assert.deepEqual(late.calls,[...reads,api+'/recorded-days',api+'/days/'+today,api+'/capabilities']);
+  }
+  const changed=await fixture(exact,{recordedResponse:()=>recorded([today]),clock:()=>cap(today,recordZone)});
+  const html=await changed.renderQuery({...recordedQuery,day:today});
+  assert.match(html,/The recorded entry could not be verified/);
+  assert.doesNotMatch(html,/Recorded timezone|08:30:00|Synthetic review|No check-in/);
+  assert.deepEqual(changed.calls,[...reads,api+'/recorded-days',api+'/days/'+today,api+'/capabilities']);
 });
