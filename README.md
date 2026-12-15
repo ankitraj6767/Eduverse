@@ -27,7 +27,6 @@ Create a synthetic local user in the imported Keycloak realm and find the user's
 ```sh
 docker compose exec -T postgres psql -U edu_migrate -d eduverse \
   -v ON_ERROR_STOP=1 -v registrar_subject=YOUR_SYNTHETIC_USER_SUB < infra/postgres/demo-school.sql
-curl http://localhost:8080/api/v1/public/schools/cedar-school
 ```
 
 Never use real student data in this setup. See [testing](docs/TESTING.md), [architecture](docs/ARCHITECTURE.md), [security](docs/SECURITY.md), and [deployment gates](docs/DEPLOYMENT.md).
@@ -35,6 +34,8 @@ Never use real student data in this setup. See [testing](docs/TESTING.md), [arch
 ### Web and mobile
 
 Use the loopback-only commands in the [web workspace setup](apps/web/README.md) for a private local demo; the Next.js default is not loopback-only. See [Flutter setup](apps/mobile/README.md) for its separate requirements. Do not treat the local realm configuration or demo fixtures as production infrastructure.
+
+Once the local services are already running, use the [read-only local smoke check](docs/LOCAL_DEMO_SMOKE.md). It does not start anything or verify sign-in.
 
 ### Optional local tenant provisioning
 
