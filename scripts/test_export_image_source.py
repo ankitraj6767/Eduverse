@@ -242,6 +242,15 @@ class ExportTest(unittest.TestCase):
         self.assertIn("external FROM source", plan["blockers"][0])
         self.assertNotIn("proposed_build_argvs", plan)
 
+    def test_malformed_pinned_repository_blocks_build_plan(self):
+        invalid = "registry.example.test/stage/edu..verse:fixture@sha256:" + "d" * 64
+        self.frozen_recipes(extra=f"FROM {invalid} AS final\n")
+        run = self.run_export(verify=True, platform="linux/amd64")
+        self.assertEqual(run.returncode, 1)
+        plan = json.loads(run.stdout)
+        self.assertIn("external FROM source", plan["blockers"][0])
+        self.assertNotIn("proposed_build_argvs", plan)
+
     def test_planning_requires_an_unchanged_verified_export(self):
         run = self.run_export(platform="linux/amd64")
         self.assertEqual(run.returncode, 2)

@@ -3,7 +3,12 @@ import hashlib
 import re
 
 PLATFORMS = ("linux/amd64", "linux/arm64")
-PIN = r"[a-z0-9][a-z0-9_./:-]*@sha256:[0-9a-f]{64}"
+# Docker Distribution repository components have internal separators only.
+COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+DOMAIN_LABEL = r"[a-z0-9]+(?:-+[a-z0-9]+)*"
+DOMAIN = rf"{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*"
+TAG = r"[a-z0-9_][a-z0-9_.-]{0,127}"
+PIN = rf"(?:{DOMAIN}(?::[0-9]+)?/)?{COMPONENT}(?:/{COMPONENT})*(?::{TAG})?@sha256:[0-9a-f]{{64}}"
 STAGE = r"[a-z][a-z0-9_.-]*"
 FROM = re.compile(r"(\S+)\s+AS\s+(" + STAGE + r")\Z", re.IGNORECASE)
 PARSER_DIRECTIVE = re.compile(r"^\s*#\s*(syntax|escape)\s*=\s*(.*?)\s*$", re.IGNORECASE)
