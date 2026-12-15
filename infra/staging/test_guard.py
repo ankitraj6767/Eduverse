@@ -156,6 +156,21 @@ class GuardTests(unittest.TestCase):
         self.env["STAGE_API_IMAGE"] = "registry.stage.example.org/eduverse/api:latest"
         self.rejected("STAGE_API_IMAGE")
 
+    def test_registry_port_range_for_both_images(self):
+        for key in ("STAGE_WEB_IMAGE", "STAGE_API_IMAGE"):
+            original = self.env[key]
+            registry, path = original.split("/", 1)
+            for port in (None, 1, 443, 65535, 0, 65536, 99999):
+                with self.subTest(image=key, port=port):
+                    host = registry if port is None else f"{registry}:{port}"
+                    self.env[key] = f"{host}/{path}"
+                    if port is None or 1 <= port <= 65535:
+                        self.validate()
+                    else:
+                        with patch.object(guard, "checked_file", side_effect=AssertionError("mount read")):
+                            self.rejected(f"{key}: registry port must be between 1 and 65535")
+            self.env[key] = original
+
     def test_plain_http_refused(self):
         self.env["STAGE_OIDC_ISSUER"] = "http://id.stage.example.org/realms/eduverse-synthetic"
         self.rejected("STAGE_OIDC_ISSUER")

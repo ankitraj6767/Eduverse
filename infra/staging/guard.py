@@ -23,7 +23,7 @@ KEYS = {
     "STAGE_OIDC_ISSUER", "STAGE_OIDC_CLIENT_ID", "STAGE_OIDC_AUDIENCE",
     "STAGE_DB_HOST", *FILES,
 }
-IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?:[:][0-9]{1,5})?/"
+IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?/"
                    r"[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*@sha256:(?P<hash>[0-9a-f]{64})")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -158,6 +158,9 @@ def validate(path):
         if (not image or not fqdn(image["registry"])
                 or len(set(image["hash"])) < 8):
             fail(key, "use a registry-qualified untagged image pinned to a reviewed SHA-256 digest")
+        port = image["port"]
+        if port is not None and not 1 <= int(port) <= 65535:
+            fail(key, "registry port must be between 1 and 65535")
     if env["STAGE_WEB_IMAGE"].split("@")[1] == env["STAGE_API_IMAGE"].split("@")[1]:
         fail("images", "expected separate reviewed web and API image digests")
 
