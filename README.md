@@ -18,6 +18,7 @@ export EDU_DB_URL=jdbc:postgresql://localhost:5432/eduverse
 export EDU_DB_USER=edu_app
 export EDU_MIGRATION_USER=edu_migrate
 export EDU_OIDC_ISSUER=http://localhost:8081/realms/eduverse
+export EDU_HTTP_BIND=127.0.0.1
 mvn -f apps/api/pom.xml spring-boot:run
 ```
 
@@ -33,7 +34,7 @@ Never use real student data in this setup. See [testing](docs/TESTING.md), [arch
 
 ### Web and mobile
 
-See [web workspace setup](apps/web/README.md) and [Flutter setup](apps/mobile/README.md). Do not treat the local realm configuration or demo fixtures as production infrastructure.
+Use the loopback-only commands in the [web workspace setup](apps/web/README.md) for a private local demo; the Next.js default is not loopback-only. See [Flutter setup](apps/mobile/README.md) for its separate requirements. Do not treat the local realm configuration or demo fixtures as production infrastructure.
 
 ### Optional local tenant provisioning
 

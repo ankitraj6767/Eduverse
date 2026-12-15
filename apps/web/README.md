@@ -1,6 +1,16 @@
 # Eduverse web
 
-Next.js public school pages and school workspace. Install dependencies with Node 24 and `npm ci`. Run `npm run dev`, or `npm run build && npm start`.
+Next.js public school pages and school workspace. For a private local demo, install dependencies with Node 24 and `npm ci`, then use one of these commands:
+
+```sh
+npm run dev -- --hostname 127.0.0.1
+# Or preview the production build only on this machine:
+npm run build && npm start -- --hostname 127.0.0.1
+```
+
+Both commands pass the explicit loopback address to Next.js. Open `http://localhost:3000` in the local browser: the bind address is `127.0.0.1`, but the imported Keycloak client's redirect origin is `http://localhost:3000`. Use fictional data only. These are local run commands, not staging or deployment instructions.
+
+When using the repository's root Compose file, set `EDUVERSE_OIDC_ISSUER=http://localhost:8081/realms/eduverse` in the copied Web `.env.local` before starting Web. Root Compose publishes Keycloak on host port `8081`, not the example's `8180`. Keep `EDUVERSE_API_ORIGIN=http://localhost:8080`, `EDUVERSE_WEB_ORIGIN=http://localhost:3000`, and `EDUVERSE_OIDC_CLIENT_ID=eduverse-web`. Use the same local client secret as the imported confidential client, generate a fresh Web session key, and keep `EDUVERSE_ALLOW_LOCAL_HTTP=1` only for this explicit loopback setup.
 
 Copy `.env.example` to `.env.local` and configure valid values. The Keycloak confidential client uses standard authorization-code flow, PKCE S256, and client secret Basic authentication. Register only the exact web origin's `/auth/callback` and `/workspace` as callback and post-logout URLs. Configure its access token audience for the Spring API. The API is the authorization authority. Never enable loopback HTTP in a deployed environment or place any of these settings under `NEXT_PUBLIC_`.
 
