@@ -46,11 +46,16 @@ production account, database, issuer, records, or credentials.
    mobile staging tests.
 4. **Configure real TLS, synthetic-only identity.** Use an approved issuer
    dedicated to staging, with usable trusted HTTPS discovery/JWKS, unique
-   synthetic subjects and a staging web confidential client. Allow the exact
-   callback `<STAGE_WEB_ORIGIN>/auth/callback`, no wildcards. Require PKCE,
-   validate the intended API audience, and test wrong issuer/audience and
-   cross-school denial. No development IDP, implicit login bypass, or DNS
-   setup is included.
+   synthetic subjects and a staging web confidential client. Register the exact
+   login callback `<STAGE_WEB_ORIGIN>/auth/callback` and, if the issuer
+   advertises an end-session endpoint, the exact post-logout redirect
+   `<STAGE_WEB_ORIGIN>/workspace`. Do not use wildcards, a loopback URL, or
+   the internal container name for either redirect. Verify sign-in and sign-out
+   through the same private HTTPS gateway. A redirect to the local signed-out
+   workspace alone does not prove that the identity provider ended its session.
+   Require PKCE, validate the intended API audience, and test wrong
+   issuer/audience and cross-school denial. No development IDP, implicit login
+   bypass, or DNS setup is included.
 5. **Approve a dedicated managed PostgreSQL instance and migration plan.**
    This template connects only as `edu_app` to
    `eduverse_synthetic_staging` with `sslmode=verify-full`, a verified
