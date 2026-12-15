@@ -156,6 +156,23 @@ class GuardTests(unittest.TestCase):
         self.env["STAGE_API_IMAGE"] = "registry.stage.example.org/eduverse/api:latest"
         self.rejected("STAGE_API_IMAGE")
 
+    def test_image_repository_components_follow_distribution_grammar(self):
+        for key in ("STAGE_WEB_IMAGE", "STAGE_API_IMAGE"):
+            original = self.env[key]
+            registry = original.split("/", 1)[0]
+            digest = original.split("@", 1)[1]
+            for path in ("app", "education.v2/edu__verse/api--private1", "edu_verse/api-v1"):
+                with self.subTest(image=key, path=path):
+                    self.env[key] = f"{registry}/{path}@{digest}"
+                    self.validate()
+            for path in ("-app", "app-", "edu..verse/api", "edu___verse/api",
+                         "eduverse/../api", "eduverse/api._test"):
+                with self.subTest(image=key, path=path):
+                    self.env[key] = f"{registry}/{path}@{digest}"
+                    with patch.object(guard, "checked_file", side_effect=AssertionError("mount read")):
+                        self.rejected(key)
+            self.env[key] = original
+
     def test_registry_port_range_for_both_images(self):
         for key in ("STAGE_WEB_IMAGE", "STAGE_API_IMAGE"):
             original = self.env[key]

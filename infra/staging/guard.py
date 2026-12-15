@@ -23,8 +23,10 @@ KEYS = {
     "STAGE_OIDC_ISSUER", "STAGE_OIDC_CLIENT_ID", "STAGE_OIDC_AUDIENCE",
     "STAGE_DB_HOST", *FILES,
 }
+# Match Docker Distribution repository components, not just their alphabet.
+IMAGE_COMPONENT = r"[a-z0-9]+(?:(?:\.|_{1,2}|-+)[a-z0-9]+)*"
 IMAGE = re.compile(r"(?P<registry>[a-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?/"
-                   r"[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*@sha256:(?P<hash>[0-9a-f]{64})")
+                   rf"{IMAGE_COMPONENT}(?:/{IMAGE_COMPONENT})*@sha256:(?P<hash>[0-9a-f]{{64}})")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 CHECKOUT = Path(__file__).resolve().parents[2]
 MAX_MOUNT_BYTES = 131072
