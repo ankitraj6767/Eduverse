@@ -20,6 +20,20 @@ export function inCalendarRange(row: PublishedCalendarEvent, { from, to }: Calen
   return row.startsOn <= to && row.endsOn >= from;
 }
 
+/** Shift an inclusive school-local date window, not a page within that window. */
+export function adjacentCalendarWindow(range: CalendarWindow, direction: -1 | 1): CalendarWindow | null {
+  const dayMs = 86_400_000;
+  const from = Date.parse(range.from);
+  const to = Date.parse(range.to);
+  const width = to - from + dayMs;
+  const nextFrom = from + direction * width;
+  const nextTo = to + direction * width;
+  // Date-only ISO arithmetic is UTC, avoiding daylight-saving gaps. Never
+  // carry a cursor into a different date filter or issue a partial range.
+  if (nextFrom < Date.parse('1900-01-01') || nextTo > Date.parse('9999-12-31')) return null;
+  return { from: new Date(nextFrom).toISOString().slice(0, 10), to: new Date(nextTo).toISOString().slice(0, 10) };
+}
+
 export function personalCalendarUrl(school: string, range?: CalendarWindow) {
   const root = '/workspace/' + school + '/my-calendar';
   return range ? root + '?' + new URLSearchParams({
