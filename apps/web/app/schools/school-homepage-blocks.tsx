@@ -36,7 +36,8 @@ export function SchoolHomepageBlocks({ blocks, admissions, preview = false }: {
   )}</>;
 }
 
-export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions & {showEmpty?: boolean}) {
+export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogueLink = true}: Admissions &
+    {showEmpty?: boolean; showCatalogueLink?: boolean}) {
   const school = slugSchema.safeParse(slug);
   if (!school.success) return null;
   if (forms === null) return <p className={styles.note} role="status">Online applications are temporarily unavailable.</p>;
@@ -50,9 +51,10 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false}: Admissions 
   // Titles are authored display text. Only the existing public form codes
   // distinguish all configured forms, including titles resembling a qualifier.
   const showCodes = new Set(names).size < names.length;
-  return <ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label="Open applications" role="list" tabIndex={-1}>
+  return <><ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label="Open applications" role="list" tabIndex={-1}>
     {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
       <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{title}{showCodes ? ' (form code ' + formKey + ')' : null}</a>
     </li>)}
-  </ul>;
+  </ul>{forms.length === 100 && showCatalogueLink &&
+    <p><a className="text-link" href={'/schools/' + school.data + '/admission-forms'}>Browse all published forms</a></p>}</>;
 }

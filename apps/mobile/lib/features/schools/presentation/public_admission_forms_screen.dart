@@ -11,28 +11,33 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
   const PublicAdmissionFormsScreen({
     required this.rawSlug,
     this.rawFormKey,
+    this.rawAfter,
     super.key,
   });
 
   final String rawSlug;
   final String? rawFormKey;
+  final String? rawAfter;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final slug = SchoolSlug.tryParse(rawSlug);
     final rawKey = rawFormKey;
     final key = rawKey == null ? null : PublicFormKey.tryParse(rawKey);
+    final after = rawAfter == null ? null : PublicFormKey.tryParse(rawAfter!);
     final fallback = slug == null
         ? '/'
         : key == null
         ? '/schools/${slug.value}'
-        : '/schools/${slug.value}/admission-forms';
+        : _catalogue(slug, after);
     final backLabel = slug == null
         ? 'Back to school search'
         : key == null
         ? 'Back to school profile'
         : 'Back to admission forms';
-    if (slug == null || (rawKey != null && key == null)) {
+    if (slug == null ||
+        (rawKey != null && key == null) ||
+        (rawAfter != null && after == null)) {
       return _FormsFrame(
         fallback: fallback,
         backLabel: backLabel,
@@ -82,7 +87,7 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
               fallback: fallback,
               backLabel: backLabel,
               child: key == null
-                  ? _FormsList(brand: brand)
+                  ? _FormsList(brand: brand, after: after)
                   : _FormDetail(
                       brand: brand,
                       formKey: key,
@@ -94,13 +99,21 @@ class PublicAdmissionFormsScreen extends ConsumerWidget {
   }
 }
 
+String _catalogue(SchoolSlug slug, PublicFormKey? after) =>
+    '/schools/${slug.value}/admission-forms'
+    '${after == null ? '' : '?after=${after.value}'}';
+
 class _FormsList extends ConsumerWidget {
-  const _FormsList({required this.brand});
+  const _FormsList({required this.brand, required this.after});
   final SchoolBrand brand;
+  final PublicFormKey? after;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final provider = publishedAdmissionFormsProvider(brand.slug);
+    final provider = publishedAdmissionFormsProvider((
+      slug: brand.slug,
+      after: after,
+    ));
     return _PageColumn(
       children: [
         _Heading('Admission forms', school: brand.displayName),
@@ -121,33 +134,46 @@ class _FormsList extends ConsumerWidget {
                     'Admission forms are not publicly available for this school.',
                 retry: () => ref.invalidate(provider),
               ),
-              data: (forms) => forms.isEmpty
-                  ? const _Status(
-                      title: 'No published forms',
-                      message:
-                          'Contact the school for current admissions information.',
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final form in forms)
-                          Card(
-                            child: ListTile(
-                              leading: const Icon(Icons.description_outlined),
-                              title: Text(form.title),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: () async {
-                                await context.push<void>(
-                                  '/schools/${brand.slug.value}/admission-forms/'
-                                  '${form.key.value}',
-                                );
-                                if (context.mounted) ref.invalidate(provider);
-                              },
-                            ),
-                          ),
-                      ],
+              data: (page) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (page.items.isEmpty)
+                    _Status(
+                      title: after == null
+                          ? 'No published forms'
+                          : 'No more published forms',
+                      message: 'Contact the school for current admissions information.',
                     ),
+                  for (final form in page.items)
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.description_outlined),
+                        title: Text(form.title),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () async {
+                          final path = '/schools/${brand.slug.value}/admission-forms/'
+                              '${form.key.value}';
+                          final current = after;
+                          await context.push<void>(
+                            current == null ? path : '$path?after=${current.value}',
+                          );
+                          if (context.mounted) ref.invalidate(provider);
+                        },
+                      ),
+                    ),
+                  if (page.nextAfter != null)
+                    OutlinedButton(
+                      onPressed: () => context.go(_catalogue(brand.slug, page.nextAfter)),
+                      child: const Text('Next page of published forms'),
+                    ),
+                ],
+              ),
             ),
+        if (after != null)
+          OutlinedButton(
+            onPressed: () => context.go(_catalogue(brand.slug, null)),
+            child: const Text('First page of published forms'),
+          ),
       ],
     );
   }

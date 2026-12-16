@@ -1,6 +1,7 @@
 // TEST ONLY: anonymous, synthetic public website projection.
 export function createPublicSchoolHomepageFixture() {
   const catalogue = createCatalogueFixture();
+  const keyset = createKeysetFixture();
   let mode = 'published';
   let calls = [];
   const slug = 'homepage-example';
@@ -13,6 +14,7 @@ export function createPublicSchoolHomepageFixture() {
   return {
     async health(request, read, json) {
       if (request.url === '/health/public-school-homepage?scope=catalogue') return catalogue.health(request,read,json);
+      if (request.url === '/health/public-school-homepage?scope=keyset') return keyset.health(request,read,json);
       if (request.method === 'POST') {
         let input;
         try { input = JSON.parse(await read(request)); } catch { return json(400, {}); }
@@ -23,7 +25,7 @@ export function createPublicSchoolHomepageFixture() {
       return json(200, calls);
     },
     handle({path,request,json,orchard}) {
-      if (catalogue.handle({path,request,json})) return true;
+      if (catalogue.handle({path,request,json}) || keyset.handle({path,request,json})) return true;
       const match=path.pathname.match(/^\/api\/v1\/public\/schools\/(homepage-example|orchard|summit)(?:\/(homepage|admission-forms))?$/);
       if (!match || request.method !== 'GET') return false;
       if (match[1] !== slug) {
@@ -97,6 +99,47 @@ function createCatalogueFixture() {
         if (form) json(200,{...form,questions:[]});
         else json(404,{});
       } else json(404,{});
+      return true;
+    },
+  };
+}
+
+function createKeysetFixture() {
+  const slug = 'catalogue-keyset';
+  const root = '/api/v1/public/schools/' + slug;
+  const brand = {slug,displayName:'Keyset Example School',brandColor:'#245EA8',timezone:'Asia/Kolkata',locale:'en-IN'};
+  const first = Array.from({length:100}, (_,index) => ({
+    formKey:'form-' + String(index+1).padStart(3,'0'),title:'Fictional public form ' + (index+1),
+  }));
+  const later = {formKey:'form-101',title:'Fictional public form 101'};
+  let fail = false;
+  let calls = [];
+  return {
+    async health(request,read,json) {
+      if (request.method === 'POST') {
+        let input;
+        try { input = JSON.parse(await read(request)); } catch { return json(400,{}); }
+        if (typeof input.fail !== 'boolean' || typeof input.reset !== 'boolean') return json(400,{});
+        fail = input.fail;
+        if (input.reset) calls = [];
+      }
+      return json(200,calls);
+    },
+    handle({path,request,json}) {
+      const resource = path.pathname.slice(root.length);
+      if (request.method !== 'GET' || !path.pathname.startsWith(root) ||
+          !['','/homepage','/admission-forms','/admission-forms/form-101'].includes(resource)) return false;
+      calls.push({resource,query:path.search,credential:!!(request.headers.authorization || request.headers.cookie)});
+      if (resource === '') json(200,brand);
+      else if (resource === '/homepage') json(200,{slug,blocks:[]});
+      else if (resource === '/admission-forms/form-101') {
+        json(200,{...later,guidance:'Guidance for the exact later application.',questions:[]});
+      } else if (path.search === '') json(200,first);
+      else if (path.search === '?pagination=keyset') json(200,{items:first,nextAfter:'form-100'});
+      else if (path.search === '?pagination=keyset&after=form-100') {
+        if (fail) json(503,{detail:'Synthetic downstream error text must not be shown.'});
+        else json(200,{items:[later],nextAfter:null});
+      } else json(400,{});
       return true;
     },
   };

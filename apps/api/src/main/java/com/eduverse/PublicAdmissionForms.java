@@ -57,8 +57,13 @@ class PublicAdmissionForms {
     }
 
     @GetMapping("/public/schools/{slug}/admission-forms")
-    List<PublishedFormSummary> published(@PathVariable String slug) {
-        return forms.publicForms(slug);
+    Object published(@PathVariable String slug,@RequestParam org.springframework.util.MultiValueMap<String,String> query) {
+        var mode=query.get("pagination");
+        var after=query.get("after");
+        if(mode==null&&after==null)return forms.publicForms(slug);
+        if(!List.of("keyset").equals(mode)||(after!=null&&(after.size()!=1||after.getFirst().length()>48
+            ||!after.getFirst().matches("[a-z0-9]+(-[a-z0-9]+)*"))))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return forms.publicFormsPage(slug,after==null?null:after.getFirst());
     }
 
     @GetMapping("/schools/{school}/admission-cases/{caseId}/form-answers")
@@ -151,6 +156,8 @@ record PublicApplication(@NotBlank @Size(max=160) String applicantName,
     }
 }
 record PublishedFormSummary(String formKey,String title) {}
+record PublishedFormPage(List<PublishedFormSummary> items,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS) String nextAfter) {}
 record ApplicantAnswer(String label,String selected) {}
 record CaseAnswers(String questions,String answers) {}
 record ApplicantReceipt(String reference,String outcome,OffsetDateTime submittedAt) {}
@@ -240,6 +247,19 @@ class PublicAdmissionFormService {
             select form_key,title from public_admission_form
             where school_id=:school and enabled order by form_key limit 100
             """).param("school",school).query(PublishedFormSummary.class).list();
+    }
+
+    @Transactional
+    PublishedFormPage publicFormsPage(String slug,String after) {
+        UUID school=resolveSchool(slug,true,true);
+        // A canonical ASCII order is independent of the database locale and matches both clients.
+        String sql="select form_key,title from public_admission_form where school_id=:school and enabled"
+            +(after==null?"":" and form_key collate \"C\">:after")+" order by form_key collate \"C\" limit 101";
+        var statement=db.sql(sql).param("school",school);
+        if(after!=null)statement=statement.param("after",after);
+        var rows=statement.query(PublishedFormSummary.class).list();
+        if(rows.size()<=100)return new PublishedFormPage(rows,null);
+        return new PublishedFormPage(List.copyOf(rows.subList(0,100)),rows.get(99).formKey());
     }
 
     @Transactional

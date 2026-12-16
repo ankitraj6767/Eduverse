@@ -37,6 +37,12 @@ class PublishedAdmissionForm {
   }
 }
 
+class PublishedAdmissionFormPage {
+  const PublishedAdmissionFormPage(this.items, this.nextAfter);
+  final List<PublishedAdmissionForm> items;
+  final PublicFormKey? nextAfter;
+}
+
 class PublicAdmissionQuestion {
   const PublicAdmissionQuestion._({
     required this.key,
@@ -91,6 +97,12 @@ abstract interface class PublicAdmissionFormsRepository {
     required CancelToken cancelToken,
   });
 
+  Future<PublishedAdmissionFormPage> page(
+    SchoolSlug slug, {
+    PublicFormKey? after,
+    required CancelToken cancelToken,
+  });
+
   Future<PublicAdmissionForm> detail(
     SchoolSlug slug,
     PublicFormKey key, {
@@ -119,6 +131,42 @@ class DioPublicAdmissionFormsRepository
         throw const FormatException('Duplicate published forms');
       }
       return List.unmodifiable(forms);
+    },
+  );
+
+  @override
+  Future<PublishedAdmissionFormPage> page(
+    SchoolSlug slug, {
+    PublicFormKey? after,
+    required CancelToken cancelToken,
+  }) => _get(
+    slug,
+    cancelToken,
+    query: {'pagination': 'keyset', if (after != null) 'after': after.value},
+    parse: (raw) {
+      final data = _object(raw);
+      if (data.length != 2 || !data.containsKey('nextAfter')) {
+        throw const FormatException('Invalid published forms page');
+      }
+      final forms = _list(data['items'], 100)
+          .map((item) => PublishedAdmissionForm._parse(_object(item)))
+          .toList(growable: false);
+      var previous = after?.value ?? '';
+      for (final form in forms) {
+        if (previous.compareTo(form.key.value) >= 0) {
+          throw const FormatException('Invalid published form order');
+        }
+        previous = form.key.value;
+      }
+      final rawCursor = data['nextAfter'];
+      final cursor = rawCursor == null
+          ? null
+          : PublicFormKey.tryParse(_readText(rawCursor, 48));
+      if (rawCursor != null &&
+          (cursor == null || forms.length != 100 || cursor.value != previous)) {
+        throw const FormatException('Invalid published forms cursor');
+      }
+      return PublishedAdmissionFormPage(List.unmodifiable(forms), cursor);
     },
   );
 
@@ -174,6 +222,7 @@ class DioPublicAdmissionFormsRepository
     SchoolSlug slug,
     CancelToken cancelToken, {
     PublicFormKey? key,
+    Map<String, String>? query,
     required T Function(Object?) parse,
   }) async {
     final path = '/api/v1/public/schools/${slug.value}/admission-forms';
@@ -181,11 +230,17 @@ class DioPublicAdmissionFormsRepository
       final response = await _dio.get<Object?>(
         key == null ? path : '$path/${key.value}',
         cancelToken: cancelToken,
+        queryParameters: query,
         options: Options(
           followRedirects: false,
           headers: {'Cache-Control': 'no-store'},
         ),
       );
+      if (query != null &&
+          (response.statusCode != 200 ||
+              response.headers['content-range'] != null)) {
+        throw const FormatException('Incomplete published forms page');
+      }
       return parse(response.data);
     } on FormatException {
       throw const SchoolFailure(SchoolFailureKind.invalidResponse);
@@ -205,13 +260,15 @@ final publicAdmissionFormsRepositoryProvider =
           DioPublicAdmissionFormsRepository(ref.watch(publicSchoolDioProvider)),
     );
 
+typedef PublicFormPageScope = ({SchoolSlug slug, PublicFormKey? after});
+
 final publishedAdmissionFormsProvider = FutureProvider.autoDispose
-    .family<List<PublishedAdmissionForm>, SchoolSlug>((ref, slug) {
+    .family<PublishedAdmissionFormPage, PublicFormPageScope>((ref, scope) {
       final token = CancelToken();
       ref.onDispose(token.cancel);
       return ref
           .watch(publicAdmissionFormsRepositoryProvider)
-          .list(slug, cancelToken: token);
+          .page(scope.slug, after: scope.after, cancelToken: token);
     }, retry: (_, _) => null);
 
 typedef PublicFormScope = ({SchoolSlug slug, PublicFormKey key});

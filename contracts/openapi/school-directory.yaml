@@ -1278,13 +1278,29 @@ paths:
       - {in: path, name: slug, required: true, schema: {type: string, maxLength: 63}}
     get:
       operationId: listPublishedAdmissionForms
-      description: Only schools with published public branding expose open forms.
+      description: |
+        Only active schools with published public branding expose open forms.
+        Requests without pagination return the legacy array. Set pagination=keyset
+        for the page object, using its nextAfter value with the same school slug.
+        Keyset order is ascending ASCII form key; a null nextAfter is terminal.
+      parameters:
+        - {in: query, name: pagination, schema: {type: string, enum: [keyset]}}
+        - {in: query, name: after, schema: {type: string, maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
       responses:
         '200':
           description: Open forms without internal identifiers
           content:
             application/json:
-              schema: {type: array, items: {$ref: '#/components/schemas/PublishedFormSummary'}}
+              schema:
+                oneOf:
+                  - {type: array, maxItems: 100, items: {$ref: '#/components/schemas/PublishedFormSummary'}}
+                  - type: object
+                    required: [items, nextAfter]
+                    additionalProperties: false
+                    properties:
+                      items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/PublishedFormSummary'}}
+                      nextAfter: {type: [string, 'null'], maxLength: 48, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        '400': {description: Malformed or unsupported pagination}
         '404': {description: Public school not found}
   /api/v1/public/schools/{slug}/admission-forms/{key}:
     parameters:
