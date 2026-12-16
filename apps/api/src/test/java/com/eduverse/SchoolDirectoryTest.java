@@ -2433,6 +2433,51 @@ class SchoolDirectoryTest {
     }
 
     @Test
+    void publicAdmissionFormKeysetKeepsLegacyAndExactPublicScope() throws Exception {
+        String catalogue="/api/v1/public/schools/synthetic-keyset-public/admission-forms";
+        UUID primary=UUID.randomUUID(),sibling=UUID.randomUUID(),hidden=UUID.randomUUID();
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+            System.getenv("EDU_MIGRATION_PASSWORD"));var sql=c.createStatement()) {
+            c.setAutoCommit(false);
+            for(UUID school:List.of(primary,sibling,hidden)) {
+                String slug=school.equals(primary)?"public":school.equals(sibling)?"sibling":"hidden";
+                UUID pipeline=UUID.randomUUID();
+                sql.execute("""
+                    insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                    values ('%s','synthetic-keyset-%s','Synthetic school','#164E63','Asia/Kolkata','en-IN',%s);
+                    select set_config('eduverse.school_id','%s',true);
+                    insert into admission_pipeline(school_id,id,label) values ('%s','%s','Synthetic intake');
+                    """.formatted(school,slug,!school.equals(hidden),school,school,pipeline));
+                sql.execute("""
+                    insert into public_admission_form(school_id,id,pipeline_id,form_key,title,guidance,questions,enabled)
+                    select '%s',gen_random_uuid(),'%s', 'form-'||lpad(n::text,3,'0'),'Synthetic form','', '[]'::jsonb,n<>50
+                    from generate_series(%s,%s) n
+                    """.formatted(school,pipeline,school.equals(primary)?1:102,school.equals(primary)?103:102));
+            }
+            sql.execute("update school set active=false where id='"+hidden+"'");
+            c.commit();
+        }
+        mvc.perform(get(catalogue)).andExpect(status().isOk()).andExpect(jsonPath("$").isArray())
+            .andExpect(jsonPath("$.length()").value(100));
+        mvc.perform(get(catalogue).param("pagination","keyset")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(100)).andExpect(jsonPath("$.items[0].formKey").value("form-001"))
+            .andExpect(jsonPath("$.items[49].formKey").value("form-051")).andExpect(jsonPath("$.nextAfter").value("form-101"));
+        mvc.perform(get(catalogue).param("pagination","keyset").param("after","form-101")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(2)).andExpect(jsonPath("$.items[0].formKey").value("form-102"))
+            .andExpect(jsonPath("$.items[1].formKey").value("form-103")).andExpect(jsonPath("$.nextAfter").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get(catalogue).param("pagination","keyset").param("after","form-103")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.items.length()").value(0)).andExpect(jsonPath("$.nextAfter").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get(catalogue.replace("keyset-public","keyset-sibling")).param("pagination","keyset").param("after","form-101"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+        mvc.perform(get(catalogue.replace("keyset-public","keyset-hidden")).param("pagination","keyset"))
+            .andExpect(status().isNotFound());
+        mvc.perform(get(catalogue).param("after","form-101")).andExpect(status().isBadRequest());
+        mvc.perform(get(catalogue).param("pagination","keyset","keyset")).andExpect(status().isBadRequest());
+        mvc.perform(get(catalogue).param("pagination","keyset").param("after","")).andExpect(status().isBadRequest());
+        mvc.perform(get(catalogue).param("pagination","keyset").param("after","form-101","form-102")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void publicAdmissionsProjectionsArePublishedScopedAndApplicantOwned() throws Exception {
         var config=jwt().jwt(j->j.subject("writer"));
         var unverified=jwt().jwt(j->j.subject("applicant-qa").claim("email","applicant@example.test").claim("email_verified",false));

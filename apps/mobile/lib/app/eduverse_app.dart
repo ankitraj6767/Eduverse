@@ -9,6 +9,11 @@ import '../features/workspace/presentation/applicant_submission_screen.dart';
 import '../features/workspace/presentation/workspace_lifecycle.dart';
 import '../features/workspace/presentation/workspace_screen.dart';
 
+String? _catalogueAfter(GoRouterState state) {
+  final values = state.uri.queryParametersAll['after'];
+  return values == null ? null : values.length == 1 ? values.single : '';
+}
+
 class EduverseApp extends StatefulWidget {
   const EduverseApp({super.key, this.initialLocation});
 
@@ -52,6 +57,7 @@ class _EduverseAppState extends State<EduverseApp> {
             path: 'admission-forms',
             builder: (_, state) => PublicAdmissionFormsScreen(
               rawSlug: state.pathParameters['slug']!,
+              rawAfter: _catalogueAfter(state),
             ),
             routes: [
               GoRoute(
@@ -59,6 +65,7 @@ class _EduverseAppState extends State<EduverseApp> {
                 builder: (_, state) => PublicAdmissionFormsScreen(
                   rawSlug: state.pathParameters['slug']!,
                   rawFormKey: state.pathParameters['formKey']!,
+                  rawAfter: _catalogueAfter(state),
                 ),
               ),
             ],

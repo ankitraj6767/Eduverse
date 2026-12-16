@@ -23,7 +23,7 @@ const shortcut = 'href="#school-open-applications"';
 const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
 
-function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; brand?: number | object } = {}) {
+function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
   const received: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (input, init) => {
@@ -34,11 +34,13 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
     assert.equal(init.cache, 'no-store');
     assert.equal(init.redirect, 'error');
     assert.equal(new Headers(init.headers).has('Authorization'), false);
-    received.push(input.pathname);
+    received.push(input.pathname+input.search);
     const value = input.pathname === schoolPath
       ? options.brand ?? brand
       : input.pathname === schoolPath + '/admission-forms'
-        ? options.admission ?? forms
+        ? input.searchParams.get('pagination') === 'keyset' && options.page
+          ? options.page(input.searchParams.get('after'))
+          : options.admission ?? forms
         : input.pathname === schoolPath + '/homepage'
           ? options.homepage ?? [about, admissions, faq]
           : 404;
@@ -83,6 +85,12 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
   return {
     received,
     async render(slug = brand.slug) { return renderToStaticMarkup(await route.default({params:Promise.resolve({slug})})); },
+    async renderPage(query:Record<string,string|string[]> = {}) {
+      const page=load(resolve(web,'app/schools/[slug]/admission-forms/page.tsx')) as {
+        default:(props:{params:Promise<{slug:string}>;searchParams:Promise<typeof query>})=>Promise<ReactNode>;
+      };
+      return renderToStaticMarkup(await page.default({params:Promise.resolve({slug:brand.slug}),searchParams:Promise.resolve(query)}));
+    },
   };
 }
 
@@ -251,4 +259,22 @@ test('separately configured published forms with equivalent titles can be distin
   }
   const unrelated=await fixture({admission:[offered[0],{formKey:'secondary',title:'Secondary application'}]}).render();
   assert.doesNotMatch(unrelated,/[(]form code /);
+});
+
+test('public school can browse beyond 100 forms without replaying an unverified next page',async()=>{
+  const first=Array.from({length:100},(_,i)=>({formKey:'form-'+String(i+1).padStart(3,'0'),title:'Public form '+(i+1)}));
+  const next={formKey:'form-101',title:'Public form 101'};
+  const url='/schools/'+brand.slug+'/admission-forms';
+  const f=fixture({admission:first,page:after=>after===null?{items:first,nextAfter:'form-100'}:{items:[next],nextAfter:null}});
+  assert.match(await f.render(),/href="\/schools\/orchard-school\/admission-forms">Browse all published forms/);
+  assert.match(await f.renderPage(),/href="\/schools\/orchard-school\/admission-forms\?after=form-100">Next page of published forms/);
+  const html=await f.renderPage({after:'form-100'});
+  assert.match(html,/href="\/schools\/orchard-school\/apply\/form-101">Public form 101/);
+  assert.ok(!html.includes('Next page of published forms'));
+  assert.ok(html.includes('href="'+url+'">First page of published forms'));
+  const unavailable=fixture({page:()=>503});
+  const failure=await unavailable.renderPage({after:'form-100'});
+  assert.ok(failure.includes('href="'+url+'?after=form-100">Retry this page'));
+  assert.doesNotMatch(failure,/Public form|No more published forms/);
+  assert.deepEqual(unavailable.received,[schoolPath,schoolPath+'/admission-forms?pagination=keyset&after=form-100']);
 });
