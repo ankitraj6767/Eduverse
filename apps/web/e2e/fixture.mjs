@@ -1291,7 +1291,7 @@ const requestHandler = async (request, response) => {
     return json(200, { ok: true });
   }
   if (path.pathname === memberLibraryReservationsFixture.tracePath) return memberLibraryReservationsFixture.health(request, read, json);
-  if (await memberLibraryReservationsFixture.api(path, request, read, json)) return;
+  if (await memberLibraryReservationsFixture.api(path, request, read, json, response)) return;
   if (path.pathname === '/health/member-library-loans') {
     if (request.method === 'GET') return json(200, memberLoanCalls);
     if (request.method !== 'POST') return json(405, {});

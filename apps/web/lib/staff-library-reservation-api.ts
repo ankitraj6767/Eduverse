@@ -1,6 +1,7 @@
 import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
+import {readLibraryCancellationReceipt} from './library-cancellation-wire';
 import {RESERVATIONS_STAFF_PAGE,reservationId,reservationRevisionInput,staffQueueReservation,staffReservationCapability,staffReservationReceipt,
   staffReservationScope,type StaffReservationScope} from './staff-library-reservation-contracts';
 
@@ -33,7 +34,7 @@ export async function readStaffLibraryReservations(token:string,scope:StaffReser
 export async function cancelStaffLibraryReservation(token:string,scope:StaffReservationScope,reservation:string,revision:number){
   const id=reservationId.parse(reservation),expectedRevision=reservationRevisionInput.parse(String(revision));
   const result=await response(bookQueue(scope)+'/'+id+'/cancellation',token,{expectedRevision},'PUT');
-  const receipt=staffReservationReceipt.parse(await result.json());
-  if(result.status!==200||receipt.id!==id||receipt.revision!==expectedRevision+1)throw new Error('Exact reservation cancellation not confirmed');
+  const receipt=staffReservationReceipt.parse(await readLibraryCancellationReceipt(result));
+  if(receipt.id!==id||receipt.revision!==expectedRevision+1)throw new Error('Exact reservation cancellation not confirmed');
   return receipt;
 }

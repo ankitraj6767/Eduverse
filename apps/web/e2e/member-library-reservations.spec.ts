@@ -150,3 +150,28 @@ for(const role of ['student','family'] as const){
     }
   });
 }
+
+test('a member cancellation with an untrusted acknowledgement requires an explicit history read', async ({page,context,request}) => {
+  await login(page,context,'student');
+  await request.post(trace,{data:{mode:'cancel-receipt-plain',reset:true}});
+  await request.post(catalogueTrace,{data:{enabled:true,reset:true}});
+  try {
+    await page.goto(root);
+    const history=page.getByRole('region',{name:'My reservation history'});
+    await expect(history.getByText('Ready',{exact:true})).toBeVisible();
+    await history.getByRole('link',{name:'Review cancellation'}).click();
+    const cancel=page.getByRole('region',{name:'Review exact cancellation'});
+    await cancel.getByRole('checkbox').check();
+    await cancel.getByRole('button',{name:'Confirm cancellation'}).click();
+    await expect(cancel.getByRole('alert')).toContainText('We could not verify the cancellation.');
+    await expect(cancel.getByText('Reservation cancelled.',{exact:true})).toHaveCount(0);
+    await expect(cancel.getByRole('button',{name:'Confirm cancellation'})).toHaveCount(0);
+    const beforeRead=await(await request.get(trace)).json() as {action:string}[];
+    expect(beforeRead.filter(row=>row.action==='cancel')).toEqual([{action:'cancel',input:{expectedRevision:0}}]);
+    await page.goto(root);
+    await expect(history.getByText('Cancelled',{exact:true})).toBeVisible();
+    await expect(history.getByRole('link',{name:'Review cancellation'})).toHaveCount(0);
+    const afterRead=await(await request.get(trace)).json() as {action:string}[];
+    expect(afterRead.slice(beforeRead.length)).toEqual([{action:'read',linked:false,after:''}]);
+  } finally { await request.post(trace,{data:{mode:null}}); await request.post(catalogueTrace,{data:{enabled:null}}); }
+});
