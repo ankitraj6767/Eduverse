@@ -228,7 +228,10 @@ test('a linked child with no current stop can visit their exact history without 
   assert.doesNotMatch(rendered,/Past stop|Current stop/);
   assert.ok(dest.calls.some(row=>row[0]==='links'&&row[3]===cursor));
   assert.deepEqual(apiChoice(dest,'/trips?day='+day),[]);
-  assert.deepEqual(dest.calls.map(([kind])=>kind),['membership','api','links','api']);
+  const exactRoster=['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1];
+  const capability=['api','/api/v1/schools/'+schoolId+'/my-transport/capabilities',session];
+  assert.deepEqual(dest.calls,[['membership',session],capability,exactRoster,['api',windowPath,session],capability,exactRoster]);
+  assert.deepEqual(dest.strictLinkedReads,[undefined,{requireCompleteResponse:true}]);
 });
 
 test('an ambiguous child assignment 404 cannot advertise trip history after the exact link disappears',async()=>{
@@ -502,7 +505,10 @@ test('a chosen child can request the exact published school-date history without
   const f=fixture();
   const html=await f.page('trips',initial);
   assert.deepEqual(apiChoice(f,'/trip-window'),[['api',windowPath,session]]);
-  assert.equal(f.calls.length,4);
+  const exactRoster=['links',session,schoolId,cursor,CHILD_PAGE_SIZE+1];
+  const capability=['api','/api/v1/schools/'+schoolId+'/my-transport/capabilities',session];
+  assert.deepEqual(f.calls,[['membership',session],capability,exactRoster,['api',windowPath,session],capability,exactRoster]);
+  assert.deepEqual(f.strictLinkedReads,[undefined,{requireCompleteResponse:true}]);
   assert.doesNotMatch(html,/Recorded exact day stop|Past stop/);
   const dateLink=fromHtml(html,'Show records for '+schoolDate);
   assert.equal(dateLink.pathname,trips.memberTransportTripUrl(schoolId));
