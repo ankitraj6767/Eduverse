@@ -27,6 +27,13 @@ _PLATFORM_CHECKPOINTS = (
     "owner-invitation-rejection", "owner-invitation-claim", "owner-workspace",
 )
 
+_APPLICANT_ATTENDANCE = "attendance-for-recorded-admission-placement"
+_APPLICANT_GUARDIAN = "guardian-invitation-and-recorded-attendance"
+_APPLICANT_REPORT_CHILDREN = (
+    "released-reports-for-the-same-newly-enrolled-child",
+    "released-reports-deny-unlinked-child-and-cross-school",
+)
+
 
 def _file_match(value, filename):
     # Playwright 1.65.1 config rootDir is the canonical testDir e2e-live.
@@ -83,6 +90,51 @@ def _ordered_checkpoints(test, checkpoints):
             last_complete = label
     return f"last complete {last_complete}; first incomplete {first_incomplete}"
 
+
+def _applicant_checkpoints(test):
+    # The applicant has a fixed, two-level marker tree unlike the other cases.
+    # Do not render input text or recurse into unknown/extra steps.
+    steps = test["results"][-1].get("steps", [])
+    if steps == []:
+        return None
+    if type(steps) is not list or len(steps) not in (1, 2):
+        return "localization unavailable"
+
+    def marker(step, label, allow_children=False):
+        if (type(step) is not dict or step.get("title") != "diag:" + label
+                or type(step.get("duration")) is not int or step["duration"] < -1
+                or (not allow_children and step.get("steps", []) != [])):
+            return None
+        return "error" in step or step["duration"] == -1
+
+    attendance = marker(steps[0], _APPLICANT_ATTENDANCE)
+    if attendance is None or (attendance and len(steps) > 1):
+        return "localization unavailable"
+    last = "none-recorded" if attendance else _APPLICANT_ATTENDANCE
+    incomplete = _APPLICANT_ATTENDANCE if attendance else "none-recorded"
+    if len(steps) == 2:
+        guardian = marker(steps[1], _APPLICANT_GUARDIAN, True)
+        if guardian is None:
+            return "localization unavailable"
+        nested = steps[1].get("steps", [])
+        if (type(nested) is not list or len(nested) > len(_APPLICANT_REPORT_CHILDREN)
+                or (not guardian and len(nested) != len(_APPLICANT_REPORT_CHILDREN))):
+            return "localization unavailable"
+        incomplete = _APPLICANT_GUARDIAN if guardian else "none-recorded"
+        for i, child in enumerate(nested):
+            label = _APPLICANT_REPORT_CHILDREN[i]
+            failed = marker(child, label)
+            if failed is None or (failed and (not guardian or i != len(nested) - 1)):
+                return "localization unavailable"
+            if failed:
+                incomplete = label
+            else:
+                last = label
+        if not guardian:
+            last = _APPLICANT_GUARDIAN
+    return f"last complete {last}; first incomplete {incomplete}"
+
+
 def _canonical_rows(report, expected_counts):
     suites = report.get("suites")
     if type(suites) is not list or len(suites) != len(_CASES):
@@ -111,6 +163,8 @@ def _canonical_rows(report, expected_counts):
                 checkpoint = _ordered_checkpoints(tests[0], _PLATFORM_CHECKPOINTS)
             elif label == "registrar":
                 checkpoint = _ordered_checkpoints(tests[0], _REGISTRAR_CHECKPOINTS)
+            elif label == "applicant":
+                checkpoint = _applicant_checkpoints(tests[0])
         rows.append((label, wording, checkpoint))
     if tuple(counts[k] for k in _STATS) != expected_counts:
         return None

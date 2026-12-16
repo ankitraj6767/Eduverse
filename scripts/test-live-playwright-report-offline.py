@@ -151,7 +151,8 @@ class NoRawReporter(unittest.TestCase):
         code,output=self.check(r)
         self.assertEqual(code,1)
         self.assertEqual([line for line in output if "checkpoints:" in line],[
-            STEP_LINE + "last complete initial-navigation; first incomplete auth-control."])
+            STEP_LINE + "last complete initial-navigation; first incomplete auth-control.",
+            "Live Playwright browser-test applicant checkpoints: localization unavailable."])
 
     def test_platform_open_step_or_ended_prefix_is_not_a_success(self):
         r=fixture()
@@ -232,6 +233,53 @@ class NoRawReporter(unittest.TestCase):
         code,output=self.check(r)
         self.assertEqual(code,1)
         self.assertIn(REGISTRAR_LINE+"last complete none-recorded; first incomplete none-recorded.",output)
+
+
+
+    def test_applicant_locates_only_exact_nested_report_failures(self):
+        r=fixture()
+        line="Live Playwright browser-test applicant checkpoints: "
+        stem=NS["_APPLICANT_ATTENDANCE"]
+        guardian=NS["_APPLICANT_GUARDIAN"]
+        child1,child2=NS["_APPLICANT_REPORT_CHILDREN"]
+        def marker(label,duration=1,**extra):
+            return dict(title="diag:"+label,duration=duration,**extra)
+        old=attempt(r,suite=2)
+        old["steps"]=[marker(stem),marker(guardian,error={"message":SECRET},steps=[
+            marker(child1),marker(child2,-1)])]
+        code,output=self.check(r)
+        self.assertEqual(code,1)
+        self.assertIn(line+f"last complete {child1}; first incomplete {child2}.",output)
+        old["steps"][1]["steps"]=[marker(child1,error={"message":SECRET})]
+        self.assertIn(line+f"last complete {stem}; first incomplete {child1}.",self.check(r)[1])
+        old["steps"][1]["steps"]=[marker(child1),marker(child2)]
+        self.assertIn(line+f"last complete {child2}; first incomplete {guardian}.",self.check(r)[1])
+        del old["steps"][1]["error"]
+        self.assertIn(line+f"last complete {guardian}; first incomplete none-recorded.",self.check(r)[1])
+
+    def test_applicant_refuses_unknown_or_incoherent_nested_evidence(self):
+        line="Live Playwright browser-test applicant checkpoints: "
+        stem=NS["_APPLICANT_ATTENDANCE"]
+        guardian=NS["_APPLICANT_GUARDIAN"]
+        child1,child2=NS["_APPLICANT_REPORT_CHILDREN"]
+        def marker(label,duration=1,**extra):
+            return dict(title="diag:"+label,duration=duration,**extra)
+        for steps in (
+            [marker(stem),marker(guardian,steps=[marker(child2),marker(child1)])],
+            [marker(stem),marker(guardian,steps=[marker(child1)])],
+            [marker(stem),marker(guardian,steps=[marker(child1),marker(child2,-1)])],
+            [marker(stem),marker(guardian,-1,steps=[marker(child1,-1),marker(child2)])],
+            [marker(stem),marker(guardian,-1,steps=[marker(child1,steps=[marker(SECRET)])])],
+            [marker(stem),marker(guardian,-1,steps=[marker(SECRET)])],
+            [marker(stem,-1),marker(guardian,-1)],
+            [marker(stem),marker(guardian,steps={})],
+        ):
+            with self.subTest(marker_count=len(steps)):
+                r=fixture()
+                attempt(r,suite=2)["steps"]=steps
+                code,output=self.check(r)
+                self.assertEqual(code,1)
+                self.assertIn(line+"localization unavailable.",output)
 
 
 if __name__=="__main__":
