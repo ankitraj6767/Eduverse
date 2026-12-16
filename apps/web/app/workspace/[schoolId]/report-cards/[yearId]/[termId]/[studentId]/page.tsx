@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../../../../lib/academic-view';
 import { key } from '../../../../../../../lib/auth';
 import { ApiError } from '../../../../../../../lib/api';
+import { canPreviewPlacementReport, openPlacementReport } from '../../../../../../../lib/placement-report-preview';
 import { checkReportCardDraftVersion, IncompleteDraftResponse, reportCardContext, reportCardDraft } from '../../../../../../../lib/report-card-draft-api';
 import { REPORT_CARD_APPROVE, REPORT_CARD_DRAFT, reportCardDraftQuery, reportCardDraftUrl, reportCardScopeSchema } from '../../../../../../../lib/report-card-draft-contracts';
 import { draftRosterSource, draftRosterSourceForTerm, reportCardDiscoveryUrl, withDraftRosterSource } from '../../../../../../../lib/report-card-discovery-contracts';
@@ -38,6 +39,15 @@ export default async function ReportCardComposer({ params, searchParams }: {
   if (check && (version === undefined || raw.fromReleasedSource !== undefined)) notFound();
   const { school, token } = await signedSchool(scope.schoolId);
   if (!school.permissions.includes(REPORT_CARD_DRAFT)) notFound();
+  // This ticket constrains a deliberate handoff; it never grants report access.
+  let placementEntry: { classId: string; ticket: string } | undefined;
+  if (raw.reportPlacement !== undefined) {
+    if (typeof raw.reportPlacement !== 'string' || Object.keys(raw).some(name => name !== 'reportPlacement') ||
+        !canPreviewPlacementReport(school.permissions)) notFound();
+    const placement = await openPlacementReport(key(), token, school.id, raw.reportPlacement);
+    if (!placement || placement.year !== scope.yearId || placement.student !== scope.studentId) notFound();
+    placementEntry = { classId: placement.classId, ticket: raw.reportPlacement };
+  }
   const sourceTicket = version !== undefined && typeof raw.fromReleasedSource === 'string' &&
     canReviewReleasedReportSources(school.permissions) ? raw.fromReleasedSource : undefined;
   // A missing draft response does not prove a valid student/term; verify it separately.
@@ -52,6 +62,7 @@ export default async function ReportCardComposer({ params, searchParams }: {
     // not identify the authorized classroom until a fresh context is read.
     const origin = draftRosterSourceForTerm(raw, scope.termId);
     let retry = withDraftRosterSource(reportCardDraftUrl(scope, { version, template, after, check: check ? true : undefined }), origin);
+    if (placementEntry) retry += '?' + new URLSearchParams({ reportPlacement: placementEntry.ticket });
     const originalRelease = sourceTicket ? await openReportSourceReview(key(), token, scope, sourceTicket) : null;
     if (sourceTicket && originalRelease?.version === version) {
       retry += (retry.includes('?') ? '&' : '?') + new URLSearchParams({ fromReleasedSource: sourceTicket });
@@ -65,6 +76,8 @@ export default async function ReportCardComposer({ params, searchParams }: {
       </section>
     </HomeworkFrame>;
   }
+  // The existing authorized context is current; do not carry an old class into a different draft.
+  if (placementEntry && target.classId !== placementEntry.classId) notFound();
   const source = draftRosterSource(raw, scope.termId, target.classId);
   const back = reportCardDiscoveryUrl(school.id, source);
   const draftUrl = (query?: Parameters<typeof reportCardDraftUrl>[1]) => withDraftRosterSource(reportCardDraftUrl(scope, query), source);

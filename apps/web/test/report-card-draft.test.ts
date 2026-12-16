@@ -423,6 +423,10 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     if(name.endsWith('report-card-source-review-ticket'))return {
       openReportSourceReview:()=>assert.fail('Ordinary draft entry must not read a source ticket'),
     };
+    if(name.endsWith('placement-report-preview'))return {
+      canPreviewPlacementReport:()=>assert.fail('Ordinary draft entry must not check a placement hint'),
+      openPlacementReport:()=>assert.fail('Ordinary draft entry must not read a placement ticket'),
+    };
     if(name==='next/navigation')return {notFound:()=>{throw deniedComposer;}};
     if(name==='next/link')return ({href,children,prefetch}:{href:string;children:ReactNode;prefetch:boolean})=>
       createElement('a',{href,'data-prefetch':prefetch===false?'off':'on'},children);

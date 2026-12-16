@@ -69,6 +69,9 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
       </section>
     </HomeworkFrame>;
     const { choices, next, selected, target } = verified;
+    const draftEntry = selected && target ? reportCardDraftUrl({
+      schoolId: school.id, yearId: placement.year, termId: selected.termId, studentId: placement.student,
+    }) + '?' + new URLSearchParams({ reportPlacement: selection }) : null;
 
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school reporting" title="Report-card placement check">
       <p className="lead">Check which term belongs to the recorded placement before opening the regular report workflow.</p>
@@ -79,6 +82,9 @@ export default async function ReportCardDiscovery({ params, searchParams }: {
         <p className="hint"><time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
         <p className="hint">This is a read-only check. No draft was opened, saved, or published.</p>
         <nav className="pagination" aria-label="Placement report options">
+          {draftEntry && <Link className="button secondary" href={draftEntry} prefetch={false} referrerPolicy="no-referrer">
+            Continue to the exact report draft
+          </Link>}
           <Link className="button secondary" href={handoff({ cohortAfter })} prefetch={false}>Choose another term</Link>
           <Link className="button secondary" href={reportCardDiscoveryUrl(school.id, { cohort, cohortAfter })} prefetch={false}>Leave this check and open the regular class report roster</Link>
         </nav>
