@@ -421,7 +421,7 @@ test('unverified, duplicate, capped, incomplete or unavailable periods do not cr
   assert.doesNotMatch(html,/Check this timetable again|Print this class timetable/);
 });
 
-test('interrupted print transport and throttling preserve a single exact manual retry without changing ordinary reads',async()=>{
+test('interrupted print and school-wide reads preserve a single exact manual retry',async()=>{
   const exact={year,class:group,term,view:'print'};
   const socket=()=>new TypeError('Synthetic read interruption',{cause:Object.assign(new Error('synthetic socket'),{code:'UND_ERR_SOCKET'})});
   for(const periodResult of [
@@ -443,9 +443,34 @@ test('interrupted print transport and throttling preserve a single exact manual 
   const brokenConfiguration=new TypeError('Synthetic configuration failure',{cause:{code:'ERR_INVALID_URL'}});
   await assert.rejects(fixture({periodResult:()=>{throw brokenConfiguration;}}).render(school,exact),
     (error:unknown)=>error===brokenConfiguration);
-  const ordinaryFailure=socket();
-  await assert.rejects(fixture({periodResult:()=>{throw ordinaryFailure;}}).render(),
-    (error:unknown)=>error===ordinaryFailure);
+  const ordinary={year,class:group,term};
+  for(const mode of ['manage','read'] as const){
+    let restored=false;
+    const f=fixture({mode,periodResult:()=>{
+      if(!restored)throw socket();
+      return Response.json([{id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',
+        weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'}]);
+    }});
+    const reads=['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods];
+    const unavailable=await f.render(school,ordinary);
+    assert.match(unavailable,/Weekly timetable could not be verified/);
+    assert.doesNotMatch(unavailable,/Mathematics|Room 4|<table|No weekly periods|Open print view|Synthetic period editor/);
+    const retries=[...unavailable.matchAll(/href="([^"]+)">Retry this weekly timetable<[/]a>/g)];
+    assert.equal(retries.length,1);
+    const target=new URL(retries[0][1].replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+school+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),ordinary);
+    assert.deepEqual(f.calls,reads);
+    restored=true;
+    const available=await f.render(school,Object.fromEntries(target.searchParams));
+    assert.match(available,/Mathematics/);
+    assert.doesNotMatch(available,/Retry this weekly timetable/);
+    if(mode==='manage')assert.match(available,/Synthetic period editor/);
+    else assert.doesNotMatch(available,/Synthetic period editor/);
+    assert.deepEqual(f.calls,[...reads,...reads,...(mode==='manage'?[subjects]:[])]);
+  }
+  await assert.rejects(fixture({periodResult:()=>{throw brokenConfiguration;}}).render(school,ordinary),
+    (error:unknown)=>error===brokenConfiguration);
 });
 
 test('print retry does not mask authentication redirects, forbidden reads or missing scopes',async()=>{
