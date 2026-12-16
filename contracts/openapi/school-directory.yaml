@@ -3162,12 +3162,13 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listStaffLibraryBooks
-      description: Lists scoped library inventory and active copy totals.
+      description: Lists scoped library inventory and active copy totals. When supplied, the lifecycle filter is applied before keyset paging.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
         - {in: query, name: after, schema: {type: string, format: uuid}}
         - {in: query, name: search, schema: {type: string, maxLength: 80}}
+        - {in: query, name: state, schema: {type: string, enum: [DRAFT, PUBLISHED, ARCHIVED]}}
       responses:
         '200':
           description: Exact private library resource or list
