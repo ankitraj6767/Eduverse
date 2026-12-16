@@ -40,21 +40,24 @@ class NativePackagingSourceTest(unittest.TestCase):
 
     def assert_unchanged_android_extraction_destinations(self, extraction):
         self.assertEqual(extraction.tag, "data-extraction-rules")
-        # Each destination has independent rules. Review any newly configured
-        # destination or include explicitly; excluding shared preferences alone
-        # does not establish that an unrelated included file cannot transfer.
+        self.assertEqual(extraction.attrib, {})
+        self.assertFalse((extraction.text or "").strip())
+        # Gate exactly the reviewed source declarations. New Android transfer
+        # modes or options need review; this is not a merged-package assertion.
         self.assertCountEqual(
             [mode.tag for mode in extraction], ["cloud-backup", "device-transfer"]
         )
         for mode in extraction:
-            self.assertTrue(
-                all(row.tag == "exclude" for row in mode),
-                f"{mode.tag} has an unreviewed non-exclusion rule",
-            )
-            self.assertTrue(
-                any(row.get("domain") == "sharedpref" and row.get("path") == "." for row in mode),
-                f"{mode.tag} needs its shared preferences exclusion",
-            )
+            self.assertEqual(mode.attrib, {})
+            self.assertFalse((mode.text or "").strip())
+            self.assertFalse((mode.tail or "").strip())
+            self.assertEqual(len(mode), 1, "expected exactly one reviewed exclusion")
+            row = mode[0]
+            self.assertEqual(row.tag, "exclude")
+            self.assertEqual(row.attrib, {"domain": "sharedpref", "path": "."})
+            self.assertEqual(len(row), 0)
+            self.assertFalse((row.text or "").strip())
+            self.assertFalse((row.tail or "").strip())
 
     def test_android_extraction_policy_rejects_unreviewed_destination_or_include(self):
         # Parsed only here; fixture values do not describe any app or device.
@@ -78,6 +81,41 @@ class NativePackagingSourceTest(unittest.TestCase):
                 target.append(ElementTree.fromstring(fragment))
                 with self.assertRaises(AssertionError):
                     self.assert_unchanged_android_extraction_destinations(extraction)
+
+    def test_android_extraction_policy_rejects_unreviewed_rule_shape(self):
+        path = ANDROID / "main/res/xml/eduverse_data_extraction.xml"
+        for shape, selector in (
+            ("root", "."),
+            ("cloud", "./cloud-backup"),
+            ("cloud exclusion", "./cloud-backup/exclude"),
+            ("transfer", "./device-transfer"),
+            ("transfer exclusion", "./device-transfer/exclude"),
+        ):
+            for edit in ("attribute", "text"):
+                with self.subTest(shape=shape, edit=edit):
+                    extraction = xml(path)
+                    node = extraction.find(selector)
+                    if edit == "attribute":
+                        node.set("fixture-option", "fixture")
+                    else:
+                        node.text = "fixture"
+                    with self.assertRaises(AssertionError):
+                        self.assert_unchanged_android_extraction_destinations(extraction)
+
+        for mode in ("cloud-backup", "device-transfer"):
+            for edit in ("extra exclusion", "nested element", "trailing text"):
+                with self.subTest(destination=mode, edit=edit):
+                    extraction = xml(path)
+                    destination = extraction.find(mode)
+                    row = destination.find("exclude")
+                    if edit == "extra exclusion":
+                        ElementTree.SubElement(destination, row.tag, row.attrib)
+                    elif edit == "nested element":
+                        ElementTree.SubElement(row, "fixture")
+                    else:
+                        row.tail = "fixture"
+                    with self.assertRaises(AssertionError):
+                        self.assert_unchanged_android_extraction_destinations(extraction)
 
     def test_android_non_debug_has_no_development_callback_or_cleartext_override(self):
         for variant in ("main", "profile", "release"):
