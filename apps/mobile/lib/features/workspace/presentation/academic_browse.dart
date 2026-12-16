@@ -21,6 +21,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffReportReview,
     required this.reportCards,
     required this.linkedReportCards,
+    required this.schoolAudit,
     required this.calendar,
     required this.myAttendance,
     required this.linkedAttendance,
@@ -85,6 +86,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffReportReview;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
+  final VoidCallback schoolAudit;
   final VoidCallback calendar;
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
@@ -294,6 +296,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check recorded report versions for an assigned class.',
           allowed: true,
           open: staffReportReview,
+        ),
+      if (school.canReadSchoolAudit)
+        _tool(
+          icon: Icons.access_time_outlined,
+          label: 'School audit timeline',
+          description: 'Review recent recorded school actions.',
+          allowed: true,
+          open: schoolAudit,
         ),
       _tool(
         icon: Icons.event_available_outlined,
