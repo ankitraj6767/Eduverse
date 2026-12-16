@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { academicView } from '../../../../lib/academic-view';
-import { staffLibraryBooks } from '../../../../lib/staff-library-api';
-import { LIBRARY_BATCH, librarySearchParams, staffLibraryQuery } from '../../../../lib/staff-library-contracts';
+import { staffLibraryBooks, UnverifiedStaffLibraryFilter } from '../../../../lib/staff-library-api';
+import { LIBRARY_BATCH, librarySearchParams, staffLibraryQuery, staffLibraryTitleStateLabels, staffLibraryTitleStates } from '../../../../lib/staff-library-contracts';
 import { HomeworkFrame } from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import { libraryAccess } from './access';
@@ -16,7 +16,10 @@ export default async function StaffLibrary({params, searchParams}: {
 }) {
   const {token, school, canManage, base} = await libraryAccess((await params).schoolId);
   const parsed = staffLibraryQuery.safeParse(await searchParams);
-  const values = parsed.success ? await academicView(staffLibraryBooks(token, school.id, parsed.data)) : undefined;
+  const values = parsed.success ? await academicView(staffLibraryBooks(token, school.id, parsed.data)).catch((cause: unknown) => {
+    if (cause instanceof UnverifiedStaffLibraryFilter) return null;
+    throw cause;
+  }) : undefined;
   const rows = values?.slice(0, LIBRARY_BATCH);
   const last = rows?.at(-1);
   const hasMore = !!last && (values?.length ?? 0) > LIBRARY_BATCH;
@@ -30,8 +33,19 @@ export default async function StaffLibrary({params, searchParams}: {
         <label>Title, author, or ISBN starts with<input name="search" type="search" maxLength={80}
           defaultValue={parsed.success ? parsed.data.search : ''} /></label>
         <div><button className="button secondary" type="submit">Search books</button></div>
+        {parsed.success && parsed.data.state && <input type="hidden" name="state" value={parsed.data.state} />}
       </form>
-      {!parsed.success && <p role="alert">Use up to 80 characters of plain text to search the catalogue. Apply filters again to return to the first page.</p>}
+      {parsed.success && <nav className="pagination" aria-label="Filter books by lifecycle">
+        <Link className="button secondary" prefetch={false} aria-current={parsed.data.state ? undefined : 'page'}
+          href={base + (parsed.data.search ? '?' + librarySearchParams({ search: parsed.data.search }) : '')}>All title states</Link>
+        {staffLibraryTitleStates.map(state => <Link key={state} className="button secondary" prefetch={false}
+          aria-current={parsed.data.state === state ? 'page' : undefined}
+          href={base + '?' + librarySearchParams({ search: parsed.data.search, state })}>
+          {staffLibraryTitleStateLabels[state]} titles
+        </Link>)}
+      </nav>}
+      {!parsed.success && <p role="alert">Use a supported title state and up to 80 characters of plain search text. Apply filters again to return to the first page.</p>}
+      {values === null && <p role="status">The selected title state could not be verified. No book records are shown.</p>}
     </section>
     {rows && parsed.success && <section className={'panel attendance-roster ' + styles.panel} aria-labelledby="staff-books">
       <h2 id="staff-books">Book records</h2>

@@ -78,6 +78,50 @@ class SchoolLibraryInventorySummaryTest {
         assertThat(audits(east,west,empty)).isEqualTo(before);
     }
 
+    @Test
+    void inventoryTitleStateCombinesWithSearchAndKeysetWithoutChangingMemberVisibility()throws Exception {
+        var east=seed("library.read");
+        var west=seed("library.manage");
+        var one=UUID.fromString("47bdd6d7-8c0f-4ada-afd2-f0ec54ac2001");
+        var two=UUID.fromString("47bdd6d7-8c0f-4ada-afd2-f0ec54ac2002");
+        var three=UUID.fromString("47bdd6d7-8c0f-4ada-afd2-f0ec54ac2003");
+        var four=UUID.fromString("47bdd6d7-8c0f-4ada-afd2-f0ec54ac2004");
+        change("""
+            insert into library_book(school_id,id,title,state) values
+              (?,?,'Synthetic Indexed Draft A','DRAFT'),(?,?,'Synthetic Indexed Published','PUBLISHED'),
+              (?,?,'Synthetic Indexed Draft B','DRAFT'),(?,?,'Unrelated Draft','DRAFT'),
+              (?,?,'Synthetic Indexed Foreign','DRAFT')
+            """,east.id(),one,east.id(),two,east.id(),three,east.id(),four,west.id(),one);
+        String base="/api/v1/schools/"+east.id();
+        var staff=jwt().jwt(j->j.subject(STAFF));
+        var member=jwt().jwt(j->j.subject(MEMBER));
+        mvc.perform(get(base+"/library/books").with(staff))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isArray())
+            .andExpect(jsonPath("$.length()").value(4))
+            .andExpect(jsonPath("$[0].id").value(one.toString()))
+            .andExpect(jsonPath("$[1].id").value(two.toString())).andExpect(jsonPath("$[1].state").value("PUBLISHED"));
+        mvc.perform(get(base+"/library/books").param("state","DRAFT").param("search","Synthetic Indexed")
+                .param("limit","1").with(staff))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(one.toString()))
+            .andExpect(jsonPath("$[0].title").value("Synthetic Indexed Draft A"));
+        mvc.perform(get(base+"/library/books").param("state","DRAFT").param("search","Synthetic Indexed")
+                .param("after",one.toString()).param("limit","2").with(staff))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(three.toString())).andExpect(jsonPath("$[0].state").value("DRAFT"));
+        mvc.perform(get(base+"/library/books").param("state","PUBLISHED").with(staff))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(two.toString()));
+        mvc.perform(get(base+"/library/books").param("state","ARCHIVED").with(staff))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        mvc.perform(get(base+"/library/books").param("state","UNKNOWN").with(staff))
+            .andExpect(status().isBadRequest());
+        mvc.perform(get(base+"/library/books").param("state","DRAFT").with(member)).andExpect(status().isForbidden());
+        mvc.perform(get(base+"/my-library").param("state","DRAFT").with(member))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].cursor").value(two.toString()));
+    }
+
     private void exact(School school,long draft,long published,long archived,long active,long retired)throws Exception {
         String body=mvc.perform(get(school.path()).with(jwt().jwt(j->j.subject(STAFF))))
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))

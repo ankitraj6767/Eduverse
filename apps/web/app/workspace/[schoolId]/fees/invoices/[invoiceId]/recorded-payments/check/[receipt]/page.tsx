@@ -22,14 +22,14 @@ function temporarilyUnavailable(failure: unknown) {
 
 export default async function RecordedReceiptStatus({params, searchParams}: {
   params: Promise<{schoolId: string; invoiceId: string; receipt: string}>;
-  searchParams: Promise<{after?: string | string[]}>;
+  searchParams?: Promise<{after?: string | string[]}>;
 }) {
   const {schoolId, invoiceId, receipt: reference} = await params;
   if (!familyReceiptPoint(reference) || !schoolIdSchema.safeParse(invoiceId).success) notFound();
   const {school, token, base} = await invoiceAccess(schoolId);
   const ledgerUrl = base + '/' + invoiceId + '/recorded-payments';
   // This cursor only restores a ledger page; native receipt lookup never receives it.
-  const after = schoolIdSchema.safeParse((await searchParams).after);
+  const after = schoolIdSchema.safeParse((await searchParams)?.after);
   const pageSuffix = after.success ? '?' + new URLSearchParams({ after: after.data }) : '';
   const here = ledgerUrl + '/check/' + reference + pageSuffix;
   const verified = await academicView(staffInvoice(token,school.id,invoiceId,{requireCompleteResponse: true})).catch((failure: unknown) => {

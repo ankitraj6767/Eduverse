@@ -81,3 +81,52 @@ test('staff deliberately opens a whole-school Library inventory summary and retr
     await mode(null);
   }
 });
+
+test('inventory title drill-down retains the staff-only lifecycle scope through pagination and search', async ({ page, request }) => {
+  const mode = async (name: string | null) => {
+    expect((await request.post(controls, { data: { mode: name } })).ok()).toBe(true);
+  };
+  try {
+    await mode('catalogue');
+    await page.goto('/workspace');
+    await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+    await page.goto(summary);
+    const draftEntry = page.getByRole('link', { name: 'Browse draft titles', exact: true });
+    await expect(draftEntry).toHaveAttribute('href', base + '?state=DRAFT');
+    expect(await (await request.get(controls)).json()).toEqual([exact(200)]);
+    await draftEntry.click();
+    const inventory = page.getByRole('region', { name: 'Book records', exact: true });
+    const scopes = page.getByRole('navigation', { name: 'Filter books by lifecycle', exact: true });
+    await expect(scopes.getByRole('link', { name: 'Draft titles', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(inventory.getByRole('link', { name: 'Synthetic draft 01', exact: true })).toBeVisible();
+    await expect(inventory.getByRole('link', { name: 'Synthetic draft 25', exact: true })).toHaveCount(0);
+    await expect(inventory.getByText('Synthetic published record', { exact: true })).toHaveCount(0);
+    const cursor = '7bf9be80-e236-4a25-8422-000000000025';
+    const next = inventory.getByRole('link', { name: 'Next page', exact: true });
+    await expect(next).toHaveAttribute('href', base + '?state=DRAFT&after=' + cursor);
+    await next.click();
+    await expect(inventory.getByRole('link', { name: 'Synthetic draft 25', exact: true })).toBeVisible();
+    await expect(inventory.getByRole('link', { name: 'First page', exact: true })).toHaveAttribute('href', base + '?state=DRAFT');
+    await expect(inventory.getByRole('link', { name: 'Next page', exact: true })).toHaveCount(0);
+    const search = page.getByRole('form', { name: 'Filter staff library', exact: true });
+    await search.getByRole('searchbox').fill('Synthetic draft 25');
+    await search.getByRole('button', { name: 'Search books', exact: true }).click();
+    await expect(inventory.getByRole('link', { name: 'Synthetic draft 25', exact: true })).toBeVisible();
+    expect(await (await request.get(controls)).json()).toEqual([
+      exact(200),
+      { catalogue: true, state: 'DRAFT', search: '', after: '', method: 'GET' },
+      { catalogue: true, state: 'DRAFT', search: '', after: cursor, method: 'GET' },
+      { catalogue: true, state: 'DRAFT', search: 'Synthetic draft 25', after: '', method: 'GET' },
+    ]);
+    await expect(page.getByRole('link', { name: 'Create a book draft' })).toHaveCount(0);
+    expect((await page.goto('/workspace/' + circulationOnly + '/library?state=DRAFT'))?.status()).toBe(404);
+
+    await mode('catalogue-mismatch');
+    await page.goto(base + '?state=DRAFT');
+    await expect(inventory).toHaveCount(0);
+    await expect(page.getByText('The selected title state could not be verified. No book records are shown.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Synthetic published record', { exact: true })).toHaveCount(0);
+  } finally {
+    await mode(null);
+  }
+});
