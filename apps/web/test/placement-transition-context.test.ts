@@ -18,6 +18,13 @@ const origin='http://127.0.0.1:8080',token='synthetic-transition-staff',key=new 
 const membership='/api/v1/me/schools',api='/api/v1/schools/'+school,years=api+'/academic-years',classes=years+'/'+year+'/classes';
 const roster=classes+'/'+cls+'/students',exact=roster+'/'+student+'/placement-transition-context';
 const root='/workspace/'+school+'/academics',route=root+'/placement-transition-context',after='P034';
+const studentApi=api+'/students/'+student,historyApi=studentApi+'/placements';
+const historyPath='/workspace/'+school+'/students/'+student+'/placements',historyFrom='directory.P034';
+const earlierYear=id(4),earlierClass=id(5),earlierExact=years+'/'+earlierYear+'/classes/'+earlierClass+'/students/'+student+'/placement-transition-context';
+const placementRows=[
+  {yearId:year,yearLabel:'Current synthetic year',classId:cls,classLabel:'Current synthetic class',section:'A',startsOn:'2025-01-01',endsOn:'2025-12-31'},
+  {yearId:earlierYear,yearLabel:'Earlier synthetic year',classId:earlierClass,classLabel:'Earlier synthetic class',section:'B',startsOn:'2024-01-01',endsOn:'2024-12-31'},
+];
 const selected={id:student,studentNumber:'P035',displayName:'Synthetic selected learner'};
 const rosterRows=[...Array.from({length:24},(_,i)=>({id:id(i+30),studentNumber:'P'+String(i+11).padStart(3,'0'),displayName:'Synthetic earlier learner'})),selected];
 const facts={schoolToday:'2026-12-01',timezone:'Asia/Kolkata',sourceYearContainsSchoolToday:false,
@@ -26,7 +33,9 @@ const grants=['academics.read','academics.manage','students.read','placement_lif
 const denied=new Error('Synthetic not found'),renew=new Error('Synthetic workspace renewal');
 type Query=Record<string,string|undefined>;
 
-function fixture({permissions=grants,actor=token}:{permissions?:string[];actor?:string}={}){
+function fixture({permissions=grants,actor=token,historyReply}:{
+  permissions?:string[];actor?:string;historyReply?:()=>Response;
+}={}){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   let reply:()=>Response=()=>Response.json(facts,{headers:{'cache-control':'no-store'}});
   const fetchFixture:typeof fetch=async(url,options)=>{
@@ -49,7 +58,11 @@ function fixture({permissions=grants,actor=token}:{permissions?:string[];actor?:
       const cursor=url.searchParams.get('after')??'';
       return Response.json(rosterRows.filter(row=>row.studentNumber>cursor).slice(0,25));
     }
-    assert.equal(url.pathname,exact,'No unrelated student/placement lookup is allowed');
+    if(url.pathname===studentApi)return Response.json({...selected,revision:0});
+    if(url.pathname===historyApi)return historyReply?.()??Response.json(placementRows,{
+      headers:{'cache-control':'no-store'},
+    });
+    assert.ok(url.pathname===exact||url.pathname===earlierExact,'No unrelated student/placement lookup is allowed');
     assert.equal(url.search,'');
     return reply();
   };
@@ -75,11 +88,13 @@ function fixture({permissions=grants,actor=token}:{permissions?:string[];actor?:
     return mod.exports;
   }
   const folder=resolve(web,'app/workspace/[schoolId]/academics');
-  return {calls,setReply(value:()=>Response){reply=value;},async render(mode:'roster'|'exact',search:Query={},schoolId=school){
-    type Page=(input:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
-    const page=load(resolve(folder,(mode==='roster'?'':'placement-transition-context/')+'page.tsx')).default as Page;
+  return {calls,setReply(value:()=>Response){reply=value;},async render(mode:'roster'|'exact'|'history',search:Query={},schoolId=school){
+    type Page=(input:{params:Promise<{schoolId:string;studentId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+    const path=mode==='history'?'../students/[studentId]/placements/page.tsx'
+      :mode==='exact'?'placement-transition-context/page.tsx':'page.tsx';
+    const page=load(resolve(folder,path)).default as Page;
     calls.length=0;
-    return renderToStaticMarkup(await page({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(search)}));
+    return renderToStaticMarkup(await page({params:Promise.resolve({schoolId,studentId:student}),searchParams:Promise.resolve(search)}));
   }};
 }
 function link(html:string,label:string){
@@ -165,4 +180,92 @@ test('an unverified exact placement check keeps its sealed selection and origina
   f.setReply(()=>Response.json(facts,{headers:{'cache-control':'no-store'}}));
   assert.match(await f.render('exact',target),/School date at lookup.*2026-12-01.*Asia\/Kolkata/);
   assert.deepEqual(f.calls,[membership,exact]);
+});
+
+test('exact historical placement navigation uses only verified rows and restores the original student history',async()=>{
+  const f=fixture();
+  const html=await f.render('history',{from:historyFrom});
+  assert.deepEqual(f.calls,[membership,studentApi,historyApi],'history does not prefetch transition facts');
+  const entryHref=html.match(/href="([^"]+)"[^>]*aria-label="Review transition context for Earlier synthetic year"/)?.[1];
+  assert.ok(entryHref);
+  const entry=new URL(entryHref.replaceAll('&amp;','&'),origin);
+  assert.equal(entry.pathname,route);
+  assert.deepEqual([...entry.searchParams.keys()],['selection']);
+  for(const value of [earlierYear,earlierClass,student,historyFrom])assert.ok(!entry.href.includes(value));
+  const query=Object.fromEntries(entry.searchParams);
+
+  const view=await f.render('exact',query);
+  assert.deepEqual(f.calls,[membership,earlierExact]);
+  assert.match(view,/Another recorded placement year starts later<\/dt><dd>Yes/);
+  assert.doesNotMatch(view,/Back to selected class roster|<form/);
+  const back=link(view,'Back to this student’s placement history');
+  assert.equal(back.url.pathname,historyPath);
+  assert.deepEqual(back.query,{from:historyFrom});
+  assert.match(await f.render('history',back.query),/Earlier synthetic year/);
+
+  f.setReply(()=>new Response(null,{status:503}));
+  const uncertain=await f.render('exact',query);
+  assert.deepEqual(f.calls,[membership,earlierExact]);
+  assert.doesNotMatch(uncertain,/School date at lookup|<dd>|<form/);
+  assert.deepEqual(link(uncertain,'Back to this student’s placement history').query,{from:historyFrom});
+  assert.deepEqual(link(uncertain,'Check this placement context again').query,query);
+
+  f.setReply(()=>new Response(null,{status:404}));
+  await assert.rejects(f.render('exact',query),e=>e===denied);
+  assert.deepEqual(f.calls,[membership,earlierExact]);
+  const lostHistory=fixture({permissions:grants.filter(grant=>grant!=='academics.read')});
+  await assert.rejects(lostHistory.render('exact',query),e=>e===denied);
+  assert.deepEqual(lostHistory.calls,[membership]);
+  const foreign=fixture({actor:'Unrelated synthetic staff'});
+  await assert.rejects(foreign.render('exact',query),e=>e===denied);
+  assert.deepEqual(foreign.calls,[membership]);
+  await assert.rejects(f.render('exact',query,otherSchool),e=>e===denied);
+  assert.deepEqual(f.calls,[membership]);
+});
+
+test('an empty directory cursor still returns to history, but unverified rows and missing transition grants do not offer a link',async()=>{
+  const full=fixture();
+  const entry=link(await full.render('history'),'Review transition context');
+  const view=await full.render('exact',entry.query);
+  const back=link(view,'Back to this student’s placement history');
+  assert.equal(back.url.pathname,historyPath);
+  assert.equal(back.url.search,'');
+
+  const readOnly=fixture({permissions:['academics.read','students.read']});
+  assert.doesNotMatch(await readOnly.render('history'),/Review transition context/);
+  assert.deepEqual(readOnly.calls,[membership,studentApi,historyApi]);
+  for(const historyReply of [
+    ()=>Response.json(placementRows,{status:206}),
+    ()=>Response.json([placementRows[0],placementRows[0]]),
+    ()=>Response.json([]),
+  ]){
+    const incomplete=fixture({historyReply});
+    assert.doesNotMatch(await incomplete.render('history'),/Review transition context/);
+    assert.deepEqual(incomplete.calls,[membership,studentApi,historyApi]);
+  }
+});
+
+test('an incompatible optional transition scope keeps the recorded row, roster link and student back link',async()=>{
+  // The archived row is lexically a UUID, but has an incompatible RFC variant.
+  const incompatibleClass=cls.replace('-b041-','-0041-');
+  assert.notEqual(incompatibleClass,cls);
+  const f=fixture({historyReply:()=>Response.json([
+    {...placementRows[0],classId:incompatibleClass},placementRows[1],
+  ])});
+  const html=await f.render('history',{from:historyFrom});
+  assert.deepEqual(f.calls,[membership,studentApi,historyApi]);
+  assert.match(html,/Current synthetic class/);
+  assert.match(html,/Earlier synthetic class/);
+  assert.doesNotMatch(html,/Review transition context for Current synthetic year/);
+  const rosterHref=html.match(/href="([^"]+)"[^>]*aria-label="Open class roster for Current synthetic class section A, Current synthetic year"/)?.[1];
+  assert.ok(rosterHref);
+  const roster=new URL(rosterHref.replaceAll('&amp;','&'),origin);
+  assert.equal(roster.pathname,root);
+  assert.deepEqual(Object.fromEntries(roster.searchParams),{year,class:incompatibleClass});
+  const back=link(html,'Back to this student record');
+  assert.equal(back.url.pathname,historyPath.slice(0,-'/placements'.length));
+  assert.deepEqual(back.query,{from:historyFrom});
+  const transition=link(html,'Review transition context');
+  assert.match(await f.render('exact',transition.query),/Another recorded placement year starts later/);
+  assert.deepEqual(f.calls,[membership,earlierExact]);
 });
