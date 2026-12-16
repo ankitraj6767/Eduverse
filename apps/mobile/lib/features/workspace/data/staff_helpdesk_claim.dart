@@ -10,6 +10,9 @@ extension StaffHelpdeskQueueGrant on SchoolMembership {
   bool get canReadStaffHelpdeskQueue =>
       permissions.contains('helpdesk.queue.read');
 
+  bool get canReviewStaffHelpdeskRecovery =>
+      canReadStaffHelpdeskQueue && permissions.contains('helpdesk.queue.recover');
+
   bool get canClaimStaffHelpdeskTicket =>
       canReadStaffHelpdeskQueue &&
       permissions.contains('helpdesk.queue.manage');
@@ -114,6 +117,137 @@ final class _StaffClaimAttemptLedger {
 final _staffClaims = Expando<_StaffClaimAttemptLedger>();
 final _staffResolutions = Expando<_StaffClaimAttemptLedger>();
 const _claimStates = {'OPEN', 'IN_PROGRESS', 'RESOLVED', 'CANCELLED'};
+
+
+final _staffRecoveries = Expando<Set<_StaffClaimKey>>();
+
+final class StaffHelpdeskRecoveryReview {
+  const StaffHelpdeskRecoveryReview._(
+    this._scope,
+    this._reference,
+    this.revision,
+  );
+
+  final _StaffClaimScope _scope;
+  final String _reference;
+  final int revision;
+}
+
+enum StaffHelpdeskRecoveryOutcome { notSent, confirmed, unconfirmed }
+
+extension StaffHelpdeskRecoveryDirectory on SchoolDirectory {
+  String _staffRecoveryPath(SchoolMembership school, String reference) =>
+      '${_staffClaimRoot(school)}/queue/$reference/recovery';
+
+  Future<void> _proveStaffRecovery(
+    SchoolMembership school,
+    _StaffClaimScope scope,
+    CancelToken cancel,
+  ) async {
+    _requireStaffClaimScope(school, scope, cancel);
+    if (!school.canReviewStaffHelpdeskRecovery) throw _forbidden;
+    final schools = await _readMemberships(
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    );
+    _requireStaffClaimScope(school, scope, cancel);
+    if (!schools.any(
+      (row) => row.id == school.id && row.canReviewStaffHelpdeskRecovery,
+    )) {
+      throw _forbidden;
+    }
+  }
+
+  Future<({int revision, bool eligible})> _staffRecoveryContext(
+    SchoolMembership school,
+    _StaffClaimScope scope,
+    String reference,
+    CancelToken cancel,
+  ) async {
+    await _proveStaffRecovery(school, scope, cancel);
+    final data = await _staffClaimWire(
+      school,
+      scope,
+      cancel,
+      _staffRecoveryPath(school, reference),
+      bound: 1024,
+      parse: (raw) => _StaffCategoryWire(raw)._recoveryContext(),
+    );
+    await _proveStaffRecovery(school, scope, cancel);
+    return data;
+  }
+
+  Future<StaffHelpdeskRecoveryReview?> reviewKnownStaffHelpdeskRecovery(
+    SchoolMembership school,
+    String reference, {
+    required CancelToken cancel,
+  }) async {
+    if (!_uuid.hasMatch(reference)) return null;
+    final scope = _staffClaimScope(school);
+    final data = await _staffRecoveryContext(school, scope, reference, cancel);
+    if (!data.eligible || data.revision >= _staffHelpdeskHighestRevision) {
+      return null;
+    }
+    final key = (school.id, reference, data.revision);
+    if (_staffRecoveries[this]?.contains(key) ?? false) return null;
+    return StaffHelpdeskRecoveryReview._(scope, reference, data.revision);
+  }
+
+  Future<StaffHelpdeskRecoveryOutcome> returnKnownStaffHelpdeskToQueue(
+    SchoolMembership school,
+    StaffHelpdeskRecoveryReview reviewed, {
+    required CancelToken cancel,
+  }) async {
+    final scope = reviewed._scope;
+    final reference = reviewed._reference;
+    final key = (school.id, reference, reviewed.revision);
+    final attempted = _staffRecoveries[this] ??= <_StaffClaimKey>{};
+    bool started = false;
+    try {
+      if (attempted.contains(key)) {
+        return StaffHelpdeskRecoveryOutcome.unconfirmed;
+      }
+      final before = await _staffRecoveryContext(school, scope, reference, cancel);
+      if (!before.eligible || before.revision != reviewed.revision) {
+        return StaffHelpdeskRecoveryOutcome.notSent;
+      }
+
+      final expected = reviewed.revision + 1;
+      await _staffClaimWire(
+        school,
+        scope,
+        cancel,
+        _staffRecoveryPath(school, reference),
+        bound: 1024,
+        expectedRevision: reviewed.revision,
+        reserve: () {
+          if (!attempted.add(key)) throw _invalid;
+          started = true;
+        },
+        parse: (raw) {
+          final receipt = _StaffCategoryWire(raw)._recoveryReceipt();
+          if (receipt.id != reference || receipt.revision != expected) {
+            throw _invalid;
+          }
+        },
+      );
+
+      // A receipt is not sufficient: corroborate its exact successor revision
+      // with a fresh, independently authorized check. No follow-up PUT.
+      final after = await _staffRecoveryContext(school, scope, reference, cancel);
+      if (after.revision != expected || after.eligible) {
+        return StaffHelpdeskRecoveryOutcome.unconfirmed;
+      }
+      return StaffHelpdeskRecoveryOutcome.confirmed;
+    } catch (_) {
+      return started || attempted.contains(key)
+          ? StaffHelpdeskRecoveryOutcome.unconfirmed
+          : StaffHelpdeskRecoveryOutcome.notSent;
+    }
+  }
+}
 
 extension StaffHelpdeskClaimDirectory on SchoolDirectory {
   _StaffClaimScope _staffClaimScope(SchoolMembership school) =>
@@ -589,6 +723,38 @@ bool _wholeStaffClaim(Response<Object?> reply) {
 }
 
 extension _StaffClaimDecoder on _StaffCategoryWire {
+
+  ({int revision, bool eligible}) _recoveryContext() {
+    final fields = _object(
+      2,
+      (key) => switch (key) {
+        'revision' => _revision(),
+        'canReturnToQueue' => _boolean(),
+        _ => throw _invalid,
+      },
+    );
+    _end();
+    return (
+      revision: fields['revision']! as int,
+      eligible: fields['canReturnToQueue'] == true,
+    );
+  }
+
+  ({String id, int revision}) _recoveryReceipt() {
+    final fields = _object(
+      3,
+      (key) => switch (key) {
+        'revision' => _revision(),
+        'id' || 'state' => _string(),
+        _ => throw _invalid,
+      },
+    );
+    _end();
+    final revision = fields['revision']! as int;
+    if (fields['state'] != 'OPEN' || revision == 0) throw _invalid;
+    return (id: _id(fields), revision: revision);
+  }
+
   ({bool read, bool manage}) _staffQueueFlags() {
     final values = _object(
       3,

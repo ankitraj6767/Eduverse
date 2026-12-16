@@ -27,6 +27,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   StaffHelpdeskResolutionTarget? _resolutionTarget;
   StaffHelpdeskResolutionReview? _resolutionReview, _resolutionCheck;
   bool _notesOpen = false;
+  bool _recoveryOpen = false;
   StaffClaimNotesPage? _notesPage;
   StaffClaimNoteCursor? _notesCursor;
   CancelToken? _operation;
@@ -76,6 +77,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     _review = null;
     _readback = null;
     _forgetResolution();
+    _recoveryOpen = false;
     _status = null;
   }
 
@@ -100,7 +102,12 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   bool _accept(CancelToken token) => _current && identical(_operation, token);
 
   bool _back() {
-    if (_selection == null || !_current) return false;
+    if (!_current) return false;
+    if (_recoveryOpen) {
+      _closeRecovery();
+      return true;
+    }
+    if (_selection == null) return false;
     if (_notesOpen) {
       _operation?.cancel();
       setState(() {
@@ -112,6 +119,12 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     if (_operation != null) return true;
     _load(_cursor);
     return true;
+  }
+
+  void _closeRecovery() {
+    if (!_current || !_recoveryOpen) return;
+    setState(() => _recoveryOpen = false);
+    _load(null);
   }
 
   Future<void> _load(StaffHelpdeskQueueCursor? cursor) async {
@@ -459,6 +472,13 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
+    if (_recoveryOpen && _school.canReviewStaffHelpdeskRecovery) {
+      return _StaffHelpdeskRecoveryPane(
+        school: _school,
+        runtime: _runtime,
+        close: _closeRecovery,
+      );
+    }
     final page = _page;
     final review = _review;
     final readback = _readback;
@@ -483,6 +503,15 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
             onPressed: () => _load(null),
             child: const Text('Refresh open requests'),
           ),
+          if (page != null && _school.canReviewStaffHelpdeskRecovery)
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _page = null;
+                _status = null;
+                _recoveryOpen = true;
+              }),
+              child: const Text('Review return of a known claim'),
+            ),
           if (page != null) ...[
             if (page.items.isEmpty)
               const Text('No open requests were returned for this page.'),
@@ -577,6 +606,175 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
             onPressed: _back,
             child: const Text('Back to open requests'),
           ),
+      ],
+    );
+  }
+}
+
+class _StaffHelpdeskRecoveryPane extends StatefulWidget {
+  const _StaffHelpdeskRecoveryPane({
+    required this.school,
+    required this.runtime,
+    required this.close,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback close;
+
+  @override
+  State<_StaffHelpdeskRecoveryPane> createState() =>
+      _StaffHelpdeskRecoveryPaneState();
+}
+
+class _StaffHelpdeskRecoveryPaneState extends State<_StaffHelpdeskRecoveryPane> {
+  final _reference = TextEditingController();
+  CancelToken? _recoveryRequest;
+  late final int _generation, _epoch;
+  StaffHelpdeskRecoveryReview? _review;
+  StaffHelpdeskRecoveryOutcome? _outcome;
+  bool _busy = false;
+  bool _unavailable = false;
+
+  bool get _current {
+    final session = widget.runtime.session;
+    return mounted &&
+        session.phase == SessionPhase.signedIn &&
+        !session.protectedReadsSuspended &&
+        session.generation == _generation &&
+        session.protectedReadEpoch == _epoch;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _generation = widget.runtime.session.generation;
+    _epoch = widget.runtime.session.protectedReadEpoch;
+  }
+
+  @override
+  void dispose() {
+    _recoveryRequest?.cancel();
+    _reference.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current || _busy || _review != null || _outcome != null) return;
+    final request = _recoveryRequest = CancelToken();
+    final ref = _reference.text.trim();
+    _reference.clear();
+    setState(() {
+      _busy = true;
+      _unavailable = false;
+    });
+    StaffHelpdeskRecoveryReview? result;
+    try {
+      result = await widget.runtime.directory.reviewKnownStaffHelpdeskRecovery(
+        widget.school,
+        ref,
+        cancel: request,
+      );
+    } catch (_) {
+      // An unavailable reference must not be described as absent or denied.
+    }
+    if (!_current || !identical(_recoveryRequest, request)) return;
+    setState(() {
+      _recoveryRequest = null;
+      _busy = false;
+      _review = result;
+      _unavailable = result == null;
+    });
+  }
+
+  Future<void> _confirm() async {
+    final review = _review;
+    if (!_current || _busy || review == null || _outcome != null) return;
+    final request = _recoveryRequest = CancelToken();
+    setState(() {
+      _busy = true;
+      _review = null;
+    });
+    final outcome = await widget.runtime.directory.returnKnownStaffHelpdeskToQueue(
+      widget.school,
+      review,
+      cancel: request,
+    );
+    if (!_current || !identical(_recoveryRequest, request)) return;
+    setState(() {
+      _recoveryRequest = null;
+      _busy = false;
+      _outcome = outcome;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    if (_busy) {
+      return _Notice(
+        'Checking the exact claim',
+        'No other helpdesk request will be opened.',
+        actions: [('Back to open requests', widget.close)],
+      );
+    }
+    final outcome = _outcome;
+    if (outcome != null) {
+      final (title, body) = switch (outcome) {
+        StaffHelpdeskRecoveryOutcome.confirmed => (
+          'Return to queue verified',
+          'The reviewed change returned this claim to the open queue without assigning it.',
+        ),
+        StaffHelpdeskRecoveryOutcome.unconfirmed => (
+          'Return to queue could not be verified',
+          'The return may have been recorded. Do not resend it from this review.',
+        ),
+        StaffHelpdeskRecoveryOutcome.notSent => (
+          'No return was sent',
+          'The claim could not be reviewed at the same revision.',
+        ),
+      };
+      return _Notice(
+        title,
+        body,
+        actions: [('Back to open requests', widget.close)],
+      );
+    }
+    if (_review case final review?) {
+      return _Notice(
+        'Review return to open queue',
+        'Revision ${review.revision}. The current assignee can no longer manage this claim. '
+            'This does not assign the request or change its contents.',
+        actions: [
+          ('Confirm exact return', _confirm),
+          ('Back to open requests', widget.close),
+        ],
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const _Heading(
+          'Check a known helpdesk claim',
+          'Only enter a reference you already have for this school.',
+        ),
+        TextField(
+          controller: _reference,
+          autocorrect: false,
+          enableSuggestions: false,
+          maxLength: 36,
+          decoration: const InputDecoration(labelText: 'Known claim reference'),
+        ),
+        if (_unavailable)
+          const Semantics(
+            liveRegion: true,
+            child: Text('This claim could not be reviewed for return.'),
+          ),
+        OutlinedButton(onPressed: _check, child: const Text('Review reference')),
+        TextButton(
+          onPressed: widget.close,
+          child: const Text('Back to open requests'),
+        ),
       ],
     );
   }
