@@ -1,8 +1,10 @@
 part of 'school_directory.dart';
 
+enum StaffWorkspacePin { academicSetup, examSchedule }
+
 extension WorkspaceQuickLinksDirectory on SchoolDirectory {
-  /// A presentation shortcut, never a grant or a destination response.
-  Future<bool> pinnedStaffExamSchedule(
+  /// Presentation shortcuts only. Destination APIs still authorize reads.
+  Future<List<StaffWorkspacePin>> staffWorkspacePins(
     SchoolMembership school, {
     required CancelToken cancel,
   }) async {
@@ -14,22 +16,27 @@ extension WorkspaceQuickLinksDirectory on SchoolDirectory {
         !_session.protectedReadsSuspended &&
         _session.generation == account &&
         _session.protectedReadEpoch == foreground;
-    if (!active() || !school.canReadPinnedStaffExamSchedule) return false;
-    try {
-      // This optional shortcut must not proceed from a partial member list.
-      // The original schedule continues to use its independent permissions.
-      final current = await _readMemberships(
+    bool canRead(SchoolMembership member) =>
+        member.permissions.contains('workspace_quick_links.read') &&
+        (member.canReadAcademics || member.canReadStaffExamSchedule);
+    if (!active() || !canRead(school)) return const [];
+    Future<SchoolMembership?> current() async {
+      final members = await _readMemberships(
         cancel: cancel,
         retryUnauthorized: false,
         requireCompleteResponse: true,
       );
-      final selected = current.where((member) => member.id == school.id);
-      if (!active() ||
-          selected.length != 1 ||
-          !selected.single.canReadPinnedStaffExamSchedule) {
-        return false;
+      final exact = members.where((member) => member.id == school.id);
+      if (!active() || exact.length != 1 || !canRead(exact.single)) {
+        return null;
       }
-      final pinned = await _read(
+      return exact.single;
+    }
+
+    try {
+      final before = await current();
+      if (before == null) return const [];
+      final codes = await _read<List<String>>(
         '/api/v1/schools/${school.id}/workspace-quick-links',
         cancel: cancel,
         retryUnauthorized: false,
@@ -37,13 +44,35 @@ extension WorkspaceQuickLinksDirectory on SchoolDirectory {
         requireCompleteResponse: true,
         requirePrivateNoStore: true,
         requireJsonMediaType: true,
-        parse: (body) => body is String && hasPinnedStaffExamSchedule(body),
+        parse: (body) =>
+            body is String ? decodeWorkspaceQuickLinks(body) : const [],
       );
-      return active() && pinned;
+      if (codes.isEmpty || !active()) return const [];
+      final after = await current();
+      if (after == null) return const [];
+      return List.unmodifiable([
+        for (final code in codes)
+          if (code == 'ACADEMIC_SETUP' &&
+              school.canReadAcademics &&
+              before.canReadAcademics &&
+              after.canReadAcademics)
+            StaffWorkspacePin.academicSetup
+          else if (code == 'EXAM_CALENDAR' &&
+              school.canReadStaffExamSchedule &&
+              before.canReadStaffExamSchedule &&
+              after.canReadStaffExamSchedule)
+            StaffWorkspacePin.examSchedule,
+      ]);
     } catch (_) {
-      // Unavailable/malformed configuration never substitutes another school,
-      // grants, a dashboard section, or an alternative destination.
-      return false;
+      // Absent, inaccessible or malformed pins leave normal tools unchanged.
+      return const [];
     }
   }
+
+  Future<bool> pinnedStaffExamSchedule(
+    SchoolMembership school, {
+    required CancelToken cancel,
+  }) async =>
+      (await staffWorkspacePins(school, cancel: cancel))
+          .contains(StaffWorkspacePin.examSchedule);
 }

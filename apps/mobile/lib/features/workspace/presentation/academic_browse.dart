@@ -3,7 +3,7 @@ part of 'workspace_screen.dart';
 class _SchoolTools extends StatelessWidget {
   const _SchoolTools({
     required this.school,
-    required this.pinnedExamSchedule,
+    required this.pinnedWorkspaceTools,
     required this.students,
     required this.academics,
     required this.assigned,
@@ -68,7 +68,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operationalChecklists,
   });
   final SchoolMembership school;
-  final Widget? pinnedExamSchedule;
+  final Widget? pinnedWorkspaceTools;
   final VoidCallback students;
   final VoidCallback academics;
   final VoidCallback assigned;
@@ -136,7 +136,7 @@ class _SchoolTools extends StatelessWidget {
   Widget build(BuildContext context) {
     final tools = [
       _Heading(school.displayName, 'School tools · Read only'),
-      ?pinnedExamSchedule,
+      ?pinnedWorkspaceTools,
       _tool(
         icon: Icons.people_outline,
         label: 'Student directory',

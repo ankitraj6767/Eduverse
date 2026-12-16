@@ -1,7 +1,7 @@
 part of 'workspace_screen.dart';
 
-class _PinnedStaffExamSchedule extends StatefulWidget {
-  const _PinnedStaffExamSchedule({
+class _PinnedStaffWorkspaceTools extends StatefulWidget {
+  const _PinnedStaffWorkspaceTools({
     required this.school,
     required this.runtime,
     required this.open,
@@ -10,16 +10,16 @@ class _PinnedStaffExamSchedule extends StatefulWidget {
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
-  final VoidCallback open;
+  final ValueChanged<StaffWorkspacePin> open;
 
   @override
-  State<_PinnedStaffExamSchedule> createState() =>
-      _PinnedStaffExamScheduleState();
+  State<_PinnedStaffWorkspaceTools> createState() =>
+      _PinnedStaffWorkspaceToolsState();
 }
 
-class _PinnedStaffExamScheduleState extends State<_PinnedStaffExamSchedule> {
+class _PinnedStaffWorkspaceToolsState extends State<_PinnedStaffWorkspaceTools> {
   CancelToken? _request;
-  bool _visible = false;
+  List<StaffWorkspacePin> _visible = const [];
 
   @override
   void initState() {
@@ -27,8 +27,8 @@ class _PinnedStaffExamScheduleState extends State<_PinnedStaffExamSchedule> {
     _check();
   }
 
-  Future<void> _check({bool open = false}) async {
-    if (open && !_visible) return;
+  Future<void> _check({StaffWorkspacePin? selected}) async {
+    if (selected != null && !_visible.contains(selected)) return;
     _request?.cancel();
     final request = _request = CancelToken();
     final runtime = widget.runtime;
@@ -36,8 +36,8 @@ class _PinnedStaffExamScheduleState extends State<_PinnedStaffExamSchedule> {
     final session = runtime.session;
     final account = session.generation;
     final foreground = session.protectedReadEpoch;
-    if (open) setState(() => _visible = false);
-    final allowed = await runtime.directory.pinnedStaffExamSchedule(
+    if (selected != null) setState(() => _visible = const []);
+    final allowed = await runtime.directory.staffWorkspacePins(
       school,
       cancel: request,
     );
@@ -52,12 +52,10 @@ class _PinnedStaffExamScheduleState extends State<_PinnedStaffExamSchedule> {
         session.protectedReadEpoch != foreground) {
       return;
     }
-    if (open && allowed) {
-      // The existing schedule still independently rechecks membership and
-      // the destination API. A remembered shortcut cannot open the view.
-      widget.open();
-    } else if (allowed) {
-      setState(() => _visible = true);
+    if (selected != null && allowed.contains(selected)) {
+      widget.open(selected);
+    } else {
+      setState(() => _visible = allowed);
     }
   }
 
@@ -70,18 +68,28 @@ class _PinnedStaffExamScheduleState extends State<_PinnedStaffExamSchedule> {
   @override
   Widget build(BuildContext context) {
     final session = widget.runtime.session;
-    if (!_visible ||
+    if (_visible.isEmpty ||
         session.phase != SessionPhase.signedIn ||
         session.protectedReadsSuspended) {
       return const SizedBox.shrink();
     }
-    return Card(
-      child: ListTile(
-        leading: const Icon(Icons.push_pin_outlined),
-        title: const Text('Pinned: School examination schedule'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => _check(open: true),
-      ),
+    return Column(
+      children: [
+        for (final pin in _visible)
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.push_pin_outlined),
+              title: Text(switch (pin) {
+                StaffWorkspacePin.academicSetup =>
+                  'Pinned: Academic years and classes',
+                StaffWorkspacePin.examSchedule =>
+                  'Pinned: School examination schedule',
+              }),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _check(selected: pin),
+            ),
+          ),
+      ],
     );
   }
 }

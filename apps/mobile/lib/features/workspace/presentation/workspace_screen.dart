@@ -1069,10 +1069,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 null => _SchoolTools(
                   school: school,
-                  pinnedExamSchedule:
-                      school.canReadPinnedStaffExamSchedule &&
+                  pinnedWorkspaceTools:
+                      (school.canReadPinnedStaffExamSchedule ||
+                          (school.canReadAcademics &&
+                              school.permissions.contains(
+                                'workspace_quick_links.read',
+                              ))) &&
                           !session.protectedReadsSuspended
-                      ? _PinnedStaffExamSchedule(
+                      ? _PinnedStaffWorkspaceTools(
                           key: ValueKey((
                             school,
                             widget.runtime,
@@ -1081,14 +1085,22 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                           )),
                           school: school,
                           runtime: widget.runtime,
-                          open: () {
+                          open: (pin) {
                             if (identical(_school, school) &&
                                 _area == null &&
                                 !_showInvite &&
                                 session.phase == SessionPhase.signedIn &&
-                                !session.protectedReadsSuspended) {
+                                !session.protectedReadsSuspended &&
+                                (pin == StaffWorkspacePin.academicSetup
+                                    ? school.canReadAcademics
+                                    : school.canReadStaffExamSchedule)) {
                               setState(
-                                () => _area = _WorkspaceArea.staffExamSchedule,
+                                () => _area = switch (pin) {
+                                  StaffWorkspacePin.academicSetup =>
+                                    _WorkspaceArea.academics,
+                                  StaffWorkspacePin.examSchedule =>
+                                    _WorkspaceArea.staffExamSchedule,
+                                },
                               );
                             }
                           },
