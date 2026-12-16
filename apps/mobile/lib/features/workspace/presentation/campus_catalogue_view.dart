@@ -18,11 +18,16 @@ class _CampusCatalogueViewState extends State<_CampusCatalogueView> {
   CampusCatalogueRecord? _selected;
   CampusCatalogueRecord? _verifiedDetail;
   CampusCatalogueRecord? _retirementSelection;
+  CampusCatalogueRecord? _labelSelection;
 
   static const _scopeNote =
       'These are catalogue records only. Viewing a record does not change the active school or grant access to a campus.';
 
   bool _back() {
+    if (_labelSelection != null) {
+      setState(() => _labelSelection = null);
+      return true;
+    }
     if (_retirementSelection != null) {
       setState(() => _retirementSelection = null);
       return true;
@@ -49,6 +54,15 @@ class _CampusCatalogueViewState extends State<_CampusCatalogueView> {
   Widget build(BuildContext context) {
     final school = widget.school;
     final runtime = widget.runtime;
+    final rename = _labelSelection;
+    if (rename != null) {
+      return _CampusLabelChangeReview(
+        school: school,
+        runtime: runtime,
+        selected: rename,
+        close: _back,
+      );
+    }
     final retire = _retirementSelection;
     if (retire != null) {
       return _CampusRetirementReview(
@@ -82,7 +96,7 @@ class _CampusCatalogueViewState extends State<_CampusCatalogueView> {
         errorTitle: 'The exact campus record could not be verified',
         content: (record, _, refresh, _) => _List(
           count: school.canReviewCampusRetirement && record.canReviewRetirement
-              ? 6
+              ? 7
               : 5,
           item: (_, index) => switch (index) {
             0 => _Heading('Campus catalogue record', record.label),
@@ -95,6 +109,10 @@ class _CampusCatalogueViewState extends State<_CampusCatalogueView> {
                 onPressed: refresh,
                 child: const Text('Refresh exact campus record'),
               ),
+            ),
+            5 => OutlinedButton(
+              onPressed: () => setState(() => _labelSelection = record),
+              child: const Text('Change campus catalogue label'),
             ),
             _ => OutlinedButton(
               onPressed: () => setState(() => _retirementSelection = record),
@@ -328,6 +346,187 @@ class _CampusRetirementReviewState extends State<_CampusRetirementReview> {
           child: const Text('Cancel campus retirement review'),
         ),
       },
+    );
+  }
+}
+
+class _CampusLabelChangeReview extends StatefulWidget {
+  const _CampusLabelChangeReview({
+    required this.school,
+    required this.runtime,
+    required this.selected,
+    required this.close,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final CampusCatalogueRecord selected;
+  final VoidCallback close;
+
+  @override
+  State<_CampusLabelChangeReview> createState() =>
+      _CampusLabelChangeReviewState();
+}
+
+class _CampusLabelChangeReviewState extends State<_CampusLabelChangeReview> {
+  final _life = CancelToken();
+  final _label = TextEditingController();
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _selected = widget.selected;
+  late final _session = _runtime.session;
+  late final _account = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  ReviewedCampusLabelChange? _review;
+  CampusLabelChangeOutcome? _outcome;
+  bool _busy = false, _inputUnavailable = false;
+
+  bool get _current =>
+      mounted &&
+      !_life.isCancelled &&
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      identical(widget.selected, _selected) &&
+      _school.canReviewCampusRetirement &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _account &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void dispose() {
+    _life.cancel();
+    _label.dispose();
+    super.dispose();
+  }
+
+  Future<void> _reviewChange() async {
+    if (!_current || _busy || _review != null || _outcome != null) return;
+    final proposed = _label.text;
+    setState(() {
+      _busy = true;
+      _inputUnavailable = false;
+    });
+    try {
+      final review = await _runtime.directory.reviewCampusLabelChange(
+        _school,
+        _selected,
+        proposed,
+        cancel: _life,
+      );
+      if (!_current) return;
+      setState(() {
+        _label.clear();
+        _review = review;
+        _busy = false;
+      });
+    } catch (_) {
+      if (_current) {
+        setState(() {
+          _busy = false;
+          _inputUnavailable = true;
+        });
+      }
+    }
+  }
+
+  Future<void> _finish({required bool check}) async {
+    final review = _review;
+    if (!_current ||
+        _busy ||
+        review == null ||
+        (check
+            ? _outcome != CampusLabelChangeOutcome.unconfirmed
+            : _outcome != null)) {
+      return;
+    }
+    setState(() => _busy = true);
+    final directory = _runtime.directory;
+    final outcome = check
+        ? await directory.checkCampusLabelChange(_school, review, cancel: _life)
+        : await directory.sendCampusLabelChange(_school, review, cancel: _life);
+    if (_current) {
+      setState(() {
+        _busy = false;
+        _outcome = outcome;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    if (_busy) return const _Busy();
+    final outcome = _outcome;
+    if (outcome != null) {
+      final (title, detail) = switch (outcome) {
+        CampusLabelChangeOutcome.verified => (
+          'Campus label change verified',
+          'The catalogue label changed. The campus code and access are unchanged.',
+        ),
+        CampusLabelChangeOutcome.observed => (
+          'This exact record has the reviewed label',
+          'The read-only check does not identify which request changed the label.',
+        ),
+        CampusLabelChangeOutcome.unconfirmed => (
+          'Campus label change could not be confirmed',
+          'Checking never resends the change. Refresh the campus record to see its current label.',
+        ),
+        CampusLabelChangeOutcome.denied => (
+          'This campus record is unavailable',
+          'Current access could not be verified. No record or result is shown.',
+        ),
+        CampusLabelChangeOutcome.notSent => (
+          'No new label change was sent',
+          'The exact active revision could not be verified or was already attempted.',
+        ),
+      };
+      return _Notice(
+        title,
+        detail,
+        actions: [
+          if (outcome == CampusLabelChangeOutcome.unconfirmed)
+            ('Check this exact campus label', () => _finish(check: true)),
+          ('Back to campus record', widget.close),
+        ],
+      );
+    }
+    final review = _review;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (review == null) ...[
+          const _Heading(
+            'Change campus catalogue label',
+            'Only the label changes; the campus code and access stay the same.',
+          ),
+          TextField(
+            controller: _label,
+            maxLength: 100,
+            decoration: const InputDecoration(labelText: 'New campus label'),
+          ),
+          if (_inputUnavailable)
+            const Text('The new label or exact campus could not be reviewed.'),
+          OutlinedButton(
+            onPressed: _reviewChange,
+            child: const Text('Review new label'),
+          ),
+        ] else ...[
+          _Heading(
+            'Review campus label change',
+            '${review.currentLabel} → ${review.proposedLabel}',
+          ),
+          Text('Catalogue code: ${review.code}'),
+          FilledButton(
+            onPressed: () => _finish(check: false),
+            child: const Text('Confirm this campus label change'),
+          ),
+        ],
+        TextButton(
+          onPressed: widget.close,
+          child: const Text('Back to campus record'),
+        ),
+      ],
     );
   }
 }
