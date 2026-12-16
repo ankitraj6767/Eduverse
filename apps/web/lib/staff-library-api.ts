@@ -11,11 +11,28 @@ const item = (school: string, book: string) => root(school) + '/' + z.uuid().par
 const copyPath = (school: string, book: string) => item(school, book) + '/copies';
 const query = (after?: string) => new URLSearchParams({limit: String(LIBRARY_BATCH + 1), ...(after ? {after: z.uuid().parse(after)} : {})});
 
+export class UnverifiedStaffLibraryFilter extends Error {
+  constructor() { super('The selected book lifecycle page could not be verified'); }
+}
+
 export async function staffLibraryBooks(token: string, school: string, view: StaffLibraryQuery) {
   const params = librarySearchParams({...view, search: view.search ? librarySearchTerm(view.search) : undefined});
   params.set('limit', String(LIBRARY_BATCH + 1));
-  return z.array(staffLibraryBook).max(LIBRARY_BATCH + 1)
-    .parse(await (await response(root(school) + '?' + params, token)).json());
+  const reply = await response(root(school) + '?' + params, token);
+  const schema = z.array(staffLibraryBook).max(LIBRARY_BATCH + 1);
+  if (!view.state) return schema.parse(await reply.json());
+  const media = reply.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (reply.status !== 200 || reply.headers.has('Content-Range') || media !== 'application/json' ||
+      !reply.headers.get('Cache-Control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store')) {
+    void reply.body?.cancel().catch(() => {});
+    throw new UnverifiedStaffLibraryFilter();
+  }
+  let raw: unknown;
+  try { raw = await reply.json(); }
+  catch { throw new UnverifiedStaffLibraryFilter(); }
+  const rows = schema.safeParse(raw);
+  if (!rows.success || rows.data.some(row => row.state !== view.state)) throw new UnverifiedStaffLibraryFilter();
+  return rows.data;
 }
 export async function staffLibraryBookById(token: string, school: string, book: string) {
   const value = staffLibraryBook.parse(await (await response(item(school, book), token)).json());

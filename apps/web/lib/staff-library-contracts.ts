@@ -7,7 +7,9 @@ const clean = /^[^\p{Cc}\p{Cf}]+$/u;
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const revisionField = z.string().regex(/^(?:0|[1-9]\d{0,15})$/).transform(Number)
   .pipe(revision.max(Number.MAX_SAFE_INTEGER - 1));
-const state = z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']);
+export const staffLibraryTitleStates = ['DRAFT', 'PUBLISHED', 'ARCHIVED'] as const;
+export const staffLibraryTitleStateLabels = { DRAFT: 'Draft', PUBLISHED: 'Published', ARCHIVED: 'Archived' } as const;
+const state = z.enum(staffLibraryTitleStates);
 const safeTitle = z.string().trim().min(1).max(180).regex(clean);
 const safeAuthor = z.string().trim().min(1).max(160).regex(clean);
 const accessionCode = z.string().regex(/^[A-Z0-9][A-Z0-9.-]{0,39}$/);
@@ -41,6 +43,7 @@ export const staffLibraryQuery = z.strictObject({
   search: z.string().trim().max(80).refine((value) => !value || clean.test(value))
     .transform((value) => value || undefined).optional(),
   after: z.uuid().optional(),
+  state: state.optional(),
 });
 export const copyLibraryQuery = z.strictObject({after: z.uuid().optional()});
 export type StaffLibraryQuery = z.output<typeof staffLibraryQuery>;
@@ -64,7 +67,8 @@ export function canonicalIsbn(value: string): string | undefined | null {
 }
 
 export function librarySearchParams(view: StaffLibraryQuery) {
-  return new URLSearchParams({...(view.search ? {search: view.search} : {}), ...(view.after ? {after: view.after} : {})});
+  return new URLSearchParams({...(view.search ? {search: view.search} : {}), ...(view.state ? {state: view.state} : {}),
+    ...(view.after ? {after: view.after} : {})});
 }
 export function librarySearchTerm(raw: string) {
   return canonicalIsbn(raw) ?? raw;
