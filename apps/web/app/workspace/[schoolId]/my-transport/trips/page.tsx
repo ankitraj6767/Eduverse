@@ -42,6 +42,18 @@ async function currentOwnTripAudience(token: string, schoolId: string) {
   }
 }
 
+async function currentLinkedTripAudience(token: string, schoolId: string, studentId: string, after?: string) {
+  try {
+    if (!await memberTransportEnabled(token, schoolId)) return false;
+    const rows = await linkedChildren(token, schoolId, after, CHILD_PAGE_SIZE + 1, { requireCompleteResponse: true });
+    if (new Set(rows.map(({ studentId }) => studentId)).size !== rows.length) return null;
+    return rows.slice(0, CHILD_PAGE_SIZE).some((row) => row.studentId === studentId);
+  } catch (cause) {
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
+    return null;
+  }
+}
+
 export default async function RecordedTransportTrips({ params, searchParams }: {
   params: Promise<{ schoolId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
@@ -103,6 +115,17 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     ? memberTransportUrl(school.id, 'children', await sealTransportSelection(key(), token, school.id,
       { kind: 'child', studentId: selected.studentId, after: requested?.after }))
     : memberTransportUrl(school.id, view === 'self' ? 'self' : undefined);
+
+  // Seal navigation first; the last child-scope check must follow the trip
+  // read and precede inclusion of any selected-child material in this page.
+  if (requested?.kind === 'child' && selected) {
+    const current = await academicView(currentLinkedTripAudience(token, school.id, requested.studentId, requested.after));
+    if (current === false) notFound();
+    if (current === null) return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Recorded transport trips">
+      <p role="status">The linked child could not be rechecked right now. Try again from the child list.</p>
+      <p><a href={chooser}>Back to linked children</a></p>
+    </HomeworkFrame>;
+  }
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Recorded transport trips">
     <RevalidatePrivatePage />
