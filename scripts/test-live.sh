@@ -1101,9 +1101,15 @@ wait "$test_pid" || test_status=$?
 report_status=0
 python3 -I scripts/lib/live-playwright-report.py "$tmp/playwright.json" "$minimum_cases" "$mode" \
   2>/dev/null || report_status=$?
-((report_status != 2)) || die 'no complete Playwright report; check Chromium installation and the browser timeout.'
+missing_report='no complete Playwright report; check Chromium installation and the browser timeout.'
+# The canonical audit reads independent denial fixtures even when browser
+# output is missing. Library auditing requires a completed positive journey.
+if [[ $mode != canonical ]] && ((report_status == 2)); then
+  die "$missing_report"
+fi
 if ! audit_state=$(seed < "$audit_path" 2>"$tmp/auth-audit.log"); then
   die 'could not verify the isolation audit.'
 fi
 [[ $audit_state = unchanged ]] || die 'denied requests changed a protected fixture or appended an unexpected audit event.'
+((report_status != 2)) || die "$missing_report"
 ((report_status == 0 && test_status == 0)) || die 'browser acceptance did not pass completely.'
