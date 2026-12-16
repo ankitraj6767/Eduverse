@@ -21,10 +21,14 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
   CurriculumTerm? _term;
   CurriculumSubject? _subject;
   CurriculumSelection? _selection;
+  bool _draft = false;
 
   bool _back() {
     if (_selection != null) {
-      setState(() => _selection = null);
+      setState(() {
+        _selection = null;
+        _draft = false;
+      });
     } else if (_subject != null) {
       setState(() => _subject = null);
     } else if (_term != null) {
@@ -51,7 +55,10 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final directory = runtime.directory;
-    if (_selection case final selection?) return _published(selection);
+    if (_selection case final selection?) {
+      if (_draft) return _draftReview(selection);
+      return _published(selection);
+    }
     final year = _year;
     final course = _course;
     final term = _term;
@@ -59,7 +66,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     if (course != null && term != null && subject != null) {
       final selected = CurriculumSelection.review(course, term, subject);
       return _List(
-        count: 5,
+        count: school.canReviewCurriculumDraft ? 6 : 5,
         item: (_, index) => switch (index) {
           0 => _Heading('Review curriculum selection', school.displayName),
           1 => _contextCard(course, term, subject),
@@ -69,6 +76,15 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
                 ? null
                 : () => setState(() => _selection = selected),
             child: const Text('View published objectives'),
+          ),
+          4 when school.canReviewCurriculumDraft => OutlinedButton(
+            onPressed: selected == null
+                ? null
+                : () => setState(() {
+                    _draft = true;
+                    _selection = selected;
+                  }),
+            child: const Text('Review exact staff draft'),
           ),
           _ => OutlinedButton(
             onPressed: _back,
@@ -206,4 +222,41 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
       );
     },
   );
+
+  Widget _draftReview(CurriculumSelection selection) =>
+      _WorkspacePager<CurriculumDraftReview, Never>(
+        load: (_, cancel) => widget.runtime.directory.reviewCurriculumDraft(
+          widget.school,
+          selection,
+          cancel: cancel,
+        ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'A staff draft could not be verified',
+        content: (draft, page, first, _) => _List(
+          count: 4 + draft.objectives.length,
+          item: (_, index) => switch (index) {
+            0 => _Heading('Staff curriculum draft', widget.school.displayName),
+            1 => _contextCard(
+              selection.course,
+              selection.term,
+              selection.subject,
+            ),
+            2 => Text(
+              draft.matchesPublished
+                  ? 'This draft matches the currently published snapshot.'
+                  : 'This draft is not the currently published snapshot.',
+            ),
+            3 => _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh staff draft',
+            ),
+            _ => Card(
+              child: ListTile(
+                title: Text('${index - 3}. ${draft.objectives[index - 4]}'),
+              ),
+            ),
+          },
+        ),
+      );
 }

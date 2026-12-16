@@ -305,3 +305,174 @@ extension StaffCurriculumDirectory on SchoolDirectory {
     return snapshot;
   }
 }
+
+extension CurriculumDraftPermission on SchoolMembership {
+  bool get canReviewCurriculumDraft =>
+      canReadCurriculumObjectives &&
+      (permissions.contains('curriculum_objectives.draft') ||
+          permissions.contains('curriculum_objectives.publish'));
+}
+
+final class CurriculumDraftReview {
+  const CurriculumDraftReview._(this.objectives, this.matchesPublished);
+  final List<String> objectives;
+  final bool matchesPublished;
+}
+
+extension StaffCurriculumDraftDirectory on SchoolDirectory {
+  Future<T> _draftRead<T>(
+    String path,
+    CancelToken request,
+    T Function(_StaffCategoryWire) parse,
+  ) => _read(
+    path,
+    cancel: request,
+    retryUnauthorized: false,
+    requireCompleteResponse: true,
+    requirePrivateNoStore: true,
+    requireExactUtf8JsonMediaType: true,
+    rawJsonByteLimit: 24576,
+    parse: (raw) {
+      if (raw is! String) throw _invalid;
+      final wire = _StaffCategoryWire(raw);
+      final value = parse(wire);
+      wire._end();
+      return value;
+    },
+  );
+
+  Future<CurriculumDraftReview> reviewCurriculumDraft(
+    SchoolMembership school,
+    CurriculumSelection selection, {
+    required CancelToken cancel,
+  }) async {
+    final year = selection.year;
+    void assertCurrent() {
+      if (cancel.isCancelled ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          !school.canReviewCurriculumDraft ||
+          year._scope != _curriculumScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    assertCurrent();
+    return _withStaffFollowupTransport(cancel, (request) async {
+      final root = _curriculumSchool(school);
+      Future<void> proveAuthoring() async {
+        assertCurrent();
+        final matching = (await _readMemberships(
+          cancel: request,
+          retryUnauthorized: false,
+          requireCompleteResponse: true,
+          exactPrivateJson: true,
+        )).where((row) => row.id == school.id);
+        if (matching.length != 1 || !matching.single.canReviewCurriculumDraft) {
+          throw _forbidden;
+        }
+        final flags = await _draftRead(
+          '$root/curriculum-objectives/capabilities',
+          request,
+          (wire) => wire._object(
+            3,
+            (key) => switch (key) {
+              'canRead' || 'canDraft' || 'canPublish' => wire._boolean(),
+              _ => throw _invalid,
+            },
+          ),
+        );
+        assertCurrent();
+        if (flags['canRead'] != true ||
+            (flags['canDraft'] != true && flags['canPublish'] != true)) {
+          throw _forbidden;
+        }
+      }
+
+      await proveAuthoring();
+      final course = selection.course;
+      final term = selection.term;
+      final subject = selection.subject;
+      final path =
+          '${_curriculumYear(school, year)}/terms/${term._key}'
+          '/classes/${course._course.id}/subjects/${subject._key}/curriculum-objectives';
+      final context = await _draftRead(
+        '$path/context',
+        request,
+        (wire) => wire._object(
+          6,
+          (key) => switch (key) {
+            'academicYearLabel' ||
+            'termLabel' ||
+            'classLabel' ||
+            'section' ||
+            'subjectCode' ||
+            'subjectLabel' => wire._string(),
+            _ => throw _invalid,
+          },
+        ),
+      );
+      assertCurrent();
+      if (context['academicYearLabel'] != year.label ||
+          context['termLabel'] != term.label ||
+          context['classLabel'] != course.label ||
+          context['section'] != course.section ||
+          context['subjectCode'] != subject.code ||
+          context['subjectLabel'] != subject.label) {
+        throw _forbidden;
+      }
+      final draft = await _draftRead('$path/draft', request, (wire) {
+        final raw = wire._object(
+          6,
+          (key) => switch (key) {
+            'snapshotId' => wire._string(),
+            'publishedId' => _curriculumDraftPublishedId(wire),
+            'revision' => wire._revision(),
+            'objectives' => _curriculumDraftText(wire),
+            'canPublish' || 'canWithdraw' => wire._boolean(),
+            _ => throw _invalid,
+          },
+        );
+        final id = _id(raw, 'snapshotId');
+        final published = raw['publishedId'] == false
+            ? null
+            : _id(raw, 'publishedId');
+        if ((raw['revision']! as int) < 1 ||
+            (raw['canWithdraw'] == true && published == null) ||
+            (raw['canPublish'] == true && published == id)) {
+          throw _invalid;
+        }
+        final objectives = PublishedCurriculumObjectives._parse({
+          'snapshotId': id,
+          'objectives': raw['objectives'],
+        }).text;
+        return CurriculumDraftReview._(objectives, published == id);
+      });
+      await proveAuthoring();
+      assertCurrent();
+      return draft;
+    });
+  }
+}
+
+// The existing exact-object reader does not return nullable values. This
+// sentinel never leaves the bounded parser and is not available as a JSON value.
+Object _curriculumDraftPublishedId(_StaffCategoryWire wire) {
+  wire._space();
+  if (wire._wire.startsWith('null', wire._at)) {
+    wire._at += 4;
+    return false;
+  }
+  return wire._string();
+}
+
+List<String> _curriculumDraftText(_StaffCategoryWire wire) {
+  wire._require(0x5b);
+  final objectives = <String>[];
+  do {
+    if (objectives.length == 12) throw _invalid;
+    objectives.add(wire._string());
+  } while (wire._take(0x2c));
+  wire._require(0x5d);
+  return objectives;
+}
