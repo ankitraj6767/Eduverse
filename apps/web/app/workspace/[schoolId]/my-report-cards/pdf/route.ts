@@ -2,12 +2,11 @@ import type { NextRequest } from 'next/server';
 import { ApiError, memberships } from '../../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../../lib/auth';
 import { schoolIdSchema } from '../../../../../lib/contracts';
-import { releasedReportSummaries, reportLinkedChildren } from '../../../../../lib/family-report-card-api';
+import { releasedReportSummaries, reportLinkedChildren, reportOwnStudent } from '../../../../../lib/family-report-card-api';
 import { FAMILY_REPORT_PAGE } from '../../../../../lib/family-report-card-contracts';
 import { releasedReportPdf } from '../../../../../lib/family-report-pdf-api';
 import { CHILD_PAGE_SIZE } from '../../../../../lib/guardian-contracts';
 import { isPrivatePdfNavigation, parseReportPdfRequest, REPORT_PDF_NAME } from '../../../../../lib/report-card-pdf-contracts';
-import { ownStudent } from '../../../../../lib/student-homework-api';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,7 +41,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const token = await sessionToken();
     if (!token) return problem(401, 'Sign in again before downloading the report.');
     if (!(await memberships(token)).some((school) => school.id === id.data)) return unavailable();
-    if (query.mode === 'student') await ownStudent(token, id.data);
+    if (query.mode === 'student') await reportOwnStudent(token, id.data);
     else {
       const links = await reportLinkedChildren(token, id.data, query.childAfter, CHILD_PAGE_SIZE + 1);
       if (!query.child || !links.slice(0, CHILD_PAGE_SIZE).some(({ studentId }) => studentId === query.child)) return unavailable();

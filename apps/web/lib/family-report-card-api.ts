@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { response } from './api';
 import { linkedChildren } from './guardian-api';
 import { hasExactPrivatePdfCacheControl } from './family-report-pdf-api';
+import { ownStudentSchema } from './student-homework-contracts';
 import {
   FAMILY_REPORT_PAGE, InvalidReleasedReportPage, familyReportCard, familyReportSummary, orderedLinkedReportChildren, parseReleasedReportPage, type FamilyReportSummary,
 } from './family-report-card-contracts';
@@ -13,6 +14,25 @@ function isCompleteReportJson(result: Response) {
   const media = result.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   return result.status === 200 && !result.headers.has('content-range') && media === 'application/json';
 }
+export class InvalidReportStudentProof extends Error {
+  constructor() { super('Invalid own report student proof'); }
+}
+
+export async function reportOwnStudent(token: string, school: string) {
+  const result = await response(root(school) + '/my-student', token);
+  if (!isCompleteReportJson(result)) {
+    void result.body?.cancel().catch(() => {});
+    throw new InvalidReportStudentProof();
+  }
+  const body: unknown = await result.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) throw new InvalidReportStudentProof();
+    throw error;
+  });
+  const own = ownStudentSchema.safeParse(body);
+  if (!own.success) throw new InvalidReportStudentProof();
+  return own.data;
+}
+
 export async function reportLinkedChildren(token: string, school: string, after?: string, size?: number) {
   const rows = await linkedChildren(token, school, after, size, { requireCompleteResponse: true });
   if (!orderedLinkedReportChildren(rows, after)) throw new Error('Unexpected linked report learner page');
