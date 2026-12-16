@@ -1,0 +1,61 @@
+name: Verify the two optional signed actor receipts
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  library:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'verify/synthetic-actor-identity' && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install web dependencies and Chromium
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Check signed Chromium
+        working-directory: apps/web
+        run: timeout -k 3s 25s node scripts/signed-browser-preflight.ts
+      - run: bash scripts/test-live.sh --library
+  applicant-status:
+    if: ${{ github.repository == 'ankitraj6767/Eduverse' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'verify/synthetic-actor-identity' && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Install verified Flutter SDK
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$RUNNER_TEMP/flutter.tar.xz"
+          echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $RUNNER_TEMP/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+        working-directory: apps/mobile
+      - run: bash scripts/test-live.sh --verified-applicant-status
