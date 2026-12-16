@@ -7,6 +7,7 @@ import * as zod from 'zod';
 import * as reportContracts from '../lib/family-report-card-contracts.ts';
 import * as guardianContracts from '../lib/guardian-contracts.ts';
 import * as pdfContracts from '../lib/report-card-pdf-contracts.ts';
+import * as ownStudentContracts from '../lib/student-homework-contracts.ts';
 
 const bridge = new URL('../app/workspace/[schoolId]/my-report-cards/pdf/route.ts', import.meta.url);
 const transport = new URL('../lib/family-report-pdf-api.ts', import.meta.url);
@@ -67,16 +68,25 @@ function fixture(input: Input = {}) {
     throw new Error('Unexpected PDF transport dependency: ' + name);
   }, adapter, outbound, { env: { EDUVERSE_API_ORIGIN: upstream } });
 
-  const listReads: [string, string][] = [];
-  const summaries = {} as Pick<typeof import('../lib/family-report-card-api.ts'), 'releasedReportSummaries'>;
-  if (input.listReply) runSelection((name: string) => {
+  const listReads: [string, string][] = [], ownProofReads: [string, string][] = [];
+  const ownPath = '/api/v1/schools/' + school + '/my-student';
+  const summaries = {} as Pick<typeof import('../lib/family-report-card-api.ts'), 'releasedReportSummaries' | 'reportOwnStudent'>;
+  if (input.listReply || input.own) runSelection((name: string) => {
     if (name === 'server-only' || name === './guardian-api') return {};
     if (name === 'zod') return zod;
     if (name === './family-report-card-contracts') return reportContracts;
     if (name === './family-report-pdf-api') return adapter;
+    if (name === './student-homework-contracts') return ownStudentContracts;
     if (name === './api') return { response: async (path: string, token: string) => {
+      if (path === ownPath) {
+        assert.equal(input.own, true, 'guardian request became an own-student request');
+        ownProofReads.push([path, token]);
+        return Response.json({ displayName: 'Synthetic learner' });
+      }
+      if (input.own) assert.deepEqual(ownProofReads, [[ownPath, 'synthetic-report-token']]);
       listReads.push([path, token]);
-      if (!input.listReply!.ok) throw new ApiError(input.listReply!.status);
+      assert.ok(input.listReply);
+      if (!input.listReply.ok) throw new ApiError(input.listReply.status);
       return input.listReply;
     } };
     throw new Error('Unexpected report list dependency: ' + name);
@@ -88,6 +98,7 @@ function fixture(input: Input = {}) {
     if (name.endsWith('/auth')) return { appOrigin: () => origin, sessionToken: async () => 'synthetic-report-token' };
     if (name.endsWith('/contracts')) return { schoolIdSchema: zod.z.uuid() };
     if (name.endsWith('/family-report-card-api')) return {
+      reportOwnStudent: summaries.reportOwnStudent,
       reportLinkedChildren: async () => (input.children ?? [child]).map(studentId => ({ studentId })),
       releasedReportSummaries: input.listReply ? summaries.releasedReportSummaries : async () => input.summaries ?? [report],
     };
@@ -95,10 +106,6 @@ function fixture(input: Input = {}) {
     if (name.endsWith('/family-report-pdf-api')) return adapter;
     if (name.endsWith('/guardian-contracts')) return guardianContracts;
     if (name.endsWith('/report-card-pdf-contracts')) return pdfContracts;
-    if (name.endsWith('/student-homework-api')) return { ownStudent: async (token: string, tenant: string) => {
-      assert.equal(input.own, true, 'guardian request became an own-student request');
-      assert.deepEqual([token, tenant], ['synthetic-report-token', school]);
-    } };
     throw new Error('Unexpected PDF route dependency: ' + name);
   }, route, outbound, { env: {} });
   const get = (signal?: AbortSignal) => {
@@ -109,7 +116,7 @@ function fixture(input: Input = {}) {
     const req = new Request(nextUrl, { signal, headers: { 'Sec-Fetch-Site': 'same-origin' } });
     return route.GET(Object.assign(req, { nextUrl }), { params: Promise.resolve({ schoolId: school }) });
   };
-  return { get, reads, listReads };
+  return { get, reads, listReads, ownProofReads };
 }
 
 async function assertNeutral(res: Response, code: number) {
@@ -193,11 +200,12 @@ test('a PDF click requires the exact current native list envelope before asking 
 
 test('the own-student PDF uses a fresh list without adding the linked-child PDF marker requirement', async () => {
   const ownList = '/api/v1/schools/' + school + '/my-report-cards?limit=' + String(reportContracts.FAMILY_REPORT_PAGE + 1);
-  const {get, reads, listReads} = fixture({own:true, listReply: Response.json([report], {headers:{'Cache-Control':'no-store'}}),
+  const {get, reads, listReads, ownProofReads} = fixture({own:true, listReply: Response.json([report], {headers:{'Cache-Control':'no-store'}}),
     response: async () => new Response(pdf,{headers:{'Content-Type':'application/pdf','Cache-Control':'no-store'}})});
   const result = await get();
   assert.equal(result.status,200);
   assert.deepEqual(new Uint8Array(await result.arrayBuffer()),pdf);
+  assert.deepEqual(ownProofReads,[['/api/v1/schools/' + school + '/my-student','synthetic-report-token']]);
   assert.deepEqual(listReads,[[ownList,'synthetic-report-token']]);
   assert.equal(reads.length,1);
   const [[url, options]] = reads;
