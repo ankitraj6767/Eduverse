@@ -107,6 +107,11 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       !widget.session.protectedReadsSuspended;
 
   bool _handleBack() {
+    // Keep the exact reviewed operation in this session until it resolves or
+    // the staff member explicitly chooses to return without checking it.
+    if (widget.reviewed != null && (_saving || _pendingProof != null)) {
+      return true;
+    }
     switch (attendanceDraftBackAction(
       activeUnsentEditor: _activeUnsentEditor,
       fromPreview: _reviewing,
@@ -293,18 +298,22 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     }
   }
 
-  Widget _pendingReceiptNotice() => Semantics(
-    liveRegion: true,
-    child: _Notice(
-      'Attendance save could not be confirmed',
-      _receiptMessage ??
-          'The batch may have reached the school. Checking the receipt does not resend the save.',
-      actions: [
-        ('Check whether saved', _checkReceipt),
-        ('Return to official attendance', widget.exitAndRefresh),
-      ],
-    ),
-  );
+  Widget _pendingReceiptNotice() {
+    final message =
+        _receiptMessage ??
+        'The batch may have reached the school. Checking the receipt does not resend the save.';
+    return Semantics(
+      liveRegion: true,
+      child: _Notice(
+        'Attendance save could not be confirmed',
+        '$message Returning to official attendance closes this receipt check.',
+        actions: [
+          ('Check whether saved', _checkReceipt),
+          ('Return to official attendance', widget.exitAndRefresh),
+        ],
+      ),
+    );
+  }
 
   void _failed(AttendanceBatchIssue issue) {
     setState(() {

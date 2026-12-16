@@ -796,6 +796,65 @@ void main() {
   );
 
   testWidgets(
+    'reviewed save keeps the exact receipt check through both Back controls',
+    (tester) async {
+      final wire = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _reviewed && r.method == 'PUT') return wire.future;
+        if (r.path == _verify && r.method == 'POST') {
+          return (200, {'receipt': null});
+        }
+        return _standard(r);
+      });
+      await openOfficial(tester, adapter);
+      await markReviewed(tester, confirm: false);
+      await tap(tester, find.text('Confirm and save 1 mark'), settle: false);
+      for (var i = 0; i < 25 && adapter.requests.last.path != _reviewed; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final save = adapter.requests.last;
+      expect((save.method, save.path), ('PUT', _reviewed));
+
+      final beforeBack = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump();
+      expect(save.cancelToken?.isCancelled, isFalse);
+      expect(adapter.requests, hasLength(beforeBack));
+
+      wire.complete((503, null));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Attendance save could not be confirmed'),
+        findsOneWidget,
+      );
+      final beforeSystemBack = adapter.requests.length;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(beforeSystemBack));
+      expect(find.text('Check whether saved'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+
+      await tap(tester, find.text('Check whether saved'));
+      expect(
+        find.textContaining('does not prove the original save failed'),
+        findsOneWidget,
+      );
+      final verify = adapter.requests.last;
+      expect((verify.method, verify.path), ('POST', _verify));
+      expect(verify.data, save.data);
+
+      await tap(tester, find.text('Return to official attendance'));
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(find.text('Attendance save could not be confirmed'), findsNothing);
+      expect(
+        adapter.requests.where((r) => r.method != 'GET').map((r) => r.path),
+        [_reviewed, _verify],
+      );
+    },
+  );
+
+  testWidgets(
     'receipt 401 preserves uncertainty and only offers explicit sign-out',
     (tester) async {
       final adapter = DirectoryAdapter((r) {
