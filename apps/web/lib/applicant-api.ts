@@ -20,6 +20,30 @@ export async function publishedForms(school: string) {
   } catch (error) { if (error instanceof ApiError && error.status === 404) return []; throw error; }
 }
 
+const publicFormPage = z.strictObject({
+  items: z.array(publicFormSummary).max(100),
+  nextAfter: applicantFormKey.nullable(),
+});
+
+export async function publishedFormPage(school: string, after?: string) {
+  const query = new URLSearchParams({ pagination: 'keyset' });
+  if (after !== undefined) query.set('after', applicantFormKey.parse(after));
+  const result = await response(root(school) + '?' + query);
+  const media = result.headers.get('content-type');
+  if (result.status !== 200 || result.headers.has('content-range') || media?.includes(',') ||
+      media?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    void result.body?.cancel().catch(() => {});
+    throw new ApiError(502);
+  }
+  const page = publicFormPage.parse(await result.json());
+  if (page.items.some(({ formKey }, index) =>
+      (index ? page.items[index - 1].formKey : after ?? '') >= formKey) ||
+      (page.nextAfter !== null && (page.items.length !== 100 || page.items.at(-1)?.formKey !== page.nextAfter))) {
+    throw new ApiError(502);
+  }
+  return page;
+}
+
 // A missing public detail is deliberately ambiguous. A complete positive
 // response from the school's public catalogue is enough for navigation only.
 export async function hasOtherPublishedForms(school: string, form: string): Promise<boolean> {

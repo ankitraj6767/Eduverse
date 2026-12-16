@@ -154,6 +154,43 @@ void main() {
     },
   );
 
+  test('keyset pages stay scoped and do not accept legacy or looping pages', () async {
+    final dio = _transport();
+    addTearDown(dio.close);
+    final repository = DioPublicAdmissionFormsRepository(dio);
+    final after = PublicFormKey.tryParse('form-100')!;
+    final valid = TestAdapter(200, {
+      'items': [{'formKey': 'form-101', 'title': 'Later form'}],
+      'nextAfter': null,
+    });
+    dio.httpClientAdapter = valid;
+    final page = await repository.page(slug, after: after, cancelToken: CancelToken());
+    expect(valid.request.path, _base);
+    expect(valid.request.queryParameters, {'pagination': 'keyset', 'after': 'form-100'});
+    expect(page.items.single.key.value, 'form-101');
+    expect(page.nextAfter, isNull);
+    for (final body in <Object>[
+      [_form],
+      {
+        'items': [{..._form, 'formKey': 'form-100'}],
+        'nextAfter': null,
+      },
+      {
+        'items': [{..._form, 'formKey': 'form-099'}],
+        'nextAfter': null,
+      },
+      {'items': [], 'nextAfter': 'form-100'},
+    ]) {
+      dio.httpClientAdapter = TestAdapter(200, body);
+      await expectLater(
+        repository.page(slug, after: after, cancelToken: CancelToken()),
+        throwsA(isA<SchoolFailure>().having(
+          (error) => error.kind, 'kind', SchoolFailureKind.invalidResponse,
+        )),
+      );
+    }
+  });
+
   testWidgets('shows a branded read-only preview on a narrow screen', (
     tester,
   ) async {
@@ -166,7 +203,7 @@ void main() {
     final brandRepo = FakeRepository();
     final dio = _transport();
     addTearDown(dio.close);
-    final list = TestAdapter(200, [_form]);
+    final list = TestAdapter(200, {'items': [_form], 'nextAfter': null});
     dio.httpClientAdapter = list;
     await tester.pumpWidget(_app(dio, brandRepo));
     await search(tester, 'oak-grove');
@@ -180,6 +217,7 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
     expect(list.request.path, _base);
+    expect(list.request.queryParameters, {'pagination': 'keyset'});
     expect(find.text('Admission forms'), findsOneWidget);
 
     final detail = TestAdapter(200, _detail);
@@ -231,6 +269,63 @@ void main() {
     expect(find.text('School not available'), findsOneWidget);
   });
 
+  testWidgets('a later list retries the exact cursor and preserves it on detail return', (
+    tester,
+  ) async {
+    final brandRepo = FakeRepository();
+    final dio = _transport();
+    addTearDown(dio.close);
+    final queries = <Map<String, dynamic>>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == _base) {
+            queries.add(Map.of(options.queryParameters));
+            if (queries.length == 1) {
+              handler.reject(DioException(
+                requestOptions: options,
+                response: Response(requestOptions: options, statusCode: 503),
+                type: DioExceptionType.badResponse,
+              ));
+              return;
+            }
+            handler.resolve(Response(
+              requestOptions: options,
+              data: {'items': [_form], 'nextAfter': null},
+              statusCode: 200,
+            ));
+          } else {
+            expect(options.path, '$_base/grade-one');
+            expect(options.queryParameters, isEmpty);
+            handler.resolve(Response(
+              requestOptions: options,
+              data: _detail,
+              statusCode: 200,
+            ));
+          }
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      _app(dio, brandRepo, '/schools/oak-grove/admission-forms?after=form-100'),
+    );
+    await _wait(tester);
+    brandRepo.responses.single.complete(
+      brand('oak-grove', 'Oak Grove School', 0xff87461a),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Grade 1 intake'), findsNothing);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Grade 1 intake'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back to admission forms'));
+    await tester.pumpAndSettle();
+    expect(find.text('Grade 1 intake'), findsOneWidget);
+    expect(queries.length, greaterThanOrEqualTo(2));
+    expect(queries, everyElement({'pagination': 'keyset', 'after': 'form-100'}));
+  });
+
   testWidgets('distinguishes an empty list from a withdrawn form', (
     tester,
   ) async {
@@ -242,7 +337,11 @@ void main() {
         onRequest: (options, handler) {
           if (options.path == _base) {
             handler.resolve(
-              Response(requestOptions: options, data: [], statusCode: 200),
+              Response(
+                requestOptions: options,
+                data: {'items': [], 'nextAfter': null},
+                statusCode: 200,
+              ),
             );
           } else {
             handler.reject(
@@ -284,7 +383,7 @@ void main() {
               handler.resolve(
                 Response(
                   requestOptions: options,
-                  data: [_form],
+                  data: {'items': [_form], 'nextAfter': null},
                   statusCode: 200,
                 ),
               );
