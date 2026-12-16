@@ -546,6 +546,7 @@ const offlineFixtureTenants = new Set([school, feesReader, offlineRecorderSchool
 const offlineFixtureOperations = new Map();
 const offlineFixtureReversals = new Map();
 const offlineFixturePayments = new Map();
+let offlineReceiptFinder = null;
 const makeOfflineFixtureInvoice = (id) => ({ invoice: {
   id, planId: feePlanForInvoices.plan.id, studentId: 'f4140406-c255-4030-832e-9e09760a5dbc', reference: 'OFFLINE-FIXTURE-01',
   state: id === offlineFeeInvoiceId ? 'ISSUED' : 'DRAFT', currency: 'KWD', currencyMinorDigits: 3,
@@ -1139,6 +1140,14 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/curriculum-objective') return curriculumObjectiveFixture.health(json);
   if (path.pathname === '/health/invoice-integrity') return invoiceIntegrityFixture.health(json);
   if (path.pathname === '/health/fee-issued-reference') return invoiceIntegrityFixture.referenceHealth(request,read,json);
+  // Ordinary synthetic control only; ledger requests still require the staff bearer below.
+  if (path.pathname === '/health/staff-receipt-finder') {
+    if (request.method === 'GET') return json(200, offlineReceiptFinder ?? []);
+    if (request.method !== 'POST') return json(405, {});
+    const input = JSON.parse(await read(request));
+    offlineReceiptFinder = input.enabled === true ? [] : null;
+    return json(200, {});
+  }
   if (path.pathname === '/health/staff-invoice-continuation') {
     if (request.method === 'GET') return json(200, staffInvoiceReturnFixture ?? {});
     if (request.method !== 'POST') return json(405, {});
@@ -4003,7 +4012,12 @@ const requestHandler = async (request, response) => {
     }
     if (!offlineFixtureTenants.has(tenant)) return json(403, {});
     if (id !== offlineFeeInvoiceId) return json(404, {});
-    const rows = offlineFixturePayments.get(tenant) ?? new Map();
+    const finder = offlineReceiptFinder !== null && tenant === feesReader;
+    if (finder) {
+      offlineReceiptFinder.push({ method: request.method, limit: path.searchParams.get('limit'), after: path.searchParams.get('after') });
+      if (request.method !== 'GET' || paymentId) return json(405, {});
+    }
+    const rows = finder ? new Map([[familyReceiptRows[1].id, familyReceiptRows[1]]]) : offlineFixturePayments.get(tenant) ?? new Map();
     const recordedMinor = [...rows.values()].filter((row) => !row.reversed).reduce((sum, row) => sum + row.amountMinor, 0);
     if (request.method === 'GET' && !paymentId) {
       response.setHeader('Cache-Control', 'no-store');
