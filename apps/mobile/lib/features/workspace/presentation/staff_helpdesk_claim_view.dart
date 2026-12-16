@@ -766,9 +766,9 @@ class _StaffHelpdeskRecoveryPaneState extends State<_StaffHelpdeskRecoveryPane> 
           decoration: const InputDecoration(labelText: 'Known claim reference'),
         ),
         if (_unavailable)
-          const Semantics(
+          Semantics(
             liveRegion: true,
-            child: Text('This claim could not be reviewed for return.'),
+            child: const Text('This claim could not be reviewed for return.'),
           ),
         OutlinedButton(onPressed: _check, child: const Text('Review reference')),
         TextButton(
