@@ -42,12 +42,21 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     return true;
   }
 
-  void _open() {
-    final range = SchoolCalendarRange.tryParse(_start.text, _end.text);
+  void _open([SchoolCalendarWindow? window]) {
+    if (!mounted || _range != null) return;
+    final session = widget.runtime.session;
+    if (session.protectedReadsSuspended ||
+        session.phase != SessionPhase.signedIn) {
+      return;
+    }
+    final range = window == null
+        ? SchoolCalendarRange.tryParse(_start.text, _end.text)
+        : SchoolCalendarRange.tryFromAnchor(_start.text, window);
     if (range == null) {
       setState(() {
-        _invalidRange =
-            'Enter real dates in YYYY-MM-DD format, in order and no more than 366 days apart.';
+        _invalidRange = window == null
+            ? 'Enter real dates in YYYY-MM-DD format, in order and no more than 366 days apart.'
+            : 'Enter a valid Start date in YYYY-MM-DD format for this view.';
       });
       return;
     }
@@ -165,6 +174,27 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
                   FilledButton(
                     onPressed: _open,
                     child: const Text('Show published calendar'),
+                  ),
+                  const Text(
+                    'Or use just the Start date to open a shorter view of the published calendar.',
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () => _open(SchoolCalendarWindow.day),
+                        child: const Text('Show this day'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _open(SchoolCalendarWindow.sevenDays),
+                        child: const Text('Show 7 days from start'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _open(SchoolCalendarWindow.month),
+                        child: const Text('Show this month'),
+                      ),
+                    ],
                   ),
                 ],
               ),

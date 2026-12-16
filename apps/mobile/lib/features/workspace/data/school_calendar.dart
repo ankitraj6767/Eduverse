@@ -1,5 +1,7 @@
 part of 'school_directory.dart';
 
+enum SchoolCalendarWindow { day, sevenDays, month }
+
 class SchoolCalendarRange {
   const SchoolCalendarRange._(this.from, this.to);
 
@@ -18,6 +20,27 @@ class SchoolCalendarRange {
     } on DirectoryFailure {
       return null;
     }
+  }
+
+  /// Uses the selected school date, not the device timezone or today.
+  static SchoolCalendarRange? tryFromAnchor(
+    String anchor,
+    SchoolCalendarWindow window,
+  ) {
+    final base = tryParse(anchor, anchor)?.from;
+    if (base == null) return null;
+    final (start, end) = switch (window) {
+      SchoolCalendarWindow.day => (base, base),
+      SchoolCalendarWindow.sevenDays => (
+        base,
+        base.add(const Duration(days: 6)),
+      ),
+      SchoolCalendarWindow.month => (
+        DateTime.utc(base.year, base.month),
+        DateTime.utc(base.year, base.month + 1, 0),
+      ),
+    };
+    return tryParse(_schoolDatePath(start), _schoolDatePath(end));
   }
 
   @override
