@@ -8,6 +8,8 @@ import {ApiError,response} from '../../../../../../lib/api';
 import {cursorSchema,schoolIdSchema} from '../../../../../../lib/contracts';
 import {canReadRecordedPlacementHistory,readRecordedPlacementHistory,recordedPlacementHistoryApiPath,
   recordedPlacementHistoryPath,recordedPlacementRosterPath} from '../../../../../../lib/recorded-placement-history';
+import {canReadPlacementTransitionContext,placementTransitionPath,placementTransitionScope} from '../../../../../../lib/placement-transition-context';
+import {sealHistoryPlacementTransition} from '../../../../../../lib/placement-transition-context-ticket';
 import {studentRecord} from '../../../../../../lib/student-record-api';
 import {HomeworkFrame} from '../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../my-report-cards/print-controls';
@@ -41,6 +43,18 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
   const caseBack=origin&&enrolled?.studentId===record.id&&enrolled.studentNumber===record.studentNumber
     ? admissionPlacementReturnPath(school.id,origin) : null;
   const retry=recordedPlacementHistoryPath(school.id,record.id,from.data);
+  // The history reader and optional transition ticket accept different scope shapes.
+  // A row that cannot supply a ticket scope still belongs in the verified history.
+  const transitionScopes=view&&canReadPlacementTransitionContext(school.permissions)
+    ? view.items.flatMap(row=>{
+      const scope=placementTransitionScope.safeParse({
+        school:school.id,year:row.yearId,cls:row.classId,student:record.id,
+      });
+      return scope.success?[scope.data]:[];
+    }) : [];
+  const transitions=new Map(await Promise.all(transitionScopes.map(async scope=>[
+    scope.year,placementTransitionPath(school.id,await sealHistoryPlacementTransition(key(),token,scope,from.data)),
+  ] as const)));
   const back='/workspace/'+school.id+'/students/'+record.id+(from.data?'?'+new URLSearchParams({from:from.data}):'');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Recorded academic placements" caption="Private student record">
@@ -57,8 +71,13 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
             <p><time dateTime={row.startsOn}>{row.startsOn}</time> to <time dateTime={row.endsOn}>{row.endsOn}</time></p>
             <p>{row.classLabel} · Section {row.section}</p>
           </div>
-          <a className="text-link" href={recordedPlacementRosterPath(school.id,row.yearId,row.classId)}
-            aria-label={'Open class roster for '+row.classLabel+' section '+row.section+', '+row.yearLabel}>Open class roster</a>
+          <div>
+            <a className="text-link" href={recordedPlacementRosterPath(school.id,row.yearId,row.classId)}
+              aria-label={'Open class roster for '+row.classLabel+' section '+row.section+', '+row.yearLabel}>Open class roster</a>
+            {transitions.has(row.yearId)&&<p><a className="text-link" href={transitions.get(row.yearId)}
+              referrerPolicy="no-referrer" aria-label={'Review transition context for '+row.yearLabel}>
+              Review transition context</a></p>}
+          </div>
         </li>)}</ol>:<p>No academic placements were returned for this student.</p>}
         {view.mayHaveOlderRows&&<p>Showing up to 100 recorded placements. Older records may not be shown.</p>}
       </>}
