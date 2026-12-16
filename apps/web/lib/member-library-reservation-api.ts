@@ -1,6 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { response } from './api';
+import { readLibraryCancellationReceipt } from './library-cancellation-wire';
 import {
   LIBRARY_RESERVATION_PAGE, memberLibraryReservationCapability, memberLibraryReservation,
   memberLibraryReservationReceipt, orderedLibraryReservations, type LibraryReservationReview,
@@ -37,7 +38,7 @@ export async function confirmLibraryReservation(token: string, school: string, r
     return { replay: res.status === 200 };
   }
   const res = await response(path + '/' + review.reservation + '/cancellation', token, { expectedRevision: review.revision }, 'PUT');
-  const receipt = memberLibraryReservationReceipt.parse(await res.json());
-  if (res.status !== 200 || receipt.id !== review.reservation || receipt.revision !== 1) throw new Error('Unexpected library cancellation receipt');
+  const receipt = memberLibraryReservationReceipt.parse(await readLibraryCancellationReceipt(res));
+  if (receipt.id !== review.reservation || receipt.revision !== 1) throw new Error('Unexpected library cancellation receipt');
   return { replay: false };
 }

@@ -41,7 +41,7 @@ export async function timetableTerms(token: string, school: string, year: string
   return z.array(termSchema).max(100).parse(await (await response(classPath(school, year, cls) + '/timetable-terms', token)).json());
 }
 export async function timetablePeriods(token: string, school: string, year: string, cls: string, term: string) {
-  return z.array(periodSchema).max(500).parse(await (await response(timetablePath(school, year, cls, term), token)).json());
+  return readVerifiedTimetablePeriods(token, school, year, cls, term, 500);
 }
 export class IncompletePrintableTimetable extends Error {
   constructor() { super('Complete recurring periods could not be verified'); }
@@ -57,6 +57,10 @@ function timetablePrintTransportFailure(error: unknown) {
     typeof cause.code === 'string' && timetablePrintTransportCodes.has(cause.code);
 }
 export async function printableTimetablePeriods(token: string, school: string, year: string, cls: string, term: string) {
+  // At the native 500-row cap, print and assignment-only reads cannot certify completeness.
+  return readVerifiedTimetablePeriods(token, school, year, cls, term, 499);
+}
+async function readVerifiedTimetablePeriods(token: string, school: string, year: string, cls: string, term: string, maxRows: number) {
   const path = timetablePath(school, year, cls, term);
   let result: Response;
   try { result = await response(path, token); }
@@ -76,8 +80,7 @@ export async function printableTimetablePeriods(token: string, school: string, y
     if (error instanceof SyntaxError || timetablePrintTransportFailure(error)) throw new IncompletePrintableTimetable();
     throw error;
   }
-  // The native list stops at 500. At that cap the response cannot certify that no rows were omitted.
-  const rows = z.array(periodSchema).max(499).safeParse(payload);
+  const rows = z.array(periodSchema).max(maxRows).safeParse(payload);
   if (!rows.success) throw new IncompletePrintableTimetable();
   const unique = new Set<string>();
   let previous = '';

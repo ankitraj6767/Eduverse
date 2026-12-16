@@ -189,7 +189,50 @@ test('scope, auth, malformed subjects and period failures are not downgraded',as
   const fault=new Error('Unknown subject adapter error');
   await assert.rejects(fixture({subjectResult:fault}).render(),(error)=>error===fault);
   await assert.rejects(fixture({subjectResult:[{id:'bad'}]}).render(),{name:'ZodError'});
-  await assert.rejects(fixture({periodStatus:503,subjectResult:503}).render(),{status:503});
+  for (const status of [401,403,404]) {
+    await assert.rejects(fixture({periodStatus:status}).render(),status===401?signIn:noAccess);
+  }
+  await assert.rejects(fixture({periodStatus:500}).render(),{status:500});
+});
+
+test('a school-wide timetable never schedules from a partial read and retries only the exact selected term',async()=>{
+  const row={id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',
+    weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'};
+  const expected=['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods,subjects];
+  for(const bad of [
+    ()=>Response.json([row],{status:202}),
+    ()=>Response.json([row],{status:206}),
+    ()=>Response.json([row],{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>Response.json([row,row]),
+    ()=>new Response(null,{status:503}),
+    ()=>new Response(null,{status:429}),
+    ()=>{throw new DOMException('Synthetic timeout','TimeoutError');},
+  ]){
+    let reads=0;
+    const f=fixture({periodResult:()=>++reads===1?bad():Response.json([row])});
+    const html=await f.render();
+    assert.match(html,/Weekly timetable could not be verified/);
+    assert.doesNotMatch(html,/Mathematics|Room 4|<table|No weekly periods|Open print view|Check proposed class time|Synthetic period editor/);
+    const retry=html.match(/href="([^"]+)">Retry this weekly timetable<[/]a>/)?.[1];
+    assert.ok(retry);
+    const target=new URL(retry.replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+school+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),{year,class:group,term});
+    assert.deepEqual(f.calls.splice(0),expected.slice(0,-1));
+    const verified=await f.render(school,Object.fromEntries(target.searchParams));
+    assert.match(verified,/Mathematics/);
+    assert.match(verified,/Synthetic period editor/);
+    assert.doesNotMatch(verified,/Retry this weekly timetable/);
+    assert.deepEqual(f.calls,expected);
+  }
+
+  const read=fixture({mode:'read',periodResult:()=>Response.json([row],{status:206})});
+  assert.match(await read.render(),/Retry this weekly timetable/);
+  assert.deepEqual(read.calls,expected.slice(0,-1));
+  const capped=fixture({periodResult:()=>Response.json(Array.from({length:500},(_,i)=>({...row,id:id(100+i)})))});
+  const cappedView=await capped.render();
+  assert.match(cappedView,/Showing the first 500 periods for this term/);
+  assert.doesNotMatch(cappedView,/Open print view|Retry this weekly timetable/);
 });
 
 function weekdayOptions(html:string){
@@ -378,7 +421,7 @@ test('unverified, duplicate, capped, incomplete or unavailable periods do not cr
   assert.doesNotMatch(html,/Check this timetable again|Print this class timetable/);
 });
 
-test('interrupted print transport and throttling preserve a single exact manual retry without changing ordinary reads',async()=>{
+test('interrupted print and school-wide reads preserve a single exact manual retry',async()=>{
   const exact={year,class:group,term,view:'print'};
   const socket=()=>new TypeError('Synthetic read interruption',{cause:Object.assign(new Error('synthetic socket'),{code:'UND_ERR_SOCKET'})});
   for(const periodResult of [
@@ -400,9 +443,34 @@ test('interrupted print transport and throttling preserve a single exact manual 
   const brokenConfiguration=new TypeError('Synthetic configuration failure',{cause:{code:'ERR_INVALID_URL'}});
   await assert.rejects(fixture({periodResult:()=>{throw brokenConfiguration;}}).render(school,exact),
     (error:unknown)=>error===brokenConfiguration);
-  const ordinaryFailure=socket();
-  await assert.rejects(fixture({periodResult:()=>{throw ordinaryFailure;}}).render(),
-    (error:unknown)=>error===ordinaryFailure);
+  const ordinary={year,class:group,term};
+  for(const mode of ['manage','read'] as const){
+    let restored=false;
+    const f=fixture({mode,periodResult:()=>{
+      if(!restored)throw socket();
+      return Response.json([{id:id(6),subjectId:subject,subjectCode:'MATH',subjectLabel:'Mathematics',
+        weekday:2,startsAt:'08:00',endsAt:'09:00',room:'Room 4'}]);
+    }});
+    const reads=['/api/v1/me/schools',path,path+'/'+year+'/classes',terms,periods];
+    const unavailable=await f.render(school,ordinary);
+    assert.match(unavailable,/Weekly timetable could not be verified/);
+    assert.doesNotMatch(unavailable,/Mathematics|Room 4|<table|No weekly periods|Open print view|Synthetic period editor/);
+    const retries=[...unavailable.matchAll(/href="([^"]+)">Retry this weekly timetable<[/]a>/g)];
+    assert.equal(retries.length,1);
+    const target=new URL(retries[0][1].replaceAll('&amp;','&'),'https://synthetic.test');
+    assert.equal(target.pathname,'/workspace/'+school+'/timetable');
+    assert.deepEqual(Object.fromEntries(target.searchParams),ordinary);
+    assert.deepEqual(f.calls,reads);
+    restored=true;
+    const available=await f.render(school,Object.fromEntries(target.searchParams));
+    assert.match(available,/Mathematics/);
+    assert.doesNotMatch(available,/Retry this weekly timetable/);
+    if(mode==='manage')assert.match(available,/Synthetic period editor/);
+    else assert.doesNotMatch(available,/Synthetic period editor/);
+    assert.deepEqual(f.calls,[...reads,...reads,...(mode==='manage'?[subjects]:[])]);
+  }
+  await assert.rejects(fixture({periodResult:()=>{throw brokenConfiguration;}}).render(school,ordinary),
+    (error:unknown)=>error===brokenConfiguration);
 });
 
 test('print retry does not mask authentication redirects, forbidden reads or missing scopes',async()=>{
