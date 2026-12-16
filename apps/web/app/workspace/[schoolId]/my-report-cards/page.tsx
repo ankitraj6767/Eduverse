@@ -36,7 +36,7 @@ function optionalChoice<T>(result: Promise<T>, canRecover: boolean) {
   });
 }
 function isTemporaryReportReadFailure(error: unknown) {
-  return (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
+  return (error instanceof ApiError && (error.status === 429 || (error.status >= 500 && error.status <= 599))) ||
     (error instanceof DOMException && error.name === 'TimeoutError');
 }
 function Pagination({ first, next, label }: { first?: string; next?: string; label: string }) {

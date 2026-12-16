@@ -2191,7 +2191,7 @@ const requestHandler = async (request, response) => {
     if (typeof body.mismatch === 'boolean') familyReportMismatch = body.mismatch;
     if (typeof body.advanceAfterList === 'boolean') guardianReportAdvance = body.advanceAfterList ? 'armed' : 'idle';
     if (typeof body.replacementListOutage === 'boolean' ||
-        ['partial', 'ranged', 'empty', 'denied'].includes(body.replacementListOutage))
+        ['partial', 'ranged', 'empty', 'denied', 'throttled'].includes(body.replacementListOutage))
       guardianReplacementListOutage = body.replacementListOutage;
     if (typeof body.advanceOwnAfterList === 'boolean') ownReportAdvance = body.advanceOwnAfterList ? 'armed' : 'idle';
     if (typeof body.listOutage === 'boolean') familyReportListOutage = body.listOutage;
@@ -2570,6 +2570,7 @@ const requestHandler = async (request, response) => {
         if (typeof guardianReplacementListOutage === 'string') {
           const mode = guardianReplacementListOutage;
           familyReportRequests.at(-1).replacementRecheck = mode;
+          if (mode === 'throttled') return json(429, { error: 'Synthetic hidden replacement recheck cause' });
           if (mode === 'denied') return json(404, {});
           if (mode === 'empty') return json(200, []);
           if (mode === 'ranged') response.setHeader('Content-Range', 'items 0-0/2');
