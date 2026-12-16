@@ -81,20 +81,22 @@ export default async function TimetablePage({ params, searchParams }: {
         school: school.id, year: year.id, cls: classRecord.id,
       }))
     : undefined;
-  const [weeklyPeriods, yearSubjects] = group && term ? await academicView(Promise.all([
-    academicRead
-      ? timetablePeriods(token, school.id, group.yearId, group.classId, term.id)
-      : printableTimetablePeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
-          if (error instanceof IncompletePrintableTimetable ||
-              (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
-              (error instanceof DOMException && error.name === 'TimeoutError')) return null;
-          throw error;
-        }),
-    canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
+  const readWeeklyPeriods = academicRead ? timetablePeriods : printableTimetablePeriods;
+  const weeklyPeriods = group && term ? await academicView(
+    readWeeklyPeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
+      if (error instanceof IncompletePrintableTimetable ||
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+          (error instanceof DOMException && error.name === 'TimeoutError')) return null;
+      throw error;
+    }),
+  ) : [];
+  // Scheduling choices are relevant only after a complete timetable is verified.
+  const yearSubjects = group && term && canManage && weeklyPeriods !== null ? await academicView(
+    subjects(token, school.id, group.yearId).catch((error: unknown) => {
       if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
       throw error;
-    }) : [],
-  ])) : [[], []];
+    }),
+  ) : [];
   const periods = weeklyPeriods ?? [];
   const canOpenSubstitutions = periods.length > 0 && [SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ].some(grant => school.permissions.includes(grant)) &&
     await getTeacherSubstitutionCapabilities(token, school.id).then(caps => {
@@ -171,7 +173,7 @@ export default async function TimetablePage({ params, searchParams }: {
         </>}
       </section>}
       {group && term && weeklyPeriods === null && <section className="panel" aria-labelledby="assigned-timetable-unavailable">
-        <h2 id="assigned-timetable-unavailable">Assigned weekly timetable could not be verified</h2>
+        <h2 id="assigned-timetable-unavailable">{academicRead ? 'Weekly timetable could not be verified' : 'Assigned weekly timetable could not be verified'}</h2>
         <p role="alert">No periods are shown until a complete weekly timetable can be verified.</p>
         <a className="button secondary" href={selection(group.yearId, group.classId, term.id)}>Retry this weekly timetable</a>
       </section>}

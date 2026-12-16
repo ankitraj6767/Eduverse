@@ -16,12 +16,12 @@ export function createMemberLibraryReservationsFixture({ school, studentToken, f
     if (request.method === 'GET') return json(200,calls);
     if (request.method !== 'POST') return json(405,{});
     const input = JSON.parse(await read(request));
-    if (![null,'on','off','ambiguous','revoked','stale','history-partial','history-complete'].includes(input.mode)) return json(400,{});
+    if (![null,'on','off','ambiguous','revoked','stale','history-partial','history-complete','cancel-receipt-plain'].includes(input.mode)) return json(400,{});
     mode = input.mode;
-    if (input.reset) { calls.length=0; own=[]; operations=new Map(); }
+    if (input.reset) { calls.length=0; own=mode==='cancel-receipt-plain'?[{...reserveRow}]:[]; operations=new Map(); }
     return json(200,{mode});
   }
-  async function api(path, request, read, json) {
+  async function api(path, request, read, json, response) {
     if (mode === null) return false;
     const reader = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/reservations(?:\/(capabilities)|\/children\/([0-9a-f-]+))?$/);
     const writer = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/my-library\/books\/([0-9a-f-]+)\/reservations(?:\/([0-9a-f-]+)\/cancellation)?$/);
@@ -59,6 +59,11 @@ export function createMemberLibraryReservationsFixture({ school, studentToken, f
       if (!target) return reply(404);
       if (mode === 'stale' || target.revision !== input.expectedRevision || !['WAITING','READY'].includes(target.state)) return reply(409);
       Object.assign(target,{state:'CANCELLED',position:null,revision:1});
+      if (mode==='cancel-receipt-plain') {
+        response.writeHead(200,{'Content-Type':'text/plain'});
+        response.end(JSON.stringify({id:target.id,revision:1}));
+        return true;
+      }
       return reply(200,{id:target.id,revision:1});
     }
     return reply(405);

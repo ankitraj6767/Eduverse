@@ -15,6 +15,7 @@ const origin='http://127.0.0.1:8080';
 const id=(n:number)=>'8d7a8092-bdf4-45ce-bc3b-'+String(n).padStart(12,'0');
 const school={id:id(601),displayName:'Synthetic School',slug:'synthetic-school'};
 const ref=id(603);
+const secondary={id:id(604),displayName:'Secondary Synthetic School',slug:'secondary-synthetic-school'};
 const item={id:ref,categoryId:id(602),categoryLabel:'Synthetic leave category',startsOn:'2027-01-25',endsOn:'2027-01-27',
   state:'APPROVED',revision:1,staffLabel:'Synthetic colleague'};
 const {staffLabel:_,...own}=item;
@@ -35,8 +36,9 @@ class Navigation extends Error {
   constructor(destination:string){super('Synthetic route navigation');this.destination=destination;}
 }
 function fixture({permissions=['leave.review'],canReview=true,canRequest=false,review=()=>Response.json(item),
-  ownRead=()=>Response.json(own,{headers:{'Cache-Control':'no-store'}}),active=true}:{
-  permissions?:string[]; canReview?:boolean; canRequest?:boolean; review?:()=>Response; ownRead?:()=>Response; active?:boolean;
+  ownRead=()=>Response.json(own,{headers:{'Cache-Control':'no-store'}}),active=true,secondaryActive=false}:{
+  permissions?:string[]; canReview?:boolean; canRequest?:boolean; review?:()=>Response;
+  ownRead?:()=>Response; active?:boolean; secondaryActive?:boolean;
 }={}){
   const files=new Map<string,Record<string,unknown>>();
   const calls:{path:string;query:Record<string,string>;method:string}[]=[];
@@ -49,8 +51,13 @@ function fixture({permissions=['leave.review'],canReview=true,canRequest=false,r
     const row={path:url.pathname,query:Object.fromEntries(url.searchParams),method:options?.method??'GET'};
     calls.push(row);
     assert.equal(row.method,'GET','reference navigation must not write');
-    if(row.path==='/api/v1/me/schools') return Response.json(active?[{...school,permissions}]:[]);
-    if(row.path===schoolApi+'/staff-leave/capabilities') return Response.json({canReview,canRequest,canConfigure:false,schoolToday:'2027-01-24'});
+    if(row.path==='/api/v1/me/schools') return Response.json([
+      ...(active?[{...school,permissions}]:[]),
+      ...(secondaryActive?[{...secondary,permissions}]:[]),
+    ]);
+    if(row.path===schoolApi+'/staff-leave/capabilities' ||
+      (secondaryActive && row.path==='/api/v1/schools/'+secondary.id+'/staff-leave/capabilities'))
+      return Response.json({canReview,canRequest,canConfigure:false,schoolToday:'2027-01-24'});
     if(row.path===reviewApi) return Response.json([]);
     if(row.path===reviewApi+'/'+ref) return review();
     if(row.path===ownApi) return ownRead();
@@ -93,7 +100,14 @@ function fixture({permissions=['leave.review'],canReview=true,canRequest=false,r
     queue:()=>page(adminRoute+'page.tsx'),
     known:(q:Query={},schoolId=school.id)=>page(adminRoute+'known/page.tsx',q,schoolId),
     detail:(leaveId=ref)=>page(adminRoute+'[leaveId]/page.tsx',{},school.id,leaveId),
-    ownPage:(selection?:string)=>page(clientRoute+'page.tsx',{...(selection?{selection}:{})}),ownSelection,
+    ownPage:(selection?:string,schoolId=school.id)=>page(clientRoute+'page.tsx',{...(selection?{selection}:{})},schoolId),ownSelection,
+    openOwnReference:()=>{
+      const {openKnownOwnLeave}=load(resolve(root,clientRoute+'reference-action.ts')) as
+        typeof import('../app/workspace/[schoolId]/my-staff-leave/reference-action.ts');
+      const form=new FormData();
+      form.set('reference',' '+ref.toUpperCase()+' ');
+      return openKnownOwnLeave(school.id,form);
+    },
   };
 }
 
@@ -206,5 +220,70 @@ test('unverified own detail returns only a same-selection read and no retained r
     assert.ok(current.includes('<code>'+ref+'</code>'));
     assert.doesNotMatch(current,/Current leave status not verified|Review withdrawal/);
     assert.deepEqual(f.calls.filter(call=>call.path===ownApi),[exactGet,exactGet]);
+  }
+});
+
+test('known own reference never discloses an ambiguous response and retries one exact authorized read',async()=>{
+  const untrusted=[
+    ()=>Response.json(own,{headers:{'Content-Type':'application/json; charset=utf-8, text/plain','Cache-Control':'no-store'}}),
+    ()=>Response.json(own,{headers:{'Cache-Control':'private="first, no-store, last"'}}),
+    ()=>Response.json(own,{headers:{'Cache-Control':'no-store=1, no-store'}}),
+    ()=>Response.json({...own,id:id(999)},{headers:{'Cache-Control':'no-store'}}),
+    ()=>new Response(null,{status:404}),
+  ];
+  for(const reply of untrusted){
+    let reading=reply;
+    const f=fixture({permissions:['leave.request'],canReview:false,canRequest:true,ownRead:()=>reading()});
+    let selection='';
+    await assert.rejects(f.openOwnReference(),error=>{
+      if(!(error instanceof Navigation))return false;
+      const selected=new URL(error.destination,origin);
+      assert.equal(selected.pathname,'/workspace/'+school.id+'/my-staff-leave');
+      assert.deepEqual([...selected.searchParams.keys()],['selection']);
+      assert.ok(!error.destination.includes(ref));
+      selection=selected.searchParams.get('selection')??'';
+      return !!selection;
+    });
+    const scopeReads=['/api/v1/me/schools',schoolApi+'/staff-leave/capabilities'];
+    assert.deepEqual(f.calls.splice(0).map(call=>call.path),scopeReads);
+    const html=await f.ownPage(selection);
+    assert.match(html,/Request not verified/);
+    assert.doesNotMatch(html,/Request reference|Synthetic leave category|2027-01-25|Approved|Review withdrawal/);
+    assert.ok(!html.includes(ref));
+    const retry='/workspace/'+school.id+'/my-staff-leave?selection='+selection;
+    assert.ok(html.includes('href="'+retry+'">Check this reference again</a>'));
+    const expected=[...scopeReads,ownApi].map(path=>({path,query:{},method:'GET'}));
+    assert.deepEqual(f.calls.splice(0),expected);
+    reading=()=>Response.json({...own,state:'WITHDRAWN',revision:2},{headers:{
+      'Content-Type':'Application/JSON; charset=UTF-8','Cache-Control':'private="a, b", No-Store',
+    }});
+    const verified=await f.ownPage(new URL(retry,origin).searchParams.get('selection')!);
+    assert.match(verified,/Withdrawn/);
+    assert.ok(verified.includes('<code>'+ref+'</code>'));
+    assert.doesNotMatch(verified,/Request not verified|Review withdrawal/);
+    assert.deepEqual(f.calls,expected);
+  }
+});
+
+test('known own reference never falls back for a wrong role, another active school, or revoked API access',async()=>{
+  const f=fixture({permissions:['leave.request'],canRequest:true});
+  let ticket='';
+  await assert.rejects(f.openOwnReference(),error=>{
+    if(!(error instanceof Navigation))return false;
+    ticket=new URL(error.destination,origin).searchParams.get('selection')??'';
+    return !!ticket;
+  });
+  const reviewer=fixture({permissions:['leave.review'],canRequest:false});
+  await assert.rejects(reviewer.ownPage(ticket),denied);
+  assert.deepEqual(reviewer.calls.map(call=>call.path),['/api/v1/me/schools',schoolApi+'/staff-leave/capabilities']);
+  const cross=fixture({permissions:['leave.request'],canRequest:true,secondaryActive:true});
+  await assert.rejects(cross.ownPage(ticket,secondary.id),denied);
+  assert.deepEqual(cross.calls.map(call=>call.path),['/api/v1/me/schools',
+    '/api/v1/schools/'+secondary.id+'/staff-leave/capabilities']);
+  for(const status of [401,403]){
+    const revoked=fixture({permissions:['leave.request'],canRequest:true,ownRead:()=>new Response(null,{status})});
+    await assert.rejects(revoked.ownPage(ticket),error=>status===403?error===denied:
+      error instanceof Navigation && error.destination==='/workspace');
+    assert.deepEqual(revoked.calls.map(call=>call.path),['/api/v1/me/schools',schoolApi+'/staff-leave/capabilities',ownApi]);
   }
 });

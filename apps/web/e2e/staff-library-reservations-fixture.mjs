@@ -11,6 +11,7 @@ const first='4ba4fab0-3e36-47fd-9b40-2331cdb61523';
 const firstBorrower='5dbb0793-7445-46c5-be6c-384b543352ac';
 // Dedicated read-only synthetic book for exactly one full/partial/retry sequence.
 const retryBook='b6d1b34c-9078-408b-b259-9bb708a3f9f9';
+const receiptBook='506d7d50-e328-4ea3-88e7-0ac5e0b5bb70';
 const scopes=[full,reader,writer,libraryOnly,off];
 
 export function createStaffLibraryReservationsFixture(){
@@ -25,6 +26,7 @@ export function createStaffLibraryReservationsFixture(){
     [otherBook,[]],
   ]));
   all.get(full).set(retryBook,all.get(full).get(book).map((row)=>({...row})));
+  all.get(full).set(receiptBook,[{...all.get(full).get(book)[0]}]);
   let retryQueuePhase=0;
   const memberSchools=scopes.map((id,i)=>({id,slug:'fictional-library-reservations-'+i,displayName:'Fictional Reservation School '+i,
     permissions:id===libraryOnly?['library.read','library.loans.manage']:[
@@ -70,6 +72,11 @@ export function createStaffLibraryReservationsFixture(){
       if(!row)return result(404,{});
       if(row.revision!==0||body.expectedRevision!==0)return result(409,{});
       row.revision=1;
+      if (tenant===full&&exactBook===receiptBook) {
+        response.writeHead(200,{'Content-Type':'text/plain'});
+        response.end(JSON.stringify({id:row.id,revision:row.revision}));
+        return true;
+      }
       return result(200,{id:row.id,revision:row.revision});
     }
     return result(405,{});
