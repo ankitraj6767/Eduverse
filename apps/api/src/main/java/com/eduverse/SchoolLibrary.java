@@ -25,8 +25,9 @@ class SchoolLibrary {
     @GetMapping("/library/books")
     ResponseEntity<List<StaffLibraryBook>> inventory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @RequestParam(required=false) @Size(max=80) String search,@RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
-        @RequestParam(required=false) UUID after) {
-        return ok(library.inventory(SchoolDirectory.subject(jwt),school,search,limit,after));
+        @RequestParam(required=false) UUID after,
+        @RequestParam(required=false) @Pattern(regexp="DRAFT|PUBLISHED|ARCHIVED") String state) {
+        return ok(library.inventory(SchoolDirectory.subject(jwt),school,search,limit,after,state));
     }
 
     @GetMapping("/library/inventory-summary")
@@ -119,10 +120,10 @@ class SchoolLibraryService {
     SchoolLibraryService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
     @Transactional
-    List<StaffLibraryBook> inventory(String actor,UUID school,String search,int limit,UUID after) {
+    List<StaffLibraryBook> inventory(String actor,UUID school,String search,int limit,UUID after,String state) {
         access(actor,school,false);
         return listing("select "+STAFF_FIELDS+","+COUNT+" from library_book b where b.school_id=:school",
-            school,search,limit,after).query(StaffLibraryBook.class).list();
+            school,search,limit,after,state).query(StaffLibraryBook.class).list();
     }
 
     @Transactional(readOnly=true)
@@ -160,7 +161,7 @@ class SchoolLibraryService {
         authorizeMember(actor,school);
         return listing("select b.id as cursor,b.title,b.author,b.isbn,"+COUNT+"""
             from library_book b where b.school_id=:school and b.state='PUBLISHED'
-            """,school,search,limit,after).query(MemberLibraryBook.class).list();
+            """,school,search,limit,after,null).query(MemberLibraryBook.class).list();
     }
 
     private void authorizeMember(String actor,UUID school) {
@@ -285,14 +286,15 @@ class SchoolLibraryService {
             """,school,book).param("copy",copy).query(LibraryCopy.class).optional().orElseThrow(SchoolLibraryService::notFound);
     }
 
-    private JdbcClient.StatementSpec listing(String sql,UUID school,String search,int limit,UUID after) {
+    private JdbcClient.StatementSpec listing(String sql,UUID school,String search,int limit,UUID after,String state) {
         String name=plain(search,true);
         String canonical=name==null?null:canonicalIsbn(name);
         boolean isbnAlias=canonical!=null&&!canonical.equals(name);
-        var query=db.sql(sql+
+        var query=db.sql(sql+(state==null?"":" and b.state=:state")+
             (name==null?"":" and (starts_with(lower(b.title),lower(:search)) or starts_with(lower(b.author),lower(:search)) or starts_with(b.isbn,:search)"
                 +(isbnAlias?" or b.isbn=:canonicalIsbn":"")+")")+
             (after==null?"":" and b.id>:after")+" order by b.id limit :limit").param("school",school).param("limit",limit);
+        if(state!=null) query.param("state",state);
         if(name!=null) query.param("search",name);
         if(isbnAlias) query.param("canonicalIsbn",canonical);
         if(after!=null) query.param("after",after);
