@@ -143,6 +143,7 @@ part 'staff_sport_achievement_release.dart';
 part 'staff_recorded_recognition.dart';
 part 'school_invitation.dart';
 part 'school_operations.dart';
+part 'staff_audit_timeline.dart';
 part 'operational_checklists.dart';
 part 'operational_routine_close.dart';
 part 'operational_template_order.dart';
