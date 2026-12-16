@@ -157,6 +157,10 @@ test('a member cancellation with an untrusted acknowledgement requires an explic
   await request.post(catalogueTrace,{data:{enabled:true,reset:true}});
   try {
     await page.goto(root);
+    const entry=page.getByRole('link',{name:'View my reservations',exact:true});
+    const historyHref=await entry.getAttribute('href');
+    expect(historyHref).toBeTruthy();
+    await entry.click();
     const history=page.getByRole('region',{name:'My reservation history'});
     await expect(history.getByText('Ready',{exact:true})).toBeVisible();
     await history.getByRole('link',{name:'Review cancellation'}).click();
@@ -168,7 +172,7 @@ test('a member cancellation with an untrusted acknowledgement requires an explic
     await expect(cancel.getByRole('button',{name:'Confirm cancellation'})).toHaveCount(0);
     const beforeRead=await(await request.get(trace)).json() as {action:string}[];
     expect(beforeRead.filter(row=>row.action==='cancel')).toEqual([{action:'cancel',input:{expectedRevision:0}}]);
-    await page.goto(root);
+    await page.goto(historyHref!);
     await expect(history.getByText('Cancelled',{exact:true})).toBeVisible();
     await expect(history.getByRole('link',{name:'Review cancellation'})).toHaveCount(0);
     const afterRead=await(await request.get(trace)).json() as {action:string}[];
