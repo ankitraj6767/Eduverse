@@ -653,6 +653,19 @@ test('temporary release reproof offers only the same authorized report retry',as
   assert.deepEqual(Object.fromEntries(target.searchParams),ownLink);
 });
 
+test('throttled release reproof offers only the same authorized report retry',async()=>{
+  const recheck=fixture({rows:[subject],detail:404,refreshedList:429,availability:true});
+  const html=await recheck.render(ownLink);
+  assert.match(html,/Could not verify this released report/);
+  assert.doesNotMatch(html,/A newer report version is available|Private record pointer|Synthetic private remark|Download PDF|Print report card|Check report availability/);
+  assert.deepEqual(recheck.paths(),[...ownRead,reportsApi]);
+  const href=html.match(/href="([^"]+)">Retry this report<\/a>/)?.[1];
+  assert.ok(href);
+  const target=new URL(href.replaceAll('&amp;','&'),origin);
+  assert.equal(target.pathname,app);
+  assert.deepEqual(Object.fromEntries(target.searchParams),ownLink);
+});
+
 test('unreadable list JSON shows the scoped recovery without reading or revealing its body',async()=>{
   const f=fixture({rawList:'{"broken":"Private fixture bytes',availability:true});
   const html=await f.render(childLink);

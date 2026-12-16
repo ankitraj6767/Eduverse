@@ -9,7 +9,8 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart'
+    show AppLifecycleState, Scrollable;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -18,6 +19,11 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _title = 'Admissions pipelines';
 const _listA = '/api/v1/schools/$schoolId/admission-pipelines';
+const _formsA = '/api/v1/schools/$schoolId/admission-forms';
+const _formAction = 'Review form publication';
+const _formTitle = 'Synthetic publication title';
+const _privateQuestion = 'Question text not displayed';
+const _privateGuidance = 'Guidance text not displayed';
 const _listB = '/api/v1/schools/$anotherSchoolId/admission-pipelines';
 const _idA = '9855ed36-4095-4cbf-b374-2f1c85048c87';
 const _detailA = '$_listA/$_idA';
@@ -39,6 +45,24 @@ Map<String, Object?> _summary({
   String id = _idA,
   String label = 'Primary entry',
 }) => {'id': id, 'label': label, 'createdAt': _date};
+
+Map<String, Object?> _form() => {
+  'id': 'bbc0da63-ca1e-44b4-be32-35978501ae21',
+  'pipelineId': _idA,
+  'formKey': 'synthetic-form',
+  'title': _formTitle,
+  'guidance': _privateGuidance,
+  'questions': [
+    {
+      'key': 'contact-route',
+      'label': _privateQuestion,
+      'required': true,
+      'options': ['Option one', 'Option two'],
+    },
+  ],
+  'enabled': true,
+  'revision': 4,
+};
 
 Map<String, Object?> _stage(
   String key,
@@ -84,6 +108,7 @@ class _Raw extends DirectoryAdapter {
       200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
       },
     );
   }
@@ -139,6 +164,96 @@ void main() {
     await tester.tap(tile);
     await tester.pumpAndSettle();
   }
+
+  test('form publication binds exact current configure grant', () async {
+    var allow = true;
+    var revokeOnResponse = false;
+    var malformed = false;
+    final adapter = _Raw(
+      (r) {
+        if (r.path == membershipPath) {
+          return jsonEncode([allow ? _a : _unrelated, _b]);
+        }
+        if (r.path != _formsA) return null;
+        if (revokeOnResponse) allow = false;
+        final wire = jsonEncode([_form()]);
+        return malformed
+            ? wire.replaceFirst(
+                '"enabled":true',
+                '"enabled":true,"enabled":false',
+              )
+            : wire;
+      },
+      (_) => (404, null),
+    );
+    await signIn(adapter);
+    Future<List<StaffAdmissionFormPublication>> load(SchoolMembership school) =>
+        directory.staffAdmissionFormPublication(school, cancel: CancelToken());
+
+    await expectLater(load(b), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests, isEmpty);
+    allow = false;
+    await expectLater(load(a), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.map((r) => r.path), [membershipPath]);
+
+    allow = true;
+    final published = (await load(a)).single;
+    expect(
+      published,
+      (title: _formTitle, key: 'synthetic-form', enabled: true, questionCount: 1),
+    );
+    expect(adapter.requests.skip(1).map((r) => (r.method, r.path)), [
+      ('GET', membershipPath),
+      ('GET', _formsA),
+      ('GET', membershipPath),
+    ]);
+    malformed = true;
+    await expectLater(load(a), failure(DirectoryFailureKind.invalidResponse));
+    malformed = false;
+    revokeOnResponse = true;
+    await expectLater(load(a), failure(DirectoryFailureKind.forbidden));
+  });
+
+  testWidgets(
+    'form inventory is explicit, redacted, and discarded on actual lifecycle',
+    (tester) async {
+      final adapter = _Raw(
+        (r) => switch (r.path) {
+          membershipPath => jsonEncode([_a, _b]),
+          _formsA => jsonEncode([_form()]),
+          _ => null,
+        },
+        (r) => switch (r.path) {
+          _listA => (200, [_summary()]),
+          _listB => (200, []),
+          _ => (404, null),
+        },
+      );
+      await mount(tester, adapter);
+      await open(tester, 'Oak Grove');
+      expect(adapter.requests.where((r) => r.path == _formsA), isEmpty);
+      await tester.tap(find.text(_formAction));
+      await tester.pumpAndSettle();
+      expect(find.text(_formTitle), findsOneWidget);
+      expect(
+        find.textContaining('Published · 1 configured question'),
+        findsOneWidget,
+      );
+      expect(find.text(_privateQuestion), findsNothing);
+      expect(find.text(_privateGuidance), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace hidden'), findsOneWidget);
+      expect(find.text(_formTitle), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text(_formTitle), findsNothing);
+      await open(tester, 'Cedar Creek');
+      expect(find.text(_formAction), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _formsA), hasLength(1));
+    },
+  );
 
   test(
     'list links bind exact membership and epoch; effective server grants rechecked',
