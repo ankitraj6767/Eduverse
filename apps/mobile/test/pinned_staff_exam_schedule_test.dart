@@ -16,9 +16,11 @@ import 'my_children_test.dart'
 import 'workspace_directory_test.dart' show DirectoryAdapter, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
+const _academicPin = 'Pinned: Academic years and classes';
 const _pinTitle = 'Pinned: School examination schedule';
 const _schoolPins = '/api/v1/schools/$schoolId/workspace-quick-links';
 const _otherPins = '/api/v1/schools/$anotherSchoolId/workspace-quick-links';
+const _schoolYears = '/api/v1/schools/$schoolId/academic-years';
 const _schoolExams = '/api/v1/schools/$schoolId/exam-sessions';
 final _school = {
   ...activeMember,
@@ -48,7 +50,7 @@ class _Adapter extends DirectoryAdapter {
     : super(
         (options) => switch (options.path) {
           membershipPath => (200, members()),
-          _schoolExams => (200, []),
+          _schoolExams || _schoolYears => (200, []),
           _ => (404, null),
         },
       );
@@ -170,8 +172,11 @@ void main() {
       expect(adapter.requests.map((r) => r.path), [
         membershipPath,
         _schoolPins,
+        membershipPath,
       ]);
-      final request = adapter.requests.last;
+      final request = adapter.requests.singleWhere(
+        (r) => r.path == _schoolPins,
+      );
       expect(request.method, 'GET');
       expect(request.followRedirects, isFalse);
       expect(request.headers['Cache-Control'], 'no-store');
@@ -255,6 +260,7 @@ void main() {
       expect(adapter.requests.skip(5).map((request) => request.path), [
         membershipPath,
         _schoolPins,
+        membershipPath,
       ]);
     },
   );
@@ -294,13 +300,82 @@ void main() {
         findsOneWidget,
       );
       final paths = adapter.requests.map((r) => r.path).toList();
-      expect(paths.sublist(paths.length - 4), [
+      expect(paths.sublist(paths.length - 5), [
         membershipPath,
         _schoolPins,
+        membershipPath,
         membershipPath,
         _schoolExams,
       ]);
       expect(paths.where((path) => path == _schoolExams), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test('losing academic access during the response filters just that pin',
+      () async {
+    var grants = ['workspace_quick_links.read', 'exams.read', 'academics.read'];
+    final selected = SchoolMembership.fromJson({
+      ..._school,
+      'permissions': grants,
+    });
+    final adapter = _Adapter(
+      () {
+        grants = ['workspace_quick_links.read', 'exams.read'];
+        return _pin(body: '{"links":["ACADEMIC_SETUP","EXAM_CALENDAR"]}');
+      },
+      members: () => [{..._school, 'permissions': grants}, _other],
+    );
+    await signIn(adapter);
+    expect(
+      await directory.staffWorkspacePins(selected, cancel: CancelToken()),
+      [StaffWorkspacePin.examSchedule],
+    );
+    expect(adapter.requests.map((r) => r.path), [
+      membershipPath,
+      _schoolPins,
+      membershipPath,
+    ]);
+  });
+
+  testWidgets(
+    'ordered academic pin opens only after a fresh exact permission proof',
+    (tester) async {
+      var grants = ['workspace_quick_links.read', 'exams.read', 'academics.read'];
+      final adapter = _Adapter(
+        () => _pin(
+          body: '{"links":["ACADEMIC_SETUP","SCHOOL_CALENDAR","EXAM_CALENDAR"]}',
+        ),
+        members: () => [
+          {..._school, 'permissions': grants},
+          _other,
+        ],
+      );
+      await mount(tester, adapter);
+      await openSchool(tester, 'Oak Grove');
+      final academicPin = find.text(_academicPin);
+      expect(academicPin, findsOneWidget);
+      expect(find.text(_pinTitle), findsOneWidget);
+      expect(
+        tester.getTopLeft(academicPin).dy,
+        lessThan(tester.getTopLeft(find.text(_pinTitle)).dy),
+      );
+      expect(adapter.requests.where((r) => r.path == _schoolPins), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _schoolYears), isEmpty);
+
+      grants = ['workspace_quick_links.read', 'exams.read'];
+      await tester.tap(academicPin);
+      await tester.pumpAndSettle();
+      expect(academicPin, findsNothing);
+      expect(find.text(_pinTitle), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == _schoolYears), isEmpty);
+
+      grants = ['workspace_quick_links.read', 'exams.read', 'academics.read'];
+      await back(tester);
+      await openSchool(tester, 'Oak Grove');
+      await tester.tap(academicPin);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.path == _schoolYears), hasLength(1));
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );

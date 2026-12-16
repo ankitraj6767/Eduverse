@@ -172,8 +172,74 @@ extension StaffAdmissionPipelinesDirectory on SchoolDirectory {
   }
 }
 
-// A closed grammar (at most list/object/list/object), rejecting unknown and
-// duplicate decoded keys before they can be conflated by a JSON transformer.
+
+typedef StaffAdmissionFormPublication = ({
+  String title,
+  String key,
+  bool enabled,
+  int questionCount,
+});
+
+extension StaffAdmissionFormPublicationDirectory on SchoolDirectory {
+  Future<List<StaffAdmissionFormPublication>> staffAdmissionFormPublication(
+    SchoolMembership school, {
+    required CancelToken cancel,
+  }) async {
+    final scope = (
+      _session.generation,
+      _session.protectedReadEpoch,
+    );
+    const grant = 'admissions.configure';
+    void requireCurrent() {
+      if (_session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          cancel.isCancelled ||
+          scope != (_session.generation, _session.protectedReadEpoch)) {
+        throw _signedOut;
+      }
+    }
+
+    Future<void> requireGrant() async {
+      requireCurrent();
+      final current = await _readMemberships(
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      requireCurrent();
+      if (!current.any(
+        (row) => row.id == school.id && row.permissions.contains(grant),
+      )) {
+        throw _forbidden;
+      }
+    }
+
+    if (!school.permissions.contains(grant)) throw _forbidden;
+    await requireGrant();
+
+    final rows = await _read<List<StaffAdmissionFormPublication>>(
+      '/api/v1/schools/${school.id}/admission-forms',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      // Native limit: 100 forms with eight 10-choice questions. Covers
+      // maximum UTF-16 fields even if every code unit is JSON escaped.
+      rawJsonByteLimit: 4 * 1024 * 1024,
+      parse: (wire) {
+        requireCurrent();
+        if (wire is! String) throw _invalid;
+        return _PipelineWire(wire).formPublication();
+      },
+    );
+    await requireGrant();
+    return rows;
+  }
+}
+
+// A bounded closed grammar, rejecting unknown and duplicate decoded keys.
 final class _PipelineWire {
   _PipelineWire(this._wire);
   final String _wire;
@@ -202,6 +268,83 @@ final class _PipelineWire {
     });
     _end();
     return rows;
+  }
+
+
+  List<StaffAdmissionFormPublication> formPublication() {
+    final seenIds = <String>{};
+    final seenKeys = <String>{};
+    final formKey = RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$');
+    final questionKey = RegExp(r'^[a-z][a-z0-9-]{0,23}$');
+    final rows = _array(100, () {
+      final seenQuestions = <String>{};
+      final row = _object({
+        'id': _string,
+        'pipelineId': _string,
+        'formKey': _string,
+        'title': _string,
+        'guidance': () {
+          if (_string().length > 600) throw _invalid;
+          return null;
+        },
+        'questions': () => _array(8, () {
+          final question = _object({
+            'key': _string,
+            'label': _string,
+            'required': _bool,
+            'options': () => _array(10, () {
+              final option = _string();
+              if (option.trim().isEmpty || option.length > 60) throw _invalid;
+              return null;
+            }).length,
+          });
+          final key = question['key'] as String;
+          final count = question['options'] as int;
+          _field(question, 'label', 100);
+          if (!questionKey.hasMatch(key) ||
+              !seenQuestions.add(key) ||
+              count < 2) {
+            throw _invalid;
+          }
+          return null;
+        }).length,
+        'enabled': _bool,
+        'revision': _formRevision,
+      });
+      final id = _id(row);
+      final key = _field(row, 'formKey', 48);
+      _id(row, 'pipelineId');
+      if (!seenIds.add(id) || !formKey.hasMatch(key) || !seenKeys.add(key)) {
+        throw _invalid;
+      }
+      return (
+        title: _field(row, 'title', 100),
+        key: key,
+        enabled: row['enabled'] as bool,
+        questionCount: row['questions'] as int,
+      );
+    });
+    _end();
+    return List.unmodifiable(rows);
+  }
+
+  int _formRevision() {
+    _space();
+    final start = _at;
+    while (_at < _wire.length) {
+      final code = _wire.codeUnitAt(_at);
+      if (code < 0x30 || code > 0x39) break;
+      if (_at - start == 16) throw _invalid;
+      _at++;
+    }
+    final digits = _wire.substring(start, _at);
+    final number = int.tryParse(digits);
+    if (number == null ||
+        (digits.length > 1 && digits.startsWith('0')) ||
+        number > 9007199254740991) {
+      throw _invalid;
+    }
+    return number;
   }
 
   StaffAdmissionPipeline detail(StaffAdmissionPipelineLink link) {

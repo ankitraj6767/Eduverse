@@ -14,25 +14,25 @@ const _existingCodes = {
   'SCHOOL_CALENDAR',
 };
 
-/// Only the reviewed staff exam destination has an equivalent mobile mapping.
-bool hasPinnedStaffExamSchedule(String body) {
+/// Decode the exact ordered server list, not arbitrary URLs or metadata.
+List<String> decodeWorkspaceQuickLinks(String body) {
   final envelope = _quickLinkEnvelope.firstMatch(body);
-  if (envelope == null || envelope.end != body.length) return false;
+  if (envelope == null || envelope.end != body.length) return const [];
   try {
     final links = jsonDecode(envelope.group(1)!);
     if (links is! List<Object?> || links.length > _existingCodes.length) {
-      return false;
+      return const [];
     }
     final seen = <String>{};
     for (final link in links) {
       if (link is! String ||
           !_existingCodes.contains(link) ||
           !seen.add(link)) {
-        return false;
+        return const [];
       }
     }
-    return seen.contains('EXAM_CALENDAR');
+    return List.unmodifiable(seen);
   } on FormatException {
-    return false;
+    return const [];
   }
 }

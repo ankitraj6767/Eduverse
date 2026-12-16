@@ -49,6 +49,33 @@ test('guardian chooses explicit inclusive dates, sees its linked class only, and
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
+test('linked guardian shifts dates without reusing the old calendar page cursor', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await page.goto(base + dates);
+  await page.getByRole('navigation', { name: 'Calendar pages', exact: true }).getByRole('link', { name: 'Next page', exact: true }).click();
+  await expect(page).toHaveURL(/[?&]after=/);
+  const siblingWindows = page.getByRole('navigation', { name: 'Adjacent calendar date ranges', exact: true });
+  const next = siblingWindows.getByRole('link', { name: 'Next date range', exact: true });
+  const adjacent = base + '?from=2025-10-01&to=2025-10-28';
+  await expect(next).toHaveAttribute('href', adjacent);
+
+  const response = page.waitForResponse(reply => reply.request().isNavigationRequest() && new URL(reply.url()).pathname + new URL(reply.url()).search === adjacent);
+  await next.click();
+  const result = await response;
+  expect(result.status()).toBe(200);
+  expect(result.headers()['cache-control']).toContain('no-store');
+  await expect(page).toHaveURL(adjacent);
+  await expect(page.getByRole('heading', { name: 'School safety day', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Unlinked class event', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Private draft title', exact: true })).toHaveCount(0);
+  await expect(siblingWindows.getByRole('link', { name: 'Previous date range', exact: true })).toHaveAttribute('href', base + dates);
+  await siblingWindows.getByRole('link', { name: 'Previous date range', exact: true }).click();
+  await expect(page).toHaveURL(base + dates);
+  await expect(page.getByRole('heading', { name: 'School safety day', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Linked class closure', exact: true })).toBeVisible();
+});
+
 test('assigned staff see exact class dates, while ordinary members see only school dates without a class link', async ({ page }) => {
   await page.goto(base + dates);
   await expect(page).toHaveURL(/\/workspace$/);

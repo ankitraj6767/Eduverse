@@ -405,7 +405,8 @@ test('a later-page report Back resets on session loss and needs fresh permission
   }
 });
 
-test('guardian can retry an exact report when the replacement recheck temporarily fails', async ({ page, context, request }) => {
+for (const outage of [true, 'throttled'] as const) test(
+  'guardian can retry an exact report when the replacement recheck temporarily fails' + (outage === true ? '' : ': 429'), async ({ page, context, request }) => {
   await context.addCookies([{ name: 'fixture-family', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
   await signIn(page);
   const pdfTrace = 'http://127.0.0.1:8024/health/report-pdf';
@@ -414,7 +415,7 @@ test('guardian can retry an exact report when the replacement recheck temporaril
   const availabilityBefore = await (await request.get(availabilityTrace)).json();
   const before = await reportReads(request);
   try {
-    expect((await request.post(trace, { data: { advanceAfterList: true, replacementListOutage: true } })).ok()).toBeTruthy();
+    expect((await request.post(trace, { data: { advanceAfterList: true, replacementListOutage: outage } })).ok()).toBeTruthy();
     const response = await page.goto(report(family));
     expect(response?.status()).toBe(200);
     expect(response?.headers()['cache-control']).toContain('no-store');
@@ -431,7 +432,8 @@ test('guardian can retry an exact report when the replacement recheck temporaril
     const body = await response?.text();
     for (const canary of ['Synthetic Learner', 'Fixture Progress Summary', 'Literal comment', mark,
       'private-fixture-report@example.test', 'Synthetic hidden replacement recheck cause']) expect(body).not.toContain(canary);
-    const afterOutage = [...before, childList, childDetail, { ...childList, replacementRecheckUnavailable: true }];
+    const recheck = outage === true ? { replacementRecheckUnavailable: true } : { replacementRecheck: outage };
+    const afterOutage = [...before, childList, childDetail, { ...childList, ...recheck }];
     expect(await reportReads(request)).toEqual(afterOutage);
 
     expect((await request.post(trace, { data: { replacementListOutage: false } })).ok()).toBeTruthy();

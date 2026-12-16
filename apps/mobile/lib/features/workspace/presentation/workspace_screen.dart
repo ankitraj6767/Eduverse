@@ -102,6 +102,7 @@ part 'staff_report_review_view.dart';
 part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
+part 'staff_audit_timeline_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_survey_draft_editor_view.dart';
 part 'staff_survey_closure_view.dart';
@@ -159,6 +160,7 @@ enum _WorkspaceArea {
   staffReportReview,
   reportCards,
   linkedReportCards,
+  schoolAudit,
   calendar,
   myAttendance,
   linkedAttendance,
@@ -857,6 +859,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school,
                   guardian: true,
                 ),
+                _WorkspaceArea.schoolAudit => _StaffAuditTimeline(
+                  key: ValueKey((
+                    school,
+                    widget.runtime,
+                    session.generation,
+                    session.protectedReadEpoch,
+                  )),
+                  school: school,
+                  runtime: widget.runtime,
+                ),
                 _WorkspaceArea.calendar => _SchoolCalendarView(
                   key: _schoolCalendar,
                   school: school,
@@ -1057,10 +1069,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 null => _SchoolTools(
                   school: school,
-                  pinnedExamSchedule:
-                      school.canReadPinnedStaffExamSchedule &&
+                  pinnedWorkspaceTools:
+                      (school.canReadPinnedStaffExamSchedule ||
+                          (school.canReadAcademics &&
+                              school.permissions.contains(
+                                'workspace_quick_links.read',
+                              ))) &&
                           !session.protectedReadsSuspended
-                      ? _PinnedStaffExamSchedule(
+                      ? _PinnedStaffWorkspaceTools(
                           key: ValueKey((
                             school,
                             widget.runtime,
@@ -1069,14 +1085,22 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                           )),
                           school: school,
                           runtime: widget.runtime,
-                          open: () {
+                          open: (pin) {
                             if (identical(_school, school) &&
                                 _area == null &&
                                 !_showInvite &&
                                 session.phase == SessionPhase.signedIn &&
-                                !session.protectedReadsSuspended) {
+                                !session.protectedReadsSuspended &&
+                                (pin == StaffWorkspacePin.academicSetup
+                                    ? school.canReadAcademics
+                                    : school.canReadStaffExamSchedule)) {
                               setState(
-                                () => _area = _WorkspaceArea.staffExamSchedule,
+                                () => _area = switch (pin) {
+                                  StaffWorkspacePin.academicSetup =>
+                                    _WorkspaceArea.academics,
+                                  StaffWorkspacePin.examSchedule =>
+                                    _WorkspaceArea.staffExamSchedule,
+                                },
                               );
                             }
                           },
@@ -1221,6 +1245,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
                   learning: () =>
                       setState(() => _area = _WorkspaceArea.learning),
+                  schoolAudit: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadSchoolAudit &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.schoolAudit);
+                    }
+                  },
                   calendar: () =>
                       setState(() => _area = _WorkspaceArea.calendar),
                 ),

@@ -3,7 +3,7 @@ part of 'workspace_screen.dart';
 class _SchoolTools extends StatelessWidget {
   const _SchoolTools({
     required this.school,
-    required this.pinnedExamSchedule,
+    required this.pinnedWorkspaceTools,
     required this.students,
     required this.academics,
     required this.assigned,
@@ -21,6 +21,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffReportReview,
     required this.reportCards,
     required this.linkedReportCards,
+    required this.schoolAudit,
     required this.calendar,
     required this.myAttendance,
     required this.linkedAttendance,
@@ -67,7 +68,7 @@ class _SchoolTools extends StatelessWidget {
     required this.operationalChecklists,
   });
   final SchoolMembership school;
-  final Widget? pinnedExamSchedule;
+  final Widget? pinnedWorkspaceTools;
   final VoidCallback students;
   final VoidCallback academics;
   final VoidCallback assigned;
@@ -85,6 +86,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffReportReview;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
+  final VoidCallback schoolAudit;
   final VoidCallback calendar;
   final VoidCallback myAttendance;
   final VoidCallback linkedAttendance;
@@ -134,7 +136,7 @@ class _SchoolTools extends StatelessWidget {
   Widget build(BuildContext context) {
     final tools = [
       _Heading(school.displayName, 'School tools · Read only'),
-      ?pinnedExamSchedule,
+      ?pinnedWorkspaceTools,
       _tool(
         icon: Icons.people_outline,
         label: 'Student directory',
@@ -294,6 +296,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check recorded report versions for an assigned class.',
           allowed: true,
           open: staffReportReview,
+        ),
+      if (school.canReadSchoolAudit)
+        _tool(
+          icon: Icons.access_time_outlined,
+          label: 'School audit timeline',
+          description: 'Review recent recorded school actions.',
+          allowed: true,
+          open: schoolAudit,
         ),
       _tool(
         icon: Icons.event_available_outlined,

@@ -5,7 +5,7 @@ import { IncompleteMyCalendarPage, readPersonalCalendarPage } from '../../../../
 import { canCheckOwnSchoolClosure, schoolClosureUrl, sealOwnSchoolClosure } from '../../../../lib/member-school-closure';
 import { calendarDay } from '../../../../lib/calendar-event-contracts';
 import { linkedClosureOrigin, linkedClosureUrl } from '../../../../lib/linked-school-closure';
-import { chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
+import { adjacentCalendarWindow, chooseCalendarRange, MY_CALENDAR_PAGE, personalCalendarUrl } from '../../../../lib/my-calendar-contracts';
 import { key } from '../../../../lib/auth';
 import { getMemberEventCaps } from '../../../../lib/member-event-registration-api';
 import { mayOfferEventRegistration, memberEventUrl } from '../../../../lib/member-event-registration-contracts';
@@ -59,6 +59,8 @@ export default async function MyCalendarPage({ params, searchParams }: {
   const last = rows.at(-1);
   const root = personalCalendarUrl(school.id);
   const unpaged = range ? { from: range.from, to: range.to } : null;
+  const previousDates = range && result !== null ? adjacentCalendarWindow(range, -1) : null;
+  const nextDates = range && result !== null ? adjacentCalendarWindow(range, 1) : null;
   const older = range?.after && unpaged ? personalCalendarUrl(school.id, unpaged) : null;
   const newer = last && result && result.length > MY_CALENDAR_PAGE && unpaged ?
     personalCalendarUrl(school.id, { ...unpaged, after: last.id }) : null;
@@ -77,6 +79,10 @@ export default async function MyCalendarPage({ params, searchParams }: {
     {range && <section className={'panel ' + styles.panel + ' ' + styles.results} aria-labelledby="calendar-events">
       <h2 id="calendar-events">Published calendar dates</h2>
       <p className="hint"><time dateTime={range.from}>{range.from}</time> to <time dateTime={range.to}>{range.to}</time> · School local dates</p>
+      {(previousDates || nextDates) && <nav className="pagination" aria-label="Adjacent calendar date ranges">
+        {previousDates && <a className="button secondary" href={personalCalendarUrl(school.id, previousDates)}>Previous date range</a>}
+        {nextDates && <a className="button secondary" href={personalCalendarUrl(school.id, nextDates)}>Next date range</a>}
+      </nav>}
       {incomplete ? <>
         <p role="status">Published calendar dates could not be verified for this page.</p>
         <p><a className="button secondary" href={personalCalendarUrl(school.id, range)}>Retry this calendar page</a></p>
