@@ -20,14 +20,18 @@ function temporarilyUnavailable(failure: unknown) {
     (failure instanceof TypeError && failure.message === 'fetch failed' && failure.cause instanceof Error);
 }
 
-export default async function RecordedReceiptStatus({params}: {
+export default async function RecordedReceiptStatus({params, searchParams}: {
   params: Promise<{schoolId: string; invoiceId: string; receipt: string}>;
+  searchParams?: Promise<{after?: string | string[]}>;
 }) {
   const {schoolId, invoiceId, receipt: reference} = await params;
   if (!familyReceiptPoint(reference) || !schoolIdSchema.safeParse(invoiceId).success) notFound();
   const {school, token, base} = await invoiceAccess(schoolId);
   const ledgerUrl = base + '/' + invoiceId + '/recorded-payments';
-  const here = ledgerUrl + '/check/' + reference;
+  // This cursor only restores a ledger page; native receipt lookup never receives it.
+  const after = schoolIdSchema.safeParse((await searchParams)?.after);
+  const pageSuffix = after.success ? '?' + new URLSearchParams({ after: after.data }) : '';
+  const here = ledgerUrl + '/check/' + reference + pageSuffix;
   const verified = await academicView(staffInvoice(token,school.id,invoiceId,{requireCompleteResponse: true})).catch((failure: unknown) => {
     if (failure instanceof IncompleteStaffInvoiceRead || temporarilyUnavailable(failure)) return null;
     throw failure;
@@ -55,7 +59,7 @@ export default async function RecordedReceiptStatus({params}: {
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded receipt status" detail>
     <RevalidatePrivatePage />
     <nav className="workspace-tools" aria-label="Receipt navigation">
-      <a className="button secondary" href={ledgerUrl}>Back to recorded payments</a>
+      <a className="button secondary" href={ledgerUrl + pageSuffix}>Back to recorded payments</a>
     </nav>
     <section className="panel" aria-labelledby="exact-recorded-receipt">
       <h2 id="exact-recorded-receipt">Current reversal status</h2>
