@@ -171,7 +171,14 @@ void main() {
     expect(page.nextAfter, isNull);
     for (final body in <Object>[
       [_form],
-      {'items': [_form], 'nextAfter': null},
+      {
+        'items': [{..._form, 'formKey': 'form-100'}],
+        'nextAfter': null,
+      },
+      {
+        'items': [{..._form, 'formKey': 'form-099'}],
+        'nextAfter': null,
+      },
       {'items': [], 'nextAfter': 'form-100'},
     ]) {
       dio.httpClientAdapter = TestAdapter(200, body);
