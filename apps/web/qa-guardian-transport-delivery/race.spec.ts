@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { createServer, request as forwardRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { expect, test } from '@playwright/test';
 
@@ -133,29 +134,44 @@ test('guardian link revoked before document delivery suppresses selected-trip de
   const scopeControl = fixture + '/health/member-transport';
   const tripControl = fixture + '/health/member-transport-trips';
   let pending: ReturnType<typeof page.goto> | undefined;
+  const stageFile = process.env.EDUVERSE_GUARDIAN_STAGE_FILE;
+  const stage = (value: 'loopback-listen' | 'fixture-setup' | 'guardian-sign-in' | 'exact-child-selection' |
+    'authorized-trip-control' | 'pause-authorized-read' | 'independent-revocation' | 'withheld-document' |
+    'same-guardian-session' | 'fixture-verified') => {
+    if (stageFile) writeFileSync(stageFile, value + '\n');
+  };
   try {
+    stage('loopback-listen');
     await barrier.listen();
-    for (const control of [scopeControl,tripControl]) {
-      expect((await request.post(control,{data:{mode:'normal',reset:true}})).ok()).toBe(true);
-    }
+    stage('fixture-setup');
+    // The stop fixture's normal mode inserts 24 unrelated children before
+    // this exact trip learner. Leave that independent roster overlay off.
+    expect((await request.post(scopeControl,{data:{mode:null,reset:true}})).ok()).toBe(true);
+    expect((await request.post(tripControl,{data:{mode:'normal',reset:true}})).ok()).toBe(true);
+    stage('guardian-sign-in');
     await context.addCookies([{ name:'fixture-family',value:'enabled',domain:'127.0.0.1',path:'/authorize' }]);
     await page.goto('/workspace');
     await page.getByRole('button',{name:'Continue to school sign-in'}).click();
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    stage('exact-child-selection');
     await page.goto(trip+'?view=children');
     const choice = await page.getByRole('link',{name:'View trips for Synthetic Learner',exact:true}).getAttribute('href');
     if (!choice?.startsWith(trip+'?')) throw Error('missing exact child selection');
+    stage('authorized-trip-control');
     const exact = choice + '&day=' + day;
     expect((await page.goto(exact))?.status()).toBe(200);
     await expect(page.getByText('Child recorded stop',{exact:true})).toBeVisible();
 
+    stage('pause-authorized-read');
     barrier.arm();
     pending = page.goto(exact,{waitUntil:'domcontentloaded'});
     pending.catch(()=>{});
     await expect.poll(barrier.stage,{timeout:5000}).toBe('held');
+    stage('independent-revocation');
     expect((await request.post(scopeControl,{data:{mode:'link-revoked'}})).ok()).toBe(true);
     expect((await request.post(tripControl,{data:{mode:'revoked'}})).ok()).toBe(true);
     expect(await barrier.confirmDirectDenial()).toBe(true);
+    stage('withheld-document');
     barrier.release();
 
     const response = await pending;
@@ -166,8 +182,10 @@ test('guardian link revoked before document delivery suppresses selected-trip de
     await expect(page.getByText('Historic fixture route',{exact:true})).toHaveCount(0);
     await expect(page.getByRole('heading',{name:'Trips for Synthetic Learner',exact:true})).toHaveCount(0);
 
+    stage('same-guardian-session');
     await page.goto('/workspace');
     await expect(page.getByRole('heading',{name:'Choose a school'})).toBeVisible();
+    stage('fixture-verified');
   } finally {
     barrier.close();
     if (pending) await pending.catch(()=>{});
