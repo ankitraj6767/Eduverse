@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -58,6 +58,8 @@ Map<String, bool> _capability({bool read = true, bool manage = false}) => {
 };
 
 final _retirePath = '$_exact/retirement';
+final _labelPath = '$_exact/label';
+const _newLabel = 'Synthetic North Site';
 
 class _RetirementWire extends DirectoryAdapter {
   _RetirementWire() : super(_normal);
@@ -65,6 +67,9 @@ class _RetirementWire extends DirectoryAdapter {
   bool drop = false, lost = false, range = false, rejectReceipt = false;
   bool revokeAfterSend = false;
   int revision = 2;
+  String? changedLabel;
+  String acceptedLabel = _newLabel;
+  String? canonicalLabel;
   Completer<void>? pending;
 
   List<RequestOptions> get writes =>
@@ -78,7 +83,8 @@ class _RetirementWire extends DirectoryAdapter {
   ) async {
     requests.add(request);
     final path = request.path;
-    final entitled = manage && !(revokeAfterSend && retired);
+    final entitled =
+        manage && !(revokeAfterSend && (retired || changedLabel != null));
     var status = 200;
     Object? result;
     if (path == membershipPath) {
@@ -93,7 +99,23 @@ class _RetirementWire extends DirectoryAdapter {
         _campus(2, retired: true, label: _retired),
       ];
     } else if (path == _exact) {
-      result = _campus(1, retired: retired, revision: revision);
+      result = _campus(
+        1,
+        label: changedLabel,
+        retired: retired,
+        revision: revision,
+      );
+    } else if (path == _labelPath && request.method == 'PUT') {
+      expect(request.data, {'label': acceptedLabel, 'expectedRevision': revision});
+      if (!drop) {
+        changedLabel = canonicalLabel ?? acceptedLabel;
+        revision++;
+      }
+      if (lost || drop) {
+        status = 503;
+      } else {
+        result = {'id': _id(rejectReceipt ? 2 : 1), 'revision': revision};
+      }
     } else if (path == _retirePath && request.method == 'PUT') {
       await pending?.future;
       if (!drop) {
@@ -187,6 +209,134 @@ void main() {
     await tester.pumpAndSettle();
     if (choose) await tap(tester, _entry);
   }
+
+  testWidgets('campus label change requires a separate exact confirmation', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire();
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    await tap(tester, 'Change campus catalogue label');
+    await tester.enterText(find.byType(TextField), _newLabel);
+    await tap(tester, 'Review new label');
+    expect(find.text('Review campus label change'), findsOneWidget);
+    expect(find.text('Catalogue code: SITE_1'), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+    await tap(tester, 'Confirm this campus label change');
+    expect(find.text('Campus label change verified'), findsOneWidget);
+    expect(adapter.writes.single.path, _labelPath);
+    expect(adapter.writes.single.data, {'label': _newLabel, 'expectedRevision': 2});
+    expect(adapter.requests.last.path, _caps);
+  });
+
+  testWidgets('lost campus label receipt offers only exact read-back', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire()..lost = true;
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    await tap(tester, 'Change campus catalogue label');
+    await tester.enterText(find.byType(TextField), _newLabel);
+    await tap(tester, 'Review new label');
+    await tap(tester, 'Confirm this campus label change');
+    expect(
+      find.text('Campus label change could not be confirmed'),
+      findsOneWidget,
+    );
+    expect(find.text('Confirm this campus label change'), findsNothing);
+    expect(adapter.writes, hasLength(1));
+    await tap(tester, 'Check this exact campus label');
+    expect(find.text('This exact record has the reviewed label'), findsOneWidget);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  testWidgets('late label manage loss hides the proposed label and recheck', (
+    tester,
+  ) async {
+    final adapter = _RetirementWire()..revokeAfterSend = true;
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    await tap(tester, 'Change campus catalogue label');
+    await tester.enterText(find.byType(TextField), _newLabel);
+    await tap(tester, 'Review new label');
+    await tap(tester, 'Confirm this campus label change');
+    expect(find.text('This campus record is unavailable'), findsOneWidget);
+    expect(find.text('Catalogue code: SITE_1'), findsNothing);
+    expect(find.textContaining(_newLabel), findsNothing);
+    expect(find.text('Check this exact campus label'), findsNothing);
+    expect(adapter.writes.single.path, _labelPath);
+    expect(adapter.requests.last.path, membershipPath);
+  });
+
+  test('canonical label readback does not claim a different spelling', () async {
+    final adapter = _RetirementWire()
+      ..acceptedLabel = 'Cafe\u0301 Site'
+      ..canonicalLabel = 'Caf\u00e9 Site';
+    await start(adapter);
+    final actor = SchoolMembership.fromJson(_member([_read, _manage]));
+    final life = CancelToken();
+    final page = await directory.campusCatalogue(actor, cancel: life);
+    final review = await directory.reviewCampusLabelChange(
+      actor, page.records.first, adapter.acceptedLabel, cancel: life,
+    );
+    expect(
+      await directory.sendCampusLabelChange(actor, review, cancel: life),
+      CampusLabelChangeOutcome.unconfirmed,
+    );
+    expect(
+      await directory.checkCampusLabelChange(actor, review, cancel: life),
+      CampusLabelChangeOutcome.unconfirmed,
+    );
+    expect(adapter.writes.single.path, _labelPath);
+  });
+
+  test('a non-decimal numeral alone cannot start campus label review', () async {
+    final adapter = _RetirementWire();
+    await start(adapter);
+    final actor = SchoolMembership.fromJson(_member([_read, _manage]));
+    final life = CancelToken();
+    final page = await directory.campusCatalogue(actor, cancel: life);
+    final reads = adapter.requests.length;
+    await expectLater(
+      directory.reviewCampusLabelChange(
+        actor, page.records.first, '\u2164', cancel: life,
+      ),
+      invalid,
+    );
+    expect(adapter.requests, hasLength(reads));
+  });
+
+  test('an uncertain label mutation fences retirement of the same revision', () async {
+    final adapter = _RetirementWire()..drop = true;
+    await start(adapter);
+    final actor = SchoolMembership.fromJson(_member([_read, _manage]));
+    final life = CancelToken();
+    final page = await directory.campusCatalogue(actor, cancel: life);
+    final target = page.records.first;
+    final rename = await directory.reviewCampusLabelChange(
+      actor, target, _newLabel, cancel: life,
+    );
+    final retire = await directory.reviewCampusRetirement(
+      actor, target, cancel: life,
+    );
+    expect(
+      await directory.sendCampusLabelChange(actor, rename, cancel: life),
+      CampusLabelChangeOutcome.unconfirmed,
+    );
+    expect(
+      await directory.retireReviewedCampus(actor, retire, cancel: life),
+      CampusRetirementOutcome.notSent,
+    );
+    expect(adapter.writes.single.path, _labelPath);
+  });
+
+  testWidgets('a campus reader does not get the label editor', (tester) async {
+    final adapter = _RetirementWire()..manage = false;
+    await open(tester, adapter);
+    await tap(tester, _firstLabel);
+    expect(find.text('Change campus catalogue label'), findsNothing);
+    expect(adapter.writes, isEmpty);
+  });
 
   testWidgets('manager reviews and retires one exact campus catalogue record', (
     tester,

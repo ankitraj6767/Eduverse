@@ -305,8 +305,9 @@ extension CampusRetirementDirectory on SchoolDirectory {
   Future<CampusCatalogueRecord> _readCampusRetirement(
     SchoolMembership school,
     CampusCatalogueRecord target,
-    CancelToken request,
-  ) async {
+    CancelToken request, {
+    String? expectedLabel,
+  }) async {
     await _proveCampusRetirement(school, target._scope, request);
     final row = await _campusRetirementGet(
       '${_campusRoot(school)}/${target._key}',
@@ -326,7 +327,7 @@ extension CampusRetirementDirectory on SchoolDirectory {
     await _proveCampusRetirement(school, target._scope, request);
     if (row._key != target._key ||
         row.code != target.code ||
-        row.label != target.label) {
+        row.label != (expectedLabel ?? target.label)) {
       throw _invalid;
     }
     return row;
@@ -481,5 +482,189 @@ extension CampusRetirementDirectory on SchoolDirectory {
       // An unchecked or absent row cannot prove retirement.
     }
     return CampusRetirementOutcome.unconfirmed;
+  }
+}
+
+final class ReviewedCampusLabelChange {
+  ReviewedCampusLabelChange._(this._target, this.proposedLabel);
+  final CampusCatalogueRecord _target;
+  bool _begun = false, _sent = false;
+
+  String get currentLabel => _target.label;
+  String get code => _target.code;
+  final String proposedLabel;
+}
+
+enum CampusLabelChangeOutcome {
+  notSent,
+  denied,
+  unconfirmed,
+  verified,
+  observed,
+}
+
+// Java requires at least one Letter or Decimal_Digit, not every Number.
+final _campusLabelInputMeaningful = RegExp(r'[\p{L}\p{Nd}]', unicode: true);
+
+extension CampusLabelChangeDirectory on SchoolDirectory {
+  Future<ReviewedCampusLabelChange> reviewCampusLabelChange(
+    SchoolMembership school,
+    CampusCatalogueRecord selected,
+    String label, {
+    required CancelToken cancel,
+  }) async {
+    final proposed = label.trim();
+    if (!selected.canReviewRetirement ||
+        proposed == selected.label ||
+        proposed.runes.length > 100 ||
+        _campusLabel.stringMatch(proposed) != proposed ||
+        !_campusLabelInputMeaningful.hasMatch(proposed)) {
+      throw _invalid;
+    }
+    final current = await _withStaffFollowupTransport(
+      cancel,
+      (request) => _readCampusRetirement(school, selected, request),
+    );
+    _assertCampusRetirement(school, selected._scope, cancel);
+    if (!_sameCampusRetirementBefore(selected, current)) throw _invalid;
+    return ReviewedCampusLabelChange._(current, proposed);
+  }
+
+  Future<CampusLabelChangeOutcome> sendCampusLabelChange(
+    SchoolMembership school,
+    ReviewedCampusLabelChange reviewed, {
+    required CancelToken cancel,
+  }) async {
+    if (reviewed._begun) return CampusLabelChangeOutcome.notSent;
+    reviewed._begun = true;
+    final target = reviewed._target;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final before = await _readCampusRetirement(school, target, request);
+        if (!_sameCampusRetirementBefore(target, before)) {
+          return CampusLabelChangeOutcome.notSent;
+        }
+        final lease = await _session.access();
+        void live() {
+          _assertCampusRetirement(school, target._scope, cancel);
+          _assertCampusRetirement(school, target._scope, request);
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }
+
+        live();
+        var attempts = _campusRetirementAttempts[this];
+        if (attempts == null || attempts.generation != _session.generation) {
+          attempts = _CampusRetirementAttempts(_session.generation);
+          _campusRetirementAttempts[this] = attempts;
+        }
+        // One attempted mutation per exact campus revision, including retirement.
+        if (!attempts.keys.add((school.id, target._key, target._revision))) {
+          return CampusLabelChangeOutcome.notSent;
+        }
+        reviewed._sent = true;
+        final response = await _dio.put<ResponseBody>(
+          '${_campusRoot(school)}/${target._key}/label',
+          data: {
+            'label': reviewed.proposedLabel,
+            'expectedRevision': target._revision,
+          },
+          cancelToken: request,
+          options: Options(
+            followRedirects: false,
+            responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false,
+            validateStatus: (status) => status == 200,
+            contentType: Headers.jsonContentType,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        live();
+        final body = response.data;
+        if (body == null || !_staffFollowupPrivateReceipt(response.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: 4096,
+          ensureCurrent: live,
+          abort: request.cancel,
+        );
+        final wire = _StaffCategoryWire(raw);
+        final receipt = wire._object(
+          2,
+          (key) => switch (key) {
+            'id' => wire._string(),
+            'revision' => wire._revision(),
+            _ => throw _invalid,
+          },
+        );
+        wire._end();
+        final next = target._revision + 1;
+        if (_id(receipt) != target._key || receipt['revision'] != next) {
+          throw _invalid;
+        }
+        final after = await _readCampusRetirement(
+          school,
+          target,
+          request,
+          expectedLabel: reviewed.proposedLabel,
+        );
+        live();
+        if (after.retired || after._revision != next) throw _invalid;
+        return CampusLabelChangeOutcome.verified;
+      });
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired) {
+        return CampusLabelChangeOutcome.denied;
+      }
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 401 || status == 403 || status == 404) {
+        return CampusLabelChangeOutcome.denied;
+      }
+    } catch (_) {
+      // The dispatch boundary distinguishes no send from unknown disposition.
+    }
+    return reviewed._sent
+        ? CampusLabelChangeOutcome.unconfirmed
+        : CampusLabelChangeOutcome.notSent;
+  }
+
+  Future<CampusLabelChangeOutcome> checkCampusLabelChange(
+    SchoolMembership school,
+    ReviewedCampusLabelChange reviewed, {
+    required CancelToken cancel,
+  }) async {
+    if (!reviewed._sent) return CampusLabelChangeOutcome.notSent;
+    final target = reviewed._target;
+    try {
+      final actual = await _withStaffFollowupTransport(
+        cancel,
+        (request) => _readCampusRetirement(
+          school,
+          target,
+          request,
+          expectedLabel: reviewed.proposedLabel,
+        ),
+      );
+      _assertCampusRetirement(school, target._scope, cancel);
+      if (!actual.retired && actual._revision == target._revision + 1) {
+        return CampusLabelChangeOutcome.observed;
+      }
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.forbidden ||
+          error.kind == DirectoryFailureKind.signInRequired) {
+        return CampusLabelChangeOutcome.denied;
+      }
+    } catch (_) {
+      // This is a read-only check, never a replacement write.
+    }
+    return CampusLabelChangeOutcome.unconfirmed;
   }
 }
