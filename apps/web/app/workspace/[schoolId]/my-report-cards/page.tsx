@@ -36,7 +36,7 @@ function optionalChoice<T>(result: Promise<T>, canRecover: boolean) {
   });
 }
 function isTemporaryReportReadFailure(error: unknown) {
-  return (error instanceof ApiError && (error.status === 429 || (error.status >= 500 && error.status <= 599))) ||
+  return (error instanceof ApiError && error.status >= 500 && error.status <= 599) ||
     (error instanceof DOMException && error.name === 'TimeoutError');
 }
 function Pagination({ first, next, label }: { first?: string; next?: string; label: string }) {
@@ -111,7 +111,8 @@ export default async function MyReportCardsPage({ params, searchParams }: {
     // Missing can also mean withdrawal, lost access, or an older backend.
     // Recovery needs positive proof from the same authorized list.
     const fresh = await loadReportPage().catch((error: unknown) => {
-      if (!isTemporaryReportReadFailure(error)) throw error;
+      // Only a replacement recheck may keep a throttled exact report in manual recovery.
+      if (!(error instanceof ApiError && error.status === 429) && !isTemporaryReportReadFailure(error)) throw error;
       return undefined;
     });
     if (fresh === undefined) {
