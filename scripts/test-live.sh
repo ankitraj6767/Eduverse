@@ -981,6 +981,17 @@ if [[ $transport_signed == true ]]; then
   transport_success=true
   exit 0
 fi
+distinct_fixture_subjects() {
+  (($# == 5)) || return 1
+  local subject previous
+  local -a seen=()
+  for subject in "$@"; do
+    [[ $subject =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+    for previous in "${seen[@]}"; do [[ $subject != "$previous" ]] || return 1; done
+    seen+=("$subject")
+  done
+}
+
 if [[ $mode == verified-applicant-status ]]; then
   printf 'Preparing the private verified-status fixture.\n'
   ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
@@ -991,9 +1002,9 @@ if [[ $mode == verified-applicant-status ]]; then
       "$tmp/report-fixtures.json" --verified-applicant-status
   ) 2>"$tmp/status-identity.log"; then die 'could not mint the disposable signed status fixture.'; fi
   read -r status_registrar reviewer publisher guardian student extra <<< "$status_identities"
-  uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  [[ $status_registrar == "$registrar" && $reviewer =~ $uuid && $publisher =~ $uuid &&
-    $guardian =~ $uuid && $student =~ $uuid && -z $extra ]] || die 'invalid disposable status actor fixture.'
+  [[ $status_registrar == "$registrar" && -z $extra ]] &&
+    distinct_fixture_subjects "$status_registrar" "$reviewer" "$publisher" "$guardian" "$student" ||
+    die 'invalid disposable status actor fixture.'
   seed -v "reviewer_subject=$reviewer" -v "publisher_subject=$publisher" \
     -v "guardian_subject=$guardian" -v "student_subject=$student" \
     < infra/postgres/live-verified-applicant-status.sql >>"$tmp/seed.log" 2>&1 ||
@@ -1062,9 +1073,9 @@ if [[ $mode == library ]]; then
     timeout -k 5s 45s python3 scripts/lib/live-library-browser-student.py
   ) 2>"$tmp/library-identity.log"; then die 'could not provision the synthetic library actors.'; fi
   read -r library_registrar reviewer publisher guardian student extra <<< "$library_identities"
-  uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  [[ $library_registrar == "$registrar" && $reviewer =~ $uuid && $publisher =~ $uuid &&
-    $guardian =~ $uuid && $student =~ $uuid && -z $extra ]] || die 'invalid synthetic library identity fixture.'
+  [[ $library_registrar == "$registrar" && -z $extra ]] &&
+    distinct_fixture_subjects "$library_registrar" "$reviewer" "$publisher" "$guardian" "$student" ||
+    die 'invalid synthetic library identity fixture.'
   seed -v "reviewer_subject=$reviewer" -v "publisher_subject=$publisher" \
     -v "guardian_subject=$guardian" -v "student_subject=$student" \
     < infra/postgres/live-library.sql >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic library fixture.'
