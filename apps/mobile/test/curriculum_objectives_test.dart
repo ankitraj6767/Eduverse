@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -29,6 +31,10 @@ final _exact =
     '/classes/${_id(11)}/subjects/${_id(31)}/curriculum-objectives';
 final _context = '$_exact/context';
 final _published = '$_exact/published';
+final _draft = '$_exact/draft';
+const _draftGrant = 'curriculum_objectives.draft';
+const _draftText = 'Compare two synthetic diagrams.';
+final _draftMember = {..._member, 'permissions': [..._grants, _draftGrant]};
 
 Map<String, Object?> _capability({bool read = true}) => {
   'canRead': read,
@@ -88,6 +94,60 @@ const _metadata = {
   _ when r.path == _published => (200, _snapshot()),
   _ => (404, null),
 };
+
+class _DraftAdapter extends DirectoryAdapter {
+  _DraftAdapter() : super(_standard);
+  bool revokeAfterDraft = false;
+  bool receivedDraft = false;
+  Completer<void>? pendingDraft;
+  bool largeBody = false, draftAlreadyPublished = false;
+  String draftMediaType = 'application/json';
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final (code, body) = switch (path) {
+      membershipPath => (
+        200,
+        [if (receivedDraft && revokeAfterDraft) _member else _draftMember],
+      ),
+      _ when path == _draft => (
+        200,
+        {
+          'snapshotId': _id(41),
+          'revision': 2,
+          'objectives': [_draftText],
+          'publishedId': _id(draftAlreadyPublished ? 41 : 40),
+          'canPublish': false,
+          'canWithdraw': false,
+        },
+      ),
+      _ => _standard(options),
+    };
+    if (path == _draft) {
+      receivedDraft = true;
+      await pendingDraft?.future;
+    }
+    final padding = path == _draft && largeBody
+        ? String.fromCharCodes(List.filled(24577, 0x20))
+        : '';
+    return ResponseBody.fromString(
+      '$padding${jsonEncode(body)}',
+      code,
+      headers: {
+        Headers.contentTypeHeader: [
+          if (path == _draft) draftMediaType else 'application/json',
+        ],
+        'cache-control': ['no-store'],
+      },
+    );
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -165,6 +225,109 @@ void main() {
     await tap(tester, 'Spring term 1');
     await tap(tester, 'Geometry 1');
   }
+
+  testWidgets('staff draft is explicit, exact and read only', (tester) async {
+    final adapter = _DraftAdapter();
+    await open(tester, adapter);
+    await choose(tester);
+    expect(adapter.receivedDraft, isFalse);
+    await tap(tester, 'Review exact staff draft');
+    expect(find.text('Staff curriculum draft'), findsOneWidget);
+    expect(find.textContaining(_draftText), findsOneWidget);
+    expect(
+      find.textContaining('not the currently published snapshot'),
+      findsOneWidget,
+    );
+    expect(adapter.requests.where((r) => r.path == _draft), hasLength(1));
+    expect(adapter.requests.where((r) => r.path == _published), isEmpty);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('readers never request or see the staff draft', (tester) async {
+    final adapter = DirectoryAdapter(_standard);
+    await open(tester, adapter);
+    await choose(tester);
+    expect(find.text('Review exact staff draft'), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _draft), isEmpty);
+  });
+
+  testWidgets('late staff draft permission loss withholds all objectives', (
+    tester,
+  ) async {
+    final adapter = _DraftAdapter()..revokeAfterDraft = true;
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft');
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.textContaining(_draftText), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _draft), hasLength(1));
+    expect(adapter.requests.last.path, membershipPath);
+  });
+
+  testWidgets('an existing published pointer is not a publish action', (
+    tester,
+  ) async {
+    final adapter = _DraftAdapter()..draftAlreadyPublished = true;
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft');
+    expect(
+      find.text('This draft matches the currently published snapshot.'),
+      findsOneWidget,
+    );
+    expect(adapter.requests.where((r) => r.path == _published), isEmpty);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('locking cancels pending private draft and never resumes it', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final adapter = _DraftAdapter()..pendingDraft = pending;
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft', settle: false);
+    for (var i = 0; i < 25 && !adapter.receivedDraft; i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final request = adapter.requests.singleWhere((r) => r.path == _draft);
+    expect(find.textContaining(_draftText), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(request.cancelToken?.isCancelled, isTrue);
+    pending.complete();
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining(_draftText), findsNothing);
+    expect(find.text('Review curriculum selection'), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _draft), hasLength(1));
+  });
+
+  testWidgets('valid JSON beyond the private draft byte cap is not shown', (
+    tester,
+  ) async {
+    final adapter = _DraftAdapter()..largeBody = true;
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft');
+    expect(find.text('A staff draft could not be verified'), findsOneWidget);
+    expect(find.textContaining(_draftText), findsNothing);
+    expect(adapter.requests.last.path, _draft);
+  });
+
+  testWidgets('a draft response declaring a non-UTF-8 charset is not shown', (
+    tester,
+  ) async {
+    final adapter = _DraftAdapter()
+      ..draftMediaType = 'application/json; charset=iso-8859-1';
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft');
+    expect(find.text('A staff draft could not be verified'), findsOneWidget);
+    expect(find.textContaining(_draftText), findsNothing);
+    expect(adapter.requests.last.path, _draft);
+  });
 
   test(
     'independent academic and read grants, with affirmative capability before any picker',
