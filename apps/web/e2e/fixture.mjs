@@ -546,6 +546,7 @@ const offlineFixtureTenants = new Set([school, feesReader, offlineRecorderSchool
 const offlineFixtureOperations = new Map();
 const offlineFixtureReversals = new Map();
 const offlineFixturePayments = new Map();
+let offlineReceiptFinder = null;
 const makeOfflineFixtureInvoice = (id) => ({ invoice: {
   id, planId: feePlanForInvoices.plan.id, studentId: 'f4140406-c255-4030-832e-9e09760a5dbc', reference: 'OFFLINE-FIXTURE-01',
   state: id === offlineFeeInvoiceId ? 'ISSUED' : 'DRAFT', currency: 'KWD', currencyMinorDigits: 3,
@@ -3991,6 +3992,13 @@ const requestHandler = async (request, response) => {
     fixtureInvoiceRecords.set(value.invoice.id, value);
     return json(200, value);
   }
+  if (path.pathname === '/health/staff-receipt-finder') {
+    if (request.method === 'GET') return json(200, offlineReceiptFinder ?? []);
+    if (request.method !== 'POST') return json(405, {});
+    const input = JSON.parse(await read(request));
+    offlineReceiptFinder = input.enabled === true ? [] : null;
+    return json(200, {});
+  }
   const offlineFeeRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)\/recorded-payments(?:\/([0-9a-f-]+)\/reverse)?$/);
   if (offlineFeeRoute) {
     const [, tenant, id, paymentId] = offlineFeeRoute;
@@ -4003,7 +4011,12 @@ const requestHandler = async (request, response) => {
     }
     if (!offlineFixtureTenants.has(tenant)) return json(403, {});
     if (id !== offlineFeeInvoiceId) return json(404, {});
-    const rows = offlineFixturePayments.get(tenant) ?? new Map();
+    const finder = offlineReceiptFinder !== null && tenant === feesReader;
+    if (finder) {
+      offlineReceiptFinder.push({ method: request.method, limit: path.searchParams.get('limit'), after: path.searchParams.get('after') });
+      if (request.method !== 'GET' || paymentId) return json(405, {});
+    }
+    const rows = finder ? new Map([[familyReceiptRows[1].id, familyReceiptRows[1]]]) : offlineFixturePayments.get(tenant) ?? new Map();
     const recordedMinor = [...rows.values()].filter((row) => !row.reversed).reduce((sum, row) => sum + row.amountMinor, 0);
     if (request.method === 'GET' && !paymentId) {
       response.setHeader('Cache-Control', 'no-store');

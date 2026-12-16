@@ -129,3 +129,43 @@ test('stale reversal checks only its receipt and the same reference cannot cross
   await expect(stale.getByRole('link', {name: 'Check this receipt again'})).toHaveCount(0);
   await stale.close();
 });
+
+test('staff can check a printed receipt directly and return to the same ledger page without writing', async ({ page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/staff-receipt-finder';
+  const originCursor = '93be99a5-2978-4c3a-9d5a-000000000020';
+  const nativeCursor = '93be99a5-2978-4c3a-9d5a-000000000001';
+  const reference = 'RCPT-93BE99A529784C3A9D5A000000000002';
+  const base = read + invoice + ledger;
+  const origin = base + '?after=' + originCursor;
+  const detail = base + '/check/' + reference + '?after=' + originCursor;
+  const enable = async (enabled: boolean) => expect((await request.post(control, {data: {enabled}})).ok()).toBe(true);
+  try {
+    await enable(true);
+    await login(page);
+    await page.goto(origin);
+    await expect(page.getByRole('heading', {name: reference, exact: true})).toHaveCount(0);
+    const find = page.getByRole('form', {name: 'Find a recorded receipt', exact: true});
+    await find.getByLabel('Printed receipt reference').fill('RCPT-invalid');
+    await find.getByRole('button', {name: 'Check receipt', exact: true}).click();
+    await expect(page.getByRole('alert')).toContainText('Enter the complete RCPT reference');
+    const prior = await (await request.get(control)).json();
+    expect(prior.every(({method, limit}: {method: string; limit: string}) => method === 'GET' && limit === '21')).toBe(true);
+    await find.getByLabel('Printed receipt reference').fill(' ' + reference.toLowerCase() + ' ');
+    await find.getByRole('button', {name: 'Check receipt', exact: true}).click();
+    await expect(page).toHaveURL(detail);
+    const status = page.getByRole('region', {name: 'Current reversal status'});
+    await expect(status.getByText(reference, {exact: true})).toBeVisible();
+    await expect(status.getByText('Reversed in the ledger.', {exact: true})).toBeVisible();
+    await expect(status.getByText('do-not-display-receipt-fixture')).toHaveCount(0);
+    expect(await (await request.get(control)).json()).toEqual([...prior, {method: 'GET', limit: '1', after: nativeCursor}]);
+    await expect(page.getByRole('link', {name: 'Check this receipt again'})).toHaveAttribute('href', detail);
+    await page.getByRole('link', {name: 'Back to recorded payments'}).click();
+    await expect(page).toHaveURL(origin);
+    const afterReturn = await (await request.get(control)).json();
+    expect(afterReturn).toEqual([...prior, {method: 'GET', limit: '1', after: nativeCursor}, {method: 'GET', limit: '21', after: originCursor}]);
+    expect((await page.goto(noAccess + invoice + ledger + '?receipt=' + reference))?.status()).toBe(404);
+    expect(await (await request.get(control)).json()).toEqual(afterReturn);
+  } finally {
+    await enable(false);
+  }
+});

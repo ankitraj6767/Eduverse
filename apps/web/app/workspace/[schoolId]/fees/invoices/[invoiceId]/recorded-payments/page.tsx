@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { ApiError } from '../../../../../../../lib/api';
 import { academicView } from '../../../../../../../lib/academic-view';
 import { schoolIdSchema } from '../../../../../../../lib/contracts';
 import { showMinorAmount } from '../../../../../../../lib/fee-plan-contracts';
+import { familyReceiptPoint } from '../../../../../../../lib/family-receipt-point';
 import { auditTimeLabel } from '../../../../../../../lib/school-audit-contracts';
 import { invoiceIntegrityPath } from '../../../../../../../lib/invoice-integrity-contracts';
 import { RECORDED_PAYMENT_PAGE, recordedFeeMethodLabels, staffReceiptRowsReconcile } from '../../../../../../../lib/recorded-fee-payment-contracts';
@@ -14,16 +15,24 @@ import { offlineLedgerAccess } from './access';
 import { RecordFeeForm } from './record-form';
 import { ReverseFeeForm } from './reverse-form';
 
-export const metadata: Metadata = { title: 'Recorded fee payments', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Recorded fee payments', robots: { index: false, follow: false }, referrer: 'no-referrer' };
 export default async function OfflinePaymentLedger({params, searchParams}: {
   params: Promise<{schoolId: string; invoiceId: string}>;
-  searchParams: Promise<{after?: string | string[]}>;
+  searchParams: Promise<{after?: string | string[]; receipt?: string | string[]}>;
 }) {
   const {schoolId, invoiceId} = await params;
-  const cursor = schoolIdSchema.optional().safeParse((await searchParams).after);
+  const query = await searchParams;
+  const cursor = schoolIdSchema.optional().safeParse(query.after);
   if (!cursor.success) notFound();
   const access = await offlineLedgerAccess(schoolId, invoiceId);
   const { token, school, invoice, invoiceUrl, ledgerUrl, canRecord, canReverse } = access;
+  const pageSuffix = cursor.data ? '?' + new URLSearchParams({ after: cursor.data }) : '';
+  const receipt = typeof query.receipt === 'string' && query.receipt.length <= 80 ? query.receipt.trim() : '';
+  // Accept ASCII receipt identifiers only, then keep the native exact-reference format.
+  const reference = /^[Rr][Cc][Pp][Tt]-[0-9A-Fa-f]{32}$/.test(receipt) ? receipt.toUpperCase() : '';
+  const point = reference ? familyReceiptPoint(reference) : null;
+  const check = (reference: string) => ledgerUrl + '/check/' + reference + pageSuffix;
+  if (point) redirect(check(reference));
   const navigation = <nav className="workspace-tools" aria-label="Ledger navigation">
     <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
     <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
@@ -74,13 +83,25 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
         <RecordFeeForm key={invoice.id} school={school.id} invoice={invoice.id} currency={invoice.currency} digits={invoice.currencyMinorDigits} />
       </section>}
     </div>
+    <section className="panel" aria-labelledby="find-receipt">
+      <h2 id="find-receipt">Find a recorded receipt</h2>
+      <p>Check a receipt reference for this invoice without paging through the ledger. This changes no records.</p>
+      <form action={ledgerUrl} method="get" aria-label="Find a recorded receipt">
+        {cursor.data && <input type="hidden" name="after" value={cursor.data} />}
+        <label htmlFor="printed-receipt">Printed receipt reference</label>
+        <input id="printed-receipt" name="receipt" type="text" maxLength={80} autoComplete="off" spellCheck={false}
+          placeholder="RCPT-…" required />
+        <button className="button secondary" type="submit">Check receipt</button>
+      </form>
+      {query.receipt !== undefined && <p role="alert">Enter the complete RCPT reference printed on the receipt.</p>}
+    </section>
     <section className="panel attendance-roster" aria-labelledby="receipts">
       <h2 id="receipts">Recorded receipts</h2>
       {rows.length ? <ul className="academic-list">{rows.map((entry) => <li key={entry.id}>
         <div className="min-w-0">
           <h3 className="break-all">{entry.receiptReference}</h3>
           <p>{amount(entry.amountMinor)} · {recordedFeeMethodLabels[entry.method]} · Received <time dateTime={entry.receivedOn}>{entry.receivedOn}</time></p>
-          <p><a className="text-link" href={ledgerUrl + '/check/' + entry.receiptReference}>Review receipt status</a></p>
+          <p><a className="text-link" href={check(entry.receiptReference)}>Review receipt status</a></p>
           {entry.reversed ? <>
             <p>Reversed in the ledger. No refund sent.</p>
             <p>Reversal recorded <time dateTime={entry.reversedAt}>{auditTimeLabel(entry.reversedAt)}</time></p>
