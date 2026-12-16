@@ -82,18 +82,21 @@ export default async function TimetablePage({ params, searchParams }: {
       }))
     : undefined;
   const readWeeklyPeriods = academicRead ? timetablePeriods : printableTimetablePeriods;
-  const [weeklyPeriods, yearSubjects] = group && term ? await academicView(Promise.all([
+  const weeklyPeriods = group && term ? await academicView(
     readWeeklyPeriods(token, school.id, group.yearId, group.classId, term.id).catch((error: unknown) => {
       if (error instanceof IncompletePrintableTimetable ||
           (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return null;
       throw error;
     }),
-    canManage ? subjects(token, school.id, group.yearId).catch((error: unknown) => {
+  ) : [];
+  // Scheduling choices are relevant only after a complete timetable is verified.
+  const yearSubjects = group && term && canManage && weeklyPeriods !== null ? await academicView(
+    subjects(token, school.id, group.yearId).catch((error: unknown) => {
       if (error instanceof ApiError && error.status >= 500 && error.status < 600) return null;
       throw error;
-    }) : [],
-  ])) : [[], []];
+    }),
+  ) : [];
   const periods = weeklyPeriods ?? [];
   const canOpenSubstitutions = periods.length > 0 && [SUBSTITUTIONS_DRAFT, SUBSTITUTIONS_READ].some(grant => school.permissions.includes(grant)) &&
     await getTeacherSubstitutionCapabilities(token, school.id).then(caps => {
