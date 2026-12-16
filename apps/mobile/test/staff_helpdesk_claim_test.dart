@@ -22,6 +22,8 @@ const _ticket = '1a0a1000-1200-4000-8000-000000000001';
 const _otherTicket = '1a0a1000-1200-4000-8000-000000000002';
 const _category = '1a0a1000-1200-4000-8000-000000000004';
 const _request = '$_queue/$_ticket';
+const _recovery = '$_request/recovery';
+const _recover = 'helpdesk.queue.recover';
 const _notes = '$_request/messages';
 const _title = 'Synthetic printer request';
 const _neverDraw = 'Private fixture body: must not be displayed';
@@ -42,6 +44,12 @@ class _HelpdeskWire implements HttpClientAdapter {
   List<RequestOptions> get writes =>
       requests.where((request) => request.method == 'PUT').toList();
   bool reader = true, manager = true, enabled = true;
+  bool recoverer = false, recoveryEligible = true, recoveryMissing = false;
+  bool loseRecoveryReply = false, wrongRecoveryReceipt = false;
+  bool disagreeRecoveryReadback = false, revokeOnRecovery = false;
+  bool disagreeRecoveryOnWrite = false;
+  bool uncertainRecoveryWithoutChange = false;
+  int recoveryRevision = 3;
   bool claimed = false, loseReply = false, partial = false;
   bool duplicate = false, noCacheProof = false, foreign = false;
   bool wrongReceipt = false, disagreeAtReadback = false, capRange = false;
@@ -117,7 +125,11 @@ class _HelpdeskWire implements HttpClientAdapter {
       return _respond([
         {
           ..._schoolWire,
-          'permissions': [if (reader) _read, if (manager) _manage],
+          'permissions': [
+            if (reader) _read,
+            if (manager) _manage,
+            if (recoverer) _recover,
+          ],
         },
         _otherWire,
       ]);
@@ -136,6 +148,33 @@ class _HelpdeskWire implements HttpClientAdapter {
         noStore: !noCacheProof,
         duplicate: duplicate,
       );
+    }
+    if (path == _recovery) {
+      if (!recoverer) return _respond(null, status: 403);
+      if (recoveryMissing) return _respond(null, status: 404);
+      if (request.method == 'GET') {
+        return _respond({
+          'revision': recoveryRevision + (disagreeRecoveryReadback ? 1 : 0),
+          'canReturnToQueue': recoveryEligible,
+        });
+      }
+      if (request.method == 'PUT') {
+        expect(request.data, {'expectedRevision': recoveryRevision});
+        if (uncertainRecoveryWithoutChange) return _respond(null, status: 503);
+        recoveryEligible = false;
+        recoveryRevision++;
+        disagreeRecoveryReadback = disagreeRecoveryOnWrite;
+        if (revokeOnRecovery) recoverer = false;
+        if (loseRecoveryReply) {
+          return _respond(null, status: 503);
+        }
+        return _respond({
+          'id': wrongRecoveryReceipt ? _otherTicket : _ticket,
+          'state': 'OPEN',
+          'revision': recoveryRevision,
+        });
+      }
+      return _respond(null, status: 405);
     }
     if (path == _notes && request.method == 'GET') {
       expect(claimed, isTrue);
@@ -266,6 +305,178 @@ void main() {
     await session.restore();
     await session.signIn();
   }
+
+
+  final supervisor = SchoolMembership.fromJson({
+    ..._schoolWire,
+    'permissions': [_read, _recover],
+  });
+
+  test('known recovery is denied without the exact live grant', () async {
+    await signIn();
+    Future<StaffHelpdeskRecoveryReview?> inspect(SchoolMembership member) =>
+        directory.reviewKnownStaffHelpdeskRecovery(
+          member,
+          _ticket,
+          cancel: CancelToken(),
+        );
+    await expectLater(inspect(school), failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests, isEmpty);
+    expect(
+      await directory.reviewKnownStaffHelpdeskRecovery(
+        supervisor,
+        'not-a-uuid',
+        cancel: CancelToken(),
+      ),
+      isNull,
+    );
+    expect(adapter.requests, isEmpty);
+    await expectLater(
+      inspect(supervisor),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests.map((r) => r.path), [membershipPath]);
+  });
+
+  test('one confirmed return requires successor read-back', () async {
+    adapter.recoverer = true;
+    await signIn();
+    final review = await directory.reviewKnownStaffHelpdeskRecovery(
+      supervisor,
+      _ticket,
+      cancel: CancelToken(),
+    );
+    expect(review?.revision, 3);
+    expect(adapter.writes, isEmpty);
+    final result = await directory.returnKnownStaffHelpdeskToQueue(
+      supervisor,
+      review!,
+      cancel: CancelToken(),
+    );
+    expect(result, StaffHelpdeskRecoveryOutcome.confirmed);
+    expect(
+      adapter.requests.where((r) => r.path == _recovery).map((r) => r.method),
+      ['GET', 'GET', 'PUT', 'GET'],
+    );
+    expect(adapter.writes.single.data, {'expectedRevision': 3});
+    expect(adapter.requests.where((r) => r.path == _queue), isEmpty);
+  });
+
+  for (final edge in ['missing-reply', 'wrong-ticket', 'newer-state', 'revoked']) {
+    test('$edge never confirms or retries a return', () async {
+      adapter.recoverer = true;
+      await signIn();
+      final review = (await directory.reviewKnownStaffHelpdeskRecovery(
+        supervisor,
+        _ticket,
+        cancel: CancelToken(),
+      ))!;
+      if (edge == 'missing-reply') adapter.loseRecoveryReply = true;
+      if (edge == 'wrong-ticket') adapter.wrongRecoveryReceipt = true;
+      if (edge == 'newer-state') {
+        // The response fixture advances twice after accepting the PUT.
+        adapter.disagreeRecoveryOnWrite = true;
+      }
+      if (edge == 'revoked') adapter.revokeOnRecovery = true;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        expect(
+          await directory.returnKnownStaffHelpdeskToQueue(
+            supervisor,
+            review,
+            cancel: CancelToken(),
+          ),
+          StaffHelpdeskRecoveryOutcome.unconfirmed,
+        );
+      }
+      expect(adapter.writes, hasLength(1));
+    });
+  }
+
+
+  test('uncertain return cannot be sent again after privacy resume', () async {
+    adapter.recoverer = true;
+    adapter.uncertainRecoveryWithoutChange = true;
+    await signIn();
+    Future<StaffHelpdeskRecoveryReview?> inspect() =>
+        directory.reviewKnownStaffHelpdeskRecovery(
+          supervisor,
+          _ticket,
+          cancel: CancelToken(),
+        );
+    final original = (await inspect())!;
+    expect(
+      await directory.returnKnownStaffHelpdeskToQueue(
+        supervisor,
+        original,
+        cancel: CancelToken(),
+      ),
+      StaffHelpdeskRecoveryOutcome.unconfirmed,
+    );
+    // The authoritative fixture did not advance, so the fence rather than a
+    // server revision change must prevent a same-reference retry on resume.
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(adapter.recoveryRevision, original.revision);
+    expect(adapter.recoveryEligible, isTrue);
+    expect(await inspect(), isNull);
+    expect(
+      await directory.returnKnownStaffHelpdeskToQueue(
+        supervisor,
+        original,
+        cancel: CancelToken(),
+      ),
+      StaffHelpdeskRecoveryOutcome.unconfirmed,
+    );
+    expect(adapter.writes, hasLength(1));
+  });
+
+  testWidgets(
+    'known helpdesk claim is not recovered by preview or privacy lock',
+    (tester) async {
+      adapter.recoverer = true;
+      await signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      final entry = find.text('Staff helpdesk queue').hitTestable();
+      await tester.scrollUntilVisible(
+        entry,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.path == _recovery), isEmpty);
+      await tester.tap(find.text('Review return of a known claim'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), _ticket);
+      await tester.tap(find.text('Review reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm exact return'), findsOneWidget);
+      expect(find.text(_ticket), findsNothing);
+      expect(find.text(_neverDraw), findsNothing);
+      expect(adapter.writes, isEmpty);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace hidden'), findsOneWidget);
+      expect(find.text('Confirm exact return'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm exact return'), findsNothing);
+      expect(adapter.writes, isEmpty);
+    },
+  );
 
   Future<StaffHelpdeskQueueItem> open() async =>
       (await directory.openStaffHelpdeskQueue(
