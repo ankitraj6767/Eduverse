@@ -58,6 +58,11 @@ function fixture({granted=true, auditGranted=false, signedIn=true, status=200, d
       if(!name.startsWith('.'))return requireExternal(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>signedIn?'synthetic-only':null};
+      if(path===resolve(web,'app/workspace/[schoolId]/modules/form'))return {
+        // Client controls are exercised separately by school-module-receipt.test.ts.
+        ModuleForm:({school,label,module}:{school:string;label:string;module:{revision:number}})=>
+          createElement('div',{'data-module-form':school,'data-current-revision':module.revision},label),
+      };
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(
@@ -69,6 +74,11 @@ function fixture({granted=true, auditGranted=false, signedIn=true, status=200, d
   };
   return {calls,async render(query:Query={},schoolId=school.id){
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve(query)}));
+  },async renderEditor(schoolId=school.id) {
+    const editor=load(resolve(web,'app/workspace/[schoolId]/modules/page.tsx')) as {
+      default:(args:{params:Promise<{schoolId:string}>})=>Promise<ReactNode>;
+    };
+    return renderToStaticMarkup(await editor.default({params:Promise.resolve({schoolId})}));
   }};
 }
 
@@ -196,6 +206,38 @@ test('temporary post-change verification outage keeps a manual exact filtered re
     assert.doesNotMatch(restored,/Calendar Events|Reload module settings/);
     assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools',modulePath]);
   }
+});
+
+test('module editor offers only a manual same-school retry until settings can be verified',async()=>{
+  for(const failure of [
+    ...[502,503,504].map(status=>new Response('fixture detail',{status})),
+    new DOMException('fixture detail','TimeoutError'),
+  ]){
+    const f=fixture({settingsReplies:[failure,Response.json(rows)]});
+    const blocked=await f.renderEditor();
+    assert.match(blocked,/id="module-editor-unavailable" role="alert"/);
+    assert.doesNotMatch(blocked,/data-module-form|No optional modules|fixture detail/);
+    assert.equal(blocked.match(/aria-describedby="module-editor-unavailable" href="([^"]+)"/)?.[1],
+      '/workspace/'+school.id+'/modules');
+    assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath]);
+    const recovered=await f.renderEditor();
+    assert.match(recovered,/data-module-form/);
+    assert.ok(recovered.includes('data-module-form="'+school.id+'" data-current-revision="4"'));
+    assert.ok(recovered.includes('data-module-form="'+school.id+'" data-current-revision="0"'));
+    assert.doesNotMatch(recovered,/module-editor-unavailable/);
+    assert.deepEqual(f.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools',modulePath]);
+  }
+  // A still-manageable second school cannot replace the revoked retry target.
+  const remaining={...school,id:'96e0be19-f7e2-4bf8-bbb3-0a546a100002',permissions:['schools.modules.manage']};
+  const revoked=fixture({settingsReplies:[new Response(null,{status:503})],memberships:[true,false],
+    additionalSchools:[{membership:remaining,settings:rows}]});
+  assert.match(await revoked.renderEditor(),/Reload settings/);
+  await assert.rejects(revoked.renderEditor(),error=>error===noSchool);
+  assert.deepEqual(revoked.calls,['/api/v1/me/schools',modulePath,'/api/v1/me/schools']);
+  await assert.rejects(fixture({status:401}).renderEditor(),error=>error===signIn);
+  await assert.rejects(fixture({status:403}).renderEditor(),error=>error===noSchool);
+  await assert.rejects(fixture({status:500}).renderEditor(),{status:500});
+  await assert.rejects(fixture({settingsReplies:[Response.json({diagnostic:'opaque failure'})]}).renderEditor(),{name:'ZodError'});
 });
 
 test('manual module check reauthorizes current manager and does not catch corruption or unclassified failures',async()=>{
