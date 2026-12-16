@@ -182,6 +182,44 @@ test('one atomic POST with exact reviewed identities, private receipt and indepe
   assert.equal(f.invalidations.length,1);
 });
 
+test('an identity-encoded transfer receipt must match its byte count before any success readback',async()=>{
+  const payload=JSON.stringify(record),length=new TextEncoder().encode(payload).byteLength;
+  for(const encoding of ['identity',' IDENTITY ','']){
+    let written=false;
+    const f=fixture({hydrateForm:true,current:()=>json(written?record:source),write:()=>{
+      written=true;
+      return malformed(record,201,{'content-encoding':encoding,'content-length':String(length+1)});
+    }});
+    const result=await f.submit();
+    assert.equal(result.kind,'unconfirmed');
+    assert.equal(result.checkHref,checkHref);
+    assert.match(result.message??'',/without resending/);
+    assert.deepEqual(f.writes(),[{method:'POST',path:writeRoute,body:{buildingId,roomId,bedId}}]);
+    const post=f.calls.findIndex(row=>row.method==='POST');
+    assert.deepEqual(f.calls.slice(post+1),[]);
+    assert.deepEqual(f.invalidations,[]);
+    assert.deepEqual(await f.actionFromHydratedReview(result),result);
+    assert.deepEqual(f.calls.slice(post+1),[]);
+    const current=await f.recover();
+    assert.match(current,/currently assigned to the reviewed destination bed/);
+    assert.match(current,/does not prove that an earlier request changed the assignment/);
+    assert.match(current,/No transfer was resent/);
+    assert.equal(f.calls.slice(post+1).filter(call=>call.path===currentRoute&&call.method==='GET').length,1);
+    assert.equal(f.writes().length,1);
+  }
+
+  let written=false;
+  const intact=fixture({current:()=>json(written?record:source),write:()=>{
+    written=true;
+    return malformed(record,201,{'content-encoding':'IDENTITY','content-length':String(length)});
+  }});
+  assert.equal((await intact.submit()).kind,'saved');
+  const post=intact.calls.findIndex(row=>row.method==='POST');
+  assert.equal(intact.calls.slice(post+1).filter(call=>call.path===currentRoute&&call.method==='GET').length,1);
+  assert.equal(intact.writes().length,1);
+  assert.equal(intact.invalidations.length,1);
+});
+
 test('no POST for unconfirmed, cross origin, missing grant, stale source, partial inventory or wrong record',async()=>{
   const cross=fixture({originHeader:'https://example.invalid'});
   assert.equal((await cross.submit()).kind,'error');
