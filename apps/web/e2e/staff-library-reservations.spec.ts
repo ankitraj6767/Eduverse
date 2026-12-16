@@ -109,3 +109,25 @@ test('an incomplete hold queue blocks reviewed cancellation and recovers only on
       [200,206,206,200].map(status=>({method:'GET',after:80,limit:21,status})));
   }finally{await refresh.close();}
 });
+
+test('a staff cancellation with an untrusted acknowledgement shows no receipt and needs exact queue reload', async ({page,request})=>{
+  const receiptBook='506d7d50-e328-4ea3-88e7-0ac5e0b5bb70';
+  const queue='books/'+receiptBook+'/reservations';
+  const exact=holds(full,receiptBook);
+  const trace=async()=>(await(await request.get(stats)).json() as {tenant:string;route:string;method:string;body?:object}[])
+    .filter(row=>row.tenant===full&&(row.route===queue||row.route.startsWith(queue+'/')));
+  await signIn(page);
+  await page.goto(exact);
+  await expect(page.getByRole('heading',{name:'Position 1 · Ready'})).toBeVisible();
+  await page.getByText('Review cancellation',{exact:true}).click();
+  const cancel=page.getByRole('form',{name:'Cancel exact reservation at position 1'});
+  await cancel.getByRole('checkbox').check();
+  await cancel.getByRole('button',{name:'Cancel reviewed reservation'}).click();
+  await expect(cancel.getByRole('alert')).toContainText('The change was not confirmed.');
+  await expect(cancel.getByText('Receipt:',{exact:false})).toHaveCount(0);
+  const beforeRead=await trace();
+  expect(beforeRead.filter(row=>row.method==='PUT')).toMatchObject([{route:queue+'/'+reservation+'/cancellation',body:{expectedRevision:0}}]);
+  await page.reload();
+  await expect(page.getByText('No eligible live reservations on this page.',{exact:true})).toBeVisible();
+  expect((await trace()).slice(beforeRead.length).map(row=>[row.method,row.route])).toEqual([['GET',queue]]);
+});
