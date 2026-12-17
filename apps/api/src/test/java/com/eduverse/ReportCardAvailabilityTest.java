@@ -2,6 +2,7 @@ package com.eduverse;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.OffsetDateTime;
@@ -244,6 +245,7 @@ class ReportCardAvailabilityTest {
     void guardianJsonRechecksCurrentReleaseAndRelationshipAfterSelectingSnapshot()throws Exception{
         for(var school:List.of(DETAIL_WITHDRAW,DETAIL_REVOKE)){
             releaseFirst(school);
+            long before=audits(school);
             var path=family(school)+"/children/"+STUDENT;
             req(get(path),GUARD,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
             String listedCursor=null;
@@ -260,8 +262,8 @@ class ReportCardAvailabilityTest {
                     .andExpect(header().string("Cache-Control","no-store"))
                     .andExpect(jsonPath("$.version").value(1))
                     .andExpect(jsonPath("$.studentName").value("Synthetic private learner"));
+                assertGuardianPdfBeforeRevoke(path,listedCursor);
             }
-            long before=audits(school);
             try(var workers=Executors.newFixedThreadPool(2);var blocker=db()){
                 blocker.setAutoCommit(false);
                 int blockerPid;
@@ -300,7 +302,18 @@ class ReportCardAvailabilityTest {
                     .andExpect(jsonPath("$.studentName").doesNotExist())
                     .andExpect(jsonPath("$.attendance").doesNotExist())
                     .andExpect(jsonPath("$.teacherRemarks").doesNotExist());
+                var refusedPdf=req(exactGuardianPdf(path,listedCursor),GUARD,null)
+                    .andExpect(status().isNotFound())
+                    .andExpect(header().doesNotExist("Content-Disposition"))
+                    .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"))
+                    .andReturn().getResponse();
+                var refusedType=refusedPdf.getContentType();
+                if(refusedType!=null)
+                    assertThat(MediaType.parseMediaType(refusedType).isCompatibleWith(MediaType.APPLICATION_PDF)).isFalse();
+                assertThat(new String(refusedPdf.getContentAsByteArray(),StandardCharsets.ISO_8859_1))
+                    .doesNotContain("%PDF-","Synthetic private learner");
                 req(get(family(school)),LEARN,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+                assertThat(exactRevocationAudits(school)).isOne();
             }
             assertThat(audits(school)).isEqualTo(before+1); // only the independent transition wrote audit
         }
@@ -308,6 +321,46 @@ class ReportCardAvailabilityTest {
 
     private static MockHttpServletRequestBuilder exactGuardianReport(String path,String cursor){
         return get(path+"/exact").header("X-Eduverse-Report-Cursor",cursor).header("X-Eduverse-Report-Version","1");
+    }
+
+    private static MockHttpServletRequestBuilder exactGuardianPdf(String path,String cursor){
+        return get(path+"/pdf").param("version","1")
+            .header("X-Eduverse-Report-Cursor",cursor).header("X-Eduverse-Report-Version","1");
+    }
+
+    private void assertGuardianPdfBeforeRevoke(String path,String cursor)throws Exception{
+        var response=req(exactGuardianPdf(path,cursor),GUARD,null);
+        String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
+        if(fonts==null||fonts.isBlank()){
+            // The exact selection is eligible, but this local environment cannot render it.
+            response.andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"));
+            return;
+        }
+        var pdf=response.andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_PDF))
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().string("X-Content-Type-Options","nosniff"))
+            .andExpect(header().string("X-Eduverse-Report-Selection","exact-v1"))
+            .andReturn().getResponse();
+        assertThat(pdf.getHeader("Content-Disposition")).startsWith("attachment;");
+        assertThat(new String(pdf.getContentAsByteArray(),StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
+    }
+
+    private static long exactRevocationAudits(UUID school)throws Exception{
+        try(var observer=db();var q=observer.prepareStatement("""
+            select count(*) from audit_event where school_id=? and actor_subject=?
+                and action='school.guardian.revoked' and resource_id=? and target_subject=?
+            """)){
+            q.setObject(1,school);
+            q.setString(2,OP);
+            q.setObject(3,STUDENT);
+            q.setString(4,GUARD);
+            try(var rows=q.executeQuery()){
+                assertThat(rows.next()).isTrue();
+                return rows.getLong(1);
+            }
+        }
     }
 
     private static void awaitBlockedDetail(int blockerPid)throws Exception{
