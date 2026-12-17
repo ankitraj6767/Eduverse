@@ -21,7 +21,8 @@ class _OperationalChecklistsViewState
   RoutineTemplate? _selected, _ordering, _earlier;
   final _earlierInput = TextEditingController();
   CancelToken? _earlierRequest;
-  RoutineDay? _earlierDay;
+  PastRoutineDay? _earlierDay;
+  bool _showEarlierHistory = false;
   bool _earlierChecked = false;
   bool _earlierUnverified = false;
   final _orderPane = GlobalKey<_OperationalTemplateOrderViewState>();
@@ -172,7 +173,11 @@ class _OperationalChecklistsViewState
 
   bool _back() {
     if (_earlier != null) {
-      _catalogue();
+      if (_showEarlierHistory) {
+        _returnToEarlierDate();
+      } else {
+        _catalogue();
+      }
       return true;
     }
     if (_ordering != null) {
@@ -346,8 +351,41 @@ class _OperationalChecklistsViewState
         done: _catalogue,
       );
     }
-    if (_earlier case final earlier?) return _earlierScreen(earlier);
-    if (_history case final history?) return _historyScreen(history);
+    if (_earlier case final earlier?) {
+      final day = _earlierDay;
+      if (_showEarlierHistory && day != null) {
+        return _historyScreen(
+          template: earlier,
+          date: day.schoolDay,
+          previous: _returnToEarlierDate,
+          previousLabel: 'Back to the past date',
+          isPast: true,
+          read: (after, cancel) =>
+              widget.runtime.directory.pastOperationalRoutineHistory(
+                widget.school,
+                day,
+                after: after,
+                cancel: cancel,
+              ),
+        );
+      }
+      return _earlierScreen(earlier);
+    }
+    if (_history case final history?) {
+      return _historyScreen(
+        template: history.template,
+        date: history.template.schoolDay,
+        previous: _reloadDay,
+        previousLabel: 'Back to current routine',
+        read: (after, cancel) =>
+            widget.runtime.directory.operationalRoutineHistory(
+              widget.school,
+              history,
+              after: after,
+              cancel: cancel,
+            ),
+      );
+    }
     if (_review case final review?) return _reviewScreen(review);
     if (_selected case final template?) return _dayScreen(template);
     return _WorkspacePager<RoutineCatalogue, Never>(
@@ -413,7 +451,12 @@ class _OperationalChecklistsViewState
     );
   }
 
+  // Never reveal the previously cached snapshot after a denied or stale
+  // history read. Keep the date input, but require an explicit new check.
+  void _returnToEarlierDate() => setState(_clearEarlier);
+
   void _clearEarlier() {
+    _showEarlierHistory = false;
     _earlierRequest?.cancel();
     _earlierRequest = null;
     _earlierDay = null;
@@ -488,10 +531,16 @@ class _OperationalChecklistsViewState
   }
 
   Widget _earlierScreen(RoutineTemplate template) {
-    final result = _earlierDay;
+    final verified = _earlierDay;
+    final result = verified?.day;
     final rows = result?.items ?? const <RoutineItem>[];
+    final runtime = widget.runtime;
+    final school = widget.school;
+    final session = runtime.session;
+    final generation = session.generation;
+    final epoch = session.protectedReadEpoch;
     return _List(
-      count: 6 + rows.length,
+      count: 6 + rows.length + (verified == null ? 0 : 1),
       item: (context, index) => switch (index) {
         0 => _Heading('Past school-day checklist', template.kind.label),
         1 => Text(
@@ -530,9 +579,27 @@ class _OperationalChecklistsViewState
           onPressed: _catalogue,
           child: const Text('Back to routines'),
         ),
+        6 when verified != null => TextButton(
+          onPressed: () {
+            if (!mounted ||
+                !identical(widget.runtime, runtime) ||
+                !identical(widget.school, school) ||
+                !identical(_earlier, template) ||
+                !identical(_earlierDay, verified) ||
+                !school.canReadOperationalChecklists ||
+                session.phase != SessionPhase.signedIn ||
+                session.protectedReadsSuspended ||
+                session.generation != generation ||
+                session.protectedReadEpoch != epoch) {
+              return;
+            }
+            setState(() => _showEarlierHistory = true);
+          },
+          child: const Text('View recorded item changes for this date'),
+        ),
         _ => ListTile(
-          title: Text(rows[index - 6].code.label),
-          subtitle: Text(rows[index - 6].checked ? 'Checked' : 'Not checked'),
+          title: Text(rows[index - 7].code.label),
+          subtitle: Text(rows[index - 7].checked ? 'Checked' : 'Not checked'),
         ),
       },
     );
@@ -670,18 +737,21 @@ class _OperationalChecklistsViewState
     },
   );
 
-  Widget _historyScreen(
-    RoutineDayView view,
-  ) => _WorkspacePager<({RoutineHistoryPage? history}), RoutineHistoryCursor>(
+  Widget _historyScreen({
+    required RoutineTemplate template,
+    required DateTime date,
+    required VoidCallback previous,
+    required String previousLabel,
+    bool isPast = false,
+    required Future<RoutineHistoryPage> Function(
+      RoutineHistoryCursor?,
+      CancelToken,
+    ) read,
+  }) => _WorkspacePager<({RoutineHistoryPage? history}), RoutineHistoryCursor>(
     load: (after, cancel) async {
       try {
         return (
-          history: await widget.runtime.directory.operationalRoutineHistory(
-            widget.school,
-            view,
-            after: after,
-            cancel: cancel,
-          ),
+          history: await read(after, cancel),
         );
       } on DirectoryFailure catch (error) {
         if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
@@ -697,8 +767,12 @@ class _OperationalChecklistsViewState
           liveRegion: true,
           child: _Notice(
             'Recorded item changes could not be verified',
-            'Reopen the current routine to check its available history. This view does not change checklist items.',
-            actions: [('Back to current routine', _reloadDay)],
+            isPast
+                ? 'Recheck this school day to see whether its history is '
+                      'available. This view does not change checklist items.'
+                : 'Reopen the current routine to check its available history. '
+                      'This view does not change checklist items.',
+            actions: [(previousLabel, previous)],
           ),
         );
       }
@@ -708,7 +782,7 @@ class _OperationalChecklistsViewState
           if (index == 0) {
             return _Heading(
               'Recorded item changes',
-              '${view.template.kind.label} · ${_schoolDay(context, view.template.schoolDay)}',
+              '${template.kind.label} · ${_schoolDay(context, date)}',
               announceTitle: true,
             );
           }
@@ -716,8 +790,8 @@ class _OperationalChecklistsViewState
             return Align(
               alignment: AlignmentDirectional.centerStart,
               child: OutlinedButton(
-                onPressed: _reloadDay,
-                child: const Text('Back to current routine'),
+                onPressed: previous,
+                child: Text(previousLabel),
               ),
             );
           }

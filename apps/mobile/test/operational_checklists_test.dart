@@ -127,7 +127,7 @@ class _HistoryAdapter extends DirectoryAdapter {
   ) async {
     requests.add(options);
     final (status, wire) = await reply(options);
-    final isHistory = options.path == _history;
+    final isHistory = options.path.endsWith('/history');
     if (isHistory) {
       expect(options.method, 'GET');
       expect(options.data, isNull);
@@ -449,6 +449,66 @@ void main() {
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  for (final losingGrant in [false, true]) {
+    testWidgets('past checklist history stays exact and read-only: $losingGrant', (
+      tester,
+    ) async {
+      const date = '2028-02-28';
+      const past = '$_templates/OPENING/days/$date';
+      const history = '$past/history';
+      const historyAction = 'View recorded item changes for this date';
+      var historySeen = false;
+      final adapter = _HistoryAdapter((r) {
+        if (r.path == history) {
+          historySeen = true;
+          return (200, {..._historyWire(revision: 2), 'day': date});
+        }
+        return switch (r.path) {
+          past => (200, {..._run(checked: true, revision: 2), 'day': date}),
+          _cap when historySeen && losingGrant =>
+            (200, _capability(read: false)),
+          _ => _standard(r),
+        };
+      });
+      await open(tester, adapter, useDay: false);
+      await tap(tester, 'Check a past school day · Opening routine');
+      expect(find.text(historyAction), findsNothing);
+      await tester.enterText(find.byType(TextField), date);
+      await tester.pump();
+      await tap(tester, 'Check recorded checklist');
+      expect(adapter.requests.where((r) => r.path == history), isEmpty);
+      final before = adapter.requests.length;
+      await tap(tester, historyAction);
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', _cap),
+        ('GET', history),
+        ('GET', past),
+        ('GET', _cap),
+      ]);
+      expect(adapter.requests[before + 1].queryParameters, {
+        'run': _runId,
+        'revision': 2,
+      });
+      expect(
+        find.text('Checked · Revision 2'),
+        losingGrant ? findsNothing : findsOneWidget,
+      );
+      expect(
+        find.text('Recorded item changes could not be verified'),
+        losingGrant ? findsOneWidget : findsNothing,
+      );
+      expect(find.text(_runId), findsNothing);
+      expect(find.text('Review start routine'), findsNothing);
+      final beforeBack = adapter.requests.length;
+      await tap(tester, 'Back to the past date');
+      expect(adapter.requests, hasLength(beforeBack));
+      expect(find.text(date), findsOneWidget);
+      expect(find.text(historyAction), findsNothing);
+      expect(find.text('Shared areas ready'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _day), isEmpty);
+    });
+  }
 
   for (final fault in ['permission loss', 'day rollover', 'wrong result day']) {
     test('past routine withholds a row on $fault', () async {

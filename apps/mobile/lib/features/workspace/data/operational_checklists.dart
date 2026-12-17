@@ -193,7 +193,13 @@ class RoutineDay {
 }
 
 class RoutineDayView {
-  const RoutineDayView._(this.template, this.day, this._canComplete);
+  const RoutineDayView._(
+    this.template,
+    this.day,
+    this._canComplete,
+    this._recordedDate,
+  );
+  final DateTime _recordedDate;
   final RoutineTemplate template;
   final RoutineDay? day;
   final bool _canComplete;
@@ -204,6 +210,13 @@ class RoutineDayView {
       day != null &&
       !day!.closed &&
       day!._revision < _routineRevisionMax;
+}
+
+class PastRoutineDay {
+  const PastRoutineDay._(this._historyView);
+  final RoutineDayView _historyView;
+  RoutineDay get day => _historyView.day!;
+  DateTime get schoolDay => _historyView._recordedDate;
 }
 
 class RoutineHistoryCursor {
@@ -236,7 +249,7 @@ class RoutineHistoryPage {
     if (wire.length != 8 ||
         wire['id'] != day._key ||
         RoutineKind._parse(wire['kind']) != view.template.kind ||
-        _date(wire, 'day') != view.template.schoolDay ||
+        _date(wire, 'day') != view._recordedDate ||
         _routineRevision(wire, 'templateVersion') != day.templateVersion ||
         wire['state'] != (day.closed ? 'CLOSED' : 'OPEN') ||
         _routineRevision(wire, 'revision') != day._revision ||
@@ -368,8 +381,13 @@ extension StaffOperationalChecklists on SchoolDirectory {
   String _routineRoot(SchoolMembership school) =>
       '/api/v1/schools/${school.id}/operational-checklists';
 
-  String _routinePath(SchoolMembership school, RoutineTemplate template) =>
-      '${_routineRoot(school)}/templates/${template.kind._wire}/days/${_schoolDatePath(template.schoolDay)}';
+  String _routinePath(
+    SchoolMembership school,
+    RoutineTemplate template, {
+    DateTime? recordedDate,
+  }) =>
+      '${_routineRoot(school)}/templates/${template.kind._wire}'
+      '/days/${_schoolDatePath(recordedDate ?? template.schoolDay)}';
 
   Future<_RoutineProof> _routineProof(
     SchoolMembership school,
@@ -482,11 +500,11 @@ extension StaffOperationalChecklists on SchoolDirectory {
                 )))) {
       throw _invalid;
     }
-    return RoutineDayView._(template, run, proof.complete);
+    return RoutineDayView._(template, run, proof.complete, day);
   }
 
-  /// Read a past exact day without enabling any start, edit, or history action.
-  Future<RoutineDay?> pastOperationalRoutineDay(
+  /// Read a past exact day without exposing any start or edit selection.
+  Future<PastRoutineDay?> pastOperationalRoutineDay(
     SchoolMembership school,
     RoutineTemplate selected,
     DateTime day, {
@@ -535,8 +553,22 @@ extension StaffOperationalChecklists on SchoolDirectory {
     if (!current()) throw _forbidden;
     await prove();
     if (!current()) throw _forbidden;
-    return result;
+    return result == null
+        ? null
+        : PastRoutineDay._(RoutineDayView._(selected, result, false, day));
   }
+
+  Future<RoutineHistoryPage> pastOperationalRoutineHistory(
+    SchoolMembership school,
+    PastRoutineDay selected, {
+    required CancelToken cancel,
+    RoutineHistoryCursor? after,
+  }) => operationalRoutineHistory(
+    school,
+    selected._historyView,
+    cancel: cancel,
+    after: after,
+  );
 
   /// One deliberate frozen day, one bounded item-transition page. The cursor
   /// can only come from a verified read of this exact selection.
@@ -569,8 +601,13 @@ extension StaffOperationalChecklists on SchoolDirectory {
 
     await reprove();
     if (!current()) throw _forbidden;
+    final path = _routinePath(
+      school,
+      selected,
+      recordedDate: view._recordedDate,
+    );
     final history = await _read<RoutineHistoryPage>(
-      '${_routinePath(school, selected)}/history',
+      '$path/history',
       query: {
         'run': day._key,
         'revision': day._revision,
@@ -588,12 +625,30 @@ extension StaffOperationalChecklists on SchoolDirectory {
       },
     );
     if (!current()) throw _forbidden;
-    final fresh = await _getObject(
-      _routinePath(school, selected),
-      cancel: cancel,
-      exactPrivateResponse: true,
-      parse: (row) => RoutineDay._parse(selected, row),
-    );
+    final fresh = view._recordedDate == selected.schoolDay
+        ? await _getObject(
+            path,
+            cancel: cancel,
+            exactPrivateResponse: true,
+            parse: (row) => RoutineDay._parse(selected, row),
+          )
+        : await _read<RoutineDay>(
+            path,
+            cancel: cancel,
+            retryUnauthorized: false,
+            requireCompleteResponse: true,
+            requirePrivateNoStore: true,
+            requireJsonMediaType: true,
+            rawJsonByteLimit: 4096,
+            parse: (raw) {
+              if (raw is! String) throw _invalid;
+              return RoutineDay._parse(
+                selected,
+                _routineHistoryObject(raw),
+                exactDay: view._recordedDate,
+              );
+            },
+          );
     if (!current() ||
         fresh._key != day._key ||
         fresh.templateVersion != day.templateVersion ||
