@@ -48,6 +48,8 @@ class ExactGuardianReportPostgresTest {
         assertThat(first.card()).isNotEqualTo(other.card());
         var original=delivered(CHILD,first,"Original first report");
         var sibling=delivered(SIBLING,other,"Separate sibling report");
+        // No font path is enabled in ordinary CI: an eligible exact selection still reaches the render gate.
+        assertPdfDelivered(SCHOOL,CHILD,first);
         // Both children are independently linked and released at the same version/term/template.
         refused(SIBLING,first);
         refused(CHILD,other);
@@ -56,11 +58,13 @@ class ExactGuardianReportPostgresTest {
         var early=new Selection(first.card(),2);
         assertThat(listed(CHILD,1)).isEqualTo(first);
         assertThat(delivered(CHILD,first,"Original first report")).isEqualTo(original);
+        assertPdfDelivered(SCHOOL,CHILD,first);
         refused(CHILD,early);
 
         change(CHILD,"APPROVE",2,2).andExpect(jsonPath("$.review.approvedVersion").value(2))
             .andExpect(jsonPath("$.review.releasedVersion").value(1));
         assertThat(delivered(CHILD,first,"Original first report")).isEqualTo(original);
+        assertPdfDelivered(SCHOOL,CHILD,first);
         refused(CHILD,early);
 
         change(CHILD,"RELEASE",3,2).andExpect(jsonPath("$.review.releasedVersion").value(2));
