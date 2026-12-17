@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
@@ -18,6 +19,8 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
 const _calendar = '/api/v1/schools/$schoolId/my-calendar';
+const _staffCalendar = '/api/v1/schools/$schoolId/calendar-events';
+const _staffRead = 'calendar.read';
 const _linkedChildren = '/api/v1/schools/$schoolId/my-children';
 const _firstChild = '665a8ad5-5474-4ce3-95a8-000000010001';
 const _nextChild = '665a8ad5-5474-4ce3-95a8-000000010002';
@@ -90,6 +93,40 @@ class _ClosureAdapter extends DirectoryAdapter {
     return exact();
   }
 }
+
+class _PrivateCalendarAdapter extends DirectoryAdapter {
+  _PrivateCalendarAdapter(super.reply);
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final (status, wire) = await reply(options);
+    return ResponseBody.fromString(
+      jsonEncode(wire),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+      },
+    );
+  }
+}
+
+Map<String, Object?> _staffEvent(int number) => {
+  ..._event(number),
+  'title': 'Private synthetic staff event $number',
+  'state': number == 1 ? 'DRAFT' : 'CANCELLED',
+  'yearId': '5c74cf3f-73f8-4aae-aac6-4a55fadc1869',
+  'classId': '0fd41361-0745-49d3-9777-d8a02f7e902a',
+  'classLabel': 'Not shown class label',
+  'section': 'Not shown section',
+  'yearLabel': 'Not shown year label',
+  'revision': 2,
+};
 
 void main() {
   late WorkspaceSession session;
@@ -186,6 +223,108 @@ void main() {
     );
   });
 
+  testWidgets('staff month is explicit and renders only the private register projection', (
+    tester,
+  ) async {
+    final member = {...activeMember, 'permissions': [_staffRead]};
+    final adapter = _PrivateCalendarAdapter(
+      (r) => switch (r.path) {
+        _membership => (200, [member]),
+        _staffCalendar => (200, [_staffEvent(1)]),
+        _ => standard(r),
+      },
+    );
+    await mountCalendar(tester, adapter);
+    final before = adapter.requests.length;
+    await tapInList(tester, 'Staff calendar register');
+    expect(adapter.requests, hasLength(before));
+    final input = find.byType(TextField);
+    await tester.enterText(input, '2028-13');
+    await tapInList(tester, 'Show staff calendar month');
+    expect(find.text('Enter a valid school month.'), findsOneWidget);
+    expect(adapter.requests, hasLength(before));
+    await tester.enterText(input, '2028-02');
+    await tapInList(tester, 'Show staff calendar month');
+    expect(find.text('Private synthetic staff event 1'), findsOneWidget);
+    expect(find.textContaining('Closure · Draft'), findsOneWidget);
+    expect(find.text('Not shown class label'), findsNothing);
+    expect(find.text('Not shown section'), findsNothing);
+    expect(find.text('Not shown year label'), findsNothing);
+    expect(find.text(_event(1)['id']! as String), findsNothing);
+    final calls = adapter.requests.skip(before).toList();
+    expect(calls.map((r) => (r.method, r.path)), [
+      ('GET', _membership),
+      ('GET', _staffCalendar),
+      ('GET', _membership),
+    ]);
+    expect(calls[1].queryParameters, {
+      'from': '2028-02-01', 'to': '2028-02-29', 'limit': 25,
+    });
+    expect(calls.every((r) => r.data == null), isTrue);
+  });
+
+  test('staff calendar keyset uses the last visible row and rejects late grant loss', () async {
+    var grant = true;
+    var revoke = false;
+    final member = {...activeMember, 'permissions': [_staffRead]};
+    final staff = SchoolMembership.fromJson(member);
+    final adapter = _PrivateCalendarAdapter((r) {
+      if (r.path == _membership) {
+        return (
+          200,
+          [grant ? member : {...member, 'permissions': <String>[]}],
+        );
+      }
+      if (r.path != _staffCalendar) return (404, null);
+      if (revoke) grant = false;
+      return r.queryParameters.containsKey('after')
+          ? (200, [_staffEvent(25)])
+          : (200, [for (var n = 1; n <= 25; n++) _staffEvent(n)]);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final month = SchoolCalendarRange.tryFromAnchor(
+      '2028-02-01',
+      SchoolCalendarWindow.month,
+    )!;
+    final march = SchoolCalendarRange.tryFromAnchor(
+      '2028-03-01',
+      SchoolCalendarWindow.month,
+    )!;
+    final first = await directory.staffCalendarMonth(
+      staff,
+      month,
+      cancel: CancelToken(),
+    );
+    expect(first.events, hasLength(24));
+    final before = adapter.requests.length;
+    await expectLater(
+      directory.staffCalendarMonth(
+        staff,
+        march,
+        after: first.next!,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    expect(adapter.requests, hasLength(before));
+    revoke = true;
+    await expectLater(
+      directory.staffCalendarMonth(
+        staff,
+        month,
+        after: first.next!,
+        cancel: CancelToken(),
+      ),
+      failure(DirectoryFailureKind.forbidden),
+    );
+    final second = adapter.requests.skip(before).toList();
+    expect(second.map((r) => r.path), [
+      _membership, _staffCalendar, _membership,
+    ]);
+    expect(second[1].queryParameters['after'], _event(24)['id']);
+  });
+
   testWidgets('opening a calendar window reads only its explicit date range', (
     tester,
   ) async {
@@ -193,6 +332,7 @@ void main() {
       (r) => r.path == _calendar ? (200, []) : standard(r),
     );
     await mountCalendar(tester, adapter);
+    expect(find.text('Staff calendar register'), findsNothing);
     await fillDates(tester, '2028-02-29', '');
     expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
     await tapInList(tester, 'Show this day');
