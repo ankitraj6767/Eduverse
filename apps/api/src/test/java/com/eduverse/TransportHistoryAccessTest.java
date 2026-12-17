@@ -21,6 +21,7 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -382,6 +383,78 @@ class TransportHistoryAccessTest {
                 assertThat(rows.getLong(4)).isZero();
             }
         }
+    }
+
+    @Test
+    void reassignmentChangesOnlyLaterTripRostersAndKeepsRecordedPickup() throws Exception {
+        String actor="transport-test-reassignment-manager";
+        String originalRoute=UUID.randomUUID().toString(), newRoute=UUID.randomUUID().toString();
+        String originalStop=UUID.randomUUID().toString(), newStop=UUID.randomUUID().toString();
+        String pupil=UUID.randomUUID().toString(), role=UUID.randomUUID().toString();
+        try(var c=fixtureConnection();var sql=c.createStatement()) {
+            sql.execute("""
+                insert into transport_route(school_id,id,code,label,state) values
+                    ('%1$s','%2$s','R-REASSIGN-A','Synthetic original route','PUBLISHED'),
+                    ('%1$s','%3$s','R-REASSIGN-B','Synthetic replacement route','PUBLISHED');
+                insert into transport_stop(school_id,route_id,id,position,label,pickup,drop_off) values
+                    ('%1$s','%2$s','%4$s',1,'Synthetic original stop','08:00','15:00'),
+                    ('%1$s','%3$s','%5$s',1,'Synthetic replacement stop','08:15','15:15');
+                insert into student(school_id,id,student_number,display_name)
+                    values ('%1$s','%6$s','T-REASSIGN','Synthetic reassigned rider');
+                insert into student_placement(school_id,year_id,student_id,class_id)
+                    values ('%1$s','%7$s','%6$s','%8$s');
+                insert into school_membership(school_id,subject) values ('%1$s','%9$s');
+                insert into school_role(school_id,id,label) values ('%1$s','%10$s','Synthetic assignment manager');
+                insert into role_permission values ('%1$s','%10$s','transport.assignments.manage'),
+                    ('%1$s','%10$s','students.read');
+                insert into membership_role values ('%1$s','%9$s','%10$s');
+                """.formatted(SCHOOL,originalRoute,newRoute,originalStop,newStop,pupil,YEAR,CLASS,actor,role));
+        }
+        String assignment=ROOT+"/transport/students/"+pupil+"/assignment";
+        String originalAssignment=addTransferAssignment(assignment,actor,originalRoute,originalStop);
+        String pickup=beginTransferTrip(originalRoute,"PICKUP");
+        request(put(pickup+"/riders/"+pupil+"/mark"),MANAGER,"{\"mark\":\"BOARDED\",\"expectedRevision\":0}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
+        request(put(pickup+"/state"),MANAGER,"{\"state\":\"ENDED\",\"expectedRevision\":1}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("ENDED"));
+        var retained=transferRoster(pickup);
+        assertThat(retained.size()).isOne();
+        assertThat(retained.get(0).path("stopLabel").asText()).isEqualTo("Synthetic original stop");
+        assertThat(retained.get(0).path("mark").asText()).isEqualTo("BOARDED");
+
+        request(put(assignment+"/"+originalAssignment+"/revoke"),actor,null)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(originalAssignment))
+            .andExpect(jsonPath("$.active").value(false));
+        String newAssignment=addTransferAssignment(assignment,actor,newRoute,newStop);
+        assertThat(newAssignment).isNotEqualTo(originalAssignment);
+        assertThat(transferRoster(beginTransferTrip(originalRoute,"DROP_OFF")).isEmpty()).isTrue();
+        var next=transferRoster(beginTransferTrip(newRoute,"DROP_OFF"));
+        assertThat(next.size()).isOne();
+        assertThat(next.get(0)).isEqualTo(json.createObjectNode().put("studentId",pupil)
+            .put("studentName","Synthetic reassigned rider").put("stopLabel","Synthetic replacement stop")
+            .put("mark","UNMARKED").put("revision",0));
+        assertThat(transferRoster(pickup)).isEqualTo(retained);
+    }
+
+    private String addTransferAssignment(String path,String actor,String route,String stop)throws Exception {
+        var result=request(post(path),actor,"{\"routeId\":\""+route+"\",\"stopId\":\""+stop+"\"}")
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.active").value(true));
+        return UUID.fromString(json.readTree(result.andReturn().getResponse().getContentAsString()).path("id").asText()).toString();
+    }
+
+    private String beginTransferTrip(String route,String direction)throws Exception {
+        String path=ROOT+"/transport/routes/"+route+"/trips";
+        var result=request(post(path),MANAGER,"{\"serviceOn\":\""+today+"\",\"direction\":\""+direction+"\"}")
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.state").value("READY"));
+        String trip=path+"/"+UUID.fromString(json.readTree(result.andReturn().getResponse().getContentAsString()).path("id").asText());
+        request(put(trip+"/state"),MANAGER,"{\"state\":\"STARTED\",\"expectedRevision\":0}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("STARTED"));
+        return trip;
+    }
+
+    private JsonNode transferRoster(String trip)throws Exception {
+        return json.readTree(request(get(trip+"/riders"),MANAGER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse().getContentAsString());
     }
 
     private void rejectBroadGrantAcquiredWhileWaitingForExactTrip(String subject,String route,String trip,String end) throws Exception {
