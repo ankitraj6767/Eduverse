@@ -57,6 +57,9 @@ Map<String, Object?> _summary() => {
   _ => (404, null),
 };
 
+bool _isAvailabilitySignal(String path) =>
+    path == _available || path.startsWith('$_available/children/');
+
 class _PrivateHistoryAdapter extends DirectoryAdapter {
   _PrivateHistoryAdapter(super.reply);
 
@@ -68,7 +71,8 @@ class _PrivateHistoryAdapter extends DirectoryAdapter {
   ) async {
     final response = await super.fetch(options, data, cancel);
     if (options.path == childrenPath ||
-        options.path.startsWith('$_list/children/')) {
+        options.path.startsWith('$_list/children/') ||
+        _isAvailabilitySignal(options.path)) {
       response.headers['cache-control'] = ['no-store'];
     }
     return response;
@@ -94,6 +98,7 @@ class _RawAvailabilityAdapter extends _PrivateHistoryAdapter {
       200,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
       },
     );
   }
@@ -155,10 +160,12 @@ class _HandoffAdapter extends _PrivateHistoryAdapter {
     Future<void>? cancel,
   ) async {
     final response = await super.fetch(options, data, cancel);
-    if (options.path == _linked(_available, 1)) {
+    if (_isAvailabilitySignal(options.path)) {
       response.headers[Headers.contentTypeHeader] = [signalMedia];
-      if (signalCache != null) {
-        response.headers['cache-control'] = [signalCache!];
+      if (signalCache case final policy?) {
+        response.headers['cache-control'] = [policy];
+      } else {
+        response.headers.remove('cache-control');
       }
       if (signalRanged) response.headers['content-range'] = ['bytes 0-90/180'];
     }
@@ -320,6 +327,68 @@ void main() {
       blocked,
     );
     expect(wire.requests, hasLength(before + 1));
+  });
+
+  test('invalid private envelopes reject both routes without listening to the signal body', () async {
+    final wire = _HandoffAdapter(_reply);
+    await signIn(wire);
+    final child = (await directory.reportCardChildren(school)).children.first;
+    final own = (await directory.releasedReportCards(school)).availabilityAccess;
+    final linked = (await directory.releasedReportCards(school, child: child))
+        .availabilityAccess;
+    var signalBodyReads = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        if (_isAvailabilitySignal(response.requestOptions.path)) {
+          final body = response.data as ResponseBody;
+          response.data = ResponseBody(
+            body.stream.map((chunk) {
+              signalBodyReads++;
+              return chunk;
+            }),
+            body.statusCode,
+            headers: body.headers,
+          );
+        }
+        handler.next(response);
+      }),
+    );
+    for (final (cache, media, ranged) in [
+      ('no-store', 'application/json', true),
+      ('public, no-store', 'application/json', false),
+      (null, 'application/json', false),
+      ('no-store', 'text/plain', false),
+    ]) {
+      wire.signalCache = cache;
+      wire.signalMedia = media;
+      wire.signalRanged = ranged;
+      final cut = wire.requests.length;
+      await expectLater(
+        directory.checkReportAvailability(
+          school, own, cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      await expectLater(
+        directory.checkLinkedReportAvailabilityHandoff(
+          school, linked, child: child, cancel: CancelToken(),
+        ),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      final reads = wire.requests.skip(cut);
+      expect(reads.map((r) => r.path), [_available, _linked(_available, 1)]);
+      expect(reads.every((r) => r.method == 'GET' &&
+          r.cancelToken?.isCancelled == true), isTrue);
+      expect(signalBodyReads, 0);
+    }
+
+    // A valid response goes through the same observed stream.
+    wire.signalCache = 'no-store';
+    wire.signalMedia = 'application/json';
+    expect(await directory.checkReportAvailability(
+      school, own, cancel: CancelToken(),
+    ), ReportAvailability.recent);
+    expect(signalBodyReads, greaterThan(0));
   });
 
   test('bounded projection validation discards IDs, rejects malformed and revoked distinctly, no fallback', () async {
@@ -785,13 +854,13 @@ void main() {
       await tap(tester, 'Linked report cards');
       await tap(tester, 'Linked child 1');
 
-      Future<void> hasNoOpening() async {
+      Future<void> hasNoOpening({bool verifiedEnvelope = true}) async {
         final before = wire.requests.length;
         await tap(tester, _check);
         expect(wire.requests.skip(before).map((r) => r.path), [signal]);
         expect(find.text(_openMatched), findsNothing);
         expect(find.text(_privateRemark), findsNothing);
-        if (status == 200) {
+        if (status == 200 && verifiedEnvelope) {
           expect(find.textContaining(_some), findsOneWidget);
           await tap(tester, 'Return to report cards');
         } else {
@@ -806,13 +875,15 @@ void main() {
       await hasNoOpening();
       body = [_signal(1)];
       wire.signalRanged = true;
-      await hasNoOpening();
+      await hasNoOpening(verifiedEnvelope: false);
       wire.signalRanged = false;
       wire.signalCache = null;
-      await hasNoOpening();
+      await hasNoOpening(verifiedEnvelope: false);
+      wire.signalCache = 'public, no-store';
+      await hasNoOpening(verifiedEnvelope: false);
       wire.signalCache = 'no-store';
       wire.signalMedia = 'text/plain';
-      await hasNoOpening();
+      await hasNoOpening(verifiedEnvelope: false);
       wire.signalMedia = 'application/json';
       status = 206;
       await hasNoOpening();
