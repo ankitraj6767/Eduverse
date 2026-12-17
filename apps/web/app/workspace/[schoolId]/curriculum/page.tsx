@@ -9,6 +9,7 @@ import { EduverseMark } from '../../../mark';
 import { canReadSubjectGroups, subjectGroupPath } from '../../../../lib/subject-group-contracts';
 import { CurriculumForm } from './form';
 import { canReadTermCalendar, termCalendarPath, termCalendarWindow } from '../../../../lib/term-calendar-contracts';
+import { yearAgendaPath } from '../../../../lib/year-agenda-contracts';
 
 export const metadata: Metadata = { title: 'Curriculum', robots: { index: false, follow: false } };
 export default async function Curriculum({ params, searchParams }: {
@@ -41,7 +42,9 @@ export default async function Curriculum({ params, searchParams }: {
         <h2>Select an academic year</h2>
         {years.length ? <ul className="academic-list">{years.map((row) => <li key={row.id}><strong>{row.label}</strong>
           <Link className="button secondary" href={base + '/curriculum?' + new URLSearchParams({ year: row.id })}
-            aria-label={'View curriculum for ' + row.label}>View curriculum</Link></li>)}</ul> :
+            aria-label={'View curriculum for ' + row.label}>View curriculum</Link>
+          {canOpenCalendar&&<Link className="button secondary" prefetch={false} href={yearAgendaPath(school.id,row.id)}
+            aria-label={'Academic-year agenda for ' + row.label}>Academic-year agenda</Link>}</li>)}</ul> :
           <p className="hint">No academic years are available. Start in <Link href={base + '/academics'}>Academic setup</Link>.</p>}
       </section> : <>
         <p className="lead">This academic year runs from <time dateTime={year.startsOn}>{year.startsOn}</time> to <time dateTime={year.endsOn}>{year.endsOn}</time>.</p>
