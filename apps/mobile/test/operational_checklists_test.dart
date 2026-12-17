@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, FilledButton, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -376,6 +376,140 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'Operational checklists');
     if (useDay) await tap(tester, 'Opening routine');
+  }
+
+  testWidgets(
+    'past school day is explicit, exact, and cannot start or edit a routine',
+    (tester) async {
+      const date = '2028-02-28';
+      const past = '$_templates/OPENING/days/$date';
+      final adapter = _HistoryAdapter(
+        (r) => r.path == past
+            ? (200, {..._run(checked: true, revision: 2), 'day': date})
+            : _standard(r),
+      );
+      await open(tester, adapter, useDay: false);
+      final before = adapter.requests.length;
+      await tap(tester, 'Check a past school day · Opening routine');
+      final field = find.byType(TextField);
+      final action = find.widgetWithText(
+        FilledButton,
+        'Check recorded checklist',
+      );
+      await tester.enterText(field, '2028-02-30');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(action).onPressed, isNull);
+      await tester.enterText(field, _today);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(action).onPressed, isNull);
+      await tester.enterText(field, date);
+      await tester.pump();
+      expect(adapter.requests, hasLength(before));
+      await tap(tester, 'Check recorded checklist');
+      expect(
+        find.text('Frozen template version 1 · Not closed'),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Shared areas ready'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Shared areas ready'), findsOneWidget);
+      expect(find.text('Review start routine'), findsNothing);
+      expect(find.text('Review undo · Shared areas ready'), findsNothing);
+      expect(find.text(_historyAction), findsNothing);
+      expect(find.text(_runId), findsNothing);
+      final calls = adapter.requests.skip(before).toList();
+      expect(calls.map((r) => (r.method, r.path)), [
+        ('GET', _cap),
+        ('GET', past),
+        ('GET', _cap),
+      ]);
+      expect(calls.every((r) => r.data == null), isTrue);
+      await tester.scrollUntilVisible(
+        field,
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(field, '2028-02-27');
+      await tester.pump();
+      expect(find.text('Shared areas ready'), findsNothing);
+      expect(adapter.requests.length, before + calls.length);
+      await tap(tester, 'Check recorded checklist');
+      expect(
+        find.text('No routine was opened for this exact school date.'),
+        findsOneWidget,
+      );
+      expect(find.text('Shared areas ready'), findsNothing);
+      expect(
+        adapter.requests.skip(before + calls.length).map((r) => r.path),
+        [_cap, '$_templates/OPENING/days/2028-02-27', _cap],
+      );
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  for (final fault in ['permission loss', 'day rollover', 'wrong result day']) {
+    test('past routine withholds a row on $fault', () async {
+      const date = '2028-02-28';
+      const past = '$_templates/OPENING/days/$date';
+      var rowReturned = false;
+      final adapter = _HistoryAdapter(
+        (r) => switch (r.path) {
+          past => (
+            200,
+            {
+              ..._run(),
+              'day': fault == 'wrong result day' ? '2028-02-27' : date,
+            },
+          ),
+          _cap when rowReturned => (
+            200,
+            _capability(
+              read: fault != 'permission loss',
+              day: fault == 'day rollover' ? '2028-03-01' : _today,
+            ),
+          ),
+          _ => _standard(r),
+        },
+      );
+      await signIn(adapter);
+      final template = (await directory.operationalRoutines(school))
+          .templates
+          .single;
+      final before = adapter.requests.length;
+      // Flip freshness only after the exact historical GET has been recorded.
+      final observing = _HistoryAdapter((r) {
+        final response = adapter.reply(r);
+        if (r.path == past) rowReturned = true;
+        return response;
+      });
+      dio.httpClientAdapter = observing;
+      await expectLater(
+        directory.pastOperationalRoutineDay(
+          school,
+          template,
+          DateTime.utc(2028, 2, 28),
+          cancel: CancelToken(),
+        ),
+        throwsA(
+          failure(
+            switch (fault) {
+              'permission loss' => DirectoryFailureKind.forbidden,
+              'day rollover' => DirectoryFailureKind.invalidDate,
+              _ => DirectoryFailureKind.invalidResponse,
+            },
+          ),
+        ),
+      );
+      expect(adapter.requests, hasLength(before));
+      expect(observing.requests.map((r) => (r.method, r.path)), [
+        ('GET', _cap),
+        ('GET', past),
+        if (fault != 'wrong result day') ('GET', _cap),
+      ]);
+    });
   }
 
   testWidgets(
