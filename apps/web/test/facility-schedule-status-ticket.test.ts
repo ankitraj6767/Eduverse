@@ -34,8 +34,17 @@ const selected={
   startsAt:'2027-11-07T01:45:00-04:00',endsAt:'2027-11-07T01:15:00-05:00',recordedZone:'America/New_York',
 } satisfies Extract<FacilityChoice,{kind:'schedule-reservation'}>;
 
-function fixture({actor=token,schoolToday='2027-10-01',permissions=[] as string[],maintenanceCanRead=permissions.includes(maintenanceRead),
-  exactReservation=true,partial=false}={}){
+type ScheduleFixtureOptions = {
+  actor?: string;
+  schoolToday?: string;
+  permissions?: string[];
+  maintenanceCanRead?: boolean;
+  exactReservation?: boolean;
+  partial?: boolean;
+};
+
+function fixture({actor=token,schoolToday='2027-10-01',permissions=[],maintenanceCanRead=permissions.includes(maintenanceRead),
+  exactReservation=true,partial=false}:ScheduleFixtureOptions={}){
   const calls:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const request:typeof fetch=async(url,opts)=>{
