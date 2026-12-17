@@ -17,6 +17,7 @@ class _MemberCanteenView extends StatefulWidget {
 class _MemberCanteenViewState extends State<_MemberCanteenView> {
   CanteenDates? _dates;
   PublishedCanteenMenu? _selected;
+  ({CanteenMenuCursor after, int page})? _menuPosition;
 
   bool _back() {
     if (_selected != null) {
@@ -32,7 +33,19 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
   void _changeDates() => setState(() {
     _dates = null;
     _selected = null;
+    _menuPosition = null;
   });
+
+  void _reviewDates(CanteenDates dates) => setState(() {
+    _dates = dates;
+    _selected = null;
+    _menuPosition = null;
+  });
+
+  void _moveDates(CanteenDates previous, CanteenDates target) {
+    if (!identical(_dates, previous) || _selected != null) return;
+    _reviewDates(target);
+  }
 
   Future<T?> _loadCurrent<T>(Future<T> Function() load) async {
     try {
@@ -66,12 +79,13 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
         content: (window, _, _, _) => _CanteenDatePicker(
           school: school,
           window: window,
-          onReview: (dates) => setState(() => _dates = dates),
+          onReview: _reviewDates,
         ),
       );
     }
     if (_selected case final selected?) {
       return _WorkspacePager<({PublishedCanteenMenu? menu}), Never>(
+        key: ObjectKey(selected),
         load: (_, cancel) async => (
           menu: await _loadCurrent(
             () => runtime.directory.publishedCanteenMenu(
@@ -88,7 +102,7 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
           final menu = result.menu;
           if (menu == null) return _expired();
           return _List(
-            count: menu.foods.length + 5,
+            count: menu.foods.length + 6,
             item: (context, index) => switch (index) {
               0 => _Heading(
                 menu.category,
@@ -101,8 +115,15 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
               ),
               2 => _CanteenServingDetails(menu),
               3 => Text(dates.disclaimer),
-              4 => Semantics(header: true, child: const Text('Planned foods')),
-              _ => Card(child: ListTile(title: Text(menu.foods[index - 5]))),
+              4 => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: OutlinedButton(
+                  onPressed: _back,
+                  child: const Text('Back to the menu list'),
+                ),
+              ),
+              5 => Semantics(header: true, child: const Text('Planned foods')),
+              _ => Card(child: ListTile(title: Text(menu.foods[index - 6]))),
             },
           );
         },
@@ -110,6 +131,8 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
     }
 
     return _WorkspacePager<({CanteenMenusPage? data}), CanteenMenuCursor>(
+      key: ObjectKey(dates),
+      initialPosition: _menuPosition,
       load: (after, cancel) async => (
         data: await _loadCurrent(
           () => runtime.directory.publishedCanteenMenus(
@@ -125,6 +148,8 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
       content: (result, page, first, next) {
         final data = result.data;
         if (data == null) return _expired();
+        final previous = dates.adjacent(next: false);
+        final following = dates.adjacent(next: true);
         return _List(
           count: data.menus.length + 6,
           item: (context, index) {
@@ -141,18 +166,34 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
             }
             if (index == 2) return Text(dates.disclaimer);
             if (index == 3) {
-              return Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: OutlinedButton(
-                  onPressed: _changeDates,
-                  child: const Text('Change menu dates'),
-                ),
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: _changeDates,
+                    child: const Text('Change menu dates'),
+                  ),
+                  if (previous != null)
+                    OutlinedButton(
+                      onPressed: () => _moveDates(dates, previous),
+                      child: const Text('Previous menu dates'),
+                    ),
+                  if (following != null)
+                    OutlinedButton(
+                      onPressed: () => _moveDates(dates, following),
+                      child: const Text('Next menu dates'),
+                    ),
+                ],
               );
             }
             if (index == 4) {
               return _WorkspacePageStart(
                 page: page,
-                first: first,
+                first: () {
+                  _menuPosition = null;
+                  first();
+                },
                 label: 'Refresh menus',
               );
             }
@@ -164,7 +205,12 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
                           ? 'No published menus are available for these dates.'
                           : 'No more published menus were found.')
                     : null,
-                onNext: data.next == null ? null : () => next(data.next!),
+                onNext: data.next == null
+                    ? null
+                    : () {
+                        _menuPosition = (after: data.next!, page: page + 1);
+                        next(data.next!);
+                      },
               );
             }
             final menu = data.menus[index - 5];
@@ -173,7 +219,11 @@ class _MemberCanteenViewState extends State<_MemberCanteenView> {
                 title: Text(menu.category),
                 subtitle: _CanteenServingDetails(menu),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _selected = menu),
+                onTap: () {
+                  if (identical(_dates, dates) && _selected == null) {
+                    setState(() => _selected = menu);
+                  }
+                },
               ),
             );
           },
