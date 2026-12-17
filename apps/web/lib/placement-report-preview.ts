@@ -11,9 +11,9 @@ import { REPORT_CARD_DRAFT, reportCardContextSchema, reportCardScopeSchema } fro
 
 const issuer = 'eduverse-web';
 const audience = 'eduverse-placement-report-preview';
-const scopeSchema = z.strictObject({ school: schoolIdSchema, year: schoolIdSchema, classId: schoolIdSchema, student: schoolIdSchema });
-type PlacementReportScope = z.output<typeof scopeSchema>;
-const ticketClaims = scopeSchema.extend({ binding: z.string().regex(/^[a-f0-9]{64}$/) });
+export const placementReportScope = z.strictObject({ school: schoolIdSchema, year: schoolIdSchema, classId: schoolIdSchema, student: schoolIdSchema });
+type PlacementReportScope = z.output<typeof placementReportScope>;
+const ticketClaims = placementReportScope.extend({ binding: z.string().regex(/^[a-f0-9]{64}$/) });
 const sessionBinding = (token: string) => createHash('sha256').update(token).digest('hex');
 export const placementReportToken = z.string().min(80).max(1000)
   .regex(/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
