@@ -254,8 +254,33 @@ class SchoolStudentRecognitionTest {
             .andExpect(jsonPath("$.revision").value(1));
         act(get(actions),publisher,null).andExpect(status().isOk()).andExpect(jsonPath("$.canRelease").value(true));
         act(get(actions),revoked,null).andExpect(status().isOk()).andExpect(jsonPath("$.canRelease").value(true));
+        String second=idOf(act(post(staff),author,draft(year,"SPORT","A second approved sport award")).andExpect(status().isCreated()));
+        String arts=idOf(act(post(staff),author,draft(year,"ARTS","An approved non-sport award")).andExpect(status().isCreated()));
+        act(post(staff),author,draft(year,"SPORT","A sports draft only")).andExpect(status().isCreated());
+        act(put(staff+"/"+second+"/state"),reviewer,move("APPROVED",0)).andExpect(status().isOk());
+        act(put(staff+"/"+arts+"/state"),reviewer,move("APPROVED",0)).andExpect(status().isOk());
+        List<String> ordered=List.of(award,second).stream().sorted().toList();
+        String allAudit="select count(*) from audit_event where school_id='"+school+"'";
+        long beforeDiscovery=count(allAudit);
+        act(get(staff),reader,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(4));
+        act(sportDiscovery(staff).param("limit","1"),publisher,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(ordered.get(0))).andExpect(jsonPath("$[0].kind").value("SPORT"))
+            .andExpect(jsonPath("$[0].state").value("APPROVED")).andExpect(jsonPath("$[0].revision").value(1))
+            .andExpect(jsonPath("$[0].authorSubject").doesNotExist());
+        act(sportDiscovery(staff).param("limit","1").param("after",ordered.get(0)),publisher,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(ordered.get(1)));
+        act(sportDiscovery(staff).param("after",ordered.get(1)),publisher,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+        act(sportDiscovery(staff),reader,null).andExpect(status().isForbidden());
+        act(sportDiscovery(staff),reviewer,null).andExpect(status().isForbidden());
+        act(sportDiscovery(staff.replace(school.toString(),foreign.toString())),publisher,null).andExpect(status().isNotFound());
+        act(get(staff).param("view","approved-sports","approved-sports"),publisher,null).andExpect(status().isBadRequest());
+        act(get(staff).param("view","SPORT"),publisher,null).andExpect(status().isBadRequest());
+        assertThat(count(allAudit)).isEqualTo(beforeDiscovery);
         execute("delete from role_permission where school_id='"+school+"' and permission='recognition.publish' and role_id in "+
             "(select id from school_role where school_id='"+school+"' and label='"+revoked+"')");
+        act(sportDiscovery(staff),revoked,null).andExpect(status().isForbidden());
         act(put(state),revoked,move("RELEASED",1)).andExpect(status().isForbidden());
         act(put(state),reader,move("RELEASED",1)).andExpect(status().isForbidden());
         act(put(state),reviewer,move("RELEASED",1)).andExpect(status().isConflict());
@@ -270,6 +295,8 @@ class SchoolStudentRecognitionTest {
             .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.state").value("RELEASED"))
             .andExpect(jsonPath("$.revision").value(2));
         act(put(state),publisher,move("RELEASED",1)).andExpect(status().isConflict());
+        act(sportDiscovery(staff),publisher,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].id").value(second));
         act(get(own),learner,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(5))
             .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.kind").value("SPORT"))
             .andExpect(jsonPath("$.title").value(title));
@@ -308,6 +335,10 @@ class SchoolStudentRecognitionTest {
             .andExpect(jsonPath("$.length()").value(5))
             .andExpect(jsonPath("$.id").value(award)).andExpect(jsonPath("$.kind").value("SPORT"));
         assertThat(count(releaseAudit)).isEqualTo(1);
+    }
+
+    private static MockHttpServletRequestBuilder sportDiscovery(String path){
+        return get(path).param("view","approved-sports");
     }
 
     private List<Integer> race(MockHttpServletRequestBuilder x,String a,String input,MockHttpServletRequestBuilder y,String b,String payload)throws Exception{

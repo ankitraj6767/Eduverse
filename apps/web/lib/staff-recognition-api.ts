@@ -1,6 +1,8 @@
 import 'server-only';
 import {z} from 'zod';
 import {response} from './api';
+import {approvedSportsKeyset,IncompleteApprovedSports} from './staff-approved-sports';
+import {hasBareNoStore} from './private-response-cache';
 import {RECOGNITION_PAGE,recognitionActionFlags,recognitionDraftContext,recognitionDraftInput,recognitionId,recognitionReceipt,recognitionScope,
   recognitionStateInput,staffRecognitionCapability,staffRecognitionRow,type RecognitionDraft,type RecognitionScope,type RecognitionUpdate}
   from './staff-recognition-contracts';
@@ -33,6 +35,21 @@ export async function readRecognitionList(token:string,scope:RecognitionScope,af
   const rows=z.array(staffRecognitionRow).max(RECOGNITION_PAGE+1).parse(await(await response(exact(scope)+'?'+query,token)).json());
   if(rows.some((row,i)=>row.id<=(i?rows[i-1].id:after??'')))throw Error('Unexpected recognition list order');
   return rows;
+}
+export async function readApprovedSports(token:string,scope:RecognitionScope,after?:string){
+  const query=new URLSearchParams({view:'approved-sports',limit:String(RECOGNITION_PAGE+1),...(after?{after:recognitionId.parse(after)}:{})});
+  const result=await response(exact(scope)+'?'+query,token);
+  const mediaType=result.headers.get('content-type')?.trim()??'';
+  if(result.status!==200||result.headers.has('content-range')||
+    !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(mediaType)||
+    !hasBareNoStore(result.headers.get('cache-control'))){
+    void result.body?.cancel().catch(()=>{});
+    throw new IncompleteApprovedSports();
+  }
+  const raw:unknown=await result.json().catch(()=>{throw new IncompleteApprovedSports();});
+  const parsed=z.array(staffRecognitionRow).max(RECOGNITION_PAGE+1).safeParse(raw);
+  if(!parsed.success)throw new IncompleteApprovedSports();
+  return approvedSportsKeyset(parsed.data,RECOGNITION_PAGE,after);
 }
 export class IncompleteRecognitionDetail extends Error {}
 export async function readExactRecognition(token:string,scope:RecognitionScope,record:string){

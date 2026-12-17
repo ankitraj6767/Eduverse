@@ -61,9 +61,20 @@ paths:
     get:
       operationId: listExactStudentStaffRecognition
       summary: List exact student honours only under separate read grant
+      description: The optional approved-sports view requires recognition.records.read and recognition.publish.
+        It returns only SPORT records still APPROVED at revision 1 for this exact student.
+        Listing a record does not establish that this actor can release it. Review the same exact record and
+        current actions independently. Omitting view preserves the existing unfiltered result.
       parameters:
       - $ref: '#/components/parameters/limit'
       - $ref: '#/components/parameters/after'
+      - name: view
+        in: query
+        required: false
+        description: Supply this exact value once; empty, unsupported or repeated values are rejected.
+        schema:
+          type: string
+          enum: [approved-sports]
       responses:
         '200':
           description: Private scoped result or minimal receipt

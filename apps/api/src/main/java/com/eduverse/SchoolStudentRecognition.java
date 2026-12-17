@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
@@ -47,8 +48,12 @@ class SchoolStudentRecognition {
     }
     @GetMapping(STAFF)
     ResponseEntity<List<StaffStudentHonour>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
-        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return ok(service.staff(SchoolDirectory.subject(jwt),school,student,limit,after));
+        @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after,HttpServletRequest request) {
+        String actor=SchoolDirectory.subject(jwt);
+        String[] view=request.getParameterValues("view");
+        if(view==null)return ok(service.staff(actor,school,student,limit,after));
+        if(view.length!=1||!"approved-sports".equals(view[0]))throw SchoolStudentRecognitionService.invalid();
+        return ok(service.approvedSports(actor,school,student,limit,after));
     }
     @PostMapping(STAFF)
     ResponseEntity<StudentHonourReceipt> draft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
@@ -209,6 +214,18 @@ class SchoolStudentRecognitionService {
         staffAccess(actor,school,READ);
         if(!student(school,student))throw notFound();
         return paginate(scope(db.sql("select "+STAFF+FROM+page(after)),school,student),limit,after).query(StaffStudentHonour.class).list();
+    }
+    @Transactional
+    List<StaffStudentHonour> approvedSports(String actor,UUID school,UUID student,int limit,UUID after){
+        staffAccess(actor,school,READ);
+        schools.require(actor,school,PUBLISH);
+        if(!student(school,student))throw notFound();
+        var rows=paginate(scope(db.sql("select "+STAFF+FROM+
+            " and kind='SPORT' and state='APPROVED' and revision=1"+page(after)),school,student),limit,after)
+            .query(StaffStudentHonour.class).list();
+        schools.require(actor,school,READ);
+        schools.require(actor,school,PUBLISH);
+        return rows;
     }
     @Transactional
     RecognitionDraftContext draftContext(String actor,UUID school,UUID student){
