@@ -530,3 +530,165 @@ class _CampusLabelChangeReviewState extends State<_CampusLabelChangeReview> {
     );
   }
 }
+
+class _ExactAssignedCampusView extends StatefulWidget {
+  const _ExactAssignedCampusView({
+    super.key,
+    required this.school,
+    required this.runtime,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_ExactAssignedCampusView> createState() =>
+      _ExactAssignedCampusViewState();
+}
+
+class _ExactAssignedCampusViewState extends State<_ExactAssignedCampusView> {
+  final _reference = TextEditingController();
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _request;
+  AssignedCampusLabel? _campus;
+  String? _message;
+
+  bool get _current =>
+      mounted &&
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      _school.canReadAssignedCampus &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_scopeChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ExactAssignedCampusView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_scopeChanged);
+    _request?.cancel();
+    _reference.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    _request?.cancel();
+    _request = null;
+    _reference.clear();
+    _campus = null;
+    _message = null;
+  }
+
+  void _scopeChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  Future<void> _check() async {
+    if (!_current || _request != null) return;
+    final reference = AssignedCampusReference.tryParse(_reference.text);
+    if (reference == null) {
+      setState(() {
+        _campus = null;
+        _message = 'Enter the exact campus reference from your school.';
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final request = CancelToken();
+    setState(() {
+      _reference.clear();
+      _campus = null;
+      _message = null;
+      _request = request;
+    });
+    AssignedCampusLabel? campus;
+    try {
+      campus = await _runtime.directory.exactAssignedCampus(
+        _school,
+        reference,
+        cancel: request,
+      );
+    } catch (_) {
+      // A foreign, missing, retired, denied or unusable response is neutral.
+    }
+    if (!_current || !identical(_request, request) || request.isCancelled) {
+      return;
+    }
+    setState(() {
+      _request = null;
+      _campus = campus;
+      _message = campus == null
+          ? 'Assigned campus access could not be verified.'
+          : null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    return _List(
+      count: 2,
+      item: (_, index) => index == 0
+          ? _Heading('My assigned campus', _school.displayName)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                const Text(
+                  'Enter a campus reference your school has provided. '
+                  'This checks one assigned catalogue entry without switching campuses.',
+                ),
+                TextField(
+                  controller: _reference,
+                  enabled: _request == null,
+                  // Do not truncate to UUID length: the parser must reject
+                  // a valid UUID followed by extra characters.
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
+                  autofillHints: null,
+                  decoration: const InputDecoration(
+                    labelText: 'Campus reference',
+                  ),
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _check(),
+                  onChanged: (_) => setState(() {
+                    _campus = null;
+                    _message = null;
+                  }),
+                ),
+                FilledButton(
+                  onPressed: _request == null ? _check : null,
+                  child: const Text('Check this campus'),
+                ),
+                if (_request != null)
+                  const LinearProgressIndicator(
+                    semanticsLabel: 'Checking campus',
+                  ),
+                if (_message case final message?)
+                  Semantics(liveRegion: true, child: Text(message)),
+                if (_campus case final campus?)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text('${campus.label} · ${campus.code}'),
+                  ),
+              ],
+            ),
+    );
+  }
+}

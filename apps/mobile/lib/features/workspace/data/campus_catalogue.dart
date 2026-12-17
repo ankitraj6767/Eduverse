@@ -668,3 +668,97 @@ extension CampusLabelChangeDirectory on SchoolDirectory {
     return CampusLabelChangeOutcome.unconfirmed;
   }
 }
+
+extension AssignedCampusPermission on SchoolMembership {
+  bool get canReadAssignedCampus =>
+      permissions.contains('campus_access.assigned.read');
+}
+
+final _assignedCampusUuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+final class AssignedCampusReference {
+  const AssignedCampusReference._(this._value);
+  final String _value;
+
+  static AssignedCampusReference? tryParse(String raw) =>
+      raw.length == 36 &&
+          _assignedCampusUuid.stringMatch(raw) == raw &&
+          raw != '00000000-0000-0000-0000-000000000000'
+      ? AssignedCampusReference._(raw)
+      : null;
+}
+
+typedef AssignedCampusLabel = ({String code, String label});
+
+extension ExactAssignedCampusDirectory on SchoolDirectory {
+  Future<AssignedCampusLabel> exactAssignedCampus(
+    SchoolMembership school,
+    AssignedCampusReference reference, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _campusCatalogueScope(school);
+    void ensureCurrent() {
+      if (request.isCancelled) throw _unavailable;
+      if (!school.canReadAssignedCampus ||
+          scope != _campusCatalogueScope(school) ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> proveMemberGrant() async {
+      ensureCurrent();
+      final schools = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      ensureCurrent();
+      if (!schools.any(
+        (row) => row.id == school.id && row.canReadAssignedCampus,
+      )) {
+        throw _forbidden;
+      }
+    }
+
+    await proveMemberGrant();
+    final campus = await _read<AssignedCampusLabel>(
+      '/api/v1/schools/${school.id}/my-campus-access/${reference._value}',
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 2048,
+      parse: (wire) {
+        if (wire is! String) throw _invalid;
+        final decoder = _StaffCategoryWire(wire);
+        final row = decoder._object(
+          3,
+          (key) => switch (key) {
+            'id' || 'code' || 'label' => decoder._string(),
+            _ => throw _invalid,
+          },
+        );
+        decoder._end();
+        if (_id(row) != reference._value) throw _forbidden;
+        final code = _field(row, 'code', 32);
+        final label = _field(row, 'label', 200);
+        if (_campusCode.stringMatch(code) != code ||
+            _campusLabel.stringMatch(label) != label ||
+            !_campusLabelMeaningful.hasMatch(label) ||
+            label.runes.length > 100 ||
+            label.trim() != label) {
+          throw _invalid;
+        }
+        return (code: code, label: label);
+      },
+    );
+    await proveMemberGrant();
+    return campus;
+  });
+}
