@@ -179,7 +179,11 @@ void main() {
     await tap(tester, 'View exact class agenda', settle: settle);
   }
 
-  Future<void> week(WidgetTester tester, String from) async {
+  Future<void> startDateLayout(
+    WidgetTester tester,
+    String from, {
+    required String action,
+  }) async {
     final input = find.byWidgetPredicate(
       (w) => w is TextField && w.decoration?.labelText == 'From school date',
     );
@@ -190,8 +194,14 @@ void main() {
     );
     await tester.enterText(input, from);
     await tester.pump();
-    await tap(tester, 'View 7 days from start date');
+    await tap(tester, action);
   }
+
+  Future<void> week(WidgetTester tester, String from) => startDateLayout(
+    tester,
+    from,
+    action: 'View up to 7 days from start date',
+  );
 
   test('same title and UUID on independent sources are not merged', () async {
     final adapter = DirectoryAdapter(_standard);
@@ -518,10 +528,10 @@ void main() {
       );
       await form(tester, adapter);
       expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
-      await week(tester, '2029-02-26');
+      await week(tester, '2029-03-01');
       expect(
         find.text(
-          'Choose a valid start date with seven school dates inside this academic year.',
+          'Enter a valid YYYY-MM-DD start date within this academic year.',
         ),
         findsOneWidget,
       );
@@ -589,6 +599,56 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final (action, from, to) in [
+    ('View start date only', '2029-02-28', '2029-02-28'),
+    ('View up to 7 days from start date', '2029-02-26', '2029-02-28'),
+  ]) {
+    testWidgets(
+      '$action stays in the selected class and academic year',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(690, 1080));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final adapter = DirectoryAdapter(
+          (r) => r.path == _agenda
+              ? (
+                  200,
+                  {
+                    ..._result(),
+                    'from': from,
+                    'to': to,
+                    'calendar': _source([]),
+                    'exams': _source([]),
+                  },
+                )
+              : _standard(r),
+        );
+        await form(tester, adapter);
+        expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+        await startDateLayout(tester, from, action: action);
+        final header = find.text('Published class agenda by day');
+        final local = MaterialLocalizations.of(tester.element(header));
+        expect(
+          find.text(local.formatFullDate(DateTime.utc(2029, 2, 28))),
+          findsOneWidget,
+        );
+        expect(
+          find.text(local.formatFullDate(DateTime.utc(2029, 3, 1))),
+          findsNothing,
+        );
+        expect(
+          find.text('No published entries from these sources.'),
+          findsWidgets,
+        );
+        final read = adapter.requests.where((r) => r.path == _agenda).single;
+        expect(read.queryParameters, {'from': from, 'to': to});
+        expect(read.method, 'GET');
+        expect(read.data, isNull);
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   for (final truncated in [false, true]) {
     testWidgets(

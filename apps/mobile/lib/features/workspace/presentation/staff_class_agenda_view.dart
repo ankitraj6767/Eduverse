@@ -16,12 +16,14 @@ class _StaffClassAgendaView extends StatefulWidget {
   State<_StaffClassAgendaView> createState() => _StaffClassAgendaViewState();
 }
 
+enum _AgendaLayout { range, day, week }
+
 class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
   final _from = TextEditingController();
   final _to = TextEditingController();
   StaffClassAgendaRange? _range;
   bool _invalid = false;
-  bool _week = false;
+  _AgendaLayout _layout = _AgendaLayout.range;
 
   bool _back() {
     if (_range == null) return false;
@@ -32,18 +34,23 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
   void _clearResult() => setState(() {
     _range = null;
     _invalid = false;
-    _week = false;
+    _layout = _AgendaLayout.range;
   });
 
-  void _review({bool week = false}) {
-    final range = week
-        ? StaffClassAgendaRange.reviewWeek(widget.access, _from.text)
-        : StaffClassAgendaRange.review(widget.access, _from.text, _to.text);
+  void _review([_AgendaLayout layout = _AgendaLayout.range]) {
+    final access = widget.access;
+    final from = _from.text;
+    final to = _to.text;
+    final range = switch (layout) {
+      _AgendaLayout.range => StaffClassAgendaRange.review(access, from, to),
+      _AgendaLayout.day => StaffClassAgendaRange.reviewDay(access, from),
+      _AgendaLayout.week => StaffClassAgendaRange.reviewWeek(access, from),
+    };
     if (range != null) FocusScope.of(context).unfocus();
     setState(() {
       _range = range;
       _invalid = range == null;
-      _week = week;
+      _layout = layout;
     });
   }
 
@@ -79,7 +86,7 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
         '${access.classLabel} · Section: ${access.section} · ${access.yearLabel}';
     if (range == null) {
       return _List(
-        count: 7,
+        count: 8,
         item: (_, i) => switch (i) {
           0 => _Heading('Class agenda', scope),
           1 => Text(
@@ -93,9 +100,9 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
                 ? Semantics(
                     liveRegion: true,
                     child: Text(
-                      _week
-                          ? 'Choose a valid start date with seven school dates inside this academic year.'
-                          : 'Enter a valid YYYY-MM-DD range of up to 31 days within this academic year.',
+                      _layout == _AgendaLayout.range
+                          ? 'Enter a valid YYYY-MM-DD range of up to 31 days within this academic year.'
+                          : 'Enter a valid YYYY-MM-DD start date within this academic year.',
                     ),
                   )
                 : const SizedBox.shrink(),
@@ -103,9 +110,13 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
             onPressed: _review,
             child: const Text('View exact class agenda'),
           ),
+          6 => OutlinedButton(
+            onPressed: () => _review(_AgendaLayout.day),
+            child: const Text('View start date only'),
+          ),
           _ => OutlinedButton(
-            onPressed: () => _review(week: true),
-            child: const Text('View 7 days from start date'),
+            onPressed: () => _review(_AgendaLayout.week),
+            child: const Text('View up to 7 days from start date'),
           ),
         },
       );
@@ -124,7 +135,9 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
         final local = MaterialLocalizations.of(context);
         final rows = <Widget Function()>[
           () => _Heading(
-            _week ? 'Published class agenda by day' : 'Published class agenda',
+            _layout == _AgendaLayout.range
+                ? 'Published class agenda'
+                : 'Published class agenda by day',
             '$scope\n${_labelDateRange(context, range.from, range.to)} (school dates)',
           ),
           () => Text('School time zone: ${result.timezone}'),
@@ -142,8 +155,8 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
               ),
             ],
           ),
-          if (_week)
-            ..._weekRows(context, range, result)
+          if (_layout != _AgendaLayout.range)
+            ..._dayRows(context, range, result)
           else ...[
             () => _sourceHeading('Published calendar'),
             if (calendar == null)
@@ -195,7 +208,7 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
     );
   }
 
-  Iterable<Widget Function()> _weekRows(
+  Iterable<Widget Function()> _dayRows(
     BuildContext context,
     StaffClassAgendaRange range,
     StaffClassAgenda result,
