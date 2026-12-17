@@ -8,6 +8,7 @@ import type {ReactNode} from 'react';
 import ts from 'typescript';
 import * as staff from '../lib/transport-staff-contracts.ts';
 import * as trips from '../lib/transport-trip-contracts.ts';
+import * as windowNavigation from '../lib/staff-transport-trip-window.ts';
 import * as policy from '../lib/transport-service-day-policy.ts';
 
 const ids=(n:number)=>'836fe27e-a88d-4222-9ecf-'+String(n).padStart(12,'0');
@@ -58,6 +59,7 @@ function fixture(reply:()=>Response|Promise<Response>,opts:{archived?:boolean;gr
     '../../../../../lib/academic-view':{academicView:async(p:Promise<unknown>)=>{
       try{return await p;}catch(cause){if(cause instanceof FixtureApiError&&[403,404].includes(cause.status))throw denied;throw cause;}
     }},
+    '../../../../../lib/staff-transport-trip-window':windowNavigation,
     '../../../../../lib/transport-staff-contracts':staff,'../../../../../lib/transport-trip-api':api,
     '../../../../../lib/transport-trip-contracts':trips,'../../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>children},
     '../../homework/homework.module.css':{},'../access':{exactTripRouteAccess:async(scope:trips.TripScope)=>{
@@ -70,7 +72,7 @@ function fixture(reply:()=>Response|Promise<Response>,opts:{archived?:boolean;gr
   });
   const render=page.default as (input:{params:Promise<{schoolId:string;routeId:string}>;
     searchParams:Promise<Record<string,string>>})=>Promise<ReactNode>;
-  return {seen,routeChecks,page:async(filters=query)=>renderToStaticMarkup(await render({
+  return {seen,routeChecks,page:async(filters:Record<string,string>=query)=>renderToStaticMarkup(await render({
     params:Promise.resolve({schoolId,routeId}),searchParams:Promise.resolve(filters),
   }))};
 }
@@ -94,7 +96,7 @@ test('partial archived trip status cannot establish an empty window or offer par
     assert.match(html,/Trip records for this page could not be verified\. No trip states are shown\./);
     assert.match(html,/Check this exact trip page again/);
     assert.ok(html.includes('href="'+link+'"'));
-    assert.doesNotMatch(html,/No trips in this window|Ended|Exact route trip pages|Fixture existing planning control/);
+    assert.doesNotMatch(html,/No trips in this window|Ended|Exact route trip pages|Adjacent route trip date windows|Fixture existing planning control/);
     assert.ok(!html.includes(trip.id));
     assert.deepEqual(routeChecks,[{school:schoolId,route:routeId,routeAfter}]);
     exactRequest(seen);
@@ -154,4 +156,30 @@ test('archived exact route gate and hard native denial stay ahead of UI recovery
   assert.match(html,/Ended/);
   assert.doesNotMatch(html,/Check this exact trip page again|Archived route history/);
   exactRequest(published.seen);
+});
+
+test('adjacent date navigation keeps the exact route and return cursor but starts a fresh trip page',async()=>{
+  const archived=fixture(()=>Response.json([],{headers:privateHeaders}));
+  const html=await archived.page();
+  assert.match(html,/Adjacent route trip date windows/);
+  const expected=[
+    {routeAfter,from:'2026-11-15',to:'2026-11-20'},
+    {routeAfter,from:'2026-11-27',to:'2026-12-02'},
+  ];
+  for(const filters of expected){
+    const href=trips.staffTripPath(schoolId,routeId,undefined,filters).replace(/&/g,'&amp;');
+    assert.ok(html.includes('href="'+href+'"'));
+  }
+  exactRequest(archived.seen); // Rendering either link issues no adjacent request.
+  const clicked=fixture(()=>Response.json([],{headers:privateHeaders}));
+  await clicked.page(expected[1]);
+  assert.equal(clicked.seen.length,1);
+  const native=new URL(clicked.seen[0].path,'https://synthetic.example.test');
+  assert.equal(native.pathname,'/api/v1/schools/'+schoolId+'/transport/routes/'+routeId+'/trips');
+  assert.deepEqual(Object.fromEntries(native.searchParams.entries()),{limit:'21',from:'2026-11-27',to:'2026-12-02'});
+  assert.deepEqual(clicked.routeChecks,[{school:schoolId,route:routeId,routeAfter}]);
+  const invalid=fixture(()=>assert.fail('No native route trip read follows an invalid window'));
+  const invalidHtml=await invalid.page({routeAfter,from:to,to:from});
+  assert.doesNotMatch(invalidHtml,/Adjacent route trip date windows/);
+  assert.equal(invalid.seen.length,0);
 });

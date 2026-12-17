@@ -1,6 +1,7 @@
 import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
+import {adjacentStaffTripWindows} from '../../../../../lib/staff-transport-trip-window';
 import {transportId} from '../../../../../lib/transport-staff-contracts';
 import {ContradictoryStaffTripWindow,IncompleteArchivedTripWindow,staffTrips} from '../../../../../lib/transport-trip-api';
 import {staffTripPath,tripCalendarShift,tripDirectionLabel,tripListQuery,tripStateLabel,TRIP_PAGE,type TripScope}
@@ -31,6 +32,9 @@ export default async function RouteTrips({params,searchParams}:{
     throw cause;
   }):[];
   const rows=all?.slice(0,TRIP_PAGE)??[],next=all!==null&&all.length>TRIP_PAGE&&rows.at(-1)?.id;
+  const adjacent=query.success&&all!==null?adjacentStaffTripWindows(from,to):null;
+  const dateWindowHref=(window:{from:string;to:string})=>
+    staffTripPath(school.id,route.id,undefined,{routeAfter:scope.routeAfter,...window});
   const routeUrl=staffTripPath(school.id,route.id,undefined,{routeAfter:scope.routeAfter,from,to});
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} title={route.label} caption="Exact transport route trips">
     <a href={staffTripPath(school.id,undefined,undefined,{routeAfter:scope.routeAfter})} className="text-link">Back to operable routes</a>
@@ -44,6 +48,10 @@ export default async function RouteTrips({params,searchParams}:{
         <label>To date<input name="to" type="date" required defaultValue={to}/></label>
         <div><button className="button secondary" type="submit">Apply date window</button></div>
       </form>
+      {(adjacent?.previous||adjacent?.next)&&<nav className="pagination" aria-label="Adjacent route trip date windows">
+        {adjacent?.previous&&<a href={dateWindowHref(adjacent.previous)}>Previous date window</a>}
+        {adjacent?.next&&<a href={dateWindowHref(adjacent.next)}>Next date window</a>}
+      </nav>}
       {!query.success&&<p role="alert">Choose an ordered school-local date window of at most 31 days.</p>}
     </section>
     {query.success&&<section className={'panel attendance-roster '+styles.panel} aria-labelledby="trip-records">
