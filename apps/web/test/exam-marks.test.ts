@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
-import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { createContext, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as commonContracts from '../lib/contracts.ts';
 import * as examContracts from '../lib/exam-contracts.ts';
@@ -204,7 +204,7 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     name=>name.endsWith('/exam-mark-api')?markApi:shared(name));
   const form=loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath+'forms.tsx',name=>{
     if(name==='react'){
-      return {useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [viewReply,()=>{},false];},
+      return {createContext,useContext:()=>null,useLayoutEffect:()=>{},useSyncExternalStore:()=>true,useActionState:(fn:typeof dispatch)=>{dispatch=fn;return [viewReply,()=>{},false];},
         useState:(seed?:unknown)=>{
           const index=widgetHook++;
           if(!(index in widgetState))widgetState[index]=index===0?'RELEASE':seed;
@@ -451,12 +451,15 @@ function authorEditor(adjacent?: {previous?: string; next?: string}) {
   // Run the actual components and their change handlers, with state isolated by the rendered component key.
   const rootState: unknown[] = [], childState = new Map<string | null, unknown[]>();
   let state = rootState, index = 0;
+  const navigationCheck:{current:(()=>boolean)|null}={current:null};
+  let lastCleanup:(()=>void)|void=undefined;
   let actionState: Reply = {kind:'idle'}, pending = false, accepts = false;
   const prompts: string[] = [], navigation: string[] = [];
   const browser = {confirm: (message: string) => { prompts.push(message); return accepts; },
     location: {assign: (href: string) => navigation.push(href)}};
   const forms = loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath + 'forms.tsx', (name) => {
-    if (name === 'react') return { useSyncExternalStore: () => true, useActionState: () => [actionState, () => {}, pending],
+    if (name === 'react') return { createContext,useRef:()=>navigationCheck,useContext:()=>navigationCheck,
+      useLayoutEffect:(fn:()=>void|(()=>void))=>{lastCleanup?.();lastCleanup=fn();},useSyncExternalStore: () => true, useActionState: () => [actionState, () => {}, pending],
       useState: (seed?: unknown) => {
         const activeState = state, i = index++;
         if (!(i in activeState)) activeState[i] = seed;
@@ -493,7 +496,19 @@ function authorEditor(adjacent?: {previous?: string; next?: string}) {
     findMarkElement(renderTree(value,[markContracts.MARKS_PUBLISH]),(node)=>node.props['aria-label']==='Approve, release or withdraw exam mark');
   const button = (label: string, value = workflowMark, permissions = [markContracts.MARKS_ENTER]) =>
     findMarkElement(renderTree(value, permissions), node => node.type === 'button' && node.props.children === label);
-  return {render, input, edit, transition, button, prompts, navigation,
+  const activate=(options:{marked?:boolean;inside?:boolean;modifier?:boolean;button?:number}={})=>{
+    const wrapper=forms.ExamMarksRosterNavigation({className:'synthetic',children:null});
+    const region=(wrapper.props as {children:ReactElement<{onClickCapture:(event:unknown)=>void}>}).children;
+    let cancelled=false;
+    const link={};
+    region.props.onClickCapture({
+      button:options.button??0,ctrlKey:options.modifier??false,target:{closest:()=>options.marked===false?null:link},
+      currentTarget:{contains:(candidate:unknown)=>options.inside!==false&&candidate===link},
+      preventDefault:()=>{cancelled=true;},
+    });
+    return cancelled;
+  };
+  return {render, input, edit, transition, button, prompts, navigation, activate,
     setAccepts: (value: boolean) => { accepts = value; },
     setPending: (value: boolean) => { pending = value; },
     setAction: (value: Reply) => { actionState = value; }};
@@ -900,4 +915,44 @@ test('an exact unconfirmed editor action offers an independent check and cannot 
   withdrawal.html();
   const unresolved=await withdrawal.dispatch({kind:'idle'},transitionForm('WITHDRAW',1));
   assert.doesNotMatch(withdrawal.html(workflowMark,unresolved),/Check this exact decision/);
+});
+
+test('same-page roster links share the exact editor guard without discarding mounted fields or suppressing other links', () => {
+  const f=authorEditor();
+  assert.equal(f.activate(),false); // no registered editor
+  f.render(workflowMark);
+  assert.equal(f.activate(),false); // clean
+  f.edit(f.render(workflowMark),'points','7.25');
+  f.render(workflowMark);
+  for(const options of [{marked:false},{inside:false},{modifier:true},{button:1}])assert.equal(f.activate(options),false);
+  assert.deepEqual(f.prompts,[]);
+  assert.equal(f.activate(),true);
+  assert.equal(f.input(f.render(workflowMark),'points')?.props.value,'7.25');
+  assert.equal(f.prompts.length,1);
+  f.setAccepts(true);
+  assert.equal(f.activate(),false);
+  assert.equal(f.prompts.length,2);
+  for(const kind of ['unconfirmed','conflict','access-unavailable'] as const){
+    f.setAction({kind});
+    f.render(workflowMark);
+    assert.equal(f.activate(),true);
+  }
+  f.setAction({kind:'idle'});
+  f.setPending(true);
+  f.render(workflowMark);
+  assert.equal(f.activate(),true);
+  assert.equal(f.prompts.length,2);
+  assert.deepEqual(f.navigation,[]); // native safe links navigate normally, not by a new manual request
+});
+
+test('same-page roster links protect an exact selected decision as well as mark entry', () => {
+  const f=authorEditor();
+  f.edit(f.transition(workflowMark),'action','RELEASE');
+  f.transition(workflowMark);
+  assert.equal(f.activate(),true);
+  assert.equal(f.prompts.length,1);
+  const refreshed={...workflowMark,revision:workflowMark.revision+1};
+  f.transition(refreshed);
+  assert.equal(f.activate(),false);
+  assert.equal(f.prompts.length,1);
 });
