@@ -72,7 +72,7 @@ class FixtureApiError extends Error {
 
 function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
   readError?:Error;renderState?:Reply;clientUncertain?:boolean;templateId?:string;
-  contextResponse?:ResponseInit;draftResponse?:ResponseInit;receiptResponse?:ResponseInit;
+  contextResponse?:ResponseInit;draftResponse?:ResponseInit;receiptResponse?:ResponseInit;templateWire?:()=>Response;
   rosterSource?:ReturnType<typeof discoveryContracts.draftRosterSource>;
   editorTemplate?:templateContracts.ReportTemplate;
 }={}){
@@ -91,6 +91,7 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
         return Response.json({classId:id,classLabel:'Grade 7',section:'A',studentName:'Synthetic learner',termLabel:'Term one',
           startsOn:'2026-01-01',endsOn:'2026-03-01'},opts.contextResponse);
       }
+      if(opts.templateWire&&url==='/api/v1/schools/'+id+'/report-card-templates/'+id)return opts.templateWire();
       assert.equal(url,path);
       if(!method)return Response.json(draftBefore,opts.draftResponse);
       assert.equal(method,'PUT');
@@ -108,7 +109,12 @@ function fixture(receipt:draftContracts.ReportCardDraft|Error, opts:{
     if(name==='next/cache')return {revalidatePath:(link:string)=>revalidated.push(link)};
     if(name==='next/link')return ({href,children}:{href:string,children:ReactNode})=>createElement('a',{href},children);
     if(name.endsWith('/report-template-contracts'))return templateContracts;
-    if(name.endsWith('/report-template-api'))return {reportTemplate:async()=>({...selectedTemplate,id:opts.templateId??id})};
+    if(name.endsWith('/report-template-api'))return opts.templateWire ? compile('../lib/report-template-api.ts',deps) : {
+      reportTemplate:async(_token:string,_school:string,_template:string,complete:boolean)=>{
+        assert.equal(complete,true,'draft save must use complete template proof');
+        return {...selectedTemplate,id:opts.templateId??id};
+      },
+    };
     if(name.endsWith('.module.css'))return {};
     return external(name);
   };
@@ -371,7 +377,7 @@ const deniedComposer=new Error('Synthetic report scope unavailable');
 
 function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:draftContracts.ReportCardDraft;
   historical?:draftContracts.ReportCardDraft;template?:boolean;contextDenied?:boolean;catalogDenied?:boolean;
-  versionCheck?:()=>Response;
+  versionCheck?:()=>Response;templateWire?:()=>Response;
   editorTemplate?:templateContracts.ReportTemplate}={}){
   const calls:string[]=[];
   const grants=[...(options.canDraft===false?[]:[draftContracts.REPORT_CARD_DRAFT]),
@@ -395,7 +401,7 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     }
     if(url===templateCatalog+'/'+exactTemplate.id){
       assert.ok(options.template||options.draft);
-      return Response.json(exactTemplate);
+      return options.templateWire?.()??Response.json(exactTemplate);
     }
     const list=new URL(url,origin);
     assert.equal(list.pathname,templateCatalog);
@@ -458,6 +464,46 @@ function firstDraftFixture(options:{configure?:boolean;canDraft?:boolean;draft?:
     return renderToStaticMarkup(await templateRoute({params:Promise.resolve({schoolId:id}),searchParams:Promise.resolve({})}));
   }};
 }
+
+test('a partial exact template keeps the draft editor closed and never dispatches save',async()=>{
+  for(const wire of [
+    ()=>Response.json({...selectedTemplate,key:'fictional-template'},{status:206}),
+    ()=>Response.json({...selectedTemplate,key:'fictional-template'},{headers:{'Content-Range':'items 0-0/2'}}),
+    ()=>new Response(JSON.stringify({...selectedTemplate,key:'fictional-template'}),{headers:{'Content-Type':'text/plain'}}),
+  ]){
+    const view=firstDraftFixture({template:true,templateWire:wire});
+    const rendered=await view.render({template:id});
+    assert.match(rendered,/Selected template preview unavailable/);
+    assert.match(rendered,/Retry selected template/);
+    assert.doesNotMatch(rendered,/Existing exact draft form/);
+    assert.deepEqual(view.calls,[path+'/context',path,templateCatalog+'?limit=25',templateCatalog+'/'+id]);
+    const action=fixture(draftAfter,{templateWire:wire});
+    const result=await action.actions.appendDraft(scope,confirmedDraft());
+    assert.deepEqual(result,{kind:'error',message:'The current draft or template could not be checked. Try again.'});
+    assert.deepEqual(action.calls,[[path+'/context','GET',null],[path,'GET',null],[templateCatalog+'/'+id,'GET',null]]);
+    assert.deepEqual(action.revalidated,[]);
+  }
+
+  for (const wire of [
+    ()=>new Response('{',{headers:{'Content-Type':'application/json'}}),
+    ()=>Response.json({id}),
+  ]) {
+    const view=firstDraftFixture({template:true,templateWire:wire});
+    await assert.rejects(view.render({template:id}));
+    const action=fixture(draftAfter,{templateWire:wire});
+    assert.equal((await action.actions.appendDraft(scope,confirmedDraft())).kind,'error');
+    assert.deepEqual(action.calls,[[path+'/context','GET',null],[path,'GET',null],[templateCatalog+'/'+id,'GET',null]]);
+    assert.deepEqual(action.revalidated,[]);
+  }
+
+  const complete=()=>Response.json({...selectedTemplate,key:'fictional-template'},
+    {headers:{'Content-Type':'Application/JSON; charset=utf-8'}});
+  const view=firstDraftFixture({template:true,templateWire:complete});
+  assert.match(await view.render({template:id}),/Existing exact draft form/);
+  const accepted=fixture(draftAfter,{templateWire:complete});
+  assert.equal((await accepted.actions.appendDraft(scope,confirmedDraft())).kind,'success');
+  assert.deepEqual(accepted.calls,[...expectedCalls.slice(0,2),[templateCatalog+'/'+id,'GET',null],expectedCalls[2]]);
+});
 
 test('the first learner draft with a verified empty template catalog offers existing setup only to template configurators',async()=>{
   for(const configure of [false,true]){
