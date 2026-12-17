@@ -63,6 +63,30 @@ enum StaffReportReviewIntent {
   final String label;
 }
 
+enum StaffReleasedAttendanceSource {
+  notIncluded,
+  notVersioned,
+  unavailable,
+  capturedRowsMatch,
+  capturedRowsDiffer,
+}
+
+const _staffReleasedExamSourceMarkers = {
+  'NOT_INCLUDED',
+  'NO_CAPTURED_REFERENCES',
+  'UNAVAILABLE',
+  'WITHDRAWN_REFERENCE',
+  'NEWER_RELEASED_REFERENCE',
+  'CAPTURED_REFERENCES_DELIVERABLE',
+};
+
+extension StaffReleasedAttendanceGrant on SchoolMembership {
+  bool get canCheckReleasedAttendanceSource =>
+      permissions.contains('reports.cards.publish') &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('attendance.read');
+}
+
 /// An in-memory comparison point, not access authority.
 final class StaffReportReviewContinuity {
   const StaffReportReviewContinuity._(
@@ -108,6 +132,10 @@ final class StaffReportReviewObservation {
 
   bool get canPreviewDraft =>
       _allowed.contains(StaffReportReviewIntent.approval._permission);
+
+  bool get canCheckReleasedAttendanceSource =>
+      pointers.released != null &&
+      _allowed.contains(StaffReportReviewIntent.release._permission);
 
   List<StaffReportReviewIntent> get checkableIntents =>
       pointers.revision == _staffReviewVersionMax
@@ -466,6 +494,104 @@ extension StaffReportReviewDirectory on SchoolDirectory {
       },
     );
   }
+
+  Future<StaffReleasedAttendanceSource> checkStaffReleasedAttendanceSource(
+    SchoolMembership school,
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _staffReviewScope(school);
+    final version = selected.pointers.released;
+    if (cohort._scope != scope ||
+        !identical(learner._cohort, cohort) ||
+        !identical(selected._learner, learner) ||
+        !selected.canCheckReleasedAttendanceSource ||
+        version == null) {
+      throw _forbidden;
+    }
+
+    void current() {
+      if (request.isCancelled || cancel.isCancelled) throw _unavailable;
+      if (!school.canCheckReleasedAttendanceSource ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          _staffReviewScope(school) != scope) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> prove() async {
+      current();
+      final schools = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      current();
+      if (!schools.any(
+        (row) =>
+            row.id == school.id && row.canCheckReleasedAttendanceSource,
+      )) {
+        throw _forbidden;
+      }
+    }
+
+    Future<StaffReleasedAttendanceSource> read() async {
+      await prove();
+      current();
+      final result = await _read<StaffReleasedAttendanceSource>(
+        '/api/v1/schools/${school.id}/academic-years/${cohort._year}/terms/'
+        '${cohort._position.$1}/students/${learner._id}/report-card/source-review',
+        query: {'version': version, 'compareAttendance': 'true'},
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 1024,
+        parse: (wire) {
+          current();
+          if (wire is! String) throw _invalid;
+          final data = _staffReviewFields(_decodeStaffReview(wire), const {
+            'version',
+            'examSources',
+            'attendanceSources',
+          });
+          if (_staffReviewVersion(data['version']) != version ||
+              !_staffReleasedExamSourceMarkers.contains(
+                data['examSources'],
+              )) {
+            throw _invalid;
+          }
+          return switch (data['attendanceSources']) {
+            'NOT_INCLUDED' => StaffReleasedAttendanceSource.notIncluded,
+            'NOT_VERSIONED' => StaffReleasedAttendanceSource.notVersioned,
+            'UNAVAILABLE' => StaffReleasedAttendanceSource.unavailable,
+            'CAPTURED_ROWS_MATCH' =>
+              StaffReleasedAttendanceSource.capturedRowsMatch,
+            'CAPTURED_ROWS_DIFFER' =>
+              StaffReleasedAttendanceSource.capturedRowsDiffer,
+            _ => throw _invalid,
+          };
+        },
+      );
+      current();
+      await prove();
+      current();
+      return result;
+    }
+
+    return read().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        request.cancel();
+        throw _unavailable;
+      },
+    );
+  });
 
   Future<T> _readStaffReview<T>(
     SchoolMembership school,
