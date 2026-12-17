@@ -42,9 +42,9 @@ type FixtureReader = {
   releaseLock:()=>void;
 };
 const pdfReply = (blob:()=>Promise<Blob>,headers:HeadersInit={},override?:FixtureReader) => {
-  const responseHeaders=new Headers(headers);
-  responseHeaders.set('Content-Type','application/pdf');
-  const body={getReader:()=>{
+  const responseHeaders=new Headers({'Cache-Control':'private, no-store','Content-Type':'application/pdf'});
+  new Headers(headers).forEach((value,name)=>responseHeaders.set(name,value));
+  const body={cancel:async()=>{},getReader:()=>{
     if(override)return override;
     let sent=false;
     return {
@@ -276,6 +276,38 @@ test('a mislabeled or incomplete PDF body never starts a browser download',async
     await f.currentHandler()();
     assert.equal(f.fired.length,1);
   }
+});
+
+test('a browser PDF response must be complete and private before opening the stream',async()=>{
+  const badHeaders:HeadersInit[] = [
+    {'Content-Range':'bytes 0-31/64'}, {'Content-Range':''}, {'Cache-Control':''},
+    {'Cache-Control':'private'}, {'Cache-Control':'public, no-store'}, {'Cache-Control':'no-store, no-store'},
+    {'Cache-Control':'no-store, max-age=1'}, {'Content-Type':'text/html'},
+  ];
+  for(const headers of badHeaders){
+    let cancelled=0,bufferReads=0,readerOpens=0;
+    const f=browser(async()=>{
+      const reply=pdfReply(async()=>{bufferReads++;return pdfBlob();},headers);
+      if(reply.headers.get('cache-control')==='')reply.headers.delete('cache-control');
+      return {...reply,body:{
+        cancel:async()=>{cancelled++;},
+        getReader:()=>{readerOpens++;return assert.fail('Rejected envelope must not open the stream');},
+      }};
+    });
+    f.render(pdfPath);
+    await f.currentHandler()();
+    assert.equal(f.requests.length,1);
+    assert.equal(cancelled,1);
+    assert.equal(bufferReads,0);
+    assert.equal(readerOpens,0);
+    assert.deepEqual(f.opened,[]);
+    assert.deepEqual(f.fired,[]);
+    assert.deepEqual(f.changes.map(x=>x.state),['pending','error']);
+  }
+  const good=browser(async()=>pdfReply(async()=>pdfBlob(),{'Cache-Control':'Private, NO-STORE'}));
+  good.render(pdfPath);
+  await good.currentHandler()();
+  assert.equal(good.fired.length,1);
 });
 
 test('a detached PDF cannot finish downloading after the body read begins',async()=>{

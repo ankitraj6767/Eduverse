@@ -1,7 +1,7 @@
 'use client';
 
 import { cloneElement, Component, createRef, isValidElement, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
-import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
+import { isWholePrivateReportPdf, looksLikeReportPdf, MAX_REPORT_PDF_BYTES, REPORT_PDF_NAME } from '../../../../lib/report-card-pdf-contracts';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -110,8 +110,11 @@ export function ReportPdfButton({ url, listUrl, controlsClassName, backControl, 
       }
       if (response.status === 403)
         return update('error', 'That released report is no longer available. Reopen the report list to check access.');
-      if (response.status !== 200 || response.headers.get('content-type') !== 'application/pdf')
+      if (!isWholePrivateReportPdf(response)) {
+        // Reject an incomplete or non-private reply before buffering any of it.
+        void response.body?.cancel().catch(() => {});
         return update('error', fallback);
+      }
       const length = response.headers.get('content-length');
       const encoding = response.headers.get('content-encoding');
       if (length !== null && (!/^\d{1,7}$/.test(length) || Number(length) < 16 || Number(length) > MAX_REPORT_PDF_BYTES))

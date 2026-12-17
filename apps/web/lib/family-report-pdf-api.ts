@@ -2,16 +2,8 @@ import 'server-only';
 import { z } from 'zod';
 import { ApiError } from './api';
 import type { FamilyReportSummary } from './family-report-card-contracts';
-import { looksLikeReportPdf, MAX_REPORT_PDF_BYTES } from './report-card-pdf-contracts';
-
-const privatePdfCacheDirectives = new Set(['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate']);
-
-export function hasExactPrivatePdfCacheControl(headers: Headers) {
-  const directives = headers.get('cache-control')?.split(',').map(part => part.trim().toLowerCase()) ?? [];
-  const distinct = new Set(directives);
-  return distinct.has('no-store') && distinct.size === directives.length &&
-    directives.every(directive => privatePdfCacheDirectives.has(directive));
-}
+import { hasExactPrivatePdfCacheControl, looksLikeReportPdf, MAX_REPORT_PDF_BYTES } from './report-card-pdf-contracts';
+export { hasExactPrivatePdfCacheControl } from './report-card-pdf-contracts';
 
 export async function releasedReportPdf(token: string, schoolId: string, selected: FamilyReportSummary, child: string | undefined, signal: AbortSignal) {
   const base = new URL(process.env.EDUVERSE_API_ORIGIN ?? 'http://localhost:8080');
