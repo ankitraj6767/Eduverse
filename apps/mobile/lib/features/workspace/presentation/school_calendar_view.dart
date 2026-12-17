@@ -17,6 +17,10 @@ class _SchoolCalendarView extends StatefulWidget {
 class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   final _start = TextEditingController();
   final _end = TextEditingController();
+  final _staffMonthInput = TextEditingController();
+  bool _staffRegister = false;
+  SchoolCalendarRange? _staffMonth;
+  bool _staffMonthInvalid = false;
   SchoolCalendarRange? _range;
   PublishedCalendarEvent? _registrationEvent;
   PublishedCalendarEvent? _capacityEvent;
@@ -25,6 +29,18 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_staffRegister) {
+      setState(() {
+        if (_staffMonth != null) {
+          _staffMonth = null;
+        } else {
+          _staffRegister = false;
+          _staffMonthInput.clear();
+          _staffMonthInvalid = false;
+        }
+      });
+      return true;
+    }
     if (_capacityEvent != null) {
       setState(() => _capacityEvent = null);
       return true;
@@ -75,6 +91,10 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
         !identical(oldWidget.runtime, widget.runtime)) {
       if (_capacityEvent != null) _eventReturn = null;
       _capacityEvent = null;
+      _staffRegister = false;
+      _staffMonth = null;
+      _staffMonthInvalid = false;
+      _staffMonthInput.clear();
     }
   }
 
@@ -82,11 +102,15 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   void dispose() {
     _start.dispose();
     _end.dispose();
+    _staffMonthInput.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_staffRegister && widget.school.canReadStaffCalendarRegister) {
+      return _buildStaffRegister(context);
+    }
     if (_capacityEvent case final event?) {
       final school = widget.school;
       final runtime = widget.runtime;
@@ -159,6 +183,11 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
                   const Text(
                     'Enter the school calendar dates you want to see. Dates can be up to 366 days apart.',
                   ),
+                  if (widget.school.canReadStaffCalendarRegister)
+                    OutlinedButton(
+                      onPressed: () => setState(() => _staffRegister = true),
+                      child: const Text('Staff calendar register'),
+                    ),
                   _dateField(_start, 'Start date'),
                   _dateField(_end, 'End date', last: true),
                   if (_invalidRange case final message?)
@@ -301,6 +330,122 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
                         : (after: after, page: page);
                   })
                 : null,
+          );
+        },
+      ),
+    );
+  }
+
+  void _openStaffMonth() {
+    if (!_staffRegister ||
+        _staffMonth != null ||
+        !widget.school.canReadStaffCalendarRegister ||
+        widget.runtime.session.phase != SessionPhase.signedIn ||
+        widget.runtime.session.protectedReadsSuspended) {
+      return;
+    }
+    final value = _staffMonthInput.text.trim();
+    final range = RegExp(r'^[0-9]{4}-[0-9]{2}$').stringMatch(value) == value
+        ? SchoolCalendarRange.tryFromAnchor(
+            '$value-01',
+            SchoolCalendarWindow.month,
+          )
+        : null;
+    if (range == null || range.from.year < 1900) {
+      setState(() => _staffMonthInvalid = true);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _staffMonth = range;
+      _staffMonthInvalid = false;
+    });
+  }
+
+  Widget _buildStaffRegister(BuildContext context) {
+    final month = _staffMonth;
+    final school = widget.school;
+    final runtime = widget.runtime;
+    if (month == null) {
+      return _List(
+        count: 5,
+        item: (_, index) => switch (index) {
+          0 => _Heading('Staff calendar register', school.displayName),
+          1 => const Text(
+            'Read staff event and closure dates for one school month. '
+            'Nothing is published or changed here.',
+          ),
+          2 => TextField(
+            controller: _staffMonthInput,
+            decoration: InputDecoration(
+              labelText: 'School month (YYYY-MM)',
+              errorText: _staffMonthInvalid
+                  ? 'Enter a valid school month.'
+                  : null,
+            ),
+          ),
+          3 => FilledButton(
+            onPressed: _openStaffMonth,
+            child: const Text('Show staff calendar month'),
+          ),
+          _ => TextButton(
+            onPressed: _returnToRange,
+            child: const Text('Back to published calendar options'),
+          ),
+        },
+      );
+    }
+    return _WorkspacePager<
+      StaffCalendarRegisterPage,
+      StaffCalendarRegisterCursor
+    >(
+      key: ValueKey(month),
+      load: (after, cancel) => runtime.directory.staffCalendarMonth(
+        school,
+        month,
+        after: after,
+        cancel: cancel,
+      ),
+      signOut: runtime.session.signOut,
+      errorTitle: 'Staff calendar month could not be verified',
+      content: (data, page, first, next) => _List(
+        count: data.events.length + 4,
+        item: (context, index) {
+          if (index == 0) {
+            return _Heading(
+              'Staff calendar register',
+              _labelDateRange(context, month.from, month.to),
+            );
+          }
+          if (index == 1) {
+            return TextButton(
+              onPressed: _returnToRange,
+              child: const Text('Choose another school month'),
+            );
+          }
+          if (index == 2) {
+            return _WorkspacePageStart(
+              page: page,
+              first: first,
+              label: 'Refresh staff calendar month',
+            );
+          }
+          if (index == data.events.length + 3) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: data.events.isEmpty
+                  ? 'No staff calendar entries were found on this page.'
+                  : null,
+              onNext: data.next == null ? null : () => next(data.next!),
+            );
+          }
+          final entry = data.events[index - 3];
+          return ListTile(
+            title: Text(entry.title),
+            subtitle: Text(
+              '${entry.kind.label} · ${entry.state.label}\n'
+              '${_labelDateRange(context, entry.startsOn, entry.endsOn)}',
+            ),
           );
         },
       ),
