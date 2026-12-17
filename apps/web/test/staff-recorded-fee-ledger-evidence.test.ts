@@ -122,7 +122,7 @@ test('a contradictory receipt page cannot display receipts or controls and links
     assert.ok(html.includes(unreconciled));
     assert.match(html,/role="alert"/);
     assert.doesNotMatch(html,/RCPT-|KWD |Invoice balance|Fixture record|Fixture reverse/);
-    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(cursor??'first')+'"'));
     assert.ok(html.includes('href="'+invoicePath+'/recorded-payments'+(cursor?'?after='+cursor:'')+'"'));
     assert.deepEqual(f.calls,['school','invoice','ledger']);
   }
@@ -136,7 +136,7 @@ test('a well-formed reference for a different receipt never labels a staff row o
     assert.ok(html.includes(unreconciled));
     assert.match(html,/role="alert"/);
     assert.doesNotMatch(html,/RCPT-|KWD |Invoice balance|Fixture record|Fixture reverse/);
-    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+('first')+'"'));
     assert.deepEqual(f.calls,['school','invoice','ledger']);
   }
 });
@@ -207,7 +207,7 @@ test('an exact issued ledger upstream 5xx preserves neutral same-invoice read-on
     assert.match(html,/Recorded receipts could not be loaded right now/);
     assert.match(html,/role="alert"/);
     assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts/);
-    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(after??'first')+'"'));
     assert.ok(html.includes('href="'+invoicePath+'/recorded-payments'+(after?'?after='+after:'')+'"'));
     assert.deepEqual(f.calls,['school','invoice','ledger']);
   }
@@ -246,7 +246,7 @@ test('an incomplete HTTP receipt page never exposes amounts, records or actions 
       assert.match(html,/Recorded receipts could not be loaded right now/);
       assert.match(html,/role="alert"/);
       assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
-      assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+      assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(after??'first')+'"'));
       assert.ok(html.includes('href="'+invoicePath+'/recorded-payments'+(after?'?after='+after:'')+'">Refresh ledger'));
       assert.deepEqual(f.calls,['school','invoice','ledger']);
     }
@@ -270,7 +270,7 @@ test('a lost staff ledger read leaves the exact issued invoice and cursor retrya
     const html=await f.render();
     assert.match(html,/Recorded receipts could not be loaded right now/);
     assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
-    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(after)+'"'));
     assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+after+'">Refresh ledger'));
     assert.deepEqual(f.calls,['school','invoice','ledger']);
   }
@@ -303,7 +303,7 @@ test('a shape-valid non-JSON ledger response cannot confirm amounts, reversals o
     const html=await f.render();
     assert.match(html,/Recorded receipts could not be loaded right now/);
     assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Reversal recorded|No refund sent|Fixture record|Fixture reverse|No recorded receipts/);
-    assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(cursor)+'"'));
     assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+cursor+'">Refresh ledger'));
     assert.deepEqual(f.calls,['school','invoice','ledger']);
   }
@@ -324,7 +324,7 @@ test('a cacheable or missing-no-store ledger response cannot confirm either pres
       const html=await f.render();
       assert.match(html,/Recorded receipts could not be loaded right now/);
       assert.doesNotMatch(html,/RCPT-|KWD |Currently recorded|Fixture record|Fixture reverse|No recorded receipts|Next receipt page/);
-      assert.ok(html.includes('href="'+invoicePath+'/integrity"'));
+      assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+(cursor)+'"'));
       assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+cursor+'">Refresh ledger'));
       assert.deepEqual(f.calls,['school','invoice','ledger']);
     }

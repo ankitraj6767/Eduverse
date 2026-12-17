@@ -1,6 +1,7 @@
 // TEST ONLY: synthetic issued-invoice staff scope and exact aggregate rows.
 const school='a509f140-6adf-4a60-ae2d-84a2f6416037',denied='c24eb8c5-4f64-48d3-8be8-eb090fc619af',
   invoiceId='55f6d177-2c8c-45c6-a62d-27aa88f92182',issueReview='b097b289-8e04-4b7f-8e54-fe3e2d010ab6',
+  reconciliation='581cdca1-87b8-4be5-b846-99d9cdeafa6d',
   malformed='6b7bccc0-78f5-4b13-8e46-39fad91e28f8',draft='27277528-389c-4dd8-b654-81aca65fe31f',
   absent='2837ac2d-2c88-48db-8904-3474fbbdca01',studentId='9c313c4c-58d1-4caa-b6ea-9462f0a4b169',
   planId='2146d818-e0ba-4416-a1a4-dd84f382d535';
@@ -12,6 +13,13 @@ const schoolToday='2090-01-10',stamp='2090-01-01T09:00:00+05:30',unavailable={};
 const ready={currency:'INR',currencyMinorDigits:2,schoolToday,invoiceMinor:'10001',scheduledThroughTodayMinor:'10001',
   grossRecordedMinor:'900719925474099312345678',reversedMinor:'900719925474099312335677',activeRecordedMinor:'10001',
   remainingMinor:'0',status:'FULLY_RECORDED',discrepancies:[]};
+
+// Keep this invoice independent from integrity-only and printed receipt fixtures.
+const rehearsalReceipts=[
+  {id:'467a5435-b33f-4ce8-9097-000000000001',amountMinor:7000},
+  {id:'467a5435-b33f-4ce8-9097-000000000002',amountMinor:3001},
+].map(row=>({...row,receiptReference:'RCPT-'+row.id.replaceAll('-','').toUpperCase(),
+  method:'CASH',receivedOn:'2090-01-01',createdAt:stamp,reversed:false,reversedAt:null}));
 
 export function createInvoiceIntegrityFixture(){
   const trace=[], referenceTrace=[];
@@ -65,16 +73,24 @@ export function createInvoiceIntegrityFixture(){
   }
   async function api(path,request,response,_read,json){
     if(await referenceApi(path,request,response,_read,json))return true;
-    const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)(?:\/(recorded-payments\/integrity))?$/);
+    const match=path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/fee-invoices\/([0-9a-f-]+)(?:\/(recorded-payments(?:\/integrity)?))?$/);
     if(!match||![school,denied].includes(match[1]))return false;
     const [,tenant,id,operation]=match,method=request.method;
-    trace.push({tenant,id,operation,method});
+    if(operation==='recorded-payments'&&id!==reconciliation)return false;
+    const after=path.searchParams.get('after'),limit=path.searchParams.get('limit');
+    trace.push({tenant,id,operation,method,...(operation==='recorded-payments'?{after,limit}:{})});
     const reply=(status,body)=>{json(status,body);return true;};
     response.setHeader('Cache-Control','no-store');
     if(method!=='GET')return reply(405,unavailable);
     if(tenant===denied)return reply(403,unavailable);
-    if(id===absent||![invoiceId,issueReview,malformed,draft].includes(id))return reply(404,unavailable);
+    if(id===absent||![invoiceId,issueReview,malformed,draft,reconciliation].includes(id))return reply(404,unavailable);
+    if(operation==='recorded-payments'){
+      if(limit!=='21'||(after!==null&&!rehearsalReceipts.some(({id})=>id===after))) return reply(400,unavailable);
+      return reply(200,{balance:{currency:'INR',currencyMinorDigits:2,invoiceMinor:10001,recordedMinor:10001,remainingMinor:0},
+        payments:rehearsalReceipts.filter(({id})=>!after||id>after)});
+    }
     if(operation){
+      if(id===reconciliation)return reply(200,{...ready,grossRecordedMinor:'10001',reversedMinor:'0'});
       if(id===draft)return reply(404,unavailable);
       if(id===issueReview)return reply(200,{...ready,currency:'ZZZ',currencyMinorDigits:null,invoiceMinor:'0',
         scheduledThroughTodayMinor:null,grossRecordedMinor:'501',reversedMinor:'0',activeRecordedMinor:'501',remainingMinor:null,status:'NEEDS_REVIEW',

@@ -2,13 +2,13 @@ import type {Metadata} from 'next';
 import {notFound,redirect} from 'next/navigation';
 import {ApiError} from '../../../../../../../lib/api';
 import {readInvoiceIntegrity} from '../../../../../../../lib/invoice-integrity-api';
-import {INTEGRITY_DISCREPANCY_LABELS,INTEGRITY_STATUS_LABELS,invoiceIntegrityPath,invoiceIntegrityScope,type InvoiceIntegrityView}
+import {INTEGRITY_DISCREPANCY_LABELS,INTEGRITY_STATUS_LABELS,invoiceIntegrityNavigation,invoiceIntegrityScope,type InvoiceIntegrityView}
   from '../../../../../../../lib/invoice-integrity-contracts';
 import {formatInvoiceIntegrityAmount} from '../../../../../../../lib/invoice-integrity-money';
 import {FeeFrame} from '../../../frame';
 import {invoiceAccess} from '../../access';
 
-export const metadata:Metadata={title:'Issued-invoice ledger integrity',robots:{index:false,follow:false}};
+export const metadata:Metadata={title:'Issued-invoice ledger integrity',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
 
 function Amount({minor,currency,digits}:{minor:string|null;currency:string;digits:number|null}){
@@ -19,11 +19,15 @@ function Amount({minor,currency,digits}:{minor:string|null;currency:string;digit
 function AmountRow({label,minor,view}:{label:string;minor:string|null;view:InvoiceIntegrityView}){
   return <div><dt>{label}</dt><dd><Amount minor={minor} currency={view.currency} digits={view.currencyMinorDigits}/></dd></div>;
 }
-export default async function StaffInvoiceIntegrity({params}:{params:Promise<{schoolId:string;invoiceId:string}>}){
+export default async function StaffInvoiceIntegrity({params,searchParams}:{
+  params:Promise<{schoolId:string;invoiceId:string}>;
+  searchParams?:Promise<{ledgerAfter?:string|string[]}>;
+}){
   const parsed=invoiceIntegrityScope.safeParse(await params);
   if(!parsed.success)notFound();
-  const {school,token,base}=await invoiceAccess(parsed.data.schoolId);
-  const {invoiceId}=parsed.data,href=invoiceIntegrityPath(school.id,invoiceId);
+  const {school,token}=await invoiceAccess(parsed.data.schoolId);
+  const {invoiceId}=parsed.data;
+  const navigation=invoiceIntegrityNavigation(school.id,invoiceId,(await searchParams)?.ledgerAfter);
   let view:InvoiceIntegrityView|null=null;
   try{
     // This exact report rechecks tenant, fees.read and authoritative issued status.
@@ -36,8 +40,9 @@ export default async function StaffInvoiceIntegrity({params}:{params:Promise<{sc
   const incompleteLines=view?.discrepancies.some(flag=>flag==='MISSING_ISSUED_LINES'||flag==='INVALID_LINE_SEQUENCE');
   return <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Issued-invoice ledger integrity" detail>
     <nav className="workspace-tools" aria-label="Invoice integrity navigation">
-      <a className="button secondary" href={base+'/'+invoiceId}>Back to this invoice</a>
-      <a className="button secondary" href={href}>Refresh integrity check</a>
+      <a className="button secondary" href={navigation.invoice}>Back to this invoice</a>
+      {navigation.ledger&&<a className="button secondary" href={navigation.ledger}>Back to the recorded payments page</a>}
+      <a className="button secondary" href={navigation.integrity}>Refresh integrity check</a>
     </nav>
     <p className="lead">Read-only comparison of the issued invoice and amounts entered in the offline ledger. It does not verify bank or payment-provider settlement.</p>
     {view?<>

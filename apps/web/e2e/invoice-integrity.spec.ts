@@ -6,7 +6,7 @@ const school='a509f140-6adf-4a60-ae2d-84a2f6416037',denied='c24eb8c5-4f64-48d3-8
 const invoicePage=(tenant:string,id:string)=>'/workspace/'+tenant+'/fees/invoices/'+id;
 const check=(tenant:string,id:string)=>invoicePage(tenant,id)+'/integrity';
 const stats='http://127.0.0.1:8024/health/invoice-integrity';
-type Trace={tenant:string;id:string;operation?:string;method:string}[];
+type Trace={tenant:string;id:string;operation?:string;method:string;after?:string|null;limit?:string|null}[];
 test.describe.configure({timeout:120_000});
 async function signIn(page:Page){
   await page.goto('/workspace');
@@ -51,4 +51,38 @@ test('unsupported currency and incomplete schedules do not fabricate balances; m
   await expect(page.getByRole('heading',{name:'Integrity information unavailable'})).toBeVisible();
   await expect(page.getByRole('region',{name:'Ledger amounts'})).toHaveCount(0);
   await expect(page.getByText('Fully recorded',{exact:true})).toHaveCount(0);
+});
+
+test('staff cross-check the exact issued invoice and return to the same receipt page without a write',async({page,request})=>{
+  const id='581cdca1-87b8-4be5-b846-99d9cdeafa6d',cursor='467a5435-b33f-4ce8-9097-000000000001';
+  const ledger=invoicePage(school,id)+'/recorded-payments?after='+cursor;
+  const integrity=check(school,id)+'?ledgerAfter='+cursor;
+  const trace=async()=>{
+    const response=await request.get(stats);
+    expect(response.status()).toBe(200);
+    return (await response.json() as Trace).filter(call=>call.id===id);
+  };
+  const before=await trace(), lookup={tenant:school,id,method:'GET'};
+  const receipts={...lookup,operation:'recorded-payments',after:cursor,limit:'21'};
+  const compare={...lookup,operation:'recorded-payments/integrity'};
+  await signIn(page);
+  await page.goto(ledger);
+  await expect(page.getByRole('heading',{name:'RCPT-467A5435B33F4CE89097000000000002'})).toBeVisible();
+  const compareLink=page.getByRole('link',{name:'Open the read-only integrity check for this invoice'});
+  await expect(compareLink).toHaveAttribute('href',integrity);
+  expect(await trace()).toEqual([...before,lookup,receipts]);
+  await compareLink.click();
+  await expect(page).toHaveURL(integrity);
+  await expect(page.getByText('Fully recorded',{exact:true})).toBeVisible();
+  await expect(page.getByText('It does not verify bank or payment-provider settlement.',{exact:false})).toBeVisible();
+  expect(await trace()).toEqual([...before,lookup,receipts,compare]);
+  await page.getByRole('link',{name:'Refresh integrity check'}).click();
+  await expect(page).toHaveURL(integrity);
+  await expect(page.getByText('Fully recorded',{exact:true})).toBeVisible();
+  expect(await trace()).toEqual([...before,lookup,receipts,compare,compare]);
+  await page.getByRole('link',{name:'Back to the recorded payments page'}).click();
+  await expect(page).toHaveURL(ledger);
+  await expect(page.getByRole('heading',{name:'RCPT-467A5435B33F4CE89097000000000002'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'RCPT-467A5435B33F4CE89097000000000001'})).toHaveCount(0);
+  expect(await trace()).toEqual([...before,lookup,receipts,compare,compare,lookup,receipts]);
 });

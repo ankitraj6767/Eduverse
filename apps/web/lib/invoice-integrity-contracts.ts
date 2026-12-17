@@ -40,7 +40,17 @@ export const invoiceIntegrityView=z.object({
 });
 export type InvoiceIntegrityView=z.output<typeof invoiceIntegrityView>;
 export type InvoiceIntegrityScope=z.output<typeof invoiceIntegrityScope>;
-export function invoiceIntegrityPath(schoolId:string,invoiceId:string){
+const ledgerReturn=z.union([z.literal('first'),invoiceIntegrityId]);
+export function invoiceIntegrityNavigation(schoolId:string,invoiceId:string,ledgerAfter?:unknown){
   const scope=invoiceIntegrityScope.parse({schoolId,invoiceId});
-  return '/workspace/'+scope.schoolId+'/fees/invoices/'+scope.invoiceId+'/integrity';
+  const invoice='/workspace/'+scope.schoolId+'/fees/invoices/'+scope.invoiceId;
+  const hint=ledgerReturn.safeParse(ledgerAfter);
+  if(!hint.success)return {invoice,integrity:invoice+'/integrity',ledger:null};
+  // A presentation-only cursor. The destination authenticates the exact invoice again.
+  const suffix=hint.data==='first'?'':'?'+new URLSearchParams({after:hint.data});
+  return {invoice,integrity:invoice+'/integrity?'+new URLSearchParams({ledgerAfter:hint.data}),
+    ledger:invoice+'/recorded-payments'+suffix};
+}
+export function invoiceIntegrityPath(schoolId:string,invoiceId:string,ledgerAfter?:unknown){
+  return invoiceIntegrityNavigation(schoolId,invoiceId,ledgerAfter).integrity;
 }

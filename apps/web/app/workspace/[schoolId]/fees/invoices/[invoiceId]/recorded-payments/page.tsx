@@ -27,6 +27,7 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
   const access = await offlineLedgerAccess(schoolId, invoiceId);
   const { token, school, invoice, invoiceUrl, ledgerUrl, canRecord, canReverse } = access;
   const pageSuffix = cursor.data ? '?' + new URLSearchParams({ after: cursor.data }) : '';
+  const integrityUrl=invoiceIntegrityPath(school.id,invoice.id,cursor.data??'first');
   const receipt = typeof query.receipt === 'string' && query.receipt.length <= 80 ? query.receipt.trim() : '';
   // Accept ASCII receipt identifiers only, then keep the native exact-reference format.
   const reference = /^[Rr][Cc][Pp][Tt]-[0-9A-Fa-f]{32}$/.test(receipt) ? receipt.toUpperCase() : '';
@@ -36,13 +37,13 @@ export default async function OfflinePaymentLedger({params, searchParams}: {
   const navigation = <nav className="workspace-tools" aria-label="Ledger navigation">
     <Link prefetch={false} className="button secondary" href={invoiceUrl}>Back to {invoice.reference}</Link>
     <a className="button secondary" href={ledgerUrl + (cursor.data ? '?after=' + cursor.data : '')}>Refresh ledger</a>
+    <a className="button secondary" href={integrityUrl}>Open the read-only integrity check for this invoice</a>
   </nav>;
   const unavailable = (message: string) => <FeeFrame schoolName={school.displayName} schoolId={school.id} title="Recorded fee payments" detail>
     {navigation}
     <section className="panel" aria-labelledby="unverified-ledger">
       <h2 id="unverified-ledger">Ledger view unavailable</h2>
       <p role="alert">{message} Amounts and payment actions are hidden.</p>
-      <p><a className="button secondary" href={invoiceIntegrityPath(school.id, invoice.id)}>Open the read-only integrity check for this invoice</a></p>
     </section>
   </FeeFrame>;
   let ledger;

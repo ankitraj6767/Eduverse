@@ -105,9 +105,9 @@ function routeFixture(options:{row?:unknown;status?:number;headers?:HeadersInit;
     return exports;
   }
   const route=load(resolve(web,routeDirectory,'page.tsx')) as typeof import('../app/workspace/[schoolId]/fees/invoices/[invoiceId]/integrity/page.tsx');
-  const render=async()=>renderToStaticMarkup(await route.default({params:Promise.resolve({
+  const render=async(ledgerAfter?:string|string[])=>renderToStaticMarkup(await route.default({params:Promise.resolve({
     schoolId:options.schoolId??school,invoiceId:options.invoiceId??invoice,
-  })}));
+  }),searchParams:Promise.resolve({ledgerAfter})}));
   return {render,calls};
 }
 test('inconsistent schedule evidence gives a neutral no-amount view with exact invoice and manual refresh links',async()=>{
@@ -173,4 +173,26 @@ test('a nominally successful ranged integrity response cannot certify the invoic
   assert.match(verified,/No discrepancy was found/);
   assert.doesNotMatch(verified,/Integrity information unavailable/);
   assert.deepEqual(complete.calls,[membershipApi,integrityApi]);
+});
+
+test('reconciling this invoice preserves the exact originating receipt page through refresh and outages',async()=>{
+  const after='77b668fb-afca-46e8-9193-565a95328e03';
+  for(const status of [200,503]){
+    const fixture=routeFixture({status});
+    const html=await fixture.render(after);
+    assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+after+'">Back to the recorded payments page'));
+    assert.ok(html.includes('href="'+invoicePath+'/integrity?ledgerAfter='+after+'">Refresh integrity check'));
+    assert.deepEqual(fixture.calls,[membershipApi,integrityApi],'return links must not read any receipt or alter the native integrity path');
+  }
+  const first=routeFixture(),firstPage=await first.render('first');
+  assert.ok(firstPage.includes('href="'+invoicePath+'/recorded-payments">Back to the recorded payments page'));
+  for(const input of [undefined,['first',after],'https://not-eduverse.test',after+'?other=1']){
+    const invalid=routeFixture(),html=await invalid.render(input);
+    assert.doesNotMatch(html,/Back to the recorded payments page|not-eduverse.test|ledgerAfter=/);
+    assert.match(html,/Ledger amounts/);
+    assert.deepEqual(invalid.calls,[membershipApi,integrityApi]);
+  }
+  const denied=routeFixture({status:404});
+  await assert.rejects(denied.render(after),/Synthetic 404/);
+  assert.deepEqual(denied.calls,[membershipApi,integrityApi]);
 });
