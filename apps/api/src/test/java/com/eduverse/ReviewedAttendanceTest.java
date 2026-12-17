@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class ReviewedAttendanceTest {
-    private static final UUID CEDAR=id(1),WILLOW=id(2),YEAR=id(3),CLASS=id(4),OTHER=id(5),A=id(6),B=id(7);
+    private static final UUID CEDAR=id(1),WILLOW=id(2),YEAR=id(3),CLASS=id(4),OTHER=id(5),A=id(6),B=id(7),MODULE_SWITCH=id(8);
     private static final String OWNER="reviewed-attendance-synthetic-owner", ALTERNATE="reviewed-attendance-synthetic-alternate",
         ASSIGNED="reviewed-attendance-synthetic-assigned", REVOKED="reviewed-attendance-synthetic-revoked";
     private static final String MODULE="attendance_reviewed_batches";
@@ -49,11 +49,11 @@ class ReviewedAttendanceTest {
     @BeforeAll
     void seed()throws Exception {
         today=LocalDate.now(ZoneId.of("Asia/Kolkata"));
-        for(UUID school:List.of(CEDAR,WILLOW)){
+        for(UUID school:List.of(CEDAR,WILLOW,MODULE_SWITCH)){
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                 values('%s','reviewed-synthetic-%s','Synthetic school','#123456','Asia/Kolkata','en-IN',false)
-                """.formatted(school,school.equals(CEDAR)?"cedar":"willow"));
+                """.formatted(school,school.equals(CEDAR)?"cedar":school.equals(WILLOW)?"willow":"module-switch"));
             execute("insert into academic_year(school_id,id,label,starts_on,ends_on) values('%s','%s','Synthetic year','%s','%s')"
                 .formatted(school,YEAR,today.minusDays(60),today.plusDays(50)));
             for(UUID cls:List.of(CLASS,OTHER))
@@ -74,6 +74,7 @@ class ReviewedAttendanceTest {
         }
         execute("insert into class_staff values('%s','%s','%s','%s',true)".formatted(CEDAR,YEAR,CLASS,ASSIGNED));
         setModule(CEDAR,MODULE,true);
+        setModule(MODULE_SWITCH,MODULE,true);
     }
 
     @Test
@@ -345,6 +346,53 @@ class ReviewedAttendanceTest {
         }
         assertThat(audits(CEDAR,date)).isOne();
         assertThat(count("reviewed_attendance_receipt",CEDAR,date)).isOne();
+    }
+
+    @Test
+    void disablingOnlineReviewedReceiptsWithholdsStoredReceiptUntilCurrentOptInReturns()throws Exception {
+        var date=today.minusDays(12);
+        var operation=id(39);
+        var selected=item(A,"PRESENT",0);
+        var manager="reviewed-attendance-synthetic-module-manager";
+        execute("""
+            insert into school_membership(school_id,subject) values('%1$s','%2$s');
+            insert into school_role(school_id,id,label) values('%1$s','%3$s','Synthetic module authority');
+            insert into membership_role values('%1$s','%2$s','%3$s');
+            insert into role_permission values('%1$s','%3$s','schools.modules.manage');
+            """.formatted(MODULE_SWITCH,manager,id(11)));
+        String setting="/api/v1/schools/"+MODULE_SWITCH+"/modules/"+MODULE;
+        var strict=org.springframework.test.json.JsonCompareMode.STRICT;
+
+        // A single ordinary online save stands in for the committed side of a lost response.
+        reviewed(MODULE_SWITCH,CLASS,date,OWNER,operation,selected).andExpect(status().isCreated());
+        capabilities(MODULE_SWITCH,CLASS,date,OWNER).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json("{\"enabled\":true}",strict));
+        String exact="{\"receipt\":"+receipt(operation,1)+"}";
+        verify(MODULE_SWITCH,CLASS,date,OWNER,operation,selected).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json(exact,strict));
+
+        request(setting,manager,"{\"enabled\":false,\"expectedRevision\":1}").andExpect(status().isOk())
+            .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.revision").value(2));
+        capabilities(MODULE_SWITCH,CLASS,date,OWNER).andExpect(status().isNotFound());
+        var hidden=verify(MODULE_SWITCH,CLASS,date,OWNER,operation,selected).andExpect(status().isNotFound())
+            .andReturn().getResponse();
+        assertThat(hidden.getContentAsString()).doesNotContain(operation.toString(),"\"receipt\"","appliedCount");
+
+        request(setting,manager,"{\"enabled\":true,\"expectedRevision\":2}").andExpect(status().isOk())
+            .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.revision").value(3));
+        capabilities(MODULE_SWITCH,CLASS,date,OWNER).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json("{\"enabled\":true}",strict));
+        verify(MODULE_SWITCH,CLASS,date,OWNER,operation,selected).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json(exact,strict));
+        verify(MODULE_SWITCH,CLASS,date,OWNER,id(40),selected).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().json(unconfirmed(),strict));
+        assertThat(audits(MODULE_SWITCH,date)).isOne();
+        assertThat(count("reviewed_attendance_receipt",MODULE_SWITCH,date)).isOne();
+        assertThat(count("class_attendance",MODULE_SWITCH,date)).isOne();
+        assertThat(scalar("""
+            select count(*) from class_attendance where school_id='%s' and student_id='%s'
+                and session_date='%s' and status='PRESENT' and revision=1
+            """.formatted(MODULE_SWITCH,A,date))).isOne();
     }
 
     private ResultActions verify(UUID school,UUID cls,LocalDate date,String actor,UUID operation,String... marks)throws Exception{
