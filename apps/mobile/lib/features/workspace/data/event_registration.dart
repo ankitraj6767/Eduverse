@@ -406,6 +406,32 @@ extension EventRegistrationDirectory on SchoolDirectory {
       },
     );
     _eventProof(school, event);
+    if (child != null) {
+      void current() {
+        if (cancel?.isCancelled ?? false) throw _unavailable;
+        if (_session.phase != SessionPhase.signedIn ||
+            _session.protectedReadsSuspended) {
+          throw _forbidden;
+        }
+        _eventProof(school, event);
+      }
+
+      // A sibling link does not keep this selected child's receipt visible.
+      // Reuse the exact incoming roster cursor, including a null first page.
+      current();
+      final links = await _readLinkedChildren(
+        school,
+        after: child._before,
+        cancel: cancel,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      current();
+      if (links.familyAccess?._scope != _familyScope(school) ||
+          !links.children.any((row) => row._studentId == child._student)) {
+        throw const LinkedEventRegistrationUnavailable();
+      }
+    }
     return result;
   }
 

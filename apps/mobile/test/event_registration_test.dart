@@ -122,6 +122,17 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (response.requestOptions.path == childrenPath &&
+              response.headers.value('cache-control') == null) {
+            response.headers.set('Cache-Control', 'no-store');
+          }
+          handler.next(response);
+        },
+      ),
+    );
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -317,11 +328,19 @@ void main() {
       expect(result.state, EventSeatState.registered);
       expect(ReviewedEventRegistration.review(result), isNull);
       expect(ReviewedEventCancellation.review(result), isNull);
-      expect(
-        adapter.requests[adapter.requests.length - 2].queryParameters['after'],
-        child(50)['studentId'],
-      );
-      expect(adapter.requests.last.path, _linked(1, 51));
+      final trace = adapter.requests.skip(adapter.requests.length - 3).toList();
+      expect(trace.map((r) => r.path), [
+        childrenPath,
+        _linked(1, 51),
+        childrenPath,
+      ]);
+      for (final proof in [trace.first, trace.last]) {
+        expect(proof.queryParameters, {
+          'limit': 50,
+          'after': child(50)['studentId'],
+        });
+      }
+      expect(trace[1].queryParameters, isEmpty);
       linked = false;
       await expectLater(
         directory.eventRegistration(school, event, child: selected),
@@ -606,6 +625,50 @@ void main() {
       expect(find.text(_seatId(1)), findsNothing);
       expect(find.text('Review event registration'), findsNothing);
       expect(find.text('Review event cancellation'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'late child link loss with a retained sibling withholds the seat status',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      var unlinked = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap) return (200, _roles(own: false));
+        if (r.path == childrenPath) {
+          return (200, [if (!unlinked) child(1), child(2)]);
+        }
+        if (r.path == _linked(1, 1)) return pending.future;
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Linked child registration');
+      await tap(tester, 'Linked child 1', settle: false);
+      for (var i = 0;
+          i < 20 && adapter.requests.last.path != _linked(1, 1);
+          i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.requests.last.path, _linked(1, 1));
+      expect(find.text('Status: Registered'), findsNothing);
+      final before = adapter.requests.length;
+      unlinked = true;
+      pending.complete((200, _snapshot(registered: true, guardian: true)));
+      await tester.pumpAndSettle();
+      expect(find.text('Linked registration could not be verified'), findsOneWidget);
+      expect(find.text('Status: Registered'), findsNothing);
+      expect(find.text('No registration is recorded.'), findsNothing);
+      expect(find.text('Linked child 2'), findsNothing);
+      expect(find.text(_seatId(1)), findsNothing);
+      expect(find.text('Review event cancellation'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+        ('GET', childrenPath),
+      ]);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(adapter.requests.last.data, isNull);
+      expect(adapter.requests.where((r) => r.path == _linked(1, 1)), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _linked(1, 2)), isEmpty);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
