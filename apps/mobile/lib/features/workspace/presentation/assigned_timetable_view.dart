@@ -54,15 +54,51 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
           final start = locale.formatMediumDate(item.startsOn);
           final end = locale.formatMediumDate(item.endsOn);
           return Card(
-            child: ListTile(
-              leading: const Icon(Icons.calendar_month_outlined),
-              title: Text(item.label),
-              subtitle: Text('From $start to $end'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _selectAssignedTerm(item),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.calendar_month_outlined),
+                  title: Text(item.label),
+                  subtitle: Text('From $start to $end'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _selectAssignedTerm(item),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      _selectAssignedTerm(item, ownRegular: true),
+                  child: Text('My regular periods: ${item.label}'),
+                ),
+              ],
             ),
           );
         },
+      );
+    }
+    if (_showOwnRegularTimetable) {
+      return _AcademicBrowse<OwnRegularTimetablePeriod>(
+        key: ValueKey(('own-regular-periods', term, school, assigned, runtime)),
+        title: '${term.label}: my regular periods',
+        subtitle: 'Only your recurring periods for this class and term. '
+            'Times are local to the school. Dated closures and substitutions '
+            'are not included.',
+        empty: 'You have no recurring periods for this class and term.',
+        load: (cancel) => runtime.directory.currentOwnRegularTimetable(
+          school,
+          assigned,
+          term,
+          cancel: cancel,
+        ),
+        signOut: runtime.session.signOut,
+        row: (context, period) => Card(
+          child: ListTile(
+            title: Text(period.subjectLabel),
+            subtitle: Text(
+              '${_weekdays[period.weekday - 1]} · ${period.subjectCode} · '
+              '${period.startsAt} to ${period.endsAt}',
+            ),
+          ),
+        ),
       );
     }
     return _AssignedWeeklyTimetable(

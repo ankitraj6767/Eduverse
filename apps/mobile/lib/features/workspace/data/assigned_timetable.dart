@@ -122,6 +122,14 @@ class TimetablePeriod {
   }
 }
 
+typedef OwnRegularTimetablePeriod = ({
+  String subjectCode,
+  String subjectLabel,
+  int weekday,
+  String startsAt,
+  String endsAt,
+});
+
 extension AssignedTimetableDirectory on SchoolDirectory {
   _TimetableScope _timetableScope(
     SchoolMembership school,
@@ -165,6 +173,82 @@ extension AssignedTimetableDirectory on SchoolDirectory {
     cancel,
     () => assignedTimetableTerms(school, assigned, cancel: cancel),
   );
+
+  Future<List<OwnRegularTimetablePeriod>> currentOwnRegularTimetable(
+    SchoolMembership school,
+    AssignedClass assigned,
+    AssignedTimetableTerm term, {
+    required CancelToken cancel,
+  }) async {
+    final path = _assignedPath(school, assigned);
+    if (term._scope != _timetableScope(school, assigned)) throw _forbidden;
+    return _withCurrentTimetableAssignment<List<OwnRegularTimetablePeriod>>(
+      school,
+      assigned,
+      cancel,
+      () => _read<List<OwnRegularTimetablePeriod>>(
+        '$path/terms/${term._entityId}/my-regular-timetable',
+        cancel: cancel,
+        retryUnauthorized: false,
+        rawJsonByteLimit: 512 * 1024,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        parse: (data) {
+          if (data is! String) throw _invalid;
+          final body = jsonDecode(data);
+          if (body is! Map<String, Object?> ||
+              body.length != 7 ||
+              body['schoolId'] != school.id ||
+              body['yearId'] != assigned.yearId ||
+              body['classId'] != assigned.classId ||
+              body['termId'] != term._entityId ||
+              _date(body, 'termStartsOn') != term.startsOn ||
+              _date(body, 'termEndsOn') != term.endsOn) {
+            throw _invalid;
+          }
+          final rows = body['periods'];
+          if (rows is! List<Object?> ||
+              rows.length > _nativeTimetablePeriodLimit) {
+            throw _invalid;
+          }
+          final ids = <String>{};
+          final result = <OwnRegularTimetablePeriod>[];
+          String? previous;
+          for (final row in rows) {
+            if (row is! Map<String, Object?> || row.length != 6) throw _invalid;
+            final id = _id(row);
+            final code = _field(row, 'subjectCode', 24);
+            final label = _field(row, 'subjectLabel', 120);
+            final day = row['weekday'];
+            final start = _clock(row, 'startsAt');
+            final end = _clock(row, 'endsAt');
+            if (!_subjectCode.hasMatch(code) ||
+                day is! int ||
+                day < 1 ||
+                day > 7 ||
+                start.compareTo(end) >= 0 ||
+                !ids.add(id)) {
+              throw _invalid;
+            }
+            final order = '$day$start$id';
+            if (previous != null && order.compareTo(previous) <= 0) {
+              throw _invalid;
+            }
+            previous = order;
+            result.add((
+              subjectCode: code,
+              subjectLabel: label,
+              weekday: day,
+              startsAt: start,
+              endsAt: end,
+            ));
+          }
+          return List<OwnRegularTimetablePeriod>.unmodifiable(result);
+        },
+      ),
+    );
+  }
 
   /// My Classes may use only a currently listed assignment, not a separate
   /// school-wide grant. This is a pre/post display guard, not an atomic lease.
