@@ -4,8 +4,8 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../lib/academic-view';
 import {key} from '../../../../lib/auth';
 import {getOwnFollowUpCapability,listOwnFollowUps,readExactOwnFollowUp} from '../../../../lib/operational-follow-ups-api';
-import {FOLLOWUPS_PAGE,STAFF_FOLLOWUPS_OWN,followUpLabels,followUpPriorityLabels,followUpQuery,followUpState,followUpStateLabels,
-  followUpTerminal,ownFollowUpsPath,type FollowUpSelection} from '../../../../lib/operational-follow-ups-contracts';
+import {STAFF_FOLLOWUPS_OWN,currentFollowUpListOrigin,followUpLabels,followUpPriorityLabels,followUpQuery,followUpState,followUpStateLabels,
+  followUpTerminal,ownFollowUpsPath,selectFollowUpPage,type FollowUpListOrigin,type FollowUpSelection} from '../../../../lib/operational-follow-ups-contracts';
 import {openOwnFollowUp,sealOwnFollowUp} from '../../../../lib/operational-follow-ups-ticket';
 import {HomeworkFrame} from '../homework/frame';
 import {RevalidatePrivatePage} from '../my-report-cards/print-controls';
@@ -22,26 +22,31 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
   if(!query.success)notFound();
   const {school,token}=await signedSchool((await params).schoolId);
   if(!school.permissions.includes(STAFF_FOLLOWUPS_OWN))notFound();
-  const capability=await academicView(getOwnFollowUpCapability(token,school.id));
   const picked:FollowUpSelection|null=query.data.selection?await openOwnFollowUp(key(),token,school.id,query.data.selection):{screen:'list',state:'OPEN'};
+  const dueSelected=picked?.screen==='list'?!!picked.due:picked?.screen==='detail'&&!!picked.fromList?.due;
+  // Keep the existing capability read and validate the complete school-clock response for due views.
+  const capability=await academicView(getOwnFollowUpCapability(token,school.id,dueSelected));
   if(!picked||picked.screen==='create-review'||picked.screen==='transition-review')notFound();
   const sign=(choice:FollowUpSelection)=>sealOwnFollowUp(key(),token,school.id,choice);
   const link=async(choice:FollowUpSelection)=>ownFollowUpsPath(school.id,await sign(choice));
   const root=ownFollowUpsPath(school.id);
   const menu=await Promise.all(followUpState.options.map(async(state)=>({state,url:state==='OPEN'?root:await link({screen:'list',state})})));
   const createLink=await link({screen:'new'});
-  const cursor=picked.screen==='list'?picked.after:undefined;
-  const rows=picked.screen==='list'?await academicView(listOwnFollowUps(token,school.id,picked.state,cursor)):null;
-  const clipped=rows?.slice(0,FOLLOWUPS_PAGE)??[];
-  const links=picked.screen==='list'?await Promise.all(clipped.map(async(item)=>({
-    item,url:await link({screen:'detail',id:item.id,fromList:{state:picked.state,after:cursor}}),
+  const dueHome:FollowUpListOrigin={state:'OPEN',due:{schoolToday:capability.schoolToday,timezone:capability.timezone}};
+  const origin=picked.screen==='list'?currentFollowUpListOrigin(
+    {state:picked.state,after:picked.after,due:picked.due},capability):null;
+  if(picked.screen==='list'&&!origin)notFound();
+  const detailOrigin=picked.screen==='detail'&&picked.fromList?currentFollowUpListOrigin(picked.fromList,capability):null;
+  if(picked.screen==='detail'&&picked.fromList&&!detailOrigin)notFound();
+  const dueLink=await link({screen:'list',...dueHome});
+  const rows=origin?await academicView(listOwnFollowUps(token,school.id,origin.state,origin.after,!!origin.due)):null;
+  const page=origin&&rows?selectFollowUpPage(rows,origin):null;
+  const links=origin&&page?await Promise.all(page.items.map(async(item)=>({
+    item,url:await link({screen:'detail',id:item.id,fromList:origin}),
   }))):[];
-  const tail=clipped.at(-1);
-  const next=picked.screen==='list'&&rows&&rows.length>FOLLOWUPS_PAGE&&tail?await link({screen:'list',state:picked.state,
-    after:{afterDueOn:tail.dueOn,afterId:tail.id}}):null;
+  const next=origin&&page?.after?await link({screen:'list',...origin,after:page.after}):null;
   const exact=picked.screen==='detail'?await academicView(readExactOwnFollowUp(token,school.id,picked.id)):null;
-  const returnToList=exact&&picked.screen==='detail'&&picked.fromList
-    ? await link({screen:'list',...picked.fromList}) : null;
+  const returnToList=exact&&detailOrigin?await link({screen:'list',...detailOrigin}):null;
   const draft=picked.screen==='new'?await sign({screen:'create-review',operationId:randomUUID(),capability}):null;
   const controls=exact?.state==='OPEN'&&exact.revision===1?await Promise.all(followUpTerminal.options.map(async(state)=>({
     state,ticket:await sign({screen:'transition-review',id:exact.id,change:{expectedRevision:1,state}}),
@@ -53,18 +58,20 @@ export default async function MyOperationalFollowUps({params,searchParams}:{
     <p>Keep a private list of routine school follow-ups. No names, free text, messages or reminders are collected or sent. List state is not evidence of physical work.</p>
     <nav aria-label="My follow-up options" className={styles.options}>
       {menu.map(({state,url})=><a className="button secondary" key={state} href={url}
-        aria-current={picked.screen==='list'&&picked.state===state?'page':undefined}>{followUpStateLabels[state]} items</a>)}
+        aria-current={origin&&!origin.due&&origin.state===state?'page':undefined}>{followUpStateLabels[state]} items</a>)}
+      <a className="button secondary" href={dueLink} aria-current={origin?.due?'page':undefined}>Due today and overdue</a>
       <a className="button secondary" href={createLink} aria-current={picked.screen==='new'?'page':undefined}>New follow-up</a>
     </nav>
-    {picked.screen==='list'&&<section className="panel" aria-labelledby="own-follow-ups">
-      <h2 id="own-follow-ups">{followUpStateLabels[picked.state]} follow-ups</h2>
+    {origin&&<section className="panel" aria-labelledby="own-follow-ups">
+      <h2 id="own-follow-ups">{origin.due?'Due today and overdue':followUpStateLabels[origin.state]+' follow-ups'}</h2>
+      {origin.due&&<p>Open items due on or before <time dateTime={origin.due.schoolToday}>{origin.due.schoolToday}</time> ({origin.due.timezone}).</p>}
       {links.length?<ul className={styles.records} role="list">{links.map(({item,url})=><li key={url}>
         <div><a href={url}>{followUpLabels[item.kind]}</a>
           <p>Due <time dateTime={item.dueOn}>{item.dueOn}</time> · {followUpPriorityLabels[item.priority]} priority</p></div>
         <span>{followUpStateLabels[item.state]}</span>
-      </li>)}</ul>:<p>No follow-ups are available on this page.</p>}
-      {(cursor||next)&&<nav aria-label="Own follow-up pages" className="pagination">
-        {cursor&&<a href={menu.find(({state})=>state===picked.state)?.url??root}>First page</a>}
+      </li>)}</ul>:<p>{origin.due?'No open follow-ups are due on this page.':'No follow-ups are available on this page.'}</p>}
+      {(origin.after||next)&&<nav aria-label="Own follow-up pages" className="pagination">
+        {origin.after&&<a href={origin.due?dueLink:(menu.find(({state})=>state===origin.state)?.url??root)}>First page</a>}
         {next&&<a href={next}>Next page</a>}
       </nav>}
     </section>}

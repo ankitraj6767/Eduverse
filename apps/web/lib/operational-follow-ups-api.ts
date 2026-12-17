@@ -7,12 +7,18 @@ import {exactFollowUpPage,FOLLOWUPS_PAGE,followUpCapability,followUpCreate,follo
 
 const root=(school:string)=>'/api/v1/schools/'+followUpsSchool.parse(school)+'/staff-followups';
 const exact=(school:string,id:string)=>root(school)+'/mine/'+followUpId.parse(id);
-export async function getOwnFollowUpCapability(token:string,school:string){
-  return followUpCapability.parse(await(await response(root(school)+'/capabilities',token)).json());
+async function followUpRead(res:Response,complete:boolean){
+  if(complete&&(res.status!==200||res.headers.has('Content-Range')||
+    res.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'))
+    throw Error('Incomplete own follow-up read.');
+  return res.json();
 }
-export async function listOwnFollowUps(token:string,school:string,state:FollowUpState,after?:FollowUpCursor){
+export async function getOwnFollowUpCapability(token:string,school:string,complete=false){
+  return followUpCapability.parse(await followUpRead(await response(root(school)+'/capabilities',token),complete));
+}
+export async function listOwnFollowUps(token:string,school:string,state:FollowUpState,after?:FollowUpCursor,complete=false){
   const query=new URLSearchParams({state:followUpState.parse(state),limit:String(FOLLOWUPS_PAGE+1),...(after?followUpCursor.parse(after):{})});
-  const rows=followUpPage.parse(await(await response(root(school)+'/mine?'+query,token)).json());
+  const rows=followUpPage.parse(await followUpRead(await response(root(school)+'/mine?'+query,token),complete));
   if(!exactFollowUpPage(rows,state,after))throw Error('Unexpected own follow-ups cursor scope.');
   return rows;
 }
