@@ -31,11 +31,14 @@ export const invoiceIntegrityView=z.object({
   const scheduleUnverified=row.discrepancies.some(flag=>flag==='MISSING_ISSUED_LINES'||
     flag==='INVALID_LINE_SEQUENCE'||flag==='INVALID_LINE_SCHEDULE');
   if((row.scheduledThroughTodayMinor===null)!==scheduleUnverified)return false;
+  const invoice=BigInt(row.invoiceMinor),active=BigInt(row.activeRecordedMinor),reversed=BigInt(row.reversedMinor),gross=BigInt(row.grossRecordedMinor);
+  // Both findings are derived from these exact same statement totals, including in NEEDS_REVIEW.
+  // Do not infer the separate per-receipt maximum finding from aggregate amounts.
+  if(row.discrepancies.includes('RECEIPT_PARTITION_MISMATCH')!==(active+reversed!==gross)||
+    row.discrepancies.includes('ACTIVE_EXCEEDS_INVOICE')!==(active>invoice))return false;
   if(row.discrepancies.length>0)return row.status==='NEEDS_REVIEW'&&row.remainingMinor===null;
   if(row.status==='NEEDS_REVIEW'||row.currencyMinorDigits===null||row.scheduledThroughTodayMinor===null||row.remainingMinor===null)return false;
-  const invoice=BigInt(row.invoiceMinor),active=BigInt(row.activeRecordedMinor),reversed=BigInt(row.reversedMinor),gross=BigInt(row.grossRecordedMinor);
-  if(invoice<=0n||active+reversed!==gross||active>invoice||BigInt(row.remainingMinor)!==invoice-active||
-    BigInt(row.scheduledThroughTodayMinor)>invoice)return false;
+  if(invoice<=0n||BigInt(row.remainingMinor)!==invoice-active||BigInt(row.scheduledThroughTodayMinor)>invoice)return false;
   return row.status===(active===0n?'UNRECORDED':active===invoice?'FULLY_RECORDED':'PARTIALLY_RECORDED');
 });
 export type InvoiceIntegrityView=z.output<typeof invoiceIntegrityView>;

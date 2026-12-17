@@ -56,6 +56,30 @@ test('ledger-only review preserves an independently valid schedule and rejects a
   assert.equal(invoiceIntegrityView.safeParse({...reviewed,scheduledThroughTodayMinor:null}).success,false);
 });
 
+test('only native findings coherent with the same exact receipt totals survive review',()=>{
+  const review={...full,status:'NEEDS_REVIEW',remainingMinor:null};
+  const partition='RECEIPT_PARTITION_MISMATCH',exceeds='ACTIVE_EXCEEDS_INVOICE';
+  const grossHigher='90071992547409930000000000000001',activeHigher='9007199254740994';
+  const separate='RECEIPT_EXCEEDS_INVOICE';
+  for(const row of [
+    {...review,discrepancies:[partition]},
+    {...review,discrepancies:[exceeds]},
+    {...review,grossRecordedMinor:grossHigher,discrepancies:[separate]},
+    {...review,activeRecordedMinor:activeHigher,grossRecordedMinor:grossHigher,discrepancies:[separate]},
+    {...review,activeRecordedMinor:activeHigher,discrepancies:[exceeds]},
+    {...review,activeRecordedMinor:activeHigher,discrepancies:[partition]},
+  ])assert.equal(invoiceIntegrityView.safeParse(row).success,false);
+  for(const row of [
+    {...review,discrepancies:[separate]},
+    {...review,grossRecordedMinor:grossHigher,discrepancies:[partition]},
+    {...review,activeRecordedMinor:activeHigher,grossRecordedMinor:grossHigher,discrepancies:[exceeds]},
+    {...review,activeRecordedMinor:activeHigher,grossRecordedMinor:grossHigher,discrepancies:[exceeds,separate]},
+    {...review,activeRecordedMinor:activeHigher,discrepancies:[partition,exceeds]},
+    // Missing lines can produce an actual zero issued total in the native review snapshot.
+    {...review,invoiceMinor:'0',scheduledThroughTodayMinor:null,discrepancies:['MISSING_ISSUED_LINES',exceeds,separate]},
+  ])assert.equal(invoiceIntegrityView.safeParse(row).success,true);
+});
+
 const web=fileURLToPath(new URL('../',import.meta.url));
 const external=createRequire(import.meta.url);
 const school='a509f140-6adf-4a60-ae2d-84a2f6416037', invoice='55f6d177-2c8c-45c6-a62d-27aa88f92182';
@@ -195,4 +219,26 @@ test('reconciling this invoice preserves the exact originating receipt page thro
   const denied=routeFixture({status:404});
   await assert.rejects(denied.render(after),/Synthetic 404/);
   assert.deepEqual(denied.calls,[membershipApi,integrityApi]);
+});
+
+test('contradictory receipt review evidence exposes no amounts and preserves exact receipt navigation',async()=>{
+  const after='77b668fb-afca-46e8-9193-565a95328e03';
+  const review={...full,status:'NEEDS_REVIEW',remainingMinor:null,discrepancies:['ACTIVE_EXCEEDS_INVOICE']};
+  for(const row of [review,{...review,discrepancies:['RECEIPT_EXCEEDS_INVOICE'],activeRecordedMinor:'9007199254740994',
+    grossRecordedMinor:'90071992547409930000000000000001'}]){
+    const fixture=routeFixture({row});
+    const html=await fixture.render(after);
+    assert.match(html,/Integrity information unavailable/);
+    assert.doesNotMatch(html,/Ledger amounts|Needs review|9007199254740993|Active recorded amounts exceed/);
+    assert.ok(html.includes('href="'+invoicePath+'/recorded-payments?after='+after+'">Back to the recorded payments page'));
+    assert.deepEqual(fixture.calls,[membershipApi,integrityApi]);
+  }
+
+  const coherent=routeFixture({row:{...review,activeRecordedMinor:'9007199254740994',
+    grossRecordedMinor:'90071992547409930000000000000001'}});
+  const html=await coherent.render(after);
+  assert.match(html,/Needs review/);
+  assert.match(html,/Active recorded amounts exceed the invoice amount/);
+  assert.match(html,/<dt>Amount not recorded against this invoice<\/dt><dd>Unavailable<\/dd>/);
+  assert.deepEqual(coherent.calls,[membershipApi,integrityApi]);
 });
