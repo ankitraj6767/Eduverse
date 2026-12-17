@@ -178,7 +178,7 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
         {adjacent.next&&<a className="button secondary" href={memberTransportTripUrl(school.id,view,selection,adjacent.next)}>
           Next school date: {adjacent.next}
         </a>}
-      </nav>
+      </nav>}
       {result.kind === 'unavailable' ? <p role="status">Trip history is unavailable right now. Try the same date again later.</p> : result.rows.length ?
         <>
           {result.rows.length === MEMBER_TRIP_LIMIT && <p className="hint">Showing up to 100 records for this date.</p>}
