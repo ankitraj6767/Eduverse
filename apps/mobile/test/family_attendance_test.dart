@@ -300,7 +300,7 @@ void main() {
           if (cacheControl case final policy?) {
             response.headers.set('Cache-Control', policy);
           } else {
-            response.headers.remove('cache-control');
+            response.headers.removeAll('cache-control');
           }
           final body = response.data as ResponseBody;
           response.data = ResponseBody(
