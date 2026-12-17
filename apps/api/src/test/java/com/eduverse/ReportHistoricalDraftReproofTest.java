@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -36,6 +37,8 @@ class ReportHistoricalDraftReproofTest {
     private static final String AUTHOR="report-history-fixture-author", READER="report-history-fixture-assigned-reader",
         REVIEWER="report-history-fixture-approver", PUBLISHER="report-history-fixture-publisher";
     private static final String FIRST="Original synthetic note", SECOND="Replacement synthetic note", PEER="Other section synthetic note";
+    private static final String PRINCIPAL_AUTHOR="report-history-fixture-principal-author", GUARDIAN="report-history-fixture-note-guardian";
+    private static final String PRINCIPAL_NOTE="Original synthetic principal note\nअच्छा काम";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
 
@@ -85,6 +88,94 @@ class ReportHistoricalDraftReproofTest {
         assertExact(report,cardId,2,SECOND);
         request(get(report).param("version","3"),READER,null).andExpect(status().isNotFound());
         assertThat(reportsAndAudit(fixture)).isEqualTo(before);
+    }
+
+    @Test
+    void teacherDraftPreservesPrincipalNoteWithoutChangingReleasedSnapshotUntilIndependentRelease()throws Exception{
+        var fixture=seed();
+        var firstTemplate=id();
+        var secondTemplate=id();
+        seedPrincipalNoteWorkflow(fixture,firstTemplate,secondTemplate);
+
+        String report=fixture.path(fixture.learner());
+        String family="/api/v1/schools/"+fixture.school()+"/academic-years/"+fixture.year()+"/terms/"+fixture.term()
+            +"/my-report-card/children/"+fixture.learner()+"/exact";
+        var initial=request(put(report),PRINCIPAL_AUTHOR,noteDraft(firstTemplate,0,FIRST,PRINCIPAL_NOTE))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.content.teacherRemarks").value(FIRST))
+            .andExpect(jsonPath("$.content.principalRemarks").value(PRINCIPAL_NOTE));
+        String card=UUID.fromString(json.readTree(initial.andReturn().getResponse().getContentAsString()).path("id").asText())
+            .toString();
+        assertReviewResponse(transition(report,REVIEWER,"APPROVE",0,1),card,1,1,1,null);
+        assertReviewResponse(transition(report,PUBLISHER,"RELEASE",1,1),card,1,2,1,1);
+        var original=familyNote(family,card,1,FIRST);
+        var before=reportsAndAudit(fixture);
+
+        // Only a principal-capable drafter can change the note; a teacher cannot drop its section either.
+        request(put(report),AUTHOR,noteDraft(secondTemplate,1,SECOND,"Not an authorized principal note"))
+            .andExpect(status().isForbidden());
+        request(put(report),AUTHOR,noteDraft(fixture.template(),1,SECOND,null))
+            .andExpect(status().isForbidden());
+        assertThat(reportsAndAudit(fixture)).isEqualTo(before);
+        assertReview(report,REVIEWER,card,1,2,1,1);
+
+        request(put(report),AUTHOR,noteDraft(secondTemplate,1,SECOND,null)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(card)).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.templateId").value(secondTemplate.toString()))
+            .andExpect(jsonPath("$.content.teacherRemarks").value(SECOND))
+            .andExpect(jsonPath("$.content.principalRemarks").value(PRINCIPAL_NOTE));
+        assertThat(familyNote(family,card,1,FIRST)).isEqualTo(original);
+        request(familyNoteRequest(family,card,2),GUARDIAN,null).andExpect(status().isNotFound());
+        assertReviewResponse(transition(report,REVIEWER,"APPROVE",2,2),card,2,3,2,1);
+        assertThat(familyNote(family,card,1,FIRST)).isEqualTo(original);
+        request(familyNoteRequest(family,card,2),GUARDIAN,null).andExpect(status().isNotFound());
+
+        assertReviewResponse(transition(report,PUBLISHER,"RELEASE",3,2),card,2,4,2,2);
+        familyNote(family,card,2,SECOND);
+        request(familyNoteRequest(family,card,1),GUARDIAN,null).andExpect(status().isNotFound());
+        request(get(report).param("version","1"),READER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(card)).andExpect(jsonPath("$.version").value(1))
+            .andExpect(jsonPath("$.templateId").value(firstTemplate.toString()))
+            .andExpect(jsonPath("$.content.teacherRemarks").value(FIRST))
+            .andExpect(jsonPath("$.content.principalRemarks").value(PRINCIPAL_NOTE));
+    }
+
+    private String noteDraft(UUID template,int before,String teacher,String principal)throws Exception{
+        var body=json.createObjectNode().put("templateId",template.toString()).put("expectedRevision",before)
+            .put("teacherRemarks",teacher);
+        if(principal!=null)body.put("principalRemarks",principal);
+        return json.writeValueAsString(body);
+    }
+
+    private static MockHttpServletRequestBuilder familyNoteRequest(String path,String card,int version){
+        return get(path).header("X-Eduverse-Report-Cursor",card)
+            .header("X-Eduverse-Report-Version",Integer.toString(version));
+    }
+
+    private JsonNode familyNote(String path,String card,int version,String teacher)throws Exception{
+        return json.readTree(request(familyNoteRequest(path,card,version),GUARDIAN,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(version)).andExpect(jsonPath("$.teacherRemarks").value(teacher))
+            .andExpect(jsonPath("$.principalRemarks").value(PRINCIPAL_NOTE))
+            .andReturn().getResponse().getContentAsString());
+    }
+
+    private static void seedPrincipalNoteWorkflow(Fixture f,UUID first,UUID second)throws Exception{
+        try(var c=db();var s=c.createStatement()){
+            grant(s,f.school(),PRINCIPAL_AUTHOR,id(),"academics.manage","reports.cards.draft","reports.cards.approve");
+            s.execute("""
+                insert into school_membership(school_id,subject) values('%1$s','%5$s');
+                insert into guardian_relationship(school_id,student_id,subject) values('%1$s','%2$s','%5$s');
+                insert into report_card_template(school_id,id,template_key,label,version) values
+                    ('%1$s','%3$s','note-lineage','Synthetic principal note template',1),
+                    ('%1$s','%4$s','note-lineage','Synthetic revised principal note template',2);
+                insert into report_card_template_section(school_id,template_id,position,section_key,heading) values
+                    ('%1$s','%3$s',1,'TEACHER_REMARKS','Teacher note'),
+                    ('%1$s','%3$s',2,'PRINCIPAL_REMARKS','Principal note'),
+                    ('%1$s','%4$s',1,'TEACHER_REMARKS','Teacher note'),
+                    ('%1$s','%4$s',2,'PRINCIPAL_REMARKS','Principal note');
+                """.formatted(f.school(),f.learner(),first,second,GUARDIAN));
+        }
     }
 
     private void denialAfterRealWait(Fixture f,String report,String version)throws Exception{
