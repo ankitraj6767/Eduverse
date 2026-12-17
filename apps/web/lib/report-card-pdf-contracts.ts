@@ -28,6 +28,20 @@ export function isPrivatePdfNavigation(headers: Headers, origin: string) {
   return site === 'same-origin' || suppliedOrigin === origin || !!referer;
 }
 
+const privatePdfCacheDirectives = new Set(['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate']);
+
+export function hasExactPrivatePdfCacheControl(headers: Headers) {
+  const directives = headers.get('cache-control')?.split(',').map(part => part.trim().toLowerCase()) ?? [];
+  const distinct = new Set(directives);
+  return distinct.has('no-store') && distinct.size === directives.length &&
+    directives.every(directive => privatePdfCacheDirectives.has(directive));
+}
+
+export function isWholePrivateReportPdf(response: Pick<Response, 'status' | 'headers'>) {
+  return response.status === 200 && response.headers.get('content-type') === 'application/pdf' &&
+    !response.headers.has('content-range') && hasExactPrivatePdfCacheControl(response.headers);
+}
+
 export function looksLikeReportPdf(bytes: Uint8Array) {
   if (bytes.byteLength < 16 || bytes.byteLength > MAX_REPORT_PDF_BYTES) return false;
   const prefix = String.fromCharCode(...bytes.subarray(0, 9));
