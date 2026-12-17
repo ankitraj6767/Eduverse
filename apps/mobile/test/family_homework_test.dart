@@ -40,6 +40,18 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          if (response.requestOptions.path == _homework &&
+              response.requestOptions.queryParameters['limit'] == 1 &&
+              response.headers.value('cache-control') == null) {
+            response.headers.set('Cache-Control', 'no-store');
+          }
+          handler.next(response);
+        },
+      ),
+    );
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -297,6 +309,70 @@ void main() {
   });
 
   testWidgets(
+    'opening a removed assignment never displays old or next-row instructions',
+    (tester) async {
+      const otherInstructions = 'Synthetic instructions on another row';
+      const nextInstructions = 'Newly verified exact instructions';
+      final pending = Completer<(int, Object?)>();
+      var laterOpen = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _homework && r.queryParameters['limit'] == 1) {
+          if (!laterOpen) return pending.future;
+          return (200, [{..._assignment(1), 'instructions': nextInstructions}]);
+        }
+        return switch (r.path) {
+          _memberships => (200, [activeMember]),
+          childrenPath => (200, [child(1), child(2)]),
+          _homework => (200, [_assignment(1)]),
+          _ => (403, null),
+        };
+      });
+      await openChildren(tester, adapter);
+      await openHomework(tester);
+      final title = find.text('Plant growth exercise 1').hitTestable();
+      expect(find.text(_instructions), findsNothing);
+      final before = adapter.requests.length;
+      await tester.tap(title);
+      for (var i = 0; i < 15 && adapter.requests.length == before; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(adapter.requests, hasLength(before + 1));
+      expect(find.text(_instructions), findsNothing);
+      pending.complete((
+        200,
+        [{..._assignment(2), 'instructions': otherInstructions}],
+      ));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Instructions could not be verified for this assignment.'),
+        findsOneWidget,
+      );
+      expect(find.text(_instructions), findsNothing);
+      expect(find.text(otherInstructions), findsNothing);
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      laterOpen = true;
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(find.text(nextInstructions), findsOneWidget);
+      expect(find.text(_instructions), findsNothing);
+      expect(find.text(otherInstructions), findsNothing);
+      expect(adapter.requests, hasLength(before + 2));
+      for (final request in adapter.requests.skip(before)) {
+        expect(request.method, 'GET');
+        expect(request.path, _homework);
+        expect(request.data, isNull);
+        expect(request.queryParameters, {
+          'limit': 1,
+          'after': _assignment(0)['id'],
+        });
+      }
+    },
+  );
+
+  testWidgets(
     'expanded plain text, due dates and access revocation at large text',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -341,7 +417,12 @@ void main() {
         _memberships,
         childrenPath,
         _homework,
+        _homework,
       ]);
+      expect(adapter.requests.last.queryParameters, {
+        'limit': 1,
+        'after': _assignment(0)['id'],
+      });
       revoked = true;
       final refresh = find.text('Refresh homework').hitTestable();
       await tester.scrollUntilVisible(refresh, -130);
