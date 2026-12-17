@@ -1,6 +1,7 @@
 'use client';
 
-import { useActionState, useState, useSyncExternalStore } from 'react';
+import { createContext, useActionState, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore,
+  type MouseEvent, type ReactNode } from 'react';
 import {
   MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
@@ -13,6 +14,23 @@ const subscribe = () => () => {};
 const client = () => true;
 const server = () => false;
 const needsReload = (kind: MarkActionReply['kind']) => kind === 'conflict' || kind === 'unconfirmed' || kind === 'access-unavailable';
+
+type MarkNavigationCheck={current:(()=>boolean)|null};
+const MarkNavigationContext=createContext<MarkNavigationCheck|null>(null);
+
+export function ExamMarksRosterNavigation({className,children}:{className:string;children:ReactNode}){
+  const check=useRef<MarkNavigationCheck['current']>(null);
+  const guard=(event:MouseEvent<HTMLDivElement>)=>{
+    // Only ordinary same-page link activation can discard this editor. Do not
+    // intercept opening a new tab, history, external links, or other controls.
+    if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    const link=(event.target as Element).closest?.('a[data-exam-marks-roster-navigation]');
+    if(link&&event.currentTarget.contains(link)&&check.current&&!check.current())event.preventDefault();
+  };
+  return <MarkNavigationContext.Provider value={check}>
+    <div className={className} onClickCapture={guard}>{children}</div>
+  </MarkNavigationContext.Provider>;
+}
 
 function Feedback({ state, confirmedRefresh = false }: { state: MarkActionReply; confirmedRefresh?: boolean }) {
   return <>{state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
@@ -115,9 +133,6 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
       (request==='APPROVE'||request==='RELEASE')?decisionChecks?.[request]:undefined;
     return exactCheck?{...reply,decisionCheck:exactCheck}:reply;
   }, { kind: 'idle' });
-  // The loaded mark is no longer a trustworthy edit basis after an access
-  // refusal. Reopen this exact exam/learner using the current server checks.
-  if (state.kind === 'access-unavailable') return <div className={styles.form}><Feedback state={state} /></div>;
   const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
   const blocked = !ready || pending || needsReload(state.kind) || maxed;
   const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER);
@@ -144,11 +159,17 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
     ? controls.find(({ action, version }) => action === transition.action && version === transition.version)
     : undefined;
   const navigationBlocked = !ready || pending || needsReload(state.kind);
-  const go = (href?: string) => {
-    if (!href || navigationBlocked) return;
-    if ((editedScope === transitionScope || chosen) && !window.confirm('Leave this mark without saving your changes?')) return;
-    window.location.assign(href);
-  };
+  const canLeave=()=>!navigationBlocked&&
+    (!(editedScope===transitionScope||chosen)||window.confirm('Leave this mark without saving your changes?'));
+  const rosterNavigation=useContext(MarkNavigationContext);
+  useLayoutEffect(()=>{
+    if(!rosterNavigation)return;
+    rosterNavigation.current=canLeave;
+    return ()=>{if(rosterNavigation.current===canLeave)rosterNavigation.current=null;};
+  });
+  const go=(href?:string)=>{if(href&&canLeave())window.location.assign(href);};
+  // An access refusal requires rechecking this exact mark before another selection.
+  if(state.kind==='access-unavailable')return <div className={styles.form}><Feedback state={state} /></div>;
   return <div className={styles.form}>
     {(adjacent?.previous || adjacent?.next) && <nav className={styles.actions} aria-label="Adjacent students on this roster page">
       {adjacent.previous && <button className="button secondary" type="button" disabled={navigationBlocked}

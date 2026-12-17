@@ -53,7 +53,36 @@ test('exam markers see only assigned exams and exact roster; policy managers do 
   const form = page.getByRole('form', { name: 'Record private exam mark' });
   await expect(form).toBeVisible();
   await expect(page.getByRole('form', { name: 'Approve, release or withdraw exam mark' })).toHaveCount(0);
-  await form.getByLabel('Mark status').selectOption('ABSENT');
+  const status = form.getByLabel('Mark status');
+  const points = form.getByLabel('Points');
+  await expect(status).toBeEnabled();
+  const priorStatus = await status.inputValue();
+  const priorPoints = priorStatus === 'SCORED' ? await points.inputValue() : null;
+  await status.selectOption('SCORED');
+  const draftPoints = priorPoints === '6.25' ? '6.20' : '6.25';
+  await points.fill(draftPoints);
+  const leave = page.getByRole('link', { name: 'Choose another exam' });
+  const dismissed = page.waitForEvent('dialog').then(async dialog => {
+    const text = dialog.message();
+    await dialog.dismiss();
+    expect(text).toBe('Leave this mark without saving your changes?');
+  });
+  await Promise.all([dismissed, leave.click()]);
+  await expect(page).toHaveURL(marksUrl(teacher, teacherExam, mainStudent));
+  await expect(points).toHaveValue(draftPoints);
+  const accepted = page.waitForEvent('dialog').then(async dialog => {
+    const text = dialog.message();
+    await dialog.accept();
+    expect(text).toBe('Leave this mark without saving your changes?');
+  });
+  await Promise.all([accepted, leave.click()]);
+  await expect(page).toHaveURL(marksUrl(teacher));
+  await page.getByRole('link', { name: 'Open marks for Fixture Assigned Marking' }).click();
+  await page.getByRole('link', { name: 'Review mark for ' + name }).click();
+  await expect(status).toHaveValue(priorStatus);
+  if (priorPoints !== null) await expect(points).toHaveValue(priorPoints);
+  else await expect(points).toHaveCount(0);
+  await status.selectOption('ABSENT');
   await expect(form.getByLabel('Points')).toHaveCount(0);
   await form.getByRole('button', { name: 'Save private mark' }).click();
   await expect(page.getByText('Current version 1:', { exact: true })).toBeVisible();
