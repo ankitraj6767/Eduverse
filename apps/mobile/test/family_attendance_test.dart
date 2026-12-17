@@ -57,6 +57,17 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        final request = response.requestOptions;
+        if ((request.path == _mine ||
+                request.path.startsWith('$_mine/children/')) &&
+            request.queryParameters['limit'] == 1) {
+          response.headers.set('Cache-Control', 'no-store');
+        }
+        handler.next(response);
+      }),
+    );
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -269,6 +280,96 @@ void main() {
       });
     },
   );
+
+  test('own and linked point responses require exact no-store before reading a mark', () async {
+    final adapter = DirectoryAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final own = await directory.familyAttendance(school, range);
+    final child = (await directory.attendanceChildren(school)).children.first;
+    final linked = await directory.familyAttendance(school, range, child: child);
+    final ownPoint = own.records.single.ownPoint!;
+    final linkedPoint = linked.records.single.linkedPoint!;
+    var readChunks = 0;
+    String? cacheControl;
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        final request = response.requestOptions;
+        if ((request.path == _mine || request.path == _linked) &&
+            request.queryParameters['limit'] == 1) {
+          if (cacheControl case final policy?) {
+            response.headers.set('Cache-Control', policy);
+          } else {
+            response.headers.remove('cache-control');
+          }
+          final body = response.data as ResponseBody;
+          response.data = ResponseBody(
+            body.stream.map((chunk) {
+              readChunks++;
+              return chunk;
+            }),
+            body.statusCode,
+            headers: body.headers,
+          );
+        }
+        handler.next(response);
+      }),
+    );
+
+    for (final policy in [
+      null,
+      'public, no-store',
+      'private, no-store',
+      'max-age=1',
+    ]) {
+      cacheControl = policy;
+      final beforeOwn = adapter.requests.length;
+      await expectLater(
+        directory.ownAttendancePoint(school, ownPoint),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.skip(beforeOwn).map((r) => r.path), [
+        _student,
+        _mine,
+      ]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
+      final beforeLinked = adapter.requests.length;
+      await expectLater(
+        directory.linkedAttendancePoint(school, child, linkedPoint),
+        failure(DirectoryFailureKind.invalidResponse),
+      );
+      expect(adapter.requests.skip(beforeLinked).map((r) => r.path), [
+        childrenPath,
+        _linked,
+      ]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
+      expect(readChunks, 0);
+    }
+
+    cacheControl = 'no-store';
+    expect(
+      (await directory.ownAttendancePoint(school, ownPoint))?.status,
+      AttendanceStatus.late,
+    );
+    final beforeLinked = adapter.requests.length;
+    final confirmed = await directory.linkedAttendancePoint(
+      school,
+      child,
+      linkedPoint,
+    );
+    expect(confirmed.mark?.status, AttendanceStatus.excused);
+    expect(confirmed.verifiedChildName, 'Linked child 1');
+    expect(adapter.requests.skip(beforeLinked).map((r) => r.path), [
+      childrenPath,
+      _linked,
+      childrenPath,
+    ]);
+    expect(readChunks, greaterThan(0));
+    expect(
+      adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+      isTrue,
+    );
+  });
 
   test('point denies missing own linkage and partial envelopes', () async {
     var proofStatus = 200;
