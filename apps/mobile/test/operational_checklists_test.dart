@@ -493,15 +493,11 @@ void main() {
           DateTime.utc(2028, 2, 28),
           cancel: CancelToken(),
         ),
-        throwsA(
-          failure(
-            switch (fault) {
-              'permission loss' => DirectoryFailureKind.forbidden,
-              'day rollover' => DirectoryFailureKind.invalidDate,
-              _ => DirectoryFailureKind.invalidResponse,
-            },
-          ),
-        ),
+        failure(switch (fault) {
+          'permission loss' => DirectoryFailureKind.forbidden,
+          'day rollover' => DirectoryFailureKind.invalidDate,
+          _ => DirectoryFailureKind.invalidResponse,
+        }),
       );
       expect(adapter.requests, hasLength(before));
       expect(observing.requests.map((r) => (r.method, r.path)), [
