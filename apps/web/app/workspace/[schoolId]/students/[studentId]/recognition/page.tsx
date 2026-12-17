@@ -4,6 +4,7 @@ import {academicView} from '../../../../../../lib/academic-view';
 import {readRecognitionDraftContext,readRecognitionList} from '../../../../../../lib/staff-recognition-api';
 import {knownRecognitionPath,RECOGNITION_PAGE,recognitionId,recognitionKindLabel,recognitionScope,recognitionStateLabel,recognitionTransitions,
   staffRecognitionPath} from '../../../../../../lib/staff-recognition-contracts';
+import {approvedSportsPath} from '../../../../../../lib/staff-approved-sports';
 import {STUDENT_READ} from '../../../../../../lib/student-record-contracts';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
@@ -30,6 +31,7 @@ export default async function StudentRecognition({params,searchParams}:{
     <p>A different staff member reviews the draft. A third distinct staff member must release it privately. Nothing is sent outside Eduverse.</p>
     <p><a href={knownRecognitionPath(school.id)}>Open another known student</a>
       {school.permissions.includes(STUDENT_READ)&&<> · <a href={'/workspace/'+school.id+'/students/'+scope.data.studentId}>Back to the student record</a></>}</p>
+    {grants.canRead&&grants.canPublish&&<p><a href={approvedSportsPath(scope.data)}>Find approved sports achievements</a></p>}
     {grants.canRead&&<section className="panel" aria-labelledby="student-honours">
       <h2 id="student-honours">Recognition for this exact student</h2>
       {visible.length?<ul className={styles.items}>{visible.map(row=><li className={styles.item} key={row.id}>
