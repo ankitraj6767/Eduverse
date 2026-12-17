@@ -24,6 +24,17 @@ export type MemberTripWindow = z.output<typeof memberTripWindow>;
 export function withinMemberTripWindow(window: MemberTripWindow, day: string) {
   return day >= window.earliestDay && day <= window.schoolToday;
 }
+export function adjacentMemberTripDays(window: MemberTripWindow, day: string) {
+  const current=calendarDay.safeParse(day);
+  if(!current.success||!withinMemberTripWindow(window,current.data))return {previous:null,next:null};
+  // UTC is only a civil-date arithmetic surrogate, not a transport timezone.
+  const midnight=Date.parse(current.data+'T00:00:00Z');
+  const step=(offset:-1|1)=>new Date(midnight+offset*86_400_000).toISOString().slice(0,10);
+  return {
+    previous:current.data>window.earliestDay?step(-1):null,
+    next:current.data<window.schoolToday?step(1):null,
+  };
+}
 export const MEMBER_TRIP_LIMIT = 100;
 export const memberTransportTrips = z.array(privateTransportTrip).max(MEMBER_TRIP_LIMIT);
 export type MemberTransportTrip = z.output<typeof privateTransportTrip>;

@@ -10,7 +10,7 @@ import { calendarDay } from '../lib/calendar-event-contracts.ts';
 import { schoolIdSchema } from '../lib/contracts.ts';
 import { CHILD_PAGE_SIZE } from '../lib/guardian-contracts.ts';
 import { memberTransportUrl } from '../lib/member-transport-contracts.ts';
-import { MEMBER_TRIP_LIMIT, memberTransportTripUrl } from '../lib/member-transport-trip-contracts.ts';
+import { adjacentMemberTripDays, MEMBER_TRIP_LIMIT, memberTransportTripUrl } from '../lib/member-transport-trip-contracts.ts';
 import type { TransportTripResult } from '../lib/member-transport-trip-api.ts';
 import { memberTransportTripQuery, memberTripWindow, withinMemberTripWindow, privateTransportTrip,
   exactTransportTripDay, memberTransportTrips } from '../lib/member-transport-trip-contracts.ts';
@@ -37,6 +37,15 @@ test('only exact day rows and authoritative 31-day windows validate', () => {
   assert.ok(!privateTransportTrip.safeParse({ ...row, state: 'READY' }).success);
   assert.ok(!memberTransportTrips.safeParse(Array.from({ length: 101 }, () => row)).success);
 });
+test('adjacent trips use civil days within the authoritative school window', () => {
+  const window = memberTripWindow.parse({ schoolToday: '2024-03-02', earliestDay: '2024-01-31', timezone: 'Asia/Kolkata' });
+  assert.deepEqual(adjacentMemberTripDays(window,'2024-02-29'),{previous:'2024-02-28',next:'2024-03-01'});
+  assert.deepEqual(adjacentMemberTripDays(window,'2024-01-31'),{previous:null,next:'2024-02-01'});
+  assert.deepEqual(adjacentMemberTripDays(window,'2024-03-02'),{previous:'2024-03-01',next:null});
+  for(const day of ['2024-02-30','2024-03-03','2024-01-30',''])
+    assert.deepEqual(adjacentMemberTripDays(window,day),{previous:null,next:null});
+});
+
 test('opaque history scopes reject raw IDs and cannot be replayed as a different school, account, or feature', async () => {
   const key = Buffer.alloc(32, 193), token = 'local synthetic account';
   const ticket = await sealTransportTripSelection(key, token, school, { kind: 'child', studentId: child, after: other });
@@ -130,7 +139,7 @@ test('an explicit own trip date only confirms records or an empty day after a fr
             return scenario.result;
           },
         },
-        [prefix + 'member-transport-trip-contracts']: { MEMBER_TRIP_LIMIT, memberTransportTripQuery, memberTransportTripUrl, withinMemberTripWindow },
+        [prefix + 'member-transport-trip-contracts']: { adjacentMemberTripDays, MEMBER_TRIP_LIMIT, memberTransportTripQuery, memberTransportTripUrl, withinMemberTripWindow },
         [prefix + 'member-transport-trip-ticket']: { openTransportTripSelection, sealTransportTripSelection },
         [prefix + 'student-homework-api']: { ownStudent: async (t: string, s: string) => {
           calls.push(['own', t, s]);
@@ -152,6 +161,11 @@ test('an explicit own trip date only confirms records or an empty day after a fr
       if (scenario.result.kind === 'unavailable' || scenario.capabilityStatus || scenario.ownerStatus) {
         assert.doesNotMatch(html, /Old recorded stop|No recorded trips were found/);
         assert.ok(html.includes('name="view" value="self"') && html.includes('value="' + day + '"'));
+        assert.doesNotMatch(html,/Adjacent recorded trip dates/);
+      } else {
+        assert.match(html,/Adjacent recorded trip dates/);
+        for(const day of ['2024-02-27','2024-02-29'])
+          assert.ok(html.includes('href="'+memberTransportTripUrl(school,'self',undefined,day).replaceAll('&','&amp;')+'"'));
       }
     }
     assert.deepEqual(calls, [

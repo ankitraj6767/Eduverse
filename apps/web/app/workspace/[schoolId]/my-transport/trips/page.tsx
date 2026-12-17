@@ -10,7 +10,7 @@ import { memberTransportEnabled } from '../../../../../lib/member-transport-api'
 import { memberTransportUrl } from '../../../../../lib/member-transport-contracts';
 import { sealTransportSelection } from '../../../../../lib/member-transport-ticket';
 import { readMemberTransportTrips, readMemberTripWindow } from '../../../../../lib/member-transport-trip-api';
-import { MEMBER_TRIP_LIMIT, memberTransportTripQuery, memberTransportTripUrl, withinMemberTripWindow } from '../../../../../lib/member-transport-trip-contracts';
+import { adjacentMemberTripDays, MEMBER_TRIP_LIMIT, memberTransportTripQuery, memberTransportTripUrl, withinMemberTripWindow } from '../../../../../lib/member-transport-trip-contracts';
 import { openTransportTripSelection, sealTransportTripSelection } from '../../../../../lib/member-transport-trip-ticket';
 import { ownStudent } from '../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../homework/frame';
@@ -127,6 +127,9 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     </HomeworkFrame>;
   }
 
+  // Adjacent dates keep this exact audience selection and are read only when clicked.
+  const adjacent=view&&window&&date.success&&result?.kind==='records'
+    ? adjacentMemberTripDays(window,date.data):null;
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school portal" title="Recorded transport trips">
     <RevalidatePrivatePage />
     <p><a href={stopPath}>{selected ? 'Current transport stop for this child' : 'Back to my transport stop'}</a></p>
@@ -168,6 +171,14 @@ export default async function RecordedTransportTrips({ params, searchParams }: {
     </section>}
     {result && result.kind !== 'invalid-day' && date.success && <section className="panel" aria-labelledby="trip-results">
       <h2 id="trip-results">Recorded trips for <time dateTime={date.data}>{date.data}</time></h2>
+      {view&&adjacent&&(adjacent.previous||adjacent.next)&&<nav className="workspace-tools" aria-label="Adjacent recorded trip dates">
+        {adjacent.previous&&<a className="button secondary" href={memberTransportTripUrl(school.id,view,selection,adjacent.previous)}>
+          Previous school date: {adjacent.previous}
+        </a>}
+        {adjacent.next&&<a className="button secondary" href={memberTransportTripUrl(school.id,view,selection,adjacent.next)}>
+          Next school date: {adjacent.next}
+        </a>}
+      </nav>}
       {result.kind === 'unavailable' ? <p role="status">Trip history is unavailable right now. Try the same date again later.</p> : result.rows.length ?
         <>
           {result.rows.length === MEMBER_TRIP_LIMIT && <p className="hint">Showing up to 100 records for this date.</p>}

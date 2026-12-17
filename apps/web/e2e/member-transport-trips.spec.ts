@@ -68,8 +68,12 @@ test('student explicitly chooses an authoritative school-local date, with histor
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     milestone('narrow-layout');
 
-    await page.goto(base + '?view=self&day=2026-11-26');
+    const neighbors = page.getByRole('navigation', { name: 'Adjacent recorded trip dates' });
+    await expect(neighbors.getByRole('link', { name: 'Previous school date: 2026-11-24' }))
+      .toHaveAttribute('href', base + '?view=self&day=2026-11-24');
+    await neighbors.getByRole('link', { name: 'Next school date: 2026-11-26' }).click();
     await expect(page.getByText('No recorded trips were found for this date.')).toBeVisible();
+    expect(await (await request.get(trace)).json()).toEqual([{ child: null, day: date }, { child: null, day: '2026-11-26' }]);
     milestone('empty-result');
     for (const mode of ['unavailable', 'wrong-day']) {
       await request.post(trace, { data: { mode } });
@@ -150,9 +154,15 @@ test('guardian must explicitly choose an exactly linked child and a date; replay
     await expect(page.getByText('No mark recorded')).toBeVisible();
     expect(await page.content()).not.toContain(child);
     expect(await (await request.get(trace)).json()).toEqual([{ child, day: date }]);
+    const adjacent = page.getByRole('link', { name: 'Next school date: 2026-11-26' });
+    await expect(adjacent).toHaveAttribute('href', href! + '&day=2026-11-26');
+    const adjacentHref = await adjacent.getAttribute('href');
+    expect(adjacentHref).not.toContain(child);
     await request.post(trace, { data: { mode: 'revoked' } });
     expect((await page.reload({ waitUntil: 'domcontentloaded' }))?.status()).toBe(404);
     await expect(page.getByText('Child recorded stop')).toHaveCount(0);
+    expect((await page.goto(adjacentHref!))?.status()).toBe(404);
+    expect(await (await request.get(trace)).json()).toEqual([{ child, day: date }]);
     await request.post(trace, { data: { mode: 'off' } });
     expect((await page.goto(base))?.status()).toBe(404);
   } finally {

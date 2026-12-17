@@ -1605,6 +1605,9 @@ const requestHandler = async (request, response) => {
       direction: child ? 'DROP_OFF' : 'PICKUP', state: child ? 'STARTED' : 'ENDED', attendance: child ? 'UNMARKED' : 'BOARDED',
       scheduledTime: '07:25', timezone, routeId: 'fixture-private-trip-opaque', studentId: fixtureStudentId }]);
   }
+  // The revoked transport fixture represents removal of the guardian link itself.
+  if (memberTransportTripMode === 'revoked' && path.pathname === '/api/v1/schools/' + school + '/my-children' &&
+      request.headers.authorization === 'Bearer ' + familyAccessToken && request.method === 'GET') return json(200, []);
   if (path.pathname === '/health/member-hostel') {
     if (request.method === 'GET') return json(200, memberHostelCalls);
     if (request.method !== 'POST') return json(405, {});
