@@ -125,6 +125,7 @@ part 'school_invite_form.dart';
 part 'school_operations_view.dart';
 part 'asset_out_of_service_view.dart';
 part 'school_assets_view.dart';
+part 'school_asset_tag_lookup_view.dart';
 part 'school_facilities_view.dart';
 part 'facility_unavailable_view.dart';
 part 'school_stock_alerts_view.dart';

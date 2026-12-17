@@ -149,6 +149,7 @@ part 'operational_checklists.dart';
 part 'operational_routine_close.dart';
 part 'operational_template_order.dart';
 part 'school_assets.dart';
+part 'school_asset_tag_lookup.dart';
 part 'asset_out_of_service.dart';
 part 'school_facilities.dart';
 part 'facility_unavailable.dart';

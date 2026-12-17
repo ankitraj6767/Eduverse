@@ -2,6 +2,7 @@ part of 'workspace_screen.dart';
 
 enum _AssetScreen {
   categories,
+  tagLookup,
   items,
   detail,
   history,
@@ -43,6 +44,8 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
       switch (_screen) {
         case _AssetScreen.categories:
           break;
+        case _AssetScreen.tagLookup:
+          _screen = _AssetScreen.categories;
         case _AssetScreen.items:
           _category = null;
           _itemState = null;
@@ -66,6 +69,10 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
     key: ValueKey(_screen),
     child: switch (_screen) {
       _AssetScreen.categories => _categories(),
+      _AssetScreen.tagLookup => _SchoolAssetTagLookupView(
+        school: widget.school,
+        runtime: widget.runtime,
+      ),
       _AssetScreen.items => _items(_category!),
       _AssetScreen.detail => _detail(_selected!),
       _AssetScreen.history => _history(_selected!),
@@ -87,6 +94,10 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           title: 'Fixed assets',
           subtitle: widget.school.displayName,
           refresh: 'Refresh asset categories',
+          extra: OutlinedButton(
+            onPressed: () => setState(() => _screen = _AssetScreen.tagLookup),
+            child: const Text('Find an asset by tag'),
+          ),
           empty: page == 1
               ? 'No fixed asset categories are recorded.'
               : 'No more asset categories were found.',
@@ -255,21 +266,26 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
     required VoidCallback first,
     required ValueChanged<AssetBrowseCursor> next,
     required Widget Function(T) tile,
+    Widget? extra,
   }) => _List(
-    count: data.rows.length + 3,
+    count: data.rows.length + 3 + (extra == null ? 0 : 1),
     item: (_, index) {
       if (index == 0) return _Heading(title, subtitle);
-      if (index == 1) {
+      if (index == 1 && extra != null) {
+        return Align(alignment: AlignmentDirectional.centerStart, child: extra);
+      }
+      final rowIndex = extra == null ? index : index - 1;
+      if (rowIndex == 1) {
         return _WorkspacePageStart(page: page, first: first, label: refresh);
       }
-      if (index == data.rows.length + 2) {
+      if (rowIndex == data.rows.length + 2) {
         return _WorkspacePageEnd(
           page: page,
           empty: data.rows.isEmpty ? empty : null,
           onNext: data.next == null ? null : () => next(data.next!),
         );
       }
-      return tile(data.rows[index - 2]);
+      return tile(data.rows[rowIndex - 2]);
     },
   );
 
