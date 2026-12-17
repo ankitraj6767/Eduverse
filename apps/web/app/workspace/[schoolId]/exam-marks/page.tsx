@@ -10,7 +10,7 @@ import { currentExamMark, IncompleteExamMarkRead, markRoster, markSessions } fro
 import { adjacentMarkRosterStudents, examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery, type MarkViewQuery } from '../../../../lib/exam-mark-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../exams/exam.module.css';
-import { MarkEditor } from './forms';
+import { ExamMarksRosterNavigation, MarkEditor } from './forms';
 import { MarkPolicySetup } from './scale-picker';
 
 export const metadata: Metadata = { title: 'Exam marks', robots: { index: false, follow: false } };
@@ -82,6 +82,7 @@ export default async function ExamMarksPage({ params, searchParams }: {
   }
   const lastSession = currentSessions.at(-1);
   const lastStudent = currentRoster.at(-1);
+  const hasNextRosterPage=roster.length>MARK_PAGE&&!!lastStudent;
   const base = examMarksUrl(school.id);
   const rosterQuery = { exam: session?.id, sessionAfter: query.sessionAfter };
   // Both reads project the same immutable exam policy. Do not review a conflicting mark.
@@ -109,8 +110,9 @@ export default async function ExamMarksPage({ params, searchParams }: {
       <HomeworkPager first={query.sessionAfter && base} next={records.length > MARK_PAGE && lastSession ?
         examMarksUrl(school.id, { sessionAfter: lastSession.id }) : undefined} />
     </section>}
-    {session && <div className={styles.layout}>
-      <p><Link className="button secondary" href={examMarksUrl(school.id, { sessionAfter: query.sessionAfter })}>Choose another exam</Link></p>
+    {session && <ExamMarksRosterNavigation className={styles.layout}>
+      <p><Link className="button secondary" href={examMarksUrl(school.id, { sessionAfter: query.sessionAfter })}
+        prefetch={false} data-exam-marks-roster-navigation>Choose another exam</Link></p>
       <section className={'panel ' + styles.panel}>
         <p className="eyebrow">{stateLabel[session.state]}</p><h2>{session.title}</h2>
         <p>{session.classLabel} · Section {session.section} · {session.subjectLabel} · <time dateTime={session.examOn}>{session.examOn}</time></p>
@@ -125,10 +127,15 @@ export default async function ExamMarksPage({ params, searchParams }: {
           <strong>{row.studentName}</strong>
           {row.studentId === student?.studentId ? <span>Selected</span> : <Link className="button secondary"
             aria-label={'Review mark for ' + row.studentName} href={examMarksUrl(school.id, { ...rosterQuery, after: query.after, student: row.studentId })}
-            prefetch={false}>View mark</Link>}
+            prefetch={false} data-exam-marks-roster-navigation>View mark</Link>}
         </li>)}</ul> : <p className="hint">No students are available for this exam on this page.</p>}
-        <HomeworkPager first={query.after && examMarksUrl(school.id, rosterQuery)} next={roster.length > MARK_PAGE && lastStudent ?
-          examMarksUrl(school.id, { ...rosterQuery, after: lastStudent.studentId }) : undefined} />
+        {(query.after||hasNextRosterPage)&&<nav className="pagination" aria-label="Exam marks roster pages">
+          {query.after&&<Link className="button secondary" href={examMarksUrl(school.id,rosterQuery)}
+            prefetch={false} data-exam-marks-roster-navigation>First page</Link>}
+          {hasNextRosterPage&&lastStudent&&<Link className="button secondary"
+            href={examMarksUrl(school.id,{...rosterQuery,after:lastStudent.studentId})}
+            prefetch={false} data-exam-marks-roster-navigation>Next page <span aria-hidden="true">→</span></Link>}
+        </nav>}
       </section>}
       {student && <section className={'panel ' + styles.panel} aria-labelledby="selected-exam-mark">
         <h2 id="selected-exam-mark">{student.studentName}’s mark</h2>
@@ -151,6 +158,6 @@ export default async function ExamMarksPage({ params, searchParams }: {
             adjacent={{ previous: adjacentUrl(adjacent.previous), next: adjacentUrl(adjacent.next) }} />
         </>}
       </section>}
-    </div>}
+    </ExamMarksRosterNavigation>}
   </HomeworkFrame>;
 }
