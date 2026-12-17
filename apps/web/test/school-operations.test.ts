@@ -42,8 +42,9 @@ test('aggregate contract fails closed on malformed or privacy-expanding sections
   assert(!operationsOverview.safeParse({...result,circulation:{openLoans:2,overdueToday:3}}).success);
 });
 
-function operationsFixture({baseGrant=true,attendance=true,admissions=true,learners=true,rejectDay=false,deny=false}:{
+function operationsFixture({baseGrant=true,attendance=true,admissions=true,learners=true,rejectDay=false,deny=false,library=false,libraryGrants=[],overviewEnvelope={headers:{'Cache-Control':'no-store'}}}:{
   baseGrant?:boolean;attendance?:boolean;admissions?:boolean;learners?:boolean;rejectDay?:boolean;deny?:boolean;
+  library?:boolean;libraryGrants?:string[];overviewEnvelope?:ResponseInit;
 }={}){
   const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
   const origin='http://127.0.0.1:8080',token='synthetic-operations-reader';
@@ -59,7 +60,7 @@ function operationsFixture({baseGrant=true,attendance=true,admissions=true,learn
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     calls.push(url.pathname+url.search);
     if(url.pathname===members)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:baseGrant?['analytics.overview.read','students.read','academics.read']:['students.read']}]);
+      permissions:baseGrant?['analytics.overview.read','students.read','academics.read',...libraryGrants]:['students.read',...libraryGrants]}]);
     if(url.pathname===capability)return Response.json({enabled:true,schoolToday:result.schoolToday,
       earliestAttendanceDay:result.earliestAttendanceDay,timezone:result.timezone});
     assert.equal(url.pathname,overview);
@@ -67,7 +68,8 @@ function operationsFixture({baseGrant=true,attendance=true,admissions=true,learn
     if(deny)return new Response(null,{status:403});
     if(rejectDay&&day)return new Response(null,{status:400});
     return Response.json({...result,learners:learners?{rostered:5,placedToday:3}:null,attendance:attendance?result.attendance:null,
-      admissions:admissions?result.admissions:null,attendanceDay:day??result.schoolToday});
+      admissions:admissions?result.admissions:null,libraryInventory:library?{publishedTitles:0,physicalCopies:0}:null,
+      attendanceDay:day??result.schoolToday},overviewEnvelope);
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -164,4 +166,61 @@ test('invalid focus or missing aggregate permission cannot fetch totals; date re
   assert.doesNotMatch(invalid,/<dd>|Download summary CSV/);
   assert.deepEqual(Object.fromEntries(areaLink(invalid,'Reset dashboard date').searchParams),{area:'attendance'});
   assert.deepEqual(rejectedDay.calls,[rejectedDay.members,rejectedDay.overview+'?day=2026-12-01',rejectedDay.capability]);
+});
+
+test('focused authorized library inventory opens the read-only same-school aggregate without fetching it early',async()=>{
+  const query={day:result.attendanceDay,area:'library-inventory'};
+  for(const permission of ['library.read','library.manage']){
+    const f=operationsFixture({library:true,libraryGrants:[permission]});
+    const all=await f.render({day:query.day});
+    assert.doesNotMatch(all,/Open full library inventory summary/);
+    const detail=await f.render(query);
+    const target=areaLink(detail,'Open full library inventory summary');
+    assert.equal(target.pathname,'/workspace/'+school+'/library/inventory-summary');
+    assert.equal(target.search,'');
+    assert.match(detail,/<dt>Published titles<\/dt><dd>0<\/dd>/);
+    assert.match(detail,/includes all title states and retired physical copies/);
+    assert.doesNotMatch(detail,/Download summary CSV|Choose attendance date|Fictional title/);
+    assert.deepEqual(f.calls,[f.members,f.overview+'?day='+query.day,f.members,f.overview+'?day='+query.day]);
+  }
+
+  const noCard=operationsFixture({library:false,libraryGrants:['library.read']});
+  const hidden=await noCard.render(query);
+  assert.match(hidden,/Report area unavailable/);
+  assert.doesNotMatch(hidden,/inventory-summary|Open full library inventory summary/);
+  assert.deepEqual(noCard.calls,[noCard.members,noCard.overview+'?day='+query.day]);
+
+  const loansOnly=operationsFixture({library:true,libraryGrants:['library.loans.read','library.loans.manage']});
+  // Defense in depth if the current membership and analytics response disagree.
+  assert.doesNotMatch(await loansOnly.render(query),/inventory-summary|Open full library inventory summary/);
+  assert.deepEqual(loansOnly.calls,[loansOnly.members,loansOnly.overview+'?day='+query.day]);
+
+  const withoutAnalytics=operationsFixture({baseGrant:false,library:true,libraryGrants:['library.read']});
+  await assert.rejects(withoutAnalytics.render(query),error=>error===withoutAnalytics.notAvailable);
+  assert.deepEqual(withoutAnalytics.calls,[withoutAnalytics.members]);
+});
+
+test('library drill-down needs one complete private overview envelope without changing existing report totals',async()=>{
+  const query={day:result.attendanceDay,area:'library-inventory'};
+  const variants:ResponseInit[]=[
+    {status:206,headers:{'Cache-Control':'no-store'}},
+    {headers:{'Cache-Control':'no-store','Content-Range':'bytes 0-20/100'}},
+    {headers:{'Cache-Control':'public, no-store'}},
+    {headers:{'Cache-Control':'max-age=60'}},
+    {headers:{'Cache-Control':'private'}},
+    {},
+    {headers:{'Cache-Control':'no-store','Content-Type':'text/plain'}},
+  ];
+  for(const overviewEnvelope of variants){
+    const f=operationsFixture({library:true,libraryGrants:['library.read'],overviewEnvelope});
+    const html=await f.render(query);
+    assert.match(html,/<dt>Published titles<\/dt><dd>0<\/dd>/);
+    assert.doesNotMatch(html,/inventory-summary|Open full library inventory summary/);
+    assert.deepEqual(f.calls,[f.members,f.overview+'?day='+query.day]);
+  }
+  const privateProof=operationsFixture({library:true,libraryGrants:['library.read'],
+    overviewEnvelope:{headers:{'Cache-Control':'private, no-store'}}});
+  const html=await privateProof.render(query);
+  assert.equal(areaLink(html,'Open full library inventory summary').search,'');
+  assert.deepEqual(privateProof.calls,[privateProof.members,privateProof.overview+'?day='+query.day]);
 });
