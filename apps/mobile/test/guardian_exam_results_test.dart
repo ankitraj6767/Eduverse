@@ -49,6 +49,8 @@ class _LinkedMarkAdapter extends DirectoryAdapter {
 
   bool markContentRange = false;
   bool childContentRange = false;
+  bool childPublicCache = false;
+  bool markPublicCache = false;
 
   @override
   Future<ResponseBody> fetch(
@@ -57,6 +59,15 @@ class _LinkedMarkAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     final reply = await super.fetch(options, data, cancel);
+    if (options.path == childrenPath ||
+        (options.path.contains('/children/') &&
+            options.path.endsWith('/result'))) {
+      reply.headers['cache-control'] = ['no-store'];
+    }
+    if ((markPublicCache && options.path == _result) ||
+        (childPublicCache && options.path == childrenPath)) {
+      reply.headers['cache-control'] = ['public, no-store'];
+    }
     if (markContentRange && options.path == _result) {
       reply.headers['content-range'] = ['bytes 0-83/160'];
     }
@@ -137,7 +148,7 @@ void main() {
     'revalidates exact selected child and exam before the only result GET',
     () async {
       var renamed = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => switch (r.path) {
           childrenPath when renamed => (
             200,
@@ -172,8 +183,9 @@ void main() {
       expect(released.result!.points, '78.08');
       expect(released.result!.maximumPoints, '80.50');
       expect(released.result!.gradeLabel, 'A+');
-      expect(adapter.requests.last.responseType, ResponseType.stream);
-      expect(adapter.requests.last.receiveDataWhenStatusError, isFalse);
+      final exact = adapter.requests.singleWhere((r) => r.path == _result);
+      expect(exact.responseType, ResponseType.stream);
+      expect(exact.receiveDataWhenStatusError, isFalse);
       expect(adapter.requests.map((r) => r.path), [
         _proof,
         childrenPath,
@@ -182,6 +194,7 @@ void main() {
         childrenPath,
         _exams,
         _result,
+        childrenPath,
       ]);
       for (final request in adapter.requests) {
         expect(request.method, 'GET');
@@ -196,7 +209,7 @@ void main() {
   test(
     'linked result rejects oversized UTF-8 bytes and cancels the body',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => r.path == _result
             ? (200, {..._mark, 'unexpectedNotes': 'é' * 2100})
             : standard(r),
@@ -242,7 +255,7 @@ void main() {
         },
       );
       final manyChildren = List.generate(50, (i) => child(i + 1));
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => switch (r.path) {
           _proof => (404, null),
           childrenPath =>
@@ -298,7 +311,7 @@ void main() {
     () async {
       var unlinked = false;
       var withdrawn = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => switch (r.path) {
           childrenPath when unlinked => (200, [child(2)]),
           _exams when withdrawn => (200, []),
@@ -373,7 +386,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       var withheld = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => r.path == _result && withheld ? (404, null) : standard(r),
       );
       await mount(tester, adapter);
@@ -410,7 +423,7 @@ void main() {
     'guardian link revocation removes the old result without another result call',
     (tester) async {
       var revoked = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) =>
             r.path == childrenPath && revoked ? (200, [child(2)]) : standard(r),
       );
@@ -434,7 +447,7 @@ void main() {
       final pending = Completer<(int, Object?)>();
       var refreshing = false;
       var revoked = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _LinkedMarkAdapter((r) {
         if (r.path == childrenPath && revoked) return (200, [child(2)]);
         if (r.path == _result && refreshing) return pending.future;
         return standard(r);
@@ -482,10 +495,98 @@ void main() {
     },
   );
 
+  for (final publicProof in [false, true]) {
+    testWidgets(
+      'late result 200 fails a lost or public child proof ($publicProof)',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var revoked = false;
+        var refresh = false;
+        final adapter = _LinkedMarkAdapter((r) {
+          if (r.path == childrenPath && revoked) return (200, [child(2)]);
+          if (r.path == _result && refresh) return pending.future;
+          return standard(r);
+        });
+        await mount(tester, adapter);
+        await tapInList(tester, 'Examinations');
+        await tapInList(tester, 'View linked result');
+        await tapInList(tester, 'Linked child 1');
+        expect(find.text('Grade: A+'), findsOneWidget);
+
+        final before = adapter.requests.length;
+        refresh = true;
+        final action = find.text('Refresh result').hitTestable();
+        await tester.scrollUntilVisible(action, -120);
+        await tester.tap(action);
+        for (var i = 0; i < 25 && adapter.requests.length < before + 3; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          childrenPath,
+          _exams,
+          _result,
+        ]);
+        expect(find.text('Grade: A+'), findsNothing);
+
+        revoked = !publicProof;
+        adapter.childPublicCache = publicProof;
+        pending.complete((200, _mark));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            publicProof
+                ? 'Linked result could not be verified'
+                : 'Access no longer available',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Linked child 1'), findsNothing);
+        expect(find.textContaining('Linked child 2'), findsNothing);
+        expect(find.text(_exam['title']!), findsNothing);
+        expect(find.textContaining('Points:'), findsNothing);
+        expect(find.textContaining('Grade:'), findsNothing);
+        expect(find.textContaining('Released version:'), findsNothing);
+        final calls = adapter.requests.skip(before).toList();
+        expect(calls.map((r) => r.path), [
+          childrenPath,
+          _exams,
+          _result,
+          childrenPath,
+        ]);
+        expect(calls.first.queryParameters, calls.last.queryParameters);
+        expect(calls.every((r) => r.method == 'GET'), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  test('cacheable result stops before final child proof', () async {
+    final adapter = _LinkedMarkAdapter(standard)..markPublicCache = true;
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected = (await directory.myExams(
+      school,
+    )).exams.single.guardianResultSelection!;
+    final linked = (await directory.guardianExamChildren(
+      school,
+      selected,
+    )).children.first;
+    final before = adapter.requests.length;
+    await expectLater(
+      directory.guardianExamResult(school, selected, linked),
+      failure(DirectoryFailureKind.invalidResponse),
+    );
+    expect(adapter.requests.skip(before).map((r) => r.path), [
+      childrenPath,
+      _exams,
+      _result,
+    ]);
+  });
+
   testWidgets(
     'dual roles can choose their guardian path without showing own result controls',
     (tester) async {
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => r.path == _proof
             ? (200, {'displayName': 'Synthetic dual account'})
             : standard(r),
@@ -511,12 +612,13 @@ void main() {
     'backgrounding cancels linked result and discards late response',
     (tester) async {
       final pending = Completer<(int, Object?)>();
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => r.path == _result ? pending.future : standard(r),
       );
       await mount(tester, adapter);
       await tapInList(tester, 'Examinations');
       await tapInList(tester, 'View linked result');
+      final openAt = adapter.requests.length;
       final selection = find.text('Linked child 1').hitTestable();
       await tester.scrollUntilVisible(selection, 130);
       await tester.tap(selection);
@@ -524,11 +626,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
       final request = adapter.requests.last;
       expect(request.path, _result);
+      final opening = adapter.requests.skip(openAt).toList();
+      expect(opening.map((r) => r.path), [childrenPath, _exams, _result]);
+      // No cursor on first-page proof is legitimate, not a missing scope.
+      expect(opening.first.queryParameters, {'limit': 50});
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pumpAndSettle();
       expect(request.cancelToken?.isCancelled, isTrue);
+      final atRelock = adapter.requests.length;
       pending.complete((200, _mark));
       await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(atRelock));
+      expect(find.textContaining('Released version:'), findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(find.text('Grade: A+'), findsNothing);
@@ -624,6 +733,7 @@ void main() {
         ('GET', childrenPath),
         ('GET', _exams),
         ('GET', _result),
+        ('GET', childrenPath),
       ]);
     },
   );
@@ -643,7 +753,7 @@ void main() {
       final exactResult =
           '$_exams/$_examOtherId/children/${child(51)['studentId']}/result';
       var returned = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => switch (r.path) {
           childrenPath => r.queryParameters['after'] == null
               ? (200, manyChildren)
@@ -679,8 +789,23 @@ void main() {
       expect(find.text('Later exam'), findsOneWidget);
       await tapInList(tester, 'View linked result');
       await tapInList(tester, 'Next page');
+      final openAt = adapter.requests.length;
       await tapInList(tester, 'Linked child 51');
       expect(find.text('Released version: 2'), findsOneWidget);
+      final opened = adapter.requests.skip(openAt).toList();
+      expect(opened.map((r) => r.path), [
+        childrenPath,
+        _exams,
+        exactResult,
+        childrenPath,
+      ]);
+      expect(opened.first.queryParameters, {
+        'limit': 50,
+        'after': child(50)['studentId'],
+      });
+      expect(opened.last.queryParameters, opened.first.queryParameters);
+      expect(opened[1].queryParameters['after'], earlier.last['id']);
+      expect(opened[2].queryParameters, isEmpty);
       returned = true;
 
       var before = adapter.requests.length;
@@ -722,7 +847,7 @@ void main() {
     'partial empty child picker cannot claim there are no active links',
     (tester) async {
       var partial = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _LinkedMarkAdapter(
         (r) => r.path == childrenPath && partial
             ? (206, <Object?>[])
             : standard(r),
