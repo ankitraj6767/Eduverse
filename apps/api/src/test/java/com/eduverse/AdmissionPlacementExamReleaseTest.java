@@ -46,7 +46,8 @@ class AdmissionPlacementExamReleaseTest {
         APPLICANT="admit-placement-release-applicant",
         ENTRY_A="admit-placement-release-entry-a", ENTRY_B="admit-placement-release-entry-b",
         REVIEWER="admit-placement-release-reviewer", LEARNER="admit-placement-release-learner",
-        REPORTER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian",
+        REPORT_PUBLISHER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian",
+        REPORT_DELEGATOR="admit-placement-release-role-manager",
         ATTENDANCE_WRITER="admit-placement-release-attendance-writer",
         ACCOUNT_MANAGER="admit-placement-release-account-manager", LEARNER_EMAIL="ordinary-enrolled-learner@example.test";
     private static final String IN_TERM="2025-03-04", OUTSIDE_TERM="2025-07-20";
@@ -213,7 +214,16 @@ class AdmissionPlacementExamReleaseTest {
     }
 
     private void releaseSameCaseReport(String admission,String learner)throws Exception{
-        grant(REPORTER,14,"academics.manage","reports.cards.draft","reports.cards.approve","reports.cards.publish");
+        // Only the existing delegator is bootstrapped. The exact action roles are created and assigned by native APIs.
+        grant(REPORT_DELEGATOR,14,"schools.roles.manage","reports.cards.draft","reports.cards.approve","reports.cards.publish");
+        delegateReportAction("Synthetic report author","reports.cards.draft",ENTRY_A);
+        delegateReportAction("Synthetic report reviewer","reports.cards.approve",REVIEWER);
+        execute("""
+            insert into school_membership(school_id,subject) values('%1$s','%2$s');
+            insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance)
+                values('%1$s','%3$s','%4$s','%2$s',false);
+            """.formatted(SCHOOL,REPORT_PUBLISHER,YEAR,CLASS_A));
+        delegateReportAction("Synthetic report publisher","reports.cards.publish",REPORT_PUBLISHER);
         // Synthetic guardian provisioning is explicit and uses the actual enrollment ID.
         execute("""
             insert into school_membership(school_id,subject) values('%1$s','%2$s');
@@ -229,7 +239,7 @@ class AdmissionPlacementExamReleaseTest {
         String report=term+"/students/"+learner+"/report-card", schedule=report+"/schedule";
         String family=term+"/my-report-card/children/"+learner;
         String list=ROOT+"/my-report-cards/children/"+learner;
-        String card=opaqueId(call(put(report),REPORTER,"{\"templateId\":\""+TEMPLATE+"\",\"expectedRevision\":0}")
+        String card=opaqueId(call(put(report),ENTRY_A,"{\"templateId\":\""+TEMPLATE+"\",\"expectedRevision\":0}")
             .andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1))
             .andExpect(jsonPath("$.content.exams.length()").value(1))
             .andExpect(jsonPath("$.content.exams[0].examId").value(EXAM_A.toString()))
@@ -238,12 +248,17 @@ class AdmissionPlacementExamReleaseTest {
             .andExpect(jsonPath("$.content.attendance.length()").value(1))
             .andExpect(jsonPath("$.content.attendance[0].status").value("PRESENT"))
             .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1)));
-        call(put(report+"/review"),REPORTER,"{\"action\":\"APPROVE\",\"expectedReviewRevision\":0,\"version\":1}")
-            .andExpect(status().isOk()).andExpect(jsonPath("$.review.approvedVersion").value(1));
+        String approve="{\"action\":\"APPROVE\",\"expectedReviewRevision\":0,\"version\":1}";
+        call(put(report+"/review"),ENTRY_A,approve).andExpect(status().isForbidden());
+        call(put(report+"/review"),REPORT_PUBLISHER,approve).andExpect(status().isForbidden());
+        call(put(report+"/review"),REVIEWER,approve).andExpect(status().isOk())
+            .andExpect(jsonPath("$.review.approvedVersion").value(1));
         var future=OffsetDateTime.now(ZoneOffset.UTC).plusHours(1).truncatedTo(ChronoUnit.MICROS);
-        call(put(schedule),REPORTER,"""
+        String scheduleBody="""
             {"publishAt":"%s","version":1,"expectedReviewRevision":1,"expectedScheduleRevision":0}
-            """.formatted(future)).andExpect(status().isOk())
+            """.formatted(future);
+        call(put(schedule),REVIEWER,scheduleBody).andExpect(status().isForbidden());
+        call(put(schedule),REPORT_PUBLISHER,scheduleBody).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("PENDING")).andExpect(jsonPath("$.scheduleRevision").value(1));
         call(get(list),GUARDIAN,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         String ownList=ROOT+"/my-report-cards", ownExact=term+"/my-report-card/exact";
@@ -258,7 +273,7 @@ class AdmissionPlacementExamReleaseTest {
         }
         // One independent school-scoped use of the actual due service, not a direct release.
         assertThat(scheduler.next(SCHOOL)).isTrue();
-        call(get(schedule),REPORTER,null).andExpect(status().isOk())
+        call(get(schedule),REPORT_PUBLISHER,null).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("RELEASED")).andExpect(jsonPath("$.scheduleRevision").value(2));
         var listed=body(call(get(list),GUARDIAN,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
             .andExpect(jsonPath("$[0].cursor").value(card)).andExpect(jsonPath("$[0].version").value(1))
@@ -299,7 +314,37 @@ class AdmissionPlacementExamReleaseTest {
         call(reportSelection(family+"/pdf",card).param("version","1"),ENTRY_A,null)
             .andExpect(status().isNotFound()).andExpect(header().doesNotExist("X-Eduverse-Report-Selection"));
         assertThat(sameCaseReleaseCount(admission,learner,card)).isOne();
+        assertIndependentReportActors(learner,card);
         assertRejectedSameYearPlacementPreservesRelease(admission,learner,selected,family);
+    }
+
+    private void delegateReportAction(String label,String permission,String subject)throws Exception{
+        String role=opaqueId(call(post(ROOT+"/roles"),REPORT_DELEGATOR,"""
+            {"label":"%s","permissions":["%s"]}
+            """.formatted(label,permission)).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.permissions.length()").value(1))
+            .andExpect(jsonPath("$.permissions[0]").value(permission)));
+        call(put(ROOT+"/roles/"+role+"/members"),REPORT_DELEGATOR,"{\"subject\":\""+subject+"\"}")
+            .andExpect(status().isNoContent());
+    }
+
+    private static void assertIndependentReportActors(String learner,String card)throws Exception{
+        try(var c=db();var s=c.prepareStatement("""
+            select action,actor_subject from audit_event
+            where school_id=? and resource_id=? and target_resource_id=? and action in
+                ('reports.cards.draft-version-created','reports.cards.approve','reports.cards.release',
+                 'reports.cards.scheduled-release-released')
+            order by action
+            """)){
+            s.setObject(1,SCHOOL);s.setObject(2,UUID.fromString(card));s.setObject(3,UUID.fromString(learner));
+            var history=new java.util.ArrayList<String>();
+            try(var rows=s.executeQuery()){
+                while(rows.next())history.add(rows.getString(1)+":"+rows.getString(2));
+            }
+            assertThat(history).containsExactly("reports.cards.approve:"+REVIEWER,
+                "reports.cards.draft-version-created:"+ENTRY_A,"reports.cards.release:"+REPORT_PUBLISHER,
+                "reports.cards.scheduled-release-released:"+REPORT_PUBLISHER);
+        }
     }
 
     private void assertRejectedSameYearPlacementPreservesRelease(
