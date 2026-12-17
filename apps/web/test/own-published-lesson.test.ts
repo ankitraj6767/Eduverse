@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ownPublishedLessonUrl, selectOwnPublishedLesson } from '../lib/own-published-lesson.ts';
+import { ownPublishedLessonCompletionUrl, ownPublishedLessonUrl, selectOwnPublishedLesson } from '../lib/own-published-lesson.ts';
 
 const scope = { course: 'course-b', lesson: 'second' };
 const course = { id: scope.course, title: 'Approved fixture course', subjectLabel: 'Science', hidden: 'internal course field' };
@@ -24,4 +24,11 @@ test('optional return context never becomes a lesson or household selector', () 
   assert.equal(ownPublishedLessonUrl('school', scope.course, scope.lesson), path);
   assert.equal(ownPublishedLessonUrl('school', scope.course, scope.lesson, 'course-a'), path+'?after=course-a');
   for (const bad of ['course-b', 'course-c']) assert.equal(ownPublishedLessonUrl('school', scope.course, scope.lesson, bad), path);
+});
+
+test('the explicit completion review keeps only the same course window and lesson', () => {
+  const review = '/workspace/school/my-learning/courses/course-b/lessons/second/completion';
+  assert.equal(ownPublishedLessonCompletionUrl('school', scope.course, scope.lesson), review);
+  assert.equal(ownPublishedLessonCompletionUrl('school', scope.course, scope.lesson, 'course-a'), review + '?after=course-a');
+  assert.equal(ownPublishedLessonCompletionUrl('school', scope.course, scope.lesson, 'course-b'), review);
 });

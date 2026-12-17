@@ -138,3 +138,46 @@ test('an open course checks live own progress before continuing, with no complet
     await request.post(learning, { data: { mode: null } });
   }
 });
+
+test('focused student can explicitly review and complete only the exact lesson, then continue', async ({ page, context, request }) => {
+  await context.addCookies([{ name: 'fixture-student', value: 'enabled', domain: '127.0.0.1', path: '/authorize' }]);
+  await login(page);
+  await request.post(learning, { data: { mode: 'normal' } });
+  await request.post(controls, { data: { mode: 'normal', reset: true } });
+  const focused = base + '/courses/' + course(40) + '/lessons/' + course(96);
+  const primary = focused + '?after=' + course(39);
+  const review = focused + '/completion?after=' + course(39);
+  const trace = async () => (await request.get(controls)).json();
+  const mark = page.getByRole('button', { name: 'Mark First synthetic lesson complete' });
+  try {
+    await page.goto(primary);
+    await expect(page.getByRole('article', { name: 'First synthetic lesson' })).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    const reviewLink = page.getByRole('link', { name: 'Review completion for this lesson' });
+    await expect(reviewLink).toHaveAttribute('href', review);
+    await request.post(controls, { data: { mode: 'wrong-lesson' } });
+    await reviewLink.click();
+    await expect(page).toHaveURL(review);
+    await expect(page.getByRole('heading', { name: 'Lesson completion unavailable' })).toBeVisible();
+    await expect(mark).toHaveCount(0);
+    expect((await trace()).calls).toEqual([]);
+
+    await request.post(controls, { data: { mode: 'normal' } });
+    await page.getByRole('link', { name: 'Check completion again' }).click();
+    await expect(mark).toBeEnabled();
+    await expect(page.getByRole('link', { name: 'Back to the focused lesson' })).toHaveAttribute('href', primary);
+    await expect(page.getByText(/Second synthetic lesson|Plain literal|Plain material/)).toHaveCount(0);
+    await expect(page.getByText(/of 1 lessons completed/)).toHaveCount(0);
+    expect((await trace()).calls).toEqual([]);
+    await mark.click();
+    await expect(page.getByRole('status').filter({ hasText: 'Lesson completion saved.' })).toBeVisible();
+    await expect(page.locator('time[datetime="2026-11-26"]')).toHaveCount(1);
+    await expect(mark).toHaveCount(0);
+    await page.getByRole('link', { name: 'Check first lesson not marked complete' }).click();
+    await expect(page.getByText('Lesson 2: Second synthetic lesson')).toBeVisible();
+    expect((await trace()).calls).toEqual([{ lessonId: course(96), courseId: course(40) }]);
+  } finally {
+    await request.post(controls, { data: { mode: 'normal', reset: true, release: true } });
+    await request.post(learning, { data: { mode: null } });
+  }
+});

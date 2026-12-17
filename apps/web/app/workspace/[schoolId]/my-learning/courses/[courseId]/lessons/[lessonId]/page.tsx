@@ -5,7 +5,7 @@ import { academicView, signedSchool } from '../../../../../../../../lib/academic
 import { ApiError } from '../../../../../../../../lib/api';
 import { memberLearningEnabled, readOwnPublishedLesson } from '../../../../../../../../lib/member-learning-api';
 import { memberLearningUrl } from '../../../../../../../../lib/member-learning-contracts';
-import { ownPublishedLessonAnchor, ownPublishedLessonUrl } from '../../../../../../../../lib/own-published-lesson';
+import { ownPublishedLessonAnchor, ownPublishedLessonCompletionUrl, ownPublishedLessonUrl } from '../../../../../../../../lib/own-published-lesson';
 import { ownStudent } from '../../../../../../../../lib/student-homework-api';
 import { HomeworkFrame } from '../../../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../../../my-report-cards/print-controls';
@@ -54,6 +54,9 @@ export default async function FocusedOwnLesson({ params, searchParams }: {
         {lesson.next && <a className="button secondary" href={toLesson(lesson.next)}>Next lesson</a>}
       </nav>}
       <p className="hint">Reading this page does not change lesson completion.</p>
+      <p><a className="button secondary" href={ownPublishedLessonCompletionUrl(school.id, courseId, lessonId, after)}>
+        Review completion for this lesson
+      </a></p>
     </article> : <section className="panel" aria-labelledby="focused-lesson-unavailable">
       <h2 id="focused-lesson-unavailable">Lesson unavailable</h2>
       <p role="status">The published lesson could not be verified. No lesson content is shown.</p>

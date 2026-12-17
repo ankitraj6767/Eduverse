@@ -140,6 +140,10 @@ test('student opens just the selected published lesson, then deliberately moves 
     const family = await guardian.newPage();
     await login(family);
     expect((await family.goto(focus(first)))?.status()).toBe(404);
+    expect((await family.goto(focus(first) + '/completion'))?.status()).toBe(404);
+    expect(await read()).toEqual(noChild);
+    await request.post(trace, { data: { mode: 'inactive' } });
+    expect((await page.goto(focus(first) + '/completion'))?.status()).toBe(404);
     expect(await read()).toEqual(noChild);
     await request.post(trace, { data: { mode: 'revoked' } });
     expect((await page.goto(focus(first)))?.status()).toBe(404);
