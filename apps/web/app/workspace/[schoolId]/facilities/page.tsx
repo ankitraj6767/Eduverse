@@ -39,7 +39,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
   if (!hasFacilities(caps)) notFound();
   const { selection } = input.data;
   const view = selection ? await openFacility(key(), selection, token, school.id) : null;
-  if (selection && (!view || view.kind === 'review')) notFound();
+  if (selection && (!view || view.kind === 'review' || view.kind === 'own-cancellation-review')) notFound();
   if ((view?.kind === 'categories' || view?.kind === 'catalog' || view?.kind === 'detail') && !caps.canReadCatalogue) notFound();
   if (view?.kind === 'manage' && !caps.canManageCatalogue) notFound();
   if ((view?.kind === 'schedule' || view?.kind === 'schedule-form' ||

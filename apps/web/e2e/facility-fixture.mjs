@@ -10,7 +10,9 @@ const seed = { id:reservation, startsAt:fallDay+'T01:45:00-04:00', endsAt:fallDa
 export function createFacilitiesFixture({ school, accessToken }) {
   const calls = [];
   let mode = null, today = '2027-10-01', rows = [{ ...seed }], operations = new Map();
-  const upcomingModes = ['own-upcoming','own-upcoming-empty','own-upcoming-partial','own-upcoming-overflow'];
+  let releaseOwnCancel, ownReceiptVisible=false;
+  const upcomingModes = ['own-upcoming','own-upcoming-empty','own-upcoming-partial','own-upcoming-overflow','own-upcoming-cancel','own-upcoming-cancel-lost-ack'];
+  const ownCancelMode = () => mode === 'own-upcoming-cancel' || mode === 'own-upcoming-cancel-lost-ack';
   const tracePath = '/health/facilities';
   const catalogueGrants = () => mode === 'catalog' ? ['facilities.catalog.read'] : null;
   function observe(path, request) {
@@ -27,7 +29,12 @@ export function createFacilitiesFixture({ school, accessToken }) {
     if (request.method !== 'POST') return json(405,{});
     const body = JSON.parse(await read(request));
     if (![null,'off','book','schedule','scheduler','catalog','own-receipt','own-receipt-partial',...upcomingModes].includes(body.mode)) return json(400,{});
-    if (body.reset) { calls.length = 0; rows = [{ ...seed }]; operations = new Map(); }
+    if (body.releaseOwnCancel || body.reset) {
+      releaseOwnCancel?.();
+      releaseOwnCancel=undefined;
+    }
+    if (body.reset) { calls.length = 0; rows = [{ ...seed }]; operations = new Map(); ownReceiptVisible=false; }
+    if (typeof body.ownReceiptVisible==='boolean') ownReceiptVisible=body.ownReceiptVisible;
     if (body.schoolToday) today = body.schoolToday;
     mode = body.mode;
     return json(200,{ mode });
@@ -36,7 +43,8 @@ export function createFacilitiesFixture({ school, accessToken }) {
     const upcoming = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/reservations\/mine\/upcoming$/);
     if (upcoming && upcomingModes.includes(mode)) {
       const [, tenant, cat, facility] = upcoming;
-      const exact = tenant === school && cat === category && facility === room && path.search === '?from=' + fallDay + '&to=' + fallDay;
+      const day = ownCancelMode() ? '2099-11-03' : fallDay;
+      const exact = tenant === school && cat === category && facility === room && path.search === '?from=' + day + '&to=' + day;
       calls.push({ action:'own-upcoming', method:request.method, exact });
       response.setHeader('Cache-Control','no-store');
       if (!exact || request.method !== 'GET' || request.headers.authorization !== 'Bearer ' + accessToken()) {
@@ -45,12 +53,16 @@ export function createFacilitiesFixture({ school, accessToken }) {
       if (mode === 'own-upcoming-overflow') { response.writeHead(422); response.end(); return true; }
       if (mode === 'own-upcoming-partial') response.setHeader('Content-Range','bytes 0-10/500');
       const { id, startsAt, endsAt, state, revision } = seed;
-      json(200,{ schoolId:tenant, categoryId:cat, facilityId:facility, from:fallDay, to:fallDay, windowTimezone:timezone,
-        reservations:mode === 'own-upcoming-empty' ? [] : [{ id, startsAt, endsAt, timezone, state, revision }] });
+      const reservations=ownCancelMode()
+        ? rows.filter(row=>row.id===reservation&&row.state==='BOOKED').map(row=>({
+          id:row.id, startsAt:day+'T10:00:00-05:00', endsAt:day+'T11:00:00-05:00', timezone, state:row.state, revision:row.revision,
+        }))
+        : mode === 'own-upcoming-empty' ? [] : [{ id, startsAt, endsAt, timezone, state, revision }];
+      json(200,{ schoolId:tenant, categoryId:cat, facilityId:facility, from:day, to:day, windowTimezone:timezone, reservations });
       return true;
     }
     const ownMatch = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/facilities\/categories\/([0-9a-f-]+)\/items\/([0-9a-f-]+)\/reservations\/([0-9a-f-]+)\/own-cancellation$/);
-    if (ownMatch && ['own-receipt','own-receipt-partial'].includes(mode)) {
+    if (ownMatch && ['own-receipt','own-receipt-partial','own-upcoming-cancel-lost-ack'].includes(mode)) {
       const [, tenant, cat, facility, target] = ownMatch;
       const exact = tenant === school && cat === category && facility === room && target === reservation;
       calls.push({ action:'own-cancellation', method:request.method, exact });
@@ -60,6 +72,10 @@ export function createFacilitiesFixture({ school, accessToken }) {
         response.writeHead(404);
         response.end();
         return true;
+      }
+
+      if (mode === 'own-upcoming-cancel-lost-ack'&&(!ownReceiptVisible||!rows.some(row=>row.id===target&&row.state==='CANCELLED'))){
+        response.writeHead(404); response.end(); return true;
       }
       if (mode === 'own-receipt-partial') response.setHeader('Content-Range','bytes 0-10/70');
       json(mode === 'own-receipt-partial' ? 206 : 200, { id:target, state:'CANCELLED', revision:1 });
@@ -103,9 +119,15 @@ export function createFacilitiesFixture({ school, accessToken }) {
     const input = JSON.parse(await read(request));
     if (cancellation && request.method === 'PUT') {
       calls.push({ action:'cancel', input });
-      if (mode !== 'scheduler') return reply(403);
+      if (mode !== 'scheduler' && (!ownCancelMode() || resv !== reservation || path.search)) return reply(403);
       const row = rows.find(({ id }) => id===resv);
       if (!row || row.state !== 'BOOKED' || input.expectedRevision !== 0) return reply(409);
+      if(mode==='own-upcoming-cancel-lost-ack'){
+        await new Promise(resolve=>{releaseOwnCancel=resolve;});
+        row.state='CANCELLED'; row.revision=1;
+        calls.push({action:'own-cancel-lost-ack'});
+        return reply(503); // committed, but the client cannot use this response as a receipt
+      }
       row.state = 'CANCELLED'; row.revision = 1;
       response.setHeader('Cache-Control','no-store');
       return reply(200,{id:row.id, revision:1});
