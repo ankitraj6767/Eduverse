@@ -319,3 +319,114 @@ extension AdmissionsDirectory on SchoolDirectory {
     );
   }
 }
+
+extension AdmissionDocumentStatusGrant on SchoolMembership {
+  bool get canReadAdmissionDocumentStatus =>
+      canReadAdmissions && permissions.contains('admissions.documents.manage');
+}
+
+enum AdmissionDocumentScanState {
+  pending('Awaiting object'),
+  scanning('Scanning'),
+  clean('Clean scan recorded'),
+  quarantined('Quarantined');
+
+  const AdmissionDocumentScanState(this.label);
+  final String label;
+}
+
+class AdmissionDocumentStatusCursor {
+  const AdmissionDocumentStatusCursor._(this._case, this._last);
+  final AdmissionCaseLink _case;
+  final String _last;
+}
+
+typedef AdmissionDocumentStatusPage = ({
+  Map<AdmissionDocumentScanState, int> counts,
+  AdmissionDocumentStatusCursor? next,
+});
+
+extension AdmissionDocumentStatusDirectory on SchoolDirectory {
+  Future<AdmissionDocumentStatusPage> admissionDocumentStatus(
+    SchoolMembership school,
+    AdmissionCaseLink selection, {
+    AdmissionDocumentStatusCursor? after,
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    void local() {
+      if (request.isCancelled) throw _unavailable;
+      if (!school.canReadAdmissionDocumentStatus ||
+          selection._scope != _admissionScope(school) ||
+          (after != null && !identical(after._case, selection)) ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> authorize() async {
+      local();
+      final memberships = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      local();
+      if (!memberships.any(
+        (row) => row.id == school.id && row.canReadAdmissionDocumentStatus,
+      )) {
+        throw _forbidden;
+      }
+    }
+
+    await authorize();
+    const limit = 20;
+    final page = await _read<AdmissionDocumentStatusPage>(
+      '${_admissionCasePath(school, selection)}/documents',
+      query: {'limit': limit, 'after': ?after?._last},
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: 24 * 1024,
+      parse: (wire) {
+        if (wire is! String) throw _invalid;
+        final list = jsonDecode(wire);
+        if (list is! List<Object?> || list.length > limit) throw _invalid;
+        final counts = <AdmissionDocumentScanState, int>{
+          for (final value in AdmissionDocumentScanState.values) value: 0,
+        };
+        var last = after?._last;
+        for (final item in list) {
+          if (item is! Map<String, Object?> || item.length != 3) {
+            throw _invalid;
+          }
+          final key = _id(item);
+          if (last != null && key.compareTo(last) <= 0) throw _invalid;
+          // The existing native metadata projection includes a label. Do not
+          // retain it or expose it, a document identifier or a file handle.
+          _field(item, 'label', 100);
+          final state = switch (item['state']) {
+            'PENDING' => AdmissionDocumentScanState.pending,
+            'SCANNING' => AdmissionDocumentScanState.scanning,
+            'CLEAN' => AdmissionDocumentScanState.clean,
+            'QUARANTINED' => AdmissionDocumentScanState.quarantined,
+            _ => throw _invalid,
+          };
+          counts[state] = counts[state]! + 1;
+          last = key;
+        }
+        return (
+          counts: Map<AdmissionDocumentScanState, int>.unmodifiable(counts),
+          next: list.length == limit
+              ? AdmissionDocumentStatusCursor._(selection, last!)
+              : null,
+        );
+      },
+    );
+    await authorize();
+    return page;
+  });
+}
