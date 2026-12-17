@@ -141,8 +141,7 @@ class SchoolStaffLeaveTest {
             go.countDown();
             assertThat(List.of(one.get(15,TimeUnit.SECONDS),two.get(15,TimeUnit.SECONDS))).containsExactlyInAnyOrder(201,409);
         }
-        act(put(CATEGORIES+"/"+category),CONFIG,null,"{\"label\":\"Renamed\",\"enabled\":false,\"expectedRevision\":0}")
-            .andExpect(status().isOk());
+        pendingReviewKeepsExactSnapshotAfterCategoryRetirement(category);
         act(post(OWN),ALICE,null,request).andExpect(status().isOk()).andExpect(jsonPath("$.categoryLabel").value("General leave"));
         act(post(OWN),ALICE,null,payload(category,today.plusDays(60),today.plusDays(60),UUID.randomUUID())).andExpect(status().isNotFound());
         try(var c=db();var s=c.createStatement();var rows=s.executeQuery("select count(*) from audit_event where school_id='"+SCHOOL
@@ -150,6 +149,50 @@ class SchoolStaffLeaveTest {
             assertThat(rows.next()).isTrue();assertThat(rows.getLong(1)).isEqualTo(2);
         }
     }
+    private void pendingReviewKeepsExactSnapshotAfterCategoryRetirement(String category) throws Exception {
+        var requestedDay=today.plusDays(45);
+        var operation=UUID.randomUUID();
+        String body=payload(category,requestedDay,requestedDay,operation);
+        var initial=parse(act(post(OWN),BOB,"Synthetic Pending Staff",body).andExpect(status().isCreated())
+            .andExpect(jsonPath("$.categoryLabel").value("General leave")).andExpect(jsonPath("$.revision").value(0)));
+        String pending=initial.get("id").asText(), owner=OWN+"/"+pending, review=QUEUE+"/"+pending;
+        act(get(review),REVIEWER,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.state").value("PENDING")).andExpect(jsonPath("$.revision").value(0));
+
+        act(put(CATEGORIES+"/"+category),CONFIG,null,"{\"label\":\"Renamed\",\"enabled\":false,\"expectedRevision\":0}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false))
+            .andExpect(jsonPath("$.revision").value(1));
+        assertThat(parse(act(get(owner),BOB,null,null).andExpect(status().isOk()))).isEqualTo(initial);
+        assertThat(parse(act(post(OWN),BOB,"Updated Synthetic Label",body).andExpect(status().isOk()))).isEqualTo(initial);
+        act(post(OWN),BOB,null,payload(category,requestedDay.plusDays(1),requestedDay.plusDays(1),UUID.randomUUID()))
+            .andExpect(status().isNotFound());
+        var reviewed=parse(act(get(review),REVIEWER,null,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.id").value(pending)).andExpect(jsonPath("$.categoryLabel").value("General leave"))
+            .andExpect(jsonPath("$.startsOn").value(requestedDay.toString()))
+            .andExpect(jsonPath("$.state").value("PENDING")).andExpect(jsonPath("$.revision").value(0)));
+        assertThat(reviewed.toString()).doesNotContain(BOB,REVIEWER,operation.toString(),"staffSubject","reviewerSubject");
+        act(put(review+"/decision"),REVIEWER,null,decision("APPROVE",0)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(pending)).andExpect(jsonPath("$.categoryLabel").value("General leave"))
+            .andExpect(jsonPath("$.state").value("APPROVED")).andExpect(jsonPath("$.revision").value(1));
+        act(put(review+"/decision"),REVIEWER,null,decision("REJECT",1)).andExpect(status().isConflict());
+        act(get(owner),BOB,null,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.categoryLabel").value("General leave")).andExpect(jsonPath("$.state").value("APPROVED"))
+            .andExpect(jsonPath("$.revision").value(1));
+
+        try(var c=db();var q=c.prepareStatement("""
+            select actor_subject,action from audit_event where school_id=? and resource_id=?
+            """)){
+            q.setObject(1,SCHOOL);
+            q.setObject(2,UUID.fromString(pending));
+            var events=new java.util.ArrayList<String>();
+            try(var rows=q.executeQuery()){
+                while(rows.next()) events.add(rows.getString(1)+":"+rows.getString(2));
+            }
+            assertThat(events).containsExactlyInAnyOrder(BOB+":leave.request.created",REVIEWER+":leave.request.approved");
+        }
+    }
+
     private void capability(String actor,boolean request,boolean review,boolean configure) throws Exception {
         var result=parse(act(get(CAP),actor,null,null).andExpect(status().isOk())
             .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.canRequest").value(request))
