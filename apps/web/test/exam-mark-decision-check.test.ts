@@ -68,7 +68,9 @@ function fixture(options:Partial<Options>={}){
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>settings.actor,key:()=>key};
-      if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/forms'))return {MarkEditor:({decisionChecks}:{decisionChecks:Record<string,string>})=>{
+      if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/forms'))return {
+        ExamMarksRosterNavigation:({className,children}:{className:string;children:ReactNode})=>createElement('div',{className},children),
+        MarkEditor:({decisionChecks}:{decisionChecks:Record<string,string>})=>{
         links=decisionChecks;return createElement('p',null,'Rendered exact synthetic editor');
       }};
       if(path===resolve(web,'app/workspace/[schoolId]/exam-marks/scale-picker'))return {MarkPolicySetup:()=>null};
