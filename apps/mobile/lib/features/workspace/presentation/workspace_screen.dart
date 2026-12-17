@@ -896,7 +896,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   _ExactAssignedCampusView(
                     key: ValueKey(('my-assigned-campus', school.id)),
                     school: school,
-                    runtime: runtime,
+                    runtime: widget.runtime,
                   ),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
                   key: _campusCatalogue,
