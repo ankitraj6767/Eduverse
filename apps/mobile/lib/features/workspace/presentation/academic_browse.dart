@@ -34,6 +34,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assignedTransportRoutes,
     required this.assignedTripClosure,
     required this.campusCatalogue,
+    required this.exactAssignedCampus,
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
@@ -99,6 +100,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assignedTransportRoutes;
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
+  final VoidCallback exactAssignedCampus;
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
@@ -619,6 +621,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review one started trip without opening rider records.',
           allowed: true,
           open: assignedTripClosure,
+        ),
+      if (school.canReadAssignedCampus)
+        _tool(
+          icon: Icons.apartment_outlined,
+          label: 'My assigned campus',
+          description: 'Check one campus reference provided by your school.',
+          allowed: true,
+          open: exactAssignedCampus,
         ),
       if (school.canReadCampusCatalogue)
         _tool(

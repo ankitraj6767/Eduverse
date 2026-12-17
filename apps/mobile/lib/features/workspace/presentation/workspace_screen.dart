@@ -172,6 +172,7 @@ enum _WorkspaceArea {
   assignedTransportRoutes,
   assignedTripClosure,
   campusCatalogue,
+  exactAssignedCampus,
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
@@ -891,6 +892,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 ),
                 _WorkspaceArea.learning => _learningPage(school),
                 _WorkspaceArea.transport => _transportPage(school),
+                _WorkspaceArea.exactAssignedCampus =>
+                  _ExactAssignedCampusView(
+                    key: ValueKey(('my-assigned-campus', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
                   key: _campusCatalogue,
                   school: school,
@@ -1241,6 +1248,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   assignedTripClosure: () =>
                       setState(() => _area = _WorkspaceArea.assignedTripClosure),
+                  exactAssignedCampus: () =>
+                      setState(() => _area = _WorkspaceArea.exactAssignedCampus),
                   campusCatalogue: () =>
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
                   learning: () =>
