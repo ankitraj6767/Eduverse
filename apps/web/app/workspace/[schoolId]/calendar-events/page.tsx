@@ -7,6 +7,7 @@ import { EVENT_CAPACITY_GRANTS, eventCapacityGrants, eventCapacityPath } from '.
 import { ApiError } from '../../../../lib/api';
 import { calendarEvents, IncompleteCalendarEventPage } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventPublicationUrl, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
+import { staffCalendarMonth, staffCalendarMonthUrl } from '../../../../lib/staff-calendar-month';
 import { HomeworkFrame } from '../homework/frame';
 import styles from './calendar.module.css';
 import { CalendarStateForm } from './state-form';
@@ -24,7 +25,13 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
   if (!canManage && !school.permissions.includes(CALENDAR_READ)) notFound();
   const query = await searchParams;
   const initial = defaultCalendarWindow(Date.now());
-  const candidate = query.from === undefined && query.to === undefined && query.after === undefined ? initial : query;
+  const monthRequested = query.month !== undefined;
+  const month = staffCalendarMonth(query.month);
+  const candidate = monthRequested
+    ? month && query.from === undefined && query.to === undefined
+      ? { from: month.from, to: month.to, after: query.after }
+      : null
+    : query.from === undefined && query.to === undefined && query.after === undefined ? initial : query;
   const parsed = calendarWindowSchema.safeParse(candidate);
   const view = parsed.success ? parsed.data : initial;
   const rows = parsed.success ? await academicView(calendarEvents(token, school.id, view)).catch((error: unknown) => {
@@ -39,6 +46,9 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
   const visible = rows?.slice(0, CALENDAR_EVENT_PAGE) ?? [];
   const last = visible.at(-1);
   const base = calendarEventUrl(school.id);
+  const pageUrl = (after?: string) => month && parsed.success
+    ? staffCalendarMonthUrl(base, month.month, after)
+    : calendarEventUrl(school.id, { ...view, after });
   const from = calendarDay.safeParse(query.from);
   const to = calendarDay.safeParse(query.to);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="School calendar" title="School calendar events">
@@ -51,15 +61,31 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
         <label>To<input type="date" name="to" defaultValue={to.success ? to.data : view.to} min="1900-01-01" max="9999-12-31" required /></label>
         <button className="button secondary" type="submit">Filter dates</button>
       </form>
-      {!parsed.success && <p role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
+      {!parsed.success && !monthRequested && <p role="alert" className="alert">Enter a valid start and end date that are no more than 366 days apart, with the start first.</p>}
+    </section>
+    <section className={'panel ' + styles.panel} aria-labelledby="calendar-month-heading">
+      <h2 id="calendar-month-heading">Monthly agenda</h2>
+      <form className={styles.form + ' ' + styles.filters} action={base} method="get" aria-label="Select calendar month">
+        <label>Month<input type="month" name="month" defaultValue={month?.month ?? view.from.slice(0, 7)}
+          min="1900-01" max="9999-12" required /></label>
+        <button className="button secondary" type="submit">Show month</button>
+      </form>
+      {monthRequested && !parsed.success && <p role="alert" className="alert">Choose a valid calendar month on its own; changing month starts on its first page.</p>}
+      {month && parsed.success && <>
+        <p className="hint"><time dateTime={month.from}>{month.from}</time> to <time dateTime={month.to}>{month.to}</time> · School local dates</p>
+        <nav className="pagination" aria-label="Adjacent calendar months">
+          {month.previous && <a className="button secondary" href={staffCalendarMonthUrl(base, month.previous)}>Previous month</a>}
+          {month.next && <a className="button secondary" href={staffCalendarMonthUrl(base, month.next)}>Next month</a>}
+        </nav>
+      </>}
     </section>
     {parsed.success && rows === null && <section className={'panel ' + styles.panel} aria-labelledby="calendar-unavailable-heading">
       <h2 id="calendar-unavailable-heading">Calendar page not verified</h2>
       <p role="alert" className="alert">Could not verify calendar records for these dates. This does not mean there are no events or closures.</p>
-      <p><a className="button secondary" href={calendarEventUrl(school.id, view)}>Reload this calendar page</a></p>
+      <p><a className="button secondary" href={pageUrl(view.after)}>Reload this calendar page</a></p>
     </section>}
     {rows !== null && <section className={'panel ' + styles.panel} aria-labelledby="calendar-list-heading">
-      <h2 id="calendar-list-heading">Calendar records</h2>
+      <h2 id="calendar-list-heading">{month && parsed.success ? 'Calendar records for ' + month.month : 'Calendar records'}</h2>
       {visible.length ? <ul className={styles.list}>{visible.map((event) => <li className={styles.item} key={event.id}>
         <h3>{event.title}</h3>
         <p>{event.kind === 'CLOSURE' ? 'Closure' : 'Event'} · {calendarAudience(event)} · <strong>{statuses[event.state]}</strong></p>
@@ -83,9 +109,9 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
         {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
       </li>)}</ul> : <p className="hint">No calendar records overlap these dates.</p>}
       {(view.after || (last && rows.length > CALENDAR_EVENT_PAGE)) && <nav className="pagination" aria-label="Calendar event pages">
-        {view.after && <Link className="button secondary" href={calendarEventUrl(school.id, { ...view, after: undefined })} prefetch={false}>First page</Link>}
+        {view.after && <Link className="button secondary" href={pageUrl()} prefetch={false}>First page</Link>}
         {last && rows.length > CALENDAR_EVENT_PAGE && <Link className="button secondary"
-          href={calendarEventUrl(school.id, { ...view, after: last.id })} prefetch={false}>Next page</Link>}
+          href={pageUrl(last.id)} prefetch={false}>Next page</Link>}
       </nav>}
     </section>}
   </HomeworkFrame>;

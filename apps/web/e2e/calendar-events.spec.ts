@@ -93,3 +93,51 @@ test('calendar readers are read-only and assigned managers only see their scoped
   const card = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Exact assigned class event' }) });
   await expect(card.getByText('Class-specific: Write Class · Section A', { exact: false })).toBeVisible();
 });
+
+test('staff month navigation uses the existing read scope and clears cursors across months', async ({ page, request }) => {
+  await page.goto('/workspace');
+  await page.getByRole('button', { name: 'Continue to school sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a school' })).toBeVisible();
+  const before = await (await request.get(stats)).json();
+  expect((await page.goto(foreign + '?month=2025-11'))?.status()).toBe(404);
+  await page.goto(maple + '?month=2025-11&from=2025-11-05&to=2025-11-05');
+  await expect(page.getByRole('alert')).toContainText('Choose a valid calendar month on its own');
+  await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
+
+  const cursor = 'cc4a9913-00c8-4eb4-9800-d72258d39ea7';
+  await page.goto(maple + '?month=2025-11&after=' + cursor);
+  await expect(page.getByRole('heading', { name: 'Calendar records for 2025-11' })).toBeVisible();
+  await expect(page.getByText('2025-11-01 to 2025-11-30 · School local dates')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'First page' })).toHaveAttribute('href', maple + '?month=2025-11');
+  await expect(page.getByRole('link', { name: 'Previous month' })).toHaveAttribute('href', maple + '?month=2025-10');
+  const nextMonth = page.getByRole('link', { name: 'Next month' });
+  await expect(nextMonth).toHaveAttribute('href', maple + '?month=2025-12');
+  const neighborReads: string[] = [];
+  page.on('request', (outgoing) => {
+    const url = new URL(outgoing.url());
+    if (outgoing.method() === 'GET' && url.pathname === maple &&
+        ['2025-10', '2025-12'].includes(url.searchParams.get('month') ?? '')) neighborReads.push(url.searchParams.get('month')!);
+  });
+  await nextMonth.hover();
+  await nextMonth.focus();
+  expect(neighborReads).toEqual([]);
+  await page.getByRole('link', { name: 'First page' }).click();
+  await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Create a calendar draft' })).toHaveCount(0);
+  await expect(page.getByRole('form', { name: /Change state/ })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Next month' }).click();
+  await expect(page).toHaveURL(maple + '?month=2025-12');
+  expect(neighborReads).toEqual(['2025-12']);
+  await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Previous month' }).click();
+  await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toBeVisible();
+
+  await page.goto(orchard + '?month=2025-11');
+  await expect(page.getByRole('heading', { name: 'Calendar records for 2025-11' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Create a calendar draft' })).toHaveAttribute('href', orchard + '/new');
+  await expect(page.getByRole('form', { name: 'Filter calendar dates' })).toBeVisible();
+  const after = await (await request.get(stats)).json();
+  expect(after.states).toEqual(before.states);
+  expect(after.creates).toEqual(before.creates);
+});
