@@ -67,6 +67,13 @@ export type MarkInput = z.output<typeof markInputSchema>;
 export type MarkTransition = z.output<typeof markTransitionInput>;
 export type MarkViewQuery = z.output<typeof markQuery>;
 
+export function adjacentMarkRosterStudents(roster: readonly { studentId: string }[], selected: string) {
+  const visible = roster.slice(0, MARK_PAGE);
+  const index = visible.findIndex(({ studentId }) => studentId === selected);
+  if (index < 0) return {};
+  return { previous: visible[index - 1]?.studentId, next: visible[index + 1]?.studentId };
+}
+
 export const examMarksUrl = (school: string, query: MarkViewQuery = {}) => {
   const params = Object.entries(query).filter((entry): entry is [string, string] => !!entry[1]);
   return '/workspace/' + school + '/exam-marks' + (params.length ? '?' + new URLSearchParams(params) : '');
