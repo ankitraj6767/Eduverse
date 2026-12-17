@@ -69,6 +69,17 @@ class CanteenDates {
     }
   }
 
+  /// Adjacent nonoverlapping menu windows retain the same number of school
+  /// dates; all values are civil-date UTC carriers, not device-local instants.
+  CanteenDates? adjacent({required bool next}) {
+    final length = to.difference(from).inDays + 1;
+    final shift = Duration(days: next ? length : -length);
+    final before = from.add(shift), after = to.add(shift);
+    return _window._allows(before, after)
+        ? CanteenDates._(_window, before, after)
+        : null;
+  }
+
   bool _sameQuery(CanteenDates other) =>
       _window._scope == other._window._scope &&
       _window.schoolToday == other._window.schoolToday &&

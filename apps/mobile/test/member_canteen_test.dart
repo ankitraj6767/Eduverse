@@ -443,6 +443,121 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _detail(1)), hasLength(1));
     },
   );
+  test('adjacent range retains its inclusive length and school bounds', () async {
+    await signIn(DirectoryAdapter(_standard));
+    final window = await directory.canteenWindow(school);
+    final aroundLeap = CanteenDates.review(window, '2028-02-28', _today)!;
+    final prior = aroundLeap.adjacent(next: false)!;
+    final next = aroundLeap.adjacent(next: true)!;
+    expect(prior.from, DateTime.utc(2028, 2, 26));
+    expect(prior.to, DateTime.utc(2028, 2, 27));
+    expect(next.from, DateTime.utc(2028, 3, 1));
+    expect(next.to, DateTime.utc(2028, 3, 2));
+    final earliest = CanteenDates.review(window, '2028-01-30', '2028-01-31')!;
+    final latest = CanteenDates.review(window, '2028-05-28', '2028-05-29')!;
+    expect(earliest.adjacent(next: false), isNull);
+    expect(latest.adjacent(next: true), isNull);
+  });
+
+  testWidgets('adjacent reviews use first pages and do not prefetch', (
+    tester,
+  ) async {
+    const adjacent = '2028-03-01';
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _list && r.queryParameters['from'] == adjacent) {
+        return (200, [
+          {
+            ..._menu(2),
+            'categoryLabel': 'Next school day lunch',
+            'servingOn': adjacent,
+          },
+        ]);
+      }
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    await tap(tester, 'Show published menus');
+    expect(find.text('Community lunch'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.path == _list), hasLength(1));
+    await tap(tester, 'Next menu dates');
+    expect(find.text('Next school day lunch'), findsOneWidget);
+    expect(find.text('Community lunch'), findsNothing);
+    await tap(tester, 'Previous menu dates');
+    expect(find.text('Community lunch'), findsOneWidget);
+    expect(find.text('Next school day lunch'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == _list).map((r) => r.queryParameters),
+      [
+        {'from': _today, 'to': _today, 'limit': 50},
+        {'from': adjacent, 'to': adjacent, 'limit': 50},
+        {'from': _today, 'to': _today, 'limit': 50},
+      ],
+    );
+    expect(adapter.requests.where((r) => r.path.startsWith('$_list/')), isEmpty);
+  });
+
+  for (final change in ['unchanged', 'module disabled', 'school day elapsed']) {
+    testWidgets('back to exact menu page is reauthorized: $change', (
+      tester,
+    ) async {
+      var returning = false;
+      final selected = {..._menu(51), 'categoryLabel': 'Exact later page lunch'};
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _cap && returning) {
+          if (change == 'module disabled') {
+            return (200, _capability(day: null, enabled: false));
+          }
+          if (change == 'school day elapsed') {
+            return (200, _capability(day: '2028-03-01'));
+          }
+        }
+        if (r.path == _list) {
+          return (
+            200,
+            r.queryParameters['after'] == _id(50)
+                ? [selected]
+                : [for (var i = 1; i <= 50; i++) _menu(i)],
+          );
+        }
+        if (r.path == _detail(51)) return (200, selected);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Show published menus');
+      await tap(tester, 'Next page', step: 550);
+      expect(find.text('Community lunch'), findsNothing);
+      await tap(tester, 'Exact later page lunch');
+      expect(find.text('Masala rice'), findsOneWidget);
+      returning = true;
+      final before = adapter.requests.length;
+      await tap(tester, 'Back to the menu list');
+      expect(find.text('Masala rice'), findsNothing);
+      expect(find.text('Community lunch'), findsNothing);
+      if (change == 'unchanged') {
+        expect(find.text('Exact later page lunch'), findsOneWidget);
+        final after = adapter.requests.skip(before);
+        expect(after.map((r) => r.path), [_cap, _list, _cap]);
+        expect(
+          after.singleWhere((r) => r.path == _list).queryParameters,
+          {'from': _today, 'to': _today, 'limit': 50, 'after': _id(50)},
+        );
+      } else {
+        expect(find.text('Exact later page lunch'), findsNothing);
+        expect(
+          find.text(
+            change == 'module disabled'
+                ? 'Access no longer available'
+                : 'Menu dates need to be refreshed',
+          ),
+          findsOneWidget,
+        );
+        expect(adapter.requests.skip(before).map((r) => r.path), [_cap]);
+      }
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'invalid typed school dates are not sent until explicitly corrected',
     (tester) async {
