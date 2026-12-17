@@ -12,7 +12,14 @@ import 'package:flutter/widgets.dart' show FocusManager;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, ChoiceChip, FilledButton, ListTile, Scrollable, Size;
+    show
+        AppLifecycleState,
+        ChoiceChip,
+        FilledButton,
+        ListTile,
+        Scrollable,
+        Size,
+        TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -300,6 +307,117 @@ void main() {
     await tap(tester, _category);
     await tap(tester, _label);
   }
+
+  const lookup = '$_root/tag-lookup';
+  const hint = 'Verified matching asset.';
+  const unavailable = 'No asset could be verified for this tag.';
+  Map<String, Object?> exactHint() => {
+    'id': _assetId(1),
+    'categoryId': _catId(1),
+    'state': 'RETIRED',
+  };
+
+  testWidgets('explicit fixed asset tag lookup is a private exact read', (
+    tester,
+  ) async {
+    final adapter = _AssetAdapter(
+      (r) => r.path == lookup ? (200, exactHint()) : _standard(r),
+    );
+    await open(tester, adapter);
+    final initial = adapter.requests.length;
+    await tap(tester, 'Find an asset by tag');
+    await tester.enterText(find.byType(TextField), ' optic.1 ');
+    await tester.pumpAndSettle();
+    expect(adapter.requests, hasLength(initial));
+    await tap(tester, 'Check exact asset tag');
+    expect(find.text(hint), findsOneWidget);
+    expect(find.text(_label), findsOneWidget);
+    expect(find.text('State at last check: Retired'), findsOneWidget);
+    expect(find.text(_assetId(1)), findsNothing);
+    expect(find.text(_catId(1)), findsNothing);
+    expect(find.textContaining('optic.1'), findsNothing);
+    final requests = adapter.requests.skip(initial).toList();
+    expect(
+      requests.map((r) => (r.method, r.path)),
+      [
+        ('GET', membershipPath),
+        ('GET', _cap),
+        ('POST', lookup),
+        ('GET', _exact),
+        ('GET', membershipPath),
+        ('GET', _cap),
+      ],
+    );
+    expect(requests[2].data, {'tag': 'OPTIC.1'});
+    expect(requests.every((r) => r.queryParameters.isEmpty), isTrue);
+    await tester.enterText(find.byType(TextField), 'different');
+    await tester.pumpAndSettle();
+    expect(find.text(hint), findsNothing);
+    expect(find.text(_label), findsNothing);
+    expect(adapter.requests, hasLength(initial + 6));
+  });
+
+  testWidgets('tag lookup late membership loss withholds the exact asset', (
+    tester,
+  ) async {
+    var readPoint = false;
+    final adapter = _AssetAdapter((r) {
+      if (r.path == lookup) return (200, exactHint());
+      if (r.path == _exact) readPoint = true;
+      if (r.path == membershipPath && readPoint) return (200, [activeMember]);
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    final initial = adapter.requests.length;
+    await tap(tester, 'Find an asset by tag');
+    await tester.enterText(find.byType(TextField), 'OPTIC.1');
+    await tap(tester, 'Check exact asset tag');
+    expect(find.text(unavailable), findsOneWidget);
+    expect(find.text(hint), findsNothing);
+    expect(find.text(_label), findsNothing);
+    expect(adapter.requests.skip(initial).map((r) => r.path), [
+      membershipPath,
+      _cap,
+      lookup,
+      _exact,
+      membershipPath,
+    ]);
+  });
+
+  test(
+    'tag lookup rejects range and mismatched identity without fallback',
+    () async {
+      var range = true;
+      final adapter = _AssetAdapter((r) {
+        if (r.path == lookup) return (200, exactHint());
+        if (r.path == _exact) {
+          return (200, {..._asset(1), 'id': _assetId(2)});
+        }
+        return _standard(r);
+      });
+      adapter.alterEnvelope = (r) => range && r.path == lookup
+          ? {'content-range': ['bytes 0-49/90']}
+          : const {};
+      await signIn(adapter);
+      await expectLater(
+        directory.findAssetByTag(school, 'OPTIC.1', cancel: CancelToken()),
+        invalid,
+      );
+      expect(adapter.requests.map((r) => r.path), [membershipPath, _cap, lookup]);
+      adapter.requests.clear();
+      range = false;
+      await expectLater(
+        directory.findAssetByTag(school, 'OPTIC.1', cancel: CancelToken()),
+        invalid,
+      );
+      expect(adapter.requests.map((r) => r.path), [
+        membershipPath,
+        _cap,
+        lookup,
+        _exact,
+      ]);
+    },
+  );
 
   test(
     'read is independent from consumable stock and asset management',
