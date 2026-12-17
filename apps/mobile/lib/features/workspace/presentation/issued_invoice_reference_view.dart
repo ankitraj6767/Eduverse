@@ -285,6 +285,12 @@ class _IssuedInvoiceReferenceViewState
               ],
               for (final (label, amount) in evidence.amounts)
                 Text('$label: $amount'),
+              if (!evidence.needsReview)
+                const Text(
+                  'Scheduled uses the issued line dates through the school '
+                  'date shown above. It is not an overdue amount or an '
+                  'allocation of recorded payments.',
+                ),
             ],
           ],
         ),

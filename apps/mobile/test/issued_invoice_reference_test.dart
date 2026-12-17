@@ -80,7 +80,7 @@ const _healthyEvidence = {
   'currencyMinorDigits': 2,
   'schoolToday': '2026-12-12',
   'invoiceMinor': '100000',
-  'scheduledThroughTodayMinor': '60000',
+  'scheduledThroughTodayMinor': '37890',
   'grossRecordedMinor': '40500',
   'reversedMinor': '500',
   'activeRecordedMinor': '40000',
@@ -355,6 +355,11 @@ void main() {
         findsOneWidget,
       );
       expect(
+        find.text('Scheduled through school date: INR 378.90'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('It is not an overdue amount'), findsOneWidget);
+      expect(
         find.textContaining('does not confirm payment, bank settlement'),
         findsOneWidget,
       );
@@ -378,6 +383,25 @@ void main() {
       expect(find.textContaining('INR'), findsNothing);
       expect(api.evidenceReads, 3);
       expect(api.lookups, 1);
+      expect(find.textContaining('It is not an overdue amount'), findsNothing);
+
+      // Even a present, otherwise coherent schedule is not shown when a
+      // different part of the ledger still needs review.
+      api.evidenceReply = (_) => _response({
+        ..._reviewEvidenceFixture,
+        'scheduledThroughTodayMinor': '37890',
+        'discrepancies': ['ACTIVE_EXCEEDS_INVOICE'],
+      });
+      api.calls.clear();
+      await tap(t, _refreshEvidence);
+      expect(find.text('Needs review'), findsOneWidget);
+      expect(find.textContaining('Scheduled through school date'), findsNothing);
+      expect(find.textContaining('INR 378.90'), findsNothing);
+      expect(api.calls.map((r) => (r.method, r.path)), [
+        ('GET', _membership),
+        ('GET', _integrity),
+        ('GET', _membership),
+      ]);
     },
   );
 
@@ -386,7 +410,7 @@ void main() {
       'current fees.read still required around exact recorded evidence: $loseBefore',
       (t) async {
         final api = _ReferenceFake()
-          ..evidenceReply = (_) => _response(_reviewEvidenceFixture);
+          ..evidenceReply = (_) => _response(_healthyEvidence);
         await openSchool(t, api);
         await tap(t, _entry);
         await submit(t, _candidate);
