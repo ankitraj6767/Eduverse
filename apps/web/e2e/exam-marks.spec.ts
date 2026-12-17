@@ -152,3 +152,42 @@ test('assigned teacher does not confirm or replay an accepted private mark recor
     await mode('off');
   }
 });
+
+test('staff can verify a committed exact mark release without repeating the unconfirmed transition', async ({ page, request }) => {
+  const control = 'http://127.0.0.1:8024/health/exam-mark-decision-check';
+  const setMode = (mode: 'arm' | 'off') => request.post(control, { data: { mode } });
+  const trace = async () => (await request.get(control)).json();
+  const target = marksUrl(orchard, '11d00961-77cd-478a-9b65-75d60b387261', mainStudent);
+  expect((await setMode('arm')).ok()).toBeTruthy();
+  try {
+    await login(page);
+    await page.goto(target);
+    await expect(page.getByText('No version is released.')).toBeVisible();
+    const decision = page.getByRole('form', { name: 'Approve, release or withdraw exam mark' });
+    await expect(decision.getByLabel('Mark action')).toBeEnabled();
+    await decision.getByLabel('Mark action').selectOption('RELEASE');
+    await decision.getByRole('checkbox').check();
+    await decision.getByRole('button', { name: 'Apply mark action' }).click();
+
+    const check = page.getByRole('link', { name: 'Check this exact decision' });
+    await expect(check).toBeVisible();
+    await expect(decision.getByRole('button', { name: 'Apply mark action' })).toBeDisabled();
+    await expect(page.getByText('No version is released.')).toBeVisible();
+    const before = await trace();
+    const transition = { action: 'RELEASE', version: 1, expectedRevision: 2 };
+    expect(before.transitions).toEqual([transition]);
+    await check.click();
+    await expect(page.getByRole('status').filter({ hasText: 'Reviewed mark version 1 is currently recorded as released.' })).toBeVisible();
+    await expect(page.getByText(/This does not establish who made the decision/)).toBeVisible();
+    await expect(page.getByText('This is a read-only check. It did not retry the change or verify notification delivery.')).toBeVisible();
+    await expect(page.getByText(/9\.75|30\.25|Fixture Marks Learner/)).toHaveCount(0);
+    expect(await trace()).toEqual({ exactReads: before.exactReads + 1, transitions: [transition] });
+    const back = page.getByRole('link', { name: 'Back to the selected mark' });
+    await expect(back).toHaveAttribute('href', target);
+    await back.click();
+    await expect(page.getByText('The current version is released.')).toBeVisible();
+    expect(await trace()).toEqual({ exactReads: before.exactReads + 2, transitions: [transition] });
+  } finally {
+    expect((await setMode('off')).ok()).toBeTruthy();
+  }
+});

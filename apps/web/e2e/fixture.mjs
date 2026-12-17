@@ -570,6 +570,8 @@ const fixtureMarkStudent = { studentId: 'a7861884-6d87-4300-a29e-0909701a3ee0', 
   studentNumber: 'Fixture Sensitive Roster Field' };
 const savedMarks = new Map();
 let teacherMarkReceiptFixture = null;
+const examMarkDecisionId = '11d00961-77cd-478a-9b65-75d60b387261';
+let examMarkDecisionFixture = null;
 const fixtureScales = new Map();
 
 const examReadSchool = 'f64bf769-1e02-4b0b-80e7-d99180f7720d';
@@ -2147,6 +2149,24 @@ const requestHandler = async (request, response) => {
     } else if (['wrong-name', 'wrong-color'].includes(mode) && !brandingReceiptFixture) {
       brandingReceiptFixture = { mode, previous: orchard, writes: [] };
       orchard = originalOrchard;
+    } else return json(400, {});
+    return json(200, {});
+  }
+  if (path.pathname === '/health/exam-mark-decision-check') {
+    if (request.method === 'GET') return json(200, examMarkDecisionFixture ?? {});
+    if (request.method !== 'POST') return json(405, {});
+    const { mode } = JSON.parse(await read(request));
+    if (mode === 'arm' && !examMarkDecisionFixture) {
+      fixtureMarkExams.push({ ...fixtureMarkExams.find(row => row.tenant === school && row.id === seededMarkExam),
+        id: examMarkDecisionId, title: 'Fixture exact decision check', maximumPoints: 30.25 });
+      savedMarks.set(examMarkDecisionId, { revision: 2, version: 1, approvedVersion: 1, releasedVersion: null,
+        status: 'SCORED', points: 9.75, maximumPoints: 30.25 });
+      examMarkDecisionFixture = { exactReads: 0, transitions: [] };
+    } else if (mode === 'off') {
+      const index = fixtureMarkExams.findIndex(({ id }) => id === examMarkDecisionId);
+      if (index !== -1) fixtureMarkExams.splice(index, 1);
+      savedMarks.delete(examMarkDecisionId);
+      examMarkDecisionFixture = null;
     } else return json(400, {});
     return json(200, {});
   }
@@ -3922,9 +3942,16 @@ const requestHandler = async (request, response) => {
       return json(202, { ...prior, revision: prior.revision + 1, version: 2, status, points });
     }
     const current = savedMarks.get(exam);
-    if (request.method === 'GET' && !stateRoute) return current ? json(200, current) : json(404, {});
+    if (request.method === 'GET' && !stateRoute) {
+      if (examMarkDecisionFixture && tenant === school && exam === examMarkDecisionId &&
+          request.headers.authorization === 'Bearer ' + accessToken) examMarkDecisionFixture.exactReads++;
+      return current ? json(200, current) : json(404, {});
+    }
     if (request.method !== 'PUT' || (stateRoute && tenant !== school)) return json(403, {});
     const data = JSON.parse(await read(request));
+    const traceDecision = examMarkDecisionFixture && tenant === school && exam === examMarkDecisionId && stateRoute &&
+      request.headers.authorization === 'Bearer ' + accessToken;
+    if (traceDecision) examMarkDecisionFixture.transitions.push(data);
     if (data.expectedRevision !== (current?.revision ?? 0)) return json(409, {});
     let changed;
     if (stateRoute) {
@@ -3943,6 +3970,8 @@ const requestHandler = async (request, response) => {
         releasedVersion: current?.releasedVersion ?? null, status: data.status, points: data.points, maximumPoints: spec.maximumPoints };
     }
     savedMarks.set(exam, changed);
+    // The exact release committed, but the client got no acknowledgement.
+    if (traceDecision && data.action === 'RELEASE') return json(503, {});
     return json(200, changed);
   }
   const staffExamRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions(?:\/([0-9a-f-]+)\/state)?$/);
