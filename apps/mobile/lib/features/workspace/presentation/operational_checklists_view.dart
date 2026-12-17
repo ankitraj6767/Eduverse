@@ -18,7 +18,12 @@ class _OperationalChecklistsView extends StatefulWidget {
 class _OperationalChecklistsViewState
     extends State<_OperationalChecklistsView> {
   static const _notice = 'Routine completion is not safety certification.';
-  RoutineTemplate? _selected, _ordering;
+  RoutineTemplate? _selected, _ordering, _earlier;
+  final _earlierInput = TextEditingController();
+  CancelToken? _earlierRequest;
+  RoutineDay? _earlierDay;
+  bool _earlierChecked = false;
+  bool _earlierUnverified = false;
   final _orderPane = GlobalKey<_OperationalTemplateOrderViewState>();
   RoutineDayView? _history;
   ReviewedRoutineChange? _review;
@@ -166,6 +171,10 @@ class _OperationalChecklistsViewState
   }
 
   bool _back() {
+    if (_earlier != null) {
+      _catalogue();
+      return true;
+    }
     if (_ordering != null) {
       if (!(_orderPane.currentState?._back() ?? false)) _catalogue();
       return true;
@@ -212,6 +221,9 @@ class _OperationalChecklistsViewState
   }
 
   void _catalogue() => setState(() {
+    _clearEarlier();
+    _earlier = null;
+    _earlierInput.clear();
     _clearClose();
     _history = null;
     _selected = null;
@@ -231,6 +243,8 @@ class _OperationalChecklistsViewState
 
   @override
   void dispose() {
+    _clearEarlier();
+    _earlierInput.dispose();
     _clearClose();
     _history = null;
     _request?.cancel();
@@ -332,6 +346,7 @@ class _OperationalChecklistsViewState
         done: _catalogue,
       );
     }
+    if (_earlier case final earlier?) return _earlierScreen(earlier);
     if (_history case final history?) return _historyScreen(history);
     if (_review case final review?) return _reviewScreen(review);
     if (_selected case final template?) return _dayScreen(template);
@@ -379,6 +394,10 @@ class _OperationalChecklistsViewState
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => setState(() => _selected = template),
                 ),
+                TextButton(
+                  onPressed: () => setState(() => _earlier = template),
+                  child: Text('Check a past school day · ${template.kind.label}'),
+                ),
                 if (template.active &&
                     template.orderedCodes.length > 1 &&
                     widget.school.canReorderRoutineTemplates)
@@ -391,6 +410,131 @@ class _OperationalChecklistsViewState
           );
         },
       ),
+    );
+  }
+
+  void _clearEarlier() {
+    _earlierRequest?.cancel();
+    _earlierRequest = null;
+    _earlierDay = null;
+    _earlierChecked = false;
+    _earlierUnverified = false;
+  }
+
+  DateTime? _pastSchoolDay(RoutineTemplate template) {
+    final input = _earlierInput.text;
+    final parts = RegExp(
+      r'^([0-9]{4})-([0-9]{2})-([0-9]{2})$',
+    ).firstMatch(input);
+    if (parts == null || parts.end != input.length) return null;
+    final year = int.parse(parts[1]!);
+    final month = int.parse(parts[2]!);
+    final day = int.parse(parts[3]!);
+    final result = DateTime.utc(year, month, day);
+    return year > 0 &&
+            result.month == month &&
+            result.day == day &&
+            result.isBefore(template.schoolDay)
+        ? result
+        : null;
+  }
+
+  Future<void> _checkEarlier(RoutineTemplate template) async {
+    final day = _pastSchoolDay(template);
+    if (_earlierRequest != null ||
+        !identical(_earlier, template) ||
+        day == null) {
+      return;
+    }
+    final cancel = CancelToken();
+    final runtime = widget.runtime;
+    final school = widget.school;
+    final generation = runtime.session.generation;
+    final epoch = runtime.session.protectedReadEpoch;
+    bool current() =>
+        mounted &&
+        identical(widget.runtime, runtime) &&
+        identical(widget.school, school) &&
+        identical(_earlier, template) &&
+        identical(_earlierRequest, cancel) &&
+        !cancel.isCancelled &&
+        runtime.session.generation == generation &&
+        runtime.session.protectedReadEpoch == epoch &&
+        !runtime.session.protectedReadsSuspended;
+    setState(() {
+      _clearEarlier();
+      _earlierRequest = cancel;
+    });
+    try {
+      final result = await runtime.directory.pastOperationalRoutineDay(
+        school,
+        template,
+        day,
+        cancel: cancel,
+      );
+      if (!current()) return;
+      setState(() {
+        _earlierRequest = null;
+        _earlierChecked = true;
+        _earlierDay = result;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _earlierRequest = null;
+        _earlierUnverified = true;
+      });
+    }
+  }
+
+  Widget _earlierScreen(RoutineTemplate template) {
+    final result = _earlierDay;
+    final rows = result?.items ?? const <RoutineItem>[];
+    return _List(
+      count: 6 + rows.length,
+      item: (context, index) => switch (index) {
+        0 => _Heading('Past school-day checklist', template.kind.label),
+        1 => Text(
+          'Choose a date before ${_schoolDay(context, template.schoolDay)}. '
+          'Past checklists are read-only.',
+        ),
+        2 => TextField(
+          controller: _earlierInput,
+          decoration: const InputDecoration(
+            labelText: 'School date (YYYY-MM-DD)',
+          ),
+          onChanged: (_) => setState(_clearEarlier),
+        ),
+        3 => FilledButton(
+          onPressed: _earlierRequest == null && _pastSchoolDay(template) != null
+              ? () => _checkEarlier(template)
+              : null,
+          child: const Text('Check recorded checklist'),
+        ),
+        4 => Semantics(
+          liveRegion: true,
+          child: Text(
+            _earlierRequest != null
+                ? 'Checking this school date.'
+                : _earlierUnverified
+                ? 'This checklist could not be verified. No record is shown.'
+                : result != null
+                ? 'Frozen template version ${result.templateVersion} · '
+                      '${result.closed ? 'Closed' : 'Not closed'}'
+                : _earlierChecked
+                ? 'No routine was opened for this exact school date.'
+                : _notice,
+          ),
+        ),
+        5 => TextButton(
+          onPressed: _catalogue,
+          child: const Text('Back to routines'),
+        ),
+        _ => ListTile(
+          title: Text(rows[index - 6].code.label),
+          subtitle: Text(rows[index - 6].checked ? 'Checked' : 'Not checked'),
+        ),
+      },
     );
   }
 

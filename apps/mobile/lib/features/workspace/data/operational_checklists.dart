@@ -137,10 +137,14 @@ class RoutineDay {
   final int _revision;
   final List<RoutineItem> items;
 
-  static RoutineDay _parse(RoutineTemplate template, Map<String, Object?> row) {
+  static RoutineDay _parse(
+    RoutineTemplate template,
+    Map<String, Object?> row, {
+    DateTime? exactDay,
+  }) {
     if (row.length != 7 ||
         RoutineKind._parse(row['kind']) != template.kind ||
-        _date(row, 'day') != template.schoolDay) {
+        _date(row, 'day') != (exactDay ?? template.schoolDay)) {
       throw _invalid;
     }
     final closed = switch (row['state']) {
@@ -479,6 +483,59 @@ extension StaffOperationalChecklists on SchoolDirectory {
       throw _invalid;
     }
     return RoutineDayView._(template, run, proof.complete);
+  }
+
+  /// Read a past exact day without enabling any start, edit, or history action.
+  Future<RoutineDay?> pastOperationalRoutineDay(
+    SchoolMembership school,
+    RoutineTemplate selected,
+    DateTime day, {
+    required CancelToken cancel,
+  }) async {
+    final scope = selected._scope;
+    bool current() =>
+        !cancel.isCancelled &&
+        _session.phase == SessionPhase.signedIn &&
+        !_session.protectedReadsSuspended &&
+        scope == _routineScope(school);
+    if (!current()) throw _forbidden;
+    if (day.year < 1 ||
+        day != DateTime.utc(day.year, day.month, day.day) ||
+        !day.isBefore(selected.schoolDay)) {
+      throw _invalidDate;
+    }
+    Future<_RoutineProof> prove() => _routineProof(
+      school,
+      scope,
+      cancel,
+      expectedDay: selected.schoolDay,
+      strict: true,
+    );
+    await prove();
+    if (!current()) throw _forbidden;
+    final result = await _read<RoutineDay?>(
+      '${_routineRoot(school)}/templates/${selected.kind._wire}'
+      '/days/${_schoolDatePath(day)}',
+      cancel: cancel,
+      retryUnauthorized: false,
+      onNotFound: () => null,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireJsonMediaType: true,
+      rawJsonByteLimit: 4096,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return RoutineDay._parse(
+          selected,
+          _routineHistoryObject(raw),
+          exactDay: day,
+        );
+      },
+    );
+    if (!current()) throw _forbidden;
+    await prove();
+    if (!current()) throw _forbidden;
+    return result;
   }
 
   /// One deliberate frozen day, one bounded item-transition page. The cursor
