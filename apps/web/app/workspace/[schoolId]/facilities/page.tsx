@@ -4,7 +4,7 @@ import { ApiError } from '../../../../lib/api';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { key } from '../../../../lib/auth';
 import { staffFacilityMaintenanceCapability } from '../../../../lib/staff-maintenance-api';
-import { MAINTENANCE_STAFF_GRANTS, maintenanceStaffGrants, staffMaintenancePath } from '../../../../lib/staff-maintenance-contracts';
+import { MAINTENANCE_READ, MAINTENANCE_STAFF_GRANTS, closedMaintenanceQueuePath, maintenanceStaffGrants, staffMaintenancePath } from '../../../../lib/staff-maintenance-contracts';
 import { getFacilityCapabilities, getFacilityCategories, getFacilityItems, getFacilityItem, getFacilityReservations, readExactFacilityReservation, FacilityItemReadUnavailable, FacilityReservationReadUnavailable } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, facilityQuery, facilityStateText, hasFacilities, facilityUrl, type FacilityChoice, type FacilityReservation } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
@@ -62,6 +62,9 @@ export default async function SchoolFacilities({ params, searchParams }: {
         (error instanceof DOMException&&error.name==='TimeoutError'))return undefined;
       throw error;
     })):undefined;
+    // The exact reread establishes room context, not a maintenance or availability fact.
+    const maintenanceHref=exact&&school.permissions.includes(MAINTENANCE_READ)
+      ? closedMaintenanceQueuePath({school:school.id,category:view.category,facility:view.facility}) : null;
     return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Reservation status">
       <RevalidatePrivatePage />
       <section className="panel" aria-labelledby="exact-booked-reservation">
@@ -72,6 +75,7 @@ export default async function SchoolFacilities({ params, searchParams }: {
           :<p role="status">This exact reservation was not returned. This does not establish that it was cancelled.</p>}
         {eligible&&<p><a href={facilityUrl(school.id,selection)}>Recheck this exact reservation</a></p>}
         {back&&<p><a href={back}>Back to schedule</a></p>}
+        {maintenanceHref&&<p><a href={maintenanceHref} referrerPolicy="no-referrer">View recorded closed maintenance for this facility</a></p>}
         <p><a href={root}>Facilities home</a></p>
       </section>
     </HomeworkFrame>;
