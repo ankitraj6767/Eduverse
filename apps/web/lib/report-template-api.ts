@@ -10,14 +10,26 @@ export async function reportTemplates(token: string, school: string, after?: str
   return z.array(reportTemplateSummary).max(REPORT_TEMPLATE_PAGE + 1)
     .parse(await (await response(path(school) + '?' + query, token)).json());
 }
+export class IncompleteReportTemplate extends Error {
+  constructor() { super('Incomplete exact source template'); }
+}
 export async function reportTemplate(token: string, school: string, id: string, requireComplete = false) {
   const result = await response(path(school) + '/' + z.uuid().parse(id), token);
   if (requireComplete && (result.status !== 200 || result.headers.has('content-range') ||
       result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase() !== 'application/json')) {
     void result.body?.cancel().catch(() => {});
-    throw new Error('Incomplete exact source template');
+    throw new IncompleteReportTemplate();
   }
-  const template = reportTemplateSchema.parse(await result.json());
+  const body: unknown = await result.json().catch((error: unknown) => {
+    if (requireComplete && error instanceof SyntaxError) throw new IncompleteReportTemplate();
+    throw error;
+  });
+  const parsed = reportTemplateSchema.safeParse(body);
+  if (!parsed.success) {
+    if (requireComplete) throw new IncompleteReportTemplate();
+    throw parsed.error;
+  }
+  const template = parsed.data;
   if (template.id !== id) throw new Error('Unexpected report template version');
   return template;
 }

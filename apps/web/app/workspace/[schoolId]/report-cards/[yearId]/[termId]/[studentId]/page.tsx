@@ -11,7 +11,7 @@ import { draftRosterSource, draftRosterSourceForTerm, reportCardDiscoveryUrl, wi
 import { reportCardReviewUrl } from '../../../../../../../lib/report-card-review-contracts';
 import { canReviewReleasedReportSources, releasedReportReviewPath } from '../../../../../../../lib/report-card-source-review-contracts';
 import { openReportSourceReview } from '../../../../../../../lib/report-card-source-review-ticket';
-import { reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
+import { IncompleteReportTemplate, reportTemplate, reportTemplates } from '../../../../../../../lib/report-template-api';
 import { REPORT_TEMPLATE_CONFIGURE, REPORT_TEMPLATE_PAGE, reportTemplateUrl } from '../../../../../../../lib/report-template-contracts';
 import { HomeworkFrame } from '../../../../homework/frame';
 import { ReportDraftForm } from './form';
@@ -107,10 +107,11 @@ export default async function ReportCardComposer({ params, searchParams }: {
   const selectedTemplate = version === undefined ? template ?? draft?.templateId : undefined;
   const [options, chosen] = version === undefined ? await Promise.all([
     academicView(reportTemplates(token, school.id, after)),
-    selectedTemplate ? academicView(reportTemplate(token, school.id, selectedTemplate)).catch((error: unknown) => {
+    selectedTemplate ? academicView(reportTemplate(token, school.id, selectedTemplate, true)).catch((error: unknown) => {
       // The catalog and draft are independently verified. Keep those reads
       // usable, but never open the editor without the exact template preview.
-      if ((error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
+      if (error instanceof IncompleteReportTemplate ||
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)) ||
           (error instanceof DOMException && error.name === 'TimeoutError')) return null;
       throw error;
     }) : Promise.resolve(undefined),

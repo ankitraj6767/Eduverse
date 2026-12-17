@@ -34,7 +34,7 @@ export async function appendDraft(rawScope: unknown, form: FormData): Promise<Ca
     if ((input.data.principalRemarks || current?.content.principalRemarks) && !school.permissions.includes(REPORT_CARD_APPROVE)) {
       return { kind: 'error', message: 'An authorized approver must save a new draft if it contains or would replace principal remarks.' };
     }
-    const template = await reportTemplate(token, school.id, input.data.templateId);
+    const template = await reportTemplate(token, school.id, input.data.templateId, true);
     const kinds = new Set(template.sections.map(({ kind }) => kind));
     if ((input.data.teacherRemarks && !kinds.has('TEACHER_REMARKS')) ||
         (input.data.principalRemarks && !kinds.has('PRINCIPAL_REMARKS'))) {
