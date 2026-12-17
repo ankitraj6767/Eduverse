@@ -279,27 +279,30 @@ test('a mislabeled or incomplete PDF body never starts a browser download',async
 });
 
 test('a browser PDF response must be complete and private before opening the stream',async()=>{
-  for(const headers of [
+  const badHeaders:HeadersInit[] = [
     {'Content-Range':'bytes 0-31/64'}, {'Content-Range':''}, {'Cache-Control':''},
     {'Cache-Control':'private'}, {'Cache-Control':'public, no-store'}, {'Cache-Control':'no-store, no-store'},
     {'Cache-Control':'no-store, max-age=1'}, {'Content-Type':'text/html'},
-  ]){
-    let cancelled=0;
+  ];
+  for(const headers of badHeaders){
+    let cancelled=0,bufferReads=0,readerOpens=0;
     const f=browser(async()=>{
-      const reply=pdfReply(async()=>assert.fail('Rejected envelope must not read PDF bytes'),headers as HeadersInit);
+      const reply=pdfReply(async()=>{bufferReads++;return pdfBlob();},headers);
       if(reply.headers.get('cache-control')==='')reply.headers.delete('cache-control');
       return {...reply,body:{
         cancel:async()=>{cancelled++;},
-        getReader:()=>assert.fail('Rejected envelope must not open the stream'),
+        getReader:()=>{readerOpens++;return assert.fail('Rejected envelope must not open the stream');},
       }};
     });
     f.render(pdfPath);
     await f.currentHandler()();
     assert.equal(f.requests.length,1);
     assert.equal(cancelled,1);
+    assert.equal(bufferReads,0);
+    assert.equal(readerOpens,0);
     assert.deepEqual(f.opened,[]);
     assert.deepEqual(f.fired,[]);
-    assert.equal(f.changes.at(-1)?.state,'error');
+    assert.deepEqual(f.changes.map(x=>x.state),['pending','error']);
   }
   const good=browser(async()=>pdfReply(async()=>pdfBlob(),{'Cache-Control':'Private, NO-STORE'}));
   good.render(pdfPath);
