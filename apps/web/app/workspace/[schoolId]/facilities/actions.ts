@@ -103,17 +103,21 @@ export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutco
     const actor = await access(school);
     if (!actor) return unavailable();
     const review = await openFacility(key(), selection, actor.token, school);
-    if (review?.kind !== 'review' || !canFacilityWrite(actor.caps, review.change.kind)) return unavailable();
-    booking = review.change.kind === 'book';
-    const receipt = await submitFacilityChange(actor.token, school, review.change);
+    if (review?.kind !== 'review' && review?.kind !== 'own-cancellation-review') return unavailable();
+    const change = review.change;
+    // A current book grant is required here even if the actor separately manages reservations.
+    if (review.kind === 'own-cancellation-review' ? !actor.caps.canBook : !canFacilityWrite(actor.caps, change.kind))
+      return unavailable();
+    booking = change.kind === 'book';
+    const receipt = await submitFacilityChange(actor.token, school, change);
     const message = booking ? receipt.replay ? 'Original booking receipt confirmed. This does not confirm its current status.' : 'Facility booked.'
-      : review.change.kind === 'cancel' ? 'Reservation cancelled.'
+      : change.kind === 'cancel' ? 'Reservation cancelled.'
         : receipt.unchanged ? 'These settings already match. No change was recorded.' : 'Facility register change recorded.';
-    const change=review.change;
-    const reservationUrl=change.kind==='book'&&actor.caps.canReadReservations&&review.bookingZone
+    const bookingZone = review.kind === 'review' ? review.bookingZone : undefined;
+    const reservationUrl=change.kind==='book'&&actor.caps.canReadReservations&&bookingZone
       ? facilityUrl(school,await sealFacility(key(),actor.token,school,{
         kind:'booked-reservation',category:change.category,facility:change.facility,reservation:receipt.id,
-        startsAt:change.startsAt,endsAt:change.endsAt,recordedZone:review.bookingZone,
+        startsAt:change.startsAt,endsAt:change.endsAt,recordedZone:bookingZone,
       })):undefined;
     return { kind: 'saved', id: receipt.id, revision: receipt.revision, message,
       ...(reservationUrl?{reservationUrl}:{}) };

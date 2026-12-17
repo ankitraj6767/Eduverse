@@ -73,6 +73,8 @@ export const facilitySelection = z.discriminatedUnion('kind', [
     startsAt:z.iso.datetime({offset:true}),endsAt:z.iso.datetime({offset:true}),recordedZone:zone})
     .refine(row=>row.from<=row.to&&(!row.after||row.after<row.reservation)&&Date.parse(row.startsAt)<Date.parse(row.endsAt)),
   z.object({ kind: z.literal('review'), change: facilityReview, bookingZone:zone.optional() }),
+  z.strictObject({ kind: z.literal('own-cancellation-review'),
+    change: z.strictObject({ kind: z.literal('cancel'), ...reservationCancel }) }),
 ]);
 export const facilityQuery = z.strictObject({ selection: opaque.optional() });
 export const facilityPrepare = z.strictObject({ school: facilityId, draft: facilityDraft, row: opaque.optional() });

@@ -273,3 +273,85 @@ test('book-only explicitly checks exact own upcoming starts without prefetch, a 
     await request.post(trace, {data:{mode:null, reset:true, schoolToday:'2027-10-01'}});
   }
 });
+
+test('book-only staff review and explicitly cancel an exact own upcoming row without opening a room schedule',async({page,request})=>{
+  await login(page);
+  try{
+    expect((await request.post(trace,{data:{mode:'own-upcoming-cancel',schoolToday:'2099-11-01',reset:true}})).ok()).toBe(true);
+    await page.goto(root);
+    await page.getByRole('link',{name:'Book a known facility',exact:true}).click();
+    const section=page.getByRole('region',{name:'My upcoming reservations for this facility',exact:true});
+    await section.getByLabel('Category ID',{exact:true}).fill(category);
+    await section.getByLabel('Room ID',{exact:true}).fill(room);
+    await section.getByLabel('From date',{exact:true}).fill('2099-11-03');
+    await section.getByLabel('Through date',{exact:true}).fill('2099-11-03');
+    await section.getByRole('button',{name:'Check my upcoming reservations',exact:true}).click();
+    await section.getByRole('button',{name:'Review cancellation',exact:true}).click();
+    const confirm=section.getByRole('button',{name:'Cancel this reservation',exact:true});
+    await expect(confirm).toBeDisabled();
+    await expect(section.getByText('Review your reservation from', {exact:false})).toContainText('2099-11-03');
+    const read={action:'own-upcoming', method:'GET', exact:true};
+    expect(await (await request.get(trace)).json()).toEqual([read,read]);
+    await section.getByRole('checkbox',{name:'I confirm this exact reservation cancellation',exact:true}).check();
+    await confirm.click();
+    await expect(section.getByText('This reservation was cancelled in Eduverse.',{exact:true})).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+    await section.getByRole('button',{name:'Check my upcoming reservations',exact:true}).click();
+    await expect(section.getByText('No upcoming bookings of yours start in this room during those dates.',{exact:true})).toBeVisible();
+    expect(await (await request.get(trace)).json()).toEqual([
+      read,read,{action:'reservation-request'},{action:'facility-write-request'},{action:'cancel',input:{expectedRevision:0}},read,
+    ]);
+    await expect(page.getByRole('link',{name:'View a schedule',exact:true})).toHaveCount(0);
+    expect(page.url()).not.toContain(room);
+  }finally{
+    await request.post(trace,{data:{mode:null, reset:true, schoolToday:'2027-10-01'}});
+  }
+});
+
+test('pending or unconfirmed own cancellation cannot be resubmitted when its result row disappears',async({page,request})=>{
+  await login(page);
+  const mode='own-upcoming-cancel-lost-ack';
+  const currentCalls=async()=>await (await request.get(trace)).json() as {action:string;exact?:boolean}[];
+  try{
+    expect((await request.post(trace,{data:{mode,schoolToday:'2099-11-01',reset:true}})).ok()).toBe(true);
+    await page.goto(root);
+    await page.getByRole('link',{name:'Book a known facility',exact:true}).click();
+    const section=page.getByRole('region',{name:'My upcoming reservations for this facility',exact:true});
+    const roomField=section.getByLabel('Room ID',{exact:true});
+    const list=section.getByRole('button',{name:'Check my upcoming reservations',exact:true});
+    await section.getByLabel('Category ID',{exact:true}).fill(category);
+    await roomField.fill(room);
+    await section.getByLabel('From date',{exact:true}).fill('2099-11-03');
+    await section.getByLabel('Through date',{exact:true}).fill('2099-11-03');
+    await list.click();
+    await section.getByRole('button',{name:'Review cancellation',exact:true}).click();
+    await section.getByRole('checkbox',{name:'I confirm this exact reservation cancellation',exact:true}).check();
+    await section.getByRole('button',{name:'Cancel this reservation',exact:true}).click();
+    await expect.poll(async()=>(await currentCalls()).filter(event=>event.action==='cancel').length).toBe(1);
+    await expect(list).toBeDisabled();
+    await expect(roomField).toBeDisabled();
+    await expect(section.getByRole('button',{name:'Close review without cancelling',exact:true})).toHaveCount(0);
+    await expect(section.getByRole('button',{name:'Review cancellation',exact:true})).toHaveCount(0);
+
+    // Simulate the existing pagehide list invalidation without destroying the page's in-memory parent.
+    await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    const proof=section.getByRole('button',{name:'Check recorded cancellation',exact:true});
+    await proof.click();
+    await expect.poll(async()=>(await currentCalls()).filter(event=>event.action==='own-cancellation'&&event.exact).length).toBe(1);
+    await expect(proof).toBeEnabled(); // unavailable receipt does not clear the fence
+    await expect(list).toBeDisabled();
+    await expect(section.getByRole('button',{name:'Review cancellation',exact:true})).toHaveCount(0);
+    expect((await currentCalls()).filter(event=>event.action==='cancel')).toHaveLength(1);
+
+    expect((await request.post(trace,{data:{mode,releaseOwnCancel:true,ownReceiptVisible:true}})).ok()).toBe(true);
+    await expect.poll(async()=>(await currentCalls()).some(event=>event.action==='own-cancel-lost-ack')).toBe(true);
+    await proof.click();
+    await expect(section.getByText('This reservation was cancelled in Eduverse.',{exact:true})).toBeVisible();
+    await expect(list).toBeEnabled();
+    await list.click();
+    await expect(section.getByText('No upcoming bookings of yours start in this room during those dates.',{exact:true})).toBeVisible();
+    expect((await currentCalls()).filter(event=>event.action==='cancel')).toHaveLength(1);
+  }finally{
+    await request.post(trace,{data:{mode:null,reset:true,schoolToday:'2027-10-01'}});
+  }
+});
