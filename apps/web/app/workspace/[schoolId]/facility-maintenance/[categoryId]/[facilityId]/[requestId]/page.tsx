@@ -2,6 +2,9 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../../../lib/academic-view';
 import {ApiError} from '../../../../../../../lib/api';
+import {key} from '../../../../../../../lib/auth';
+import {facilityUrl} from '../../../../../../../lib/facility-contracts';
+import {sealFacility} from '../../../../../../../lib/facility-ticket';
 import {IncompleteMaintenanceHistory,readExactStaffMaintenanceRequest} from '../../../../../../../lib/staff-maintenance-api';
 import {MAINTENANCE_KIND_LABELS,MAINTENANCE_STATE_LABELS,closedMaintenanceQueuePath,exactMaintenanceReviewPath,isTerminalMaintenanceState,maintenanceId,maintenanceQueueReturnAfter,nextMaintenanceStates,staffMaintenancePath,staffMaintenanceScope}
   from '../../../../../../../lib/staff-maintenance-contracts';
@@ -41,7 +44,14 @@ export default async function ExactStaffMaintenanceRequest({params,searchParams}
     <p><a href={reloadUrl}>Recheck this exact request</a></p>
     <p><a href={backUrl}>{backLabel}</a></p>
   </HomeworkFrame>;
-  if(closed&&!isTerminalMaintenanceState(row.state))notFound();
+  const terminal=isTerminalMaintenanceState(row.state);
+  if(closed&&!terminal)notFound();
+  // An active issue can point a schedule reader to the exact room's date chooser.
+  // This neither opens a booking nor asserts current room availability.
+  const scheduleHref=!terminal&&school.permissions.includes('facilities.reservations.read')
+    ? facilityUrl(school.id,await sealFacility(key(),token,school.id,{
+      kind:'schedule-form',exact:{category:scope.category,facility:scope.facility},
+    })) : null;
   const format=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'});
   return <HomeworkFrame title="Exact facility maintenance request" caption="Private physical issue" schoolId={school.id} schoolName={school.displayName}>
     {closed&&<RevalidatePrivatePage />}
@@ -53,6 +63,7 @@ export default async function ExactStaffMaintenanceRequest({params,searchParams}
       <p>Reported <time dateTime={row.reportedAt}>{format.format(new Date(row.reportedAt))}</time> UTC. Last changed{' '}
         <time dateTime={row.changedAt}>{format.format(new Date(row.changedAt))}</time> UTC.</p>
     </section>
+    {scheduleHref&&<p><a href={scheduleHref} referrerPolicy="no-referrer">Check this room’s reservation schedule</a></p>}
     {grants.canManage&&row.revision<3&&nextMaintenanceStates(row.state).length>0&&
       <section className={'panel '+styles.panel} aria-label="Review a maintenance state">
         <h2>Review and confirm a transition</h2>
