@@ -179,6 +179,100 @@ void main() {
     );
   }
 
+  testWidgets(
+    'cancelled exact detail returns to its original status and later page',
+    (tester) async {
+      const firstCategory = 'Synthetic first-page help';
+      const laterCategory = 'Synthetic later-page help';
+      const laterCategoryId = 'd0e79da6-8ba2-4f6e-aa13-9c82568cc652';
+      final laterId = _id(13);
+      final after = _id(12);
+      final point = '$_queue/$laterId';
+      final first = List.generate(
+        12,
+        (i) => {
+          ..._row(i + 1, 'CANCELLED', 2),
+          'categoryLabel': firstCategory,
+        },
+      );
+      final later = {
+        ..._row(13, 'CANCELLED', 2),
+        'categoryId': laterCategoryId,
+        'categoryLabel': laterCategory,
+      };
+      final adapter = DirectoryAdapter((request) {
+        if (request.path == membershipPath) return (200, [_member]);
+        if (request.path == _cap) return (200, _flags(true));
+        if (request.path == _queue) {
+          if (request.queryParameters['state'] != 'CANCELLED') {
+            return (400, null);
+          }
+          final cursor = request.queryParameters['after'];
+          if (cursor == null) return (200, first);
+          if (cursor == after) return (200, [later]);
+          return (400, null);
+        }
+        if (request.path == point) return (200, later);
+        return (404, null);
+      });
+      await open(tester, adapter);
+      await tap(tester, 'Helpdesk follow-through');
+      await tap(tester, 'Cancelled');
+      expect(adapter.requests.where((r) => r.path == _queue), isEmpty);
+      await tap(tester, 'Open status queue');
+      expect(find.text('$firstCategory · Cancelled'), findsAtLeastNWidgets(1));
+      await tap(tester, 'Next page');
+      expect(find.text('$laterCategory · Cancelled'), findsOneWidget);
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(find.text('$firstCategory · Cancelled'), findsNothing);
+
+      final openAt = adapter.requests.length;
+      await tap(tester, '$laterCategory · Cancelled');
+      expect(find.text('Recorded helpdesk status'), findsOneWidget);
+      expect(find.text('$laterCategory · Cancelled'), findsOneWidget);
+      expect(adapter.requests.skip(openAt).map((r) => r.path), [
+        membershipPath,
+        _cap,
+        point,
+        membershipPath,
+        _cap,
+      ]);
+      for (final hidden in [_title, _body, _resolution, laterId, 'Claim']) {
+        expect(find.text(hidden, skipOffstage: false), findsNothing);
+      }
+
+      final backAt = adapter.requests.length;
+      await tap(tester, 'Back to status queue');
+      expect(find.text('Cancelled helpdesk requests'), findsOneWidget);
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(find.text('$laterCategory · Cancelled'), findsOneWidget);
+      expect(find.text('$firstCategory · Cancelled'), findsNothing);
+      expect(adapter.requests.skip(backAt).map((r) => r.path), [
+        membershipPath,
+        _cap,
+        _queue,
+        membershipPath,
+        _cap,
+      ]);
+      expect(
+        adapter.requests.where((r) => r.path == _queue).map(
+          (r) => r.queryParameters,
+        ),
+        [
+          {'state': 'CANCELLED', 'limit': 12},
+          {'state': 'CANCELLED', 'limit': 12, 'after': after},
+          {'state': 'CANCELLED', 'limit': 12, 'after': after},
+        ],
+      );
+      expect(adapter.requests.where((r) => r.path == point), hasLength(1));
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test('an exact terminal row cannot be replaced by an open response', () async {
     final adapter = DirectoryAdapter((r) => switch (r.path) {
       membershipPath => (200, [_member]),
