@@ -8,6 +8,8 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import * as contracts from '../lib/dated-lesson-plan-contracts.ts';
 import * as tickets from '../lib/dated-lesson-plan-ticket.ts';
+import * as agendaContracts from '../lib/class-agenda-contracts.ts';
+import * as agendaTickets from '../lib/class-agenda-ticket.ts';
 import test from 'node:test';
 import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonContext,lessonPlanInput,lessonPlanPath,lessonPlan,lessonSelection,matchesLessonClock,
   type LessonPeriodChoice,type LessonSelection} from '../lib/dated-lesson-plan-contracts.ts';
@@ -71,9 +73,10 @@ class FixtureApiError extends Error {
 }
 
 async function pickerFixture(period:LessonPeriodChoice,{
-  permitted=true,wrongActor=false,editable=false,editorProbe=false,planResult,contextFailure,contextResult,
+  permitted=true,wrongActor=false,editable=false,editorProbe=false,agendaRead=false,planResult,contextFailure,contextResult,
 }:{
-  permitted?:boolean;wrongActor?:boolean;editable?:boolean;editorProbe?:boolean;planResult?:(day:string)=>Response|Error;contextFailure?:()=>Error|undefined;
+  permitted?:boolean;wrongActor?:boolean;editable?:boolean;editorProbe?:boolean;agendaRead?:boolean;
+  planResult?:(day:string)=>Response|Error;contextFailure?:()=>Error|undefined;
   contextResult?:(row:typeof context)=>Response;
 }={}){
   const entry=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx',import.meta.url);
@@ -129,13 +132,16 @@ async function pickerFixture(period:LessonPeriodChoice,{
     '../../../../../lib/academic-view':{
       async signedSchool(id:string){
         assert.equal(id,period.school);
-        return {school:{id,displayName:'Synthetic school',permissions:permitted?['lesson_plans.assigned']:[]},token:actor};
+        const permissions=permitted?['lesson_plans.assigned',...(agendaRead?['academics.read']:[])]:[];
+        return {school:{id,displayName:'Synthetic school',permissions},token:actor};
       },
       academicView:<T>(value:Promise<T>)=>value,
     },
     '../../../../../lib/auth':{key:()=>key},
     '../../../../../lib/curriculum-contracts':{WEEKDAYS:['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']},
     '../../../../../lib/dated-lesson-plan-contracts':contracts,
+    [lib+'class-agenda-contracts']:agendaContracts,
+    [lib+'class-agenda-ticket']:agendaTickets,
     '../../../../../lib/dated-lesson-plan-ticket':tickets,
     [lib+'dated-lesson-plan-api']:api,
     [lib+'api']:{ApiError:FixtureApiError},
@@ -150,7 +156,8 @@ async function pickerFixture(period:LessonPeriodChoice,{
   const external=createRequire(import.meta.url);
   const exports={} as typeof import('../app/workspace/[schoolId]/timetable/lesson-plan/page.tsx');
   compileFunction(outputText,['require','exports'])((name:string)=>Object.hasOwn(dependencies,name)?dependencies[name]:external(name),exports);
-  return {exact,notFound,selection,async reviewedSave(expectedRevision=0){
+  return {exact,notFound,selection,openAgenda:(selection:string)=>agendaTickets.openClassAgenda(key,actor,period.school,selection),
+    async reviewedSave(expectedRevision=0){
     const action=new URL('../app/workspace/[schoolId]/timetable/lesson-plan/actions.ts',import.meta.url);
     const code=ts.transpileModule(readFileSync(action,'utf8'),{fileName:action.pathname,reportDiagnostics:true,
       compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
@@ -414,4 +421,33 @@ test('a confirmed no-draft state uses only the reproved ability, not the initial
   const authorized=await pickerFixture(period,{editable:true,editorProbe:true});
   assert.match(await authorized.render(date),/data-draft-revision="0"/);
   assert.deepEqual(authorized.exact,[['context',exactScope],['plan',exactScope],['context',exactScope]]);
+});
+
+test('an exact dated lesson opens just that class day in a new tab without changing the draft or fetching the agenda',async()=>{
+  const f=await pickerFixture(period,{agendaRead:true,editable:true,editorProbe:true,planResult:()=>Response.json(storedPlan)});
+  const html=await f.render(date);
+  const found=html.match(/<a\b[^>]*href="([^"]*\/academics\/class-agenda\?[^"]+)"[^>]*>/);
+  assert.ok(found);
+  assert.match(found[0],/target="_blank"/);
+  assert.match(found[0],/rel="noopener noreferrer"/);
+  assert.match(html,/data-draft-revision="1"/);
+  const url=new URL(found[1].replaceAll('&amp;','&'),'https://eduverse.test');
+  assert.equal(url.pathname,'/workspace/'+school+'/academics/class-agenda');
+  assert.deepEqual([...url.searchParams.keys()],['selection','view','on']);
+  assert.equal(url.searchParams.get('view'),'day');
+  assert.equal(url.searchParams.get('on'),date);
+  for(const privateValue of [period.year,period.cls,period.period,storedPlan.objective])assert.equal(url.href.includes(privateValue),false);
+  assert.deepEqual(await f.openAgenda(url.searchParams.get('selection')??''),{school,year:period.year,cls:period.cls});
+  assert.deepEqual(f.exact,[['context',exactScope],['plan',exactScope]]);
+});
+
+test('assigned-only, invalid, and unverified dated lesson views do not offer the agenda shortcut',async()=>{
+  const denied=await pickerFixture(period,{planResult:()=>Response.json(storedPlan)});
+  assert.doesNotMatch(await denied.render(date),/academics\/class-agenda/);
+  const invalid=await pickerFixture(period,{agendaRead:true});
+  assert.doesNotMatch(await invalid.render('2026-11-26'),/academics\/class-agenda/);
+  assert.deepEqual(invalid.exact,[]);
+  const incomplete=await pickerFixture(period,{agendaRead:true,planResult:()=>Response.json(storedPlan,{status:206})});
+  assert.doesNotMatch(await incomplete.render(date),/academics\/class-agenda/);
+  assert.deepEqual(incomplete.exact,[['context',exactScope],['plan',exactScope]]);
 });

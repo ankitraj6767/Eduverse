@@ -3,6 +3,8 @@ import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {ApiError} from '../../../../../lib/api';
 import {key} from '../../../../../lib/auth';
+import {classAgendaDay,classAgendaPath} from '../../../../../lib/class-agenda-contracts';
+import {sealClassAgenda} from '../../../../../lib/class-agenda-ticket';
 import {WEEKDAYS} from '../../../../../lib/curriculum-contracts';
 import {getExactLessonPlan,getLessonPlanContext,UnverifiedDatedLessonRead} from '../../../../../lib/dated-lesson-plan-api';
 import {canDiscoverLessonPlan,dateIsInLessonPeriod,lessonDateQuery,lessonPlanPath,type LessonPeriodChoice} from '../../../../../lib/dated-lesson-plan-contracts';
@@ -72,6 +74,13 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
     ? await sealLessonSelection(key(),token,{kind:'review',scope,clock:{
       expectedRevision:revision,expectedSchoolDay:context.schoolToday,expectedTimezone:context.timezone,
     }}) : null;
+  const agendaDate=classAgendaDay.safeParse(date);
+  // Keep the current planning editor in this tab. The agenda independently
+  // verifies its class and each source before showing calendar or exam data.
+  const agendaHref=scope&&context&&savedRead?.kind==='loaded'&&school.permissions.includes('academics.read')&&agendaDate.success
+    ? classAgendaPath(school.id,await sealClassAgenda(key(),token,{school:school.id,year,cls}))
+      +'&'+new URLSearchParams({view:'day',on:agendaDate.data})
+    : null;
   const parent='/workspace/'+school.id+'/timetable?'+new URLSearchParams({year,class:cls,term});
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Exact private staff plan" title="Dated lesson plan">
     <RevalidatePrivatePage/>
@@ -104,6 +113,9 @@ export default async function PrivateLessonPlanPage({params,searchParams}:{
     {context&&date&&savedRead?.kind==='loaded'&&<section className="panel" aria-labelledby="lesson-period">
       <h2 id="lesson-period">{context.classLabel} · {context.subjectLabel}</h2>
       <p><time dateTime={date}>{date}</time> · {context.startsAt}–{context.endsAt} ({context.timezone}).</p>
+      {agendaHref&&<p><a className="text-link" href={agendaHref} target="_blank" rel="noopener noreferrer">
+        View this class’s agenda for this date (opens in a new tab)
+      </a></p>}
       {context.closed ? <p className="alert" role="status">The school calendar closes this period. The plan is read-only.</p>
         : !context.canDraft&&<p className="hint">This date, local time or your current authorization does not allow drafting.</p>}
       {saved?<>
