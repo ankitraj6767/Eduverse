@@ -163,6 +163,57 @@ void main() {
     _ => (404, null),
   };
 
+  test('calendar views preserve exact leap and year boundary dates', () {
+    final day = SchoolCalendarRange.tryFromAnchor(
+      '2028-02-29', SchoolCalendarWindow.day,
+    )!;
+    expect(day.from, DateTime.utc(2028, 2, 29));
+    expect(day.to, day.from);
+    final week = SchoolCalendarRange.tryFromAnchor(
+      '2028-12-29', SchoolCalendarWindow.sevenDays,
+    )!;
+    expect(week.to, DateTime.utc(2029, 1, 4));
+    final month = SchoolCalendarRange.tryFromAnchor(
+      '2028-02-15', SchoolCalendarWindow.month,
+    )!;
+    expect(month.from, DateTime.utc(2028, 2, 1));
+    expect(month.to, DateTime.utc(2028, 2, 29));
+    expect(
+      SchoolCalendarRange.tryFromAnchor(
+        '2027-02-29', SchoolCalendarWindow.day,
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('opening a calendar window reads only its explicit date range', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(
+      (r) => r.path == _calendar ? (200, []) : standard(r),
+    );
+    await mountCalendar(tester, adapter);
+    await fillDates(tester, '2028-02-29', '');
+    expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+    await tapInList(tester, 'Show this day');
+    expect(adapter.requests.last.queryParameters, {
+      'from': '2028-02-29', 'to': '2028-02-29', 'limit': SchoolDirectory.pageSize,
+    });
+    await tapInList(tester, 'Change date range');
+    expect(adapter.requests.where((r) => r.path == _calendar), hasLength(1));
+    await tapInList(tester, 'Show 7 days from start');
+    expect(adapter.requests.last.queryParameters, {
+      'from': '2028-02-29', 'to': '2028-03-06', 'limit': SchoolDirectory.pageSize,
+    });
+    await tapInList(tester, 'Change date range');
+    await tapInList(tester, 'Show this month');
+    expect(adapter.requests.last.queryParameters, {
+      'from': '2028-02-01', 'to': '2028-02-29', 'limit': SchoolDirectory.pageSize,
+    });
+    expect(adapter.requests.where((r) => r.path == _calendar), hasLength(3));
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
   test('checks only the selected child and rejects wrong closure scope', () async {
     var acceptScope = false;
     var childStillLinked = true;
