@@ -118,6 +118,13 @@ class _AdmissionDetailView extends StatelessWidget {
                       const Text(
                         'An admission decision is not an enrollment confirmation.',
                       ),
+                      if (school.canReadAdmissionDocumentStatus)
+                        _AdmissionDocumentStatusCheck(
+                          key: ObjectKey(detail.link),
+                          school: school,
+                          runtime: runtime,
+                          selection: detail.link,
+                        ),
                       if (school.canReadAdmissions &&
                           school.canReadStudents &&
                           detail.outcome == AdmissionOutcome.admitted)
@@ -715,6 +722,185 @@ class _AdmissionBonafideReviewState extends State<_AdmissionBonafideReview> {
             onPressed: () => setState(_clear),
             child: const Text('Hide Bonafide certificate records'),
           ),
+      ],
+    );
+  }
+}
+
+class _AdmissionDocumentStatusCheck extends StatefulWidget {
+  const _AdmissionDocumentStatusCheck({
+    super.key,
+    required this.school,
+    required this.runtime,
+    required this.selection,
+  });
+
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AdmissionCaseLink selection;
+
+  @override
+  State<_AdmissionDocumentStatusCheck> createState() =>
+      _AdmissionDocumentStatusCheckState();
+}
+
+class _AdmissionDocumentStatusCheckState
+    extends State<_AdmissionDocumentStatusCheck> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _selection = widget.selection;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+
+  CancelToken? _request;
+  AdmissionDocumentStatusPage? _result;
+  AdmissionDocumentStatusCursor? _position;
+  int _page = 1;
+  bool _unverified = false;
+
+  bool get _current =>
+      mounted &&
+      identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) &&
+      identical(_selection, widget.selection) &&
+      _school.canReadAdmissionDocumentStatus &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _generation &&
+      _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_scopeChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AdmissionDocumentStatusCheck oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_scopeChanged);
+    _clear();
+    super.dispose();
+  }
+
+  void _clear() {
+    _request?.cancel();
+    _request = null;
+    _result = null;
+    _position = null;
+    _page = 1;
+    _unverified = false;
+  }
+
+  void _scopeChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  Future<void> _load({
+    AdmissionDocumentStatusCursor? after,
+    int page = 1,
+  }) async {
+    if (!_current || _request != null) return;
+    final request = CancelToken();
+    setState(() {
+      _request = request;
+      _position = after;
+      _page = page;
+      _result = null;
+      _unverified = false;
+    });
+    AdmissionDocumentStatusPage? result;
+    try {
+      result = await _runtime.directory.admissionDocumentStatus(
+        _school,
+        _selection,
+        after: after,
+        cancel: request,
+      );
+    } catch (_) {
+      // No count is inferred from a permission or transport failure.
+    }
+    if (!_current || !identical(_request, request) || request.isCancelled) {
+      return;
+    }
+    setState(() {
+      _request = null;
+      _result = result;
+      _unverified = result == null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final result = _result;
+    return Column(
+      spacing: 8,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_request != null)
+          const LinearProgressIndicator(semanticsLabel: 'Checking scan status')
+        else ...[
+          if (result != null) ...[
+            Semantics(
+              header: true,
+              child: Text('Document scan states · Page $_page only'),
+            ),
+            Semantics(
+              liveRegion: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (result.counts.values.every((count) => count == 0))
+                    const Text('No document records returned on this page.')
+                  else
+                    for (final state in AdmissionDocumentScanState.values)
+                      Text('${state.label}: ${result.counts[state]}'),
+                ],
+              ),
+            ),
+            const Text(
+              'A clean scan is not approval of the document or application.',
+            ),
+          ],
+          if (_unverified)
+            Semantics(
+              liveRegion: true,
+              child: const Text(
+                'Document scan status could not be verified for this case.',
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: () => _load(after: _position, page: _page),
+                child: Text(
+                  result == null && !_unverified
+                      ? 'Check document scan status'
+                      : 'Recheck this document status page',
+                ),
+              ),
+              if (result?.next case final cursor?)
+                OutlinedButton(
+                  onPressed: () => _load(after: cursor, page: _page + 1),
+                  child: const Text('Next document status page'),
+                ),
+              if (_page > 1)
+                TextButton(
+                  onPressed: () => _load(),
+                  child: const Text('First document status page'),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
