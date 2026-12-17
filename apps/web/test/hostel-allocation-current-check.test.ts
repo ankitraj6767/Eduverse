@@ -95,7 +95,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     }
     if(path===attendanceApi){
       assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'21',day:attendanceDay});
-      return Response.json([{id:id(801),allocationId:id(802),bedCode:'Historical-A',
+      return Response.json([{id:id(801),allocationId:id(802),bedCode:'HISTORICAL-A',
         attendanceDay,status:'ABSENT',recordedAt:'2026-12-02T08:00:00Z'}],{headers:{'Cache-Control':'no-store'}});
     }
     if(path.endsWith('/attendance/roster'))assert.fail('Recorded room history must not read a roster');
@@ -456,12 +456,12 @@ test('verified active allocation links to exact room recorded marks with indepen
   const href=/<a [^>]*href="([^"]+)"[^>]*referrerPolicy="no-referrer"[^>]*>Open recorded attendance for this room<[/]a>/.exec(html)?.[1];
   assert.equal(href,attendanceHref);
   assert(!href?.includes(student.id)&&!href?.includes(exact.id)&&!href?.includes(exact.bedId));
-  assert.doesNotMatch(html,/View assigned bed in inventory|Historical-A/);
+  assert.doesNotMatch(html,/View assigned bed in inventory|HISTORICAL-A/);
   assert(!f.calls.some(({path})=>path.includes('/attendance')));
   const initial=f.calls.length;
   const history=await f.renderAttendance(href);
-  assert.match(history,/Recorded marks for a school date|Historical-A/);
-  assert.match(history,/Bed Historical-A/);
+  assert.match(history,/Recorded marks for a school date|HISTORICAL-A/);
+  assert.match(history,/Bed HISTORICAL-A/);
   assert.doesNotMatch(history,/Synthetic Learner|Current roll call by bed|Record a known allocation/);
   assert.deepEqual(f.calls.slice(initial).map(({path})=>path),['/api/v1/me/schools',attendanceApi+'/capabilities',attendanceApi]);
   assert.deepEqual(f.writes(),[]);
