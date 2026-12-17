@@ -513,3 +513,153 @@ void _verifyCalendarClosure(
     throw _invalid;
   }
 }
+
+extension StaffSchoolCalendarRegisterAccess on SchoolMembership {
+  bool get canReadStaffCalendarRegister => _hasStaffCalendar;
+}
+
+enum StaffCalendarRegisterState {
+  draft('Draft'),
+  published('Published'),
+  cancelled('Cancelled');
+
+  const StaffCalendarRegisterState(this.label);
+  final String label;
+}
+
+class StaffCalendarRegisterItem {
+  const StaffCalendarRegisterItem._(
+    this.title,
+    this.kind,
+    this.state,
+    this.startsOn,
+    this.endsOn,
+  );
+
+  final String title;
+  final PublishedCalendarKind kind;
+  final StaffCalendarRegisterState state;
+  final DateTime startsOn;
+  final DateTime endsOn;
+}
+
+class StaffCalendarRegisterCursor {
+  const StaffCalendarRegisterCursor._(this._scope, this._after);
+  final _SchoolCalendarScope _scope;
+  final String _after;
+}
+
+class StaffCalendarRegisterPage {
+  const StaffCalendarRegisterPage._(this.events, this.next);
+  final List<StaffCalendarRegisterItem> events;
+  final StaffCalendarRegisterCursor? next;
+}
+
+extension StaffSchoolCalendarRegister on SchoolDirectory {
+  Future<StaffCalendarRegisterPage> staffCalendarMonth(
+    SchoolMembership school,
+    SchoolCalendarRange month, {
+    StaffCalendarRegisterCursor? after,
+    required CancelToken cancel,
+  }) async {
+    final scope = _calendarScope(school, month);
+    bool current() =>
+        _session.phase == SessionPhase.signedIn &&
+        !_session.protectedReadsSuspended &&
+        !cancel.isCancelled &&
+        scope == _calendarScope(school, month);
+    if (!school.canReadStaffCalendarRegister ||
+        !current() ||
+        (after != null && after._scope != scope)) {
+      throw _forbidden;
+    }
+    if (month.from.year < 1900 ||
+        month.from.day != 1 ||
+        month.to != DateTime.utc(month.from.year, month.from.month + 1, 0)) {
+      throw _invalidDate;
+    }
+    Future<void> prove() async {
+      final active = await _readMemberships(
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      if (!current() ||
+          !active.any(
+            (record) =>
+                record.id == school.id && record.canReadStaffCalendarRegister,
+          )) {
+        throw _forbidden;
+      }
+    }
+
+    await prove();
+    const pageSize = 24;
+    final result = await _read<StaffCalendarRegisterPage>(
+      '/api/v1/schools/${school.id}/calendar-events',
+      query: {
+        'from': _schoolDatePath(month.from),
+        'to': _schoolDatePath(month.to),
+        'limit': pageSize + 1,
+        'after': ?after?._after,
+      },
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 72 * 1024,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final payload = jsonDecode(raw);
+        if (payload is! List || payload.length > pageSize + 1) throw _invalid;
+        final visible = <StaffCalendarRegisterItem>[];
+        String? lastVisible;
+        var previous = after?._after;
+        for (final row in payload) {
+          if (row is! Map<String, Object?>) throw _invalid;
+          final id = _id(row);
+          if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
+          previous = id;
+          final kind = switch (row['kind']) {
+            'EVENT' => PublishedCalendarKind.event,
+            'CLOSURE' => PublishedCalendarKind.closure,
+            _ => throw _invalid,
+          };
+          final state = switch (row['state']) {
+            'DRAFT' => StaffCalendarRegisterState.draft,
+            'PUBLISHED' => StaffCalendarRegisterState.published,
+            'CANCELLED' => StaffCalendarRegisterState.cancelled,
+            _ => throw _invalid,
+          };
+          final starts = _date(row, 'startsOn');
+          final ends = _date(row, 'endsOn');
+          final title = _curriculumLabel(row['title'], 120);
+          if (starts.isAfter(month.to) ||
+              ends.isBefore(month.from) ||
+              ends.isBefore(starts) ||
+              ends.difference(starts).inDays > 366) {
+            throw _invalid;
+          }
+          if (visible.length < pageSize) {
+            lastVisible = id;
+            visible.add(
+              StaffCalendarRegisterItem._(title, kind, state, starts, ends),
+            );
+          }
+        }
+        return StaffCalendarRegisterPage._(
+          List.unmodifiable(visible),
+          lastVisible != null && payload.length > pageSize
+              ? StaffCalendarRegisterCursor._(scope, lastVisible)
+              : null,
+        );
+      },
+    );
+    if (!current()) throw _forbidden;
+    await prove();
+    if (!current()) throw _forbidden;
+    return result;
+  }
+}
