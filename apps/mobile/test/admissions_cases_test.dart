@@ -46,6 +46,27 @@ const syntheticStudentNumber = 'SYN-42';
 const recordedPlacementsPath =
     '/api/v1/schools/$schoolId/students/$syntheticStudentId/placements';
 const _noStore = 'no-cache, no-store, max-age=0, must-revalidate';
+class _PrivateAdmissionProgressAdapter extends DirectoryAdapter {
+  _PrivateAdmissionProgressAdapter(super.reply);
+
+  bool publicMembership = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    final response = await super.fetch(options, data, cancel);
+    if (options.path == membershipPath) {
+      response.headers['cache-control'] = [
+        publicMembership ? 'public, no-store' : _noStore,
+      ];
+    }
+    return response;
+  }
+}
+
 const _bonafidePath =
     '/api/v1/schools/$schoolId/students/$syntheticStudentId/certificates';
 const _bonafideCapabilitiesPath = '$_bonafidePath/capabilities';
@@ -556,8 +577,9 @@ void main() {
     () async {
       var detail = caseAt(1, decided: true, revision: 2);
       var history = [event(0), event(1), event(2)];
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateAdmissionProgressAdapter(
         (r) => switch (r.path) {
+          membershipPath => (200, [admissionsMember]),
           casesPath => (200, [caseAt(1)]),
           firstCasePath => (200, detail),
           pipelinePath => (200, pipeline),
@@ -602,11 +624,72 @@ void main() {
           firstCasePath,
           pipelinePath,
           historyPath,
+          if (i == 0 || i == 4) membershipPath,
         ],
       ]);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  for (final lockAccess in [false, true]) {
+    test(
+      'a retired case history never opens final proof (lock: $lockAccess)',
+      () async {
+        final historyStarted = Completer<void>();
+        final history = Completer<(int, Object?)>();
+        final adapter = _PrivateAdmissionProgressAdapter((r) {
+          if (r.path == historyPath) {
+            historyStarted.complete();
+            return history.future;
+          }
+          return switch (r.path) {
+            membershipPath => (200, [admissionsMember]),
+            casesPath => (200, [caseAt(1)]),
+            firstCasePath => (200, caseAt(1, decided: true, revision: 2)),
+            pipelinePath => (200, pipeline),
+            _ => (404, null),
+          };
+        });
+        dio.httpClientAdapter = adapter;
+        await signIn();
+        final selection = (await directory.admissionCases(
+          school,
+        )).cases.single.link;
+        final before = adapter.requests.length;
+        final cancel = CancelToken();
+        final read = directory.admissionProgress(
+          school,
+          selection,
+          cancel: cancel,
+        );
+        final observed = expectLater(
+          read,
+          failure(
+            lockAccess
+                ? DirectoryFailureKind.signInRequired
+                : DirectoryFailureKind.unavailable,
+          ),
+        );
+
+        await historyStarted.future;
+        if (lockAccess) {
+          session.suspendProtectedReads();
+        } else {
+          cancel.cancel();
+        }
+        history.complete((200, [event(0), event(1), event(2)]));
+        await observed;
+        final calls = adapter.requests.skip(before).toList();
+        expect(calls.map((r) => r.path), [
+          firstCasePath,
+          pipelinePath,
+          historyPath,
+        ]);
+        expect(calls.last.queryParameters, {'limit': 50});
+        expect(calls.every((r) => r.method == 'GET' && r.data == null), isTrue);
+      },
+    );
+  }
 
   testWidgets('staff without admissions.read do not see an admissions entry', (
     tester,
@@ -630,7 +713,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateAdmissionProgressAdapter(
         (r) => switch (r.path) {
           membershipPath => (200, [admissionsMember]),
           casesPath => (200, [caseAt(1)]),
@@ -668,7 +751,7 @@ void main() {
     (tester) async {
       final old = Completer<(int, Object?)>();
       var denied = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _PrivateAdmissionProgressAdapter(
         (r) => switch (r.path) {
           membershipPath => (200, [admissionsMember]),
           casesPath => (200, [caseAt(1), caseAt(2)]),
@@ -701,6 +784,82 @@ void main() {
       expect(find.text('Synthetic applicant 2'), findsNothing);
     },
   );
+
+  for (final cacheable in [false, true]) {
+    testWidgets(
+      'late admission history requires current private case access (cacheable: $cacheable)',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var lost = false;
+        final adapter = _PrivateAdmissionProgressAdapter(
+          (r) => switch (r.path) {
+            membershipPath => (
+              200,
+              lost
+                  ? [
+                      allowedSchool,
+                      {
+                        ...admissionsMember,
+                        'id': '9274728f-226c-4182-945e-71ab02178597',
+                        'slug': 'other-synthetic-school',
+                        'displayName': 'Different school',
+                      },
+                    ]
+                  : [admissionsMember],
+            ),
+            casesPath => (200, [caseAt(1)]),
+            firstCasePath => (200, caseAt(1, decided: true, revision: 2)),
+            pipelinePath => (200, pipeline),
+            historyPath => pending.future,
+            _ => (404, null),
+          },
+        );
+        await openCases(tester, adapter);
+        final before = adapter.requests.length;
+        await tester.tap(find.text('Synthetic applicant 1'));
+        for (var i = 0; i < 25 && adapter.requests.length < before + 3; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        expect(adapter.requests.skip(before).map((r) => r.path), [
+          firstCasePath,
+          pipelinePath,
+          historyPath,
+        ]);
+        expect(find.text('Reference: CASE-1'), findsNothing);
+        expect(find.text('Stage: Offer issued'), findsNothing);
+
+        lost = !cacheable;
+        adapter.publicMembership = cacheable;
+        pending.complete((200, [event(0), event(1), event(2)]));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            cacheable
+                ? 'Admission case could not be loaded'
+                : 'Access no longer available',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Synthetic applicant 1'), findsNothing);
+        expect(find.text('Reference: CASE-1'), findsNothing);
+        expect(find.text('Decision: Admitted'), findsNothing);
+        expect(find.text('Stage history'), findsNothing);
+        final reads = adapter.requests.skip(before).toList();
+        expect(reads.map((r) => r.path), [
+          firstCasePath,
+          pipelinePath,
+          historyPath,
+          membershipPath,
+        ]);
+        expect(reads.last.queryParameters, isEmpty);
+        expect(reads.last.headers['Accept'], 'application/json');
+        expect(reads.last.headers['Cache-Control'], 'no-store');
+        expect(reads.last.followRedirects, isFalse);
+        expect(reads.every((r) => r.method == 'GET' && r.data == null), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   const checkEnrollment = 'Check recorded enrollment';
   const confirmed = 'Recorded enrollment confirmed.';

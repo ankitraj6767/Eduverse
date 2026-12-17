@@ -269,8 +269,16 @@ extension AdmissionsDirectory on SchoolDirectory {
       after: after,
       cancel: cancel,
     );
-    if (cancel.isCancelled) throw _unavailable;
-    if (detail.link._scope != _admissionScope(school)) throw _forbidden;
+    void requireCurrentProgress() {
+      if (cancel.isCancelled) throw _unavailable;
+      if (_session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          detail.link._scope != _admissionScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    requireCurrentProgress();
     if (!admissionProgressIsCoherent(
       revision: detail.link._revision,
       currentStage: detail._currentStage,
@@ -286,6 +294,21 @@ extension AdmissionsDirectory on SchoolDirectory {
       priorCursorRevision: after?._revision,
     )) {
       throw _invalid;
+    }
+    // The received case and timeline can still be valid after the staff
+    // member loses the current role. Recheck this school before displaying
+    // the composed progress, without rereading the case or history.
+    final memberships = await _readMemberships(
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    );
+    requireCurrentProgress();
+    if (!memberships.any(
+      (row) => row.id == school.id && row.canReadAdmissions,
+    )) {
+      throw _forbidden;
     }
     return (detail, labels, history);
   }
