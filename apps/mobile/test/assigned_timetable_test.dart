@@ -24,6 +24,24 @@ const firstTermId = '738620a4-e0d8-4ce0-bc86-d50771235873';
 const nextTermId = 'a9e6e0e3-87a9-4e72-b0f4-a1e5a13e2444';
 const firstTable = '$schoolClasses/terms/$firstTermId/timetable';
 const nextTable = '$schoolClasses/terms/$nextTermId/timetable';
+const _ownRegular = '$schoolClasses/terms/$firstTermId/my-regular-timetable';
+const _ownRegularRow = {
+  'id': '29c75a92-959c-4f9b-ac30-4a4c17aacd59',
+  'subjectCode': 'MATH1',
+  'subjectLabel': 'Synthetic own scheduled period',
+  'weekday': 1,
+  'startsAt': '09:00',
+  'endsAt': '09:45',
+};
+const _ownRegularEnvelope = {
+  'schoolId': schoolId,
+  'yearId': firstId,
+  'classId': firstClassId,
+  'termId': firstTermId,
+  'termStartsOn': '2028-02-28',
+  'termEndsOn': '2028-02-28',
+  'periods': [_ownRegularRow],
+};
 const earlyTerm = {
   'id': firstTermId,
   'label': 'Early term',
@@ -307,6 +325,117 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'my regular periods open only the selected term and never request the class timetable',
+    (tester) async {
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          '/api/v1/me/schools' => (200, [staffMember]),
+          myClassesPath => (200, [firstAssignment]),
+          termsPath => (200, [earlyTerm, laterTerm]),
+          _ownRegular => (200, _ownRegularEnvelope),
+          _ => (404, null),
+        },
+      );
+      _coverPrivateFixture(dio);
+      await openTimetable(tester, adapter);
+      final before = adapter.requests.length;
+      expect(adapter.requests.where((r) => r.path == _ownRegular), isEmpty);
+      final own = find.text('My regular periods: Early term').hitTestable();
+      await tester.scrollUntilVisible(own, 140);
+      await tester.tap(own);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Early term: my regular periods'), findsOneWidget);
+      expect(find.text('Synthetic own scheduled period'), findsOneWidget);
+      expect(find.text('Monday · MATH1 · 09:00 to 09:45'), findsOneWidget);
+      expect(find.text('Choose date for weekly plan'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        myClassesPath,
+        _ownRegular,
+        myClassesPath,
+      ]);
+      for (final request in adapter.requests.skip(before)) {
+        expect(request.method, 'GET');
+        expect(request.data, isNull);
+        expect(request.queryParameters, isEmpty);
+      }
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Timetable terms'), findsOneWidget);
+      expect(
+        adapter.requests.where((r) => r.path == _ownRegular),
+        hasLength(1),
+      );
+      expect(adapter.requests.where((r) => r.path == firstTable), isEmpty);
+    },
+  );
+
+  for (final mode in ['late assignment loss', 'wrong term', 'cacheable']) {
+    test('own regular periods withhold $mode and do not fall back', () async {
+      var ownRead = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          myClassesPath => (
+            200,
+            [if (!ownRead || mode != 'late assignment loss') firstAssignment],
+          ),
+          termsPath => (200, [earlyTerm]),
+          _ownRegular => (() {
+            ownRead = true;
+            return (
+              200,
+              {
+                ..._ownRegularEnvelope,
+                if (mode == 'wrong term') 'termId': nextTermId,
+              },
+            );
+          })(),
+          _ => (404, null),
+        },
+      );
+      dio.httpClientAdapter = adapter;
+      if (mode == 'cacheable') {
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) {
+              if (response.requestOptions.path == _ownRegular) {
+                response.headers.set('Cache-Control', 'public, max-age=60');
+              }
+              handler.next(response);
+            },
+          ),
+        );
+      } else {
+        _coverPrivateFixture(dio);
+      }
+      await signIn();
+      final course = (await directory.myClasses(school)).single;
+      final term = (await directory.assignedTimetableTerms(school, course))
+          .single;
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.currentOwnRegularTimetable(
+          school,
+          course,
+          term,
+          cancel: CancelToken(),
+        ),
+        failure(
+          mode == 'late assignment loss'
+              ? DirectoryFailureKind.forbidden
+              : DirectoryFailureKind.invalidResponse,
+        ),
+      );
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        myClassesPath,
+        _ownRegular,
+        if (mode == 'late assignment loss') myClassesPath,
+      ]);
+      expect(adapter.requests.where((r) => r.path == firstTable), isEmpty);
+    });
+  }
 
   test(
     'opaque terms and classes cannot cross another scope, directory or privacy epoch',

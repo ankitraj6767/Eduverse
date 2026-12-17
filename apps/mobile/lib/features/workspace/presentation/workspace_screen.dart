@@ -301,6 +301,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _staffHomeworkDraftRelease =
       GlobalKey<_StaffHomeworkDraftReleaseViewState>();
   AssignedTimetableTerm? _timetableTerm;
+  bool _showOwnRegularTimetable = false;
   AssignedLessonDate? _lessonPlanPrefill;
   TimetablePeriod? _lessonPeriod;
   final _lessonPlanView = GlobalKey<_AssignedLessonPlanViewState>();
@@ -453,9 +454,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   void _openStaffHomeworkDraftRelease() =>
       setState(() => _showStaffHomeworkDraftRelease = true);
 
-  void _selectAssignedTerm(AssignedTimetableTerm term) => setState(() {
+  void _selectAssignedTerm(
+    AssignedTimetableTerm term, {
+    bool ownRegular = false,
+  }) => setState(() {
     _lessonPeriod = null;
     _lessonPlanPrefill = null;
+    _showOwnRegularTimetable = ownRegular;
     _timetableTerm = term;
   });
 
@@ -665,6 +670,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _lessonPeriod = null;
       } else if (_timetableTerm != null) {
         _timetableTerm = null;
+        _showOwnRegularTimetable = false;
         _lessonPlanPrefill = null;
       } else if (_showClassAnnouncements) {
         if (_classAnnouncements.currentState?._back() ?? false) return;
