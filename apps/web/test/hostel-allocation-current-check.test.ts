@@ -34,6 +34,9 @@ const inventoryRoom=inventoryRoot+'/rooms/'+selection.roomId;
 const inventoryBed=inventoryRoom+'/beds/'+selection.bedId;
 const inventoryHref='/workspace/'+school.id+'/hostel-inventory/'+
   [selection.buildingId,selection.roomId,selection.bedId].join('/');
+const attendanceHref='/workspace/'+school.id+'/hostel-attendance/'+selection.buildingId+'/'+selection.roomId+'?mode=history';
+const attendanceApi=inventoryRoom+'/attendance';
+const attendanceDay='2026-12-02';
 const privateCurrent=(status=200,overrides:Record<string,string>={})=>Response.json(exact,{status,
   headers:{'Cache-Control':'no-store',...overrides}});
 const notFound=new Error('Exact record not found'),signIn=new Error('Sign in required');
@@ -42,9 +45,10 @@ const timeout=()=>{throw new DOMException('Synthetic private timeout detail','Ti
 
 function fixture({permissions=['students.read','hostel.allocations.manage'],signed=true,canManage=true,studentId=student.id,
   current=absent,beds=()=>Response.json([bed]),write=timeout,formState,referrerOrigin=origin,
-  canReadInventory=permissions.includes('hostel.inventory.read'),bedMissing=false}:{
+  canReadInventory=permissions.includes('hostel.inventory.read'),bedMissing=false,
+  canReadAttendance=permissions.includes('hostel.attendance.read')}:{
   permissions?:string[];signed?:boolean;canManage?:boolean;studentId?:string;current?:()=>Response;beds?:()=>Response;write?:()=>Response;
-  formState?:State;referrerOrigin?:string;canReadInventory?:boolean;bedMissing?:boolean;
+  formState?:State;referrerOrigin?:string;canReadInventory?:boolean;bedMissing?:boolean;canReadAttendance?:boolean;
 }={}){
   const calls:{method:string;path:string;body:unknown}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
@@ -84,6 +88,17 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
       code:'R-1',label:'Synthetic Room',floorLabel:'First floor',capacity:3});
     if(path===inventoryBed&&!bedMissing)return Response.json({...entry,id:selection.bedId,buildingId:selection.buildingId,
       roomId:selection.roomId,code:'A-4'});
+    if(path===attendanceApi+'/capabilities'){
+      assert.equal(url.search,'');
+      return Response.json({canRead:canReadAttendance,canManage:permissions.includes('hostel.attendance.manage'),
+        schoolToday:attendanceDay,earliestDay:'2026-11-02',timezone:'Asia/Kolkata'});
+    }
+    if(path===attendanceApi){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'21',day:attendanceDay});
+      return Response.json([{id:id(801),allocationId:id(802),bedCode:'HISTORICAL-A',
+        attendanceDay,status:'ABSENT',recordedAt:'2026-12-02T08:00:00Z'}],{headers:{'Cache-Control':'no-store'}});
+    }
+    if(path.endsWith('/attendance/roster'))assert.fail('Recorded room history must not read a roster');
     if(path.startsWith(inventoryRoot+'/rooms/'))return absent();
     throw new Error('Unexpected native path '+path);
   };
@@ -101,6 +116,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     modules.set(file,module.exports);
     const importPath=(name:string):unknown=>{
       if(name==='server-only')return {};
+      if(name==='./form'&&file.includes('/hostel-attendance/'))return {MarkHostelAttendanceForm:()=>assert.fail('Room history cannot render a writer')};
       if(name==='next/headers')return {headers:async()=>new Headers({origin:referrerOrigin})};
       if(name==='next/cache')return {revalidatePath:(p:string)=>invalidations.push(p)};
       if(name==='next/navigation')return {notFound:()=>{throw notFound;},redirect:()=>{throw signIn;}};
@@ -140,6 +156,15 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
       typeof import('../app/workspace/[schoolId]/hostel-inventory/[[...inventoryPath]]/page.tsx');
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school.id,inventoryPath:path}),searchParams:Promise.resolve({})}));
   }
+  async function renderAttendance(href=attendanceHref){
+    const url=new URL(href,origin),parts=url.pathname.split('/');
+    const page=load(resolve(web,'app/workspace/[schoolId]/hostel-attendance/[buildingId]/[roomId]/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/hostel-attendance/[buildingId]/[roomId]/page.tsx');
+    return renderToStaticMarkup(await page.default({
+      params:Promise.resolve({schoolId:parts[2],buildingId:parts[4],roomId:parts[5]}),
+      searchParams:Promise.resolve(Object.fromEntries(url.searchParams)),
+    }));
+  }
   function form(mode:'allocate'|'release'='release'){
     const forms=load(resolve(web,prefix,'forms.tsx')) as typeof import('../app/workspace/[schoolId]/students/[studentId]/hostel/forms.tsx');
     const context={school:school.id,student:student.id,learner,url:base};
@@ -152,7 +177,7 @@ function fixture({permissions=['students.read','hostel.allocations.manage'],sign
     if(confirmed)data.set('confirmed','yes');
     return queuedAction(previous,data);
   }
-  return {calls,invalidations,submit,render,renderChooser,renderInventory,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
+  return {calls,invalidations,submit,render,renderChooser,renderInventory,renderAttendance,form,queued,writes:()=>calls.filter(call=>call.method!=='GET')};
 }
 
 test('an uncertain allocation or release offers an exact manual check and never resends or automatically reads afterward',async()=>{
@@ -423,4 +448,47 @@ test('assigned bed destination independently denies changed roles, forged ancest
       error=>error===notFound);
     assert(f.calls.every(({method})=>method==='GET'));
   }
+});
+
+test('verified active allocation links to exact room recorded marks with independent attendance READ and no prefetch',async()=>{
+  const f=fixture({permissions:[...boarding,'hostel.attendance.read'],current:()=>privateCurrent()});
+  const html=await f.renderChooser();
+  const href=/<a [^>]*href="([^"]+)"[^>]*referrerPolicy="no-referrer"[^>]*>Open recorded attendance for this room<[/]a>/.exec(html)?.[1];
+  assert.equal(href,attendanceHref);
+  assert(!href?.includes(student.id)&&!href?.includes(exact.id)&&!href?.includes(exact.bedId));
+  assert.doesNotMatch(html,/View assigned bed in inventory|HISTORICAL-A/);
+  assert(!f.calls.some(({path})=>path.includes('/attendance')));
+  const initial=f.calls.length;
+  const history=await f.renderAttendance(href);
+  assert.match(history,/Recorded marks for a school date|HISTORICAL-A/);
+  assert.match(history,/Bed HISTORICAL-A/);
+  assert.doesNotMatch(history,/Synthetic Learner|Current roll call by bed|Record a known allocation/);
+  assert.deepEqual(f.calls.slice(initial).map(({path})=>path),['/api/v1/me/schools',attendanceApi+'/capabilities',attendanceApi]);
+  assert.deepEqual(f.writes(),[]);
+});
+
+test('room history handoff withholds missing, partial, non-private or unauthorized allocation basis',async()=>{
+  for(const current of [absent,()=>privateCurrent(206),
+    ()=>privateCurrent(200,{'Content-Range':'bytes 0-30/110'}),
+    ()=>privateCurrent(200,{'Cache-Control':'public'}),
+    ()=>privateCurrent(200,{'Content-Type':'text/plain'})]){
+    const f=fixture({permissions:[...boarding,'hostel.attendance.read'],current});
+    assert.doesNotMatch(await f.renderChooser(),/Open recorded attendance for this room|\/hostel-attendance\//);
+    assert(!f.calls.some(({path})=>path.includes('/attendance')));
+    assert.deepEqual(f.writes(),[]);
+  }
+  const writer=fixture({permissions:[...boarding,'hostel.attendance.manage'],current:()=>privateCurrent()});
+  assert.doesNotMatch(await writer.renderChooser(),/Open recorded attendance for this room/);
+  await assert.rejects(writer.renderAttendance(),error=>error===notFound);
+  assert(!writer.calls.some(({path})=>path===attendanceApi));
+  const revoked=fixture({permissions:[...boarding,'hostel.attendance.read','hostel.attendance.manage'],canReadAttendance:false});
+  await assert.rejects(revoked.renderAttendance(),error=>error===notFound);
+  assert(!revoked.calls.some(({path})=>path===attendanceApi));
+  const wrongRoom=fixture({permissions:[...boarding,'hostel.attendance.read']});
+  await assert.rejects(wrongRoom.renderAttendance(attendanceHref.replace(selection.roomId,id(999))),error=>error===notFound);
+  assert(!wrongRoom.calls.some(({path})=>path===attendanceApi));
+  const wrongSchool=fixture({permissions:[...boarding,'hostel.attendance.read']});
+  await assert.rejects(wrongSchool.renderAttendance(attendanceHref.replace(school.id,id(998))),error=>error===notFound);
+  assert.deepEqual(wrongSchool.calls.map(({path})=>path),['/api/v1/me/schools']);
+  assert.deepEqual([...writer.writes(),...revoked.writes(),...wrongRoom.writes(),...wrongSchool.writes()],[]);
 });
