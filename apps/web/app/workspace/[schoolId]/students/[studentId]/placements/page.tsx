@@ -10,6 +10,8 @@ import {canReadRecordedPlacementHistory,readRecordedPlacementHistory,recordedPla
   recordedPlacementHistoryPath,recordedPlacementRosterPath} from '../../../../../../lib/recorded-placement-history';
 import {canReadPlacementTransitionContext,placementTransitionPath,placementTransitionScope} from '../../../../../../lib/placement-transition-context';
 import {sealHistoryPlacementTransition} from '../../../../../../lib/placement-transition-context-ticket';
+import {canPreviewPlacementReport,placementReportScope,placementReportUrl,sealPlacementReport}
+  from '../../../../../../lib/placement-report-preview';
 import {studentRecord} from '../../../../../../lib/student-record-api';
 import {HomeworkFrame} from '../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../my-report-cards/print-controls';
@@ -55,6 +57,16 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
   const transitions=new Map(await Promise.all(transitionScopes.map(async scope=>[
     scope.year,placementTransitionPath(school.id,await sealHistoryPlacementTransition(key(),token,scope,from.data)),
   ] as const)));
+  const reportScopes=view&&canPreviewPlacementReport(school.permissions)
+    ? view.items.flatMap(row=>{
+      const scope=placementReportScope.safeParse({
+        school:school.id,year:row.yearId,classId:row.classId,student:record.id,
+      });
+      return scope.success?[scope.data]:[];
+    }) : [];
+  const reportChecks=new Map(await Promise.all(reportScopes.map(async scope=>[
+    scope.year,placementReportUrl(school.id,await sealPlacementReport(key(),token,scope)),
+  ] as const)));
   const back='/workspace/'+school.id+'/students/'+record.id+(from.data?'?'+new URLSearchParams({from:from.data}):'');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Recorded academic placements" caption="Private student record">
@@ -77,6 +89,9 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
             {transitions.has(row.yearId)&&<p><a className="text-link" href={transitions.get(row.yearId)}
               referrerPolicy="no-referrer" aria-label={'Review transition context for '+row.yearLabel}>
               Review transition context</a></p>}
+            {reportChecks.has(row.yearId)&&<p><a className="text-link" href={reportChecks.get(row.yearId)}
+              referrerPolicy="no-referrer" aria-label={'Check report-card terms for '+row.yearLabel}>
+              Check report-card terms for this placement</a></p>}
           </div>
         </li>)}</ol>:<p>No academic placements were returned for this student.</p>}
         {view.mayHaveOlderRows&&<p>Showing up to 100 recorded placements. Older records may not be shown.</p>}
