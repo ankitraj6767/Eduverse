@@ -340,7 +340,14 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     ReportCardChild? child,
     ReportCardCursor? after,
     CancelToken? cancel,
-  }) => _loadReportCards(school, _reportScope(school), child, after, cancel);
+  }) => _loadReportCards(
+    school,
+    _reportScope(school),
+    child,
+    after,
+    cancel,
+    proveLinkedDisplay: true,
+  );
 
   Future<String?> _verifyReportAudience(
     SchoolMembership school,
@@ -390,9 +397,10 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     _ReportScope scope,
     ReportCardChild? child,
     ReportCardCursor? after,
-    CancelToken? cancel,
-  ) async {
-    final verifiedChildName = await _verifyReportAudience(
+    CancelToken? cancel, {
+    bool proveLinkedDisplay = false,
+  }) async {
+    var verifiedChildName = await _verifyReportAudience(
       school,
       scope,
       child,
@@ -435,6 +443,17 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       }
       previous = row._cursor;
     }
+    if (child != null && proveLinkedDisplay) {
+      // The list itself has private labels and an availability/navigation
+      // handoff. Do not expose them after the link was lost in flight.
+      verifiedChildName = await _reproveLinkedReportDelivery(
+        school,
+        scope,
+        child,
+        after,
+        cancel,
+      );
+    }
     if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
       throw _forbidden;
     }
@@ -447,6 +466,32 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       verifiedChildName,
       after,
     );
+  }
+
+  Future<String?> _reproveLinkedReportDelivery(
+    SchoolMembership school,
+    _ReportScope scope,
+    ReportCardChild child,
+    ReportCardCursor? after,
+    CancelToken? cancel,
+  ) async {
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
+      throw _forbidden;
+    }
+    final currentName = await _verifyReportAudience(
+      school,
+      scope,
+      child,
+      after,
+      cancel,
+      exactPrivateChildProof: true,
+    );
+    if (cancel?.isCancelled ?? false) throw _unavailable;
+    if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
+      throw _forbidden;
+    }
+    return currentName;
   }
 
   Future<ReleasedReportCard?> releasedReportCard(
@@ -493,6 +538,13 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
               row._yearId == selection._yearId &&
               row._termId == selection._termId &&
               row.version > selection.version) {
+            await _reproveLinkedReportDelivery(
+              school,
+              scope,
+              child,
+              after,
+              cancel,
+            );
             return (card: null, newer: row);
           }
         }
@@ -524,18 +576,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       // The report endpoint can finish after the guardian loses the link.
       // Reprove the same child on its original roster page before exposing
       // any part of the already verified release. Do not reopen the report.
-      await _verifyReportAudience(
-        school,
-        scope,
-        child,
-        after,
-        cancel,
-        exactPrivateChildProof: true,
-      );
-      if (cancel?.isCancelled ?? false) throw _unavailable;
-      if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
-        throw _forbidden;
-      }
+      await _reproveLinkedReportDelivery(school, scope, child, after, cancel);
     }
     return (card: card, newer: null);
   }

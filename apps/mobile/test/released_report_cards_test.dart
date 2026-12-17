@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Size;
@@ -48,6 +49,37 @@ Map<String, Object?> _summary(int i) => {
   'templateLabel': 'Progress report',
   'version': 7,
 };
+
+// Fires after _read validates the response lease, while parsing its final
+// report-summary field and before the public list's late child proof starts.
+class _ScopeSwitchingReportRow extends MapBase<String, Object?> {
+  _ScopeSwitchingReportRow(this._row, this._switchScope);
+
+  final Map<String, Object?> _row;
+  final void Function() _switchScope;
+  bool _switched = false;
+
+  @override
+  Object? operator [](Object? key) {
+    if (key == 'version' && !_switched) {
+      _switched = true;
+      _switchScope();
+    }
+    return _row[key];
+  }
+
+  @override
+  void operator []=(String key, Object? value) => _row[key] = value;
+
+  @override
+  Iterable<String> get keys => _row.keys;
+
+  @override
+  Object? remove(Object? key) => _row.remove(key);
+
+  @override
+  void clear() => _row.clear();
+}
 
 class _ReportDirectoryAdapter extends DirectoryAdapter {
   _ReportDirectoryAdapter(super.reply, {this.otherPrivateReportList});
@@ -546,12 +578,10 @@ void main() {
         isNull,
       );
       expect(
-        adapter.requests[4].queryParameters['after'],
-        _summary(50)['cursor'],
-      );
-      expect(
-        adapter.requests[6].queryParameters['after'],
-        _summary(50)['cursor'],
+        adapter.requests
+            .where((r) => r.path == _familyCards)
+            .map((r) => r.queryParameters['after']),
+        [null, _summary(50)['cursor'], _summary(50)['cursor']],
       );
       expect(
         adapter.requests.last.path,
@@ -568,6 +598,61 @@ void main() {
         adapter.requests.every((r) => r.path != _proof && r.path != _cards),
         isTrue,
       );
+    },
+  );
+
+  test(
+    'a scope change during first-page report parsing cannot start the late roster GET',
+    () async {
+      final adapter = _ReportDirectoryAdapter(standard);
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      final linked = (await directory.reportCardChildren(
+        school,
+      )).children.first;
+      final originalEpoch = session.protectedReadEpoch;
+      final originalGeneration = session.generation;
+      int? changedEpoch;
+      Future<void>? resumed;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            if (response.requestOptions.path == _familyCards) {
+              final rows = response.data as List<Object?>;
+              final row = rows.single as Map<String, Object?>;
+              response.data = [
+                _ScopeSwitchingReportRow(row, () {
+                  final epoch = session.suspendProtectedReads();
+                  changedEpoch = epoch;
+                  // Restore active reads without network activity. This
+                  // makes old-scope work unsafe even though reads are open.
+                  resumed = session.resumeProtectedReads(
+                    epoch,
+                    revalidate: false,
+                  );
+                }),
+              ];
+            }
+            handler.next(response);
+          },
+        ),
+      );
+      final before = adapter.requests.length;
+      await expectLater(
+        directory.releasedReportCards(school, child: linked),
+        failure(DirectoryFailureKind.forbidden),
+      );
+      expect(changedEpoch, greaterThan(originalEpoch));
+      await resumed!;
+      expect(session.protectedReadsSuspended, isFalse);
+      expect(session.generation, originalGeneration);
+      final requests = adapter.requests.skip(before).toList();
+      expect(requests.map((request) => request.path), [
+        childrenPath,
+        _familyCards,
+      ]);
+      expect(requests.first.queryParameters, {'limit': 50});
+      expect(requests.every((request) => request.method == 'GET'), isTrue);
     },
   );
 
@@ -965,7 +1050,13 @@ void main() {
         'Linked child 51',
       );
       expect(adapter.requests[before].queryParameters['after'], sourceCursor);
-      expect(adapter.requests.last.path, secondTarget);
+      final authorizedRead = adapter.requests.skip(before).toList();
+      expect(authorizedRead.map((r) => r.path), [
+        childrenPath,
+        secondTarget,
+        childrenPath,
+      ]);
+      expect(authorizedRead.last.queryParameters['after'], sourceCursor);
 
       revoked = true;
       await expectLater(
@@ -1334,11 +1425,9 @@ void main() {
           find.textContaining('Original classroom before promotion'),
           findsNothing,
         );
-        expect(adapter.requests.last.path, listPath);
-        expect(adapter.requests.last.queryParameters, {
-          'limit': 50,
-          'after': anchor,
-        });
+        final listRead = adapter.requests.lastWhere((r) => r.path == listPath);
+        expect(listRead.queryParameters, {'limit': 50, 'after': anchor});
+        expect(adapter.requests.last.path, guardian ? childrenPath : listPath);
         expect(
           adapter.requests.where((r) => r.path == historicalPath),
           hasLength(1),
@@ -1361,8 +1450,9 @@ void main() {
           tester,
           guardian ? 'Linked child 1' : 'My report cards',
         );
-        expect(adapter.requests.last.path, listPath);
-        expect(adapter.requests.last.queryParameters, {'limit': 50});
+        final reset = adapter.requests.lastWhere((r) => r.path == listPath);
+        expect(reset.queryParameters, {'limit': 50});
+        expect(adapter.requests.last.path, guardian ? childrenPath : listPath);
       },
     );
   }
@@ -1785,6 +1875,7 @@ void main() {
       expect(adapter.requests.skip(before).map((r) => r.path), [
         childrenPath,
         _familyCards,
+        childrenPath,
       ]);
       expect(find.text('Synthetic term 1'), findsOneWidget);
       expect(heading, findsNothing);
@@ -1898,15 +1989,85 @@ void main() {
       expect(find.text('Linked child 2'), findsOneWidget);
       expect(adapter.requests.where((r) => r.path == otherReports), isEmpty);
       await tapInList(tester, 'Linked child 2');
-      expect(adapter.requests.last.path, otherReports);
-      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      final sibling = adapter.requests.lastWhere((r) => r.path == otherReports);
+      expect(sibling.queryParameters, {'limit': 50});
+      expect(adapter.requests.last.path, childrenPath);
       expect(find.textContaining(classLabel), findsNothing);
       expect(find.text(_remarks), findsNothing);
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
 
-  for (final scenario in ['same report', 'another report', 'late unlink']) {
+  for (final nextPage in [false, true]) {
+    testWidgets(
+      'linked report list withholds rows after in-flight unlink (next: $nextPage)',
+      (tester) async {
+        final first = List.generate(50, (i) => _summary(i + 1));
+        const hiddenTerm = 'Synthetic term received after unlink';
+        const hiddenTemplate = 'Synthetic template received after unlink';
+        var linked = true;
+        final adapter = _ReportDirectoryAdapter((r) {
+          if (r.path == childrenPath && !linked) return (200, [child(2)]);
+          if (r.path == _familyCards) {
+            if (nextPage && r.queryParameters['after'] == null) {
+              return (200, first);
+            }
+            linked = false;
+            return (
+              200,
+              [
+                {
+                  ..._summary(51),
+                  'termLabel': hiddenTerm,
+                  'templateLabel': hiddenTemplate,
+                },
+              ],
+            );
+          }
+          return standard(r);
+        });
+        await mount(tester, adapter);
+        await tapInList(tester, 'Linked report cards');
+        if (nextPage) {
+          await tapInList(tester, 'Linked child 1');
+          expect(find.text('Synthetic term 1'), findsOneWidget);
+        }
+
+        final before = adapter.requests.length;
+        if (nextPage) {
+          await tapInList(tester, 'Next page', 300);
+        } else {
+          await tapInList(tester, 'Linked child 1');
+        }
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.textContaining('Linked child 1'), findsNothing);
+        expect(find.text('Synthetic term 1'), findsNothing);
+        expect(find.text(hiddenTerm), findsNothing);
+        expect(find.textContaining(hiddenTemplate), findsNothing);
+        expect(find.text('Check report availability'), findsNothing);
+        final attempted = adapter.requests.skip(before).toList();
+        expect(attempted.map((r) => r.path), [
+          childrenPath,
+          _familyCards,
+          childrenPath,
+        ]);
+        expect(attempted[1].queryParameters, {
+          'limit': 50,
+          if (nextPage) 'after': first.last['cursor'],
+        });
+        expect(attempted.first.queryParameters, attempted.last.queryParameters);
+        expect(attempted.every((r) => r.method == 'GET'), isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final scenario in [
+    'same report',
+    'another report',
+    'late unlink',
+    'unlink during offer',
+  ]) {
     testWidgets(
       'linked report replacement requires explicit exact selection: $scenario',
       (tester) async {
@@ -1917,6 +2078,7 @@ void main() {
           if (r.path == childrenPath && revoked) return (200, [child(2)]);
           if (r.path == _familyCards) {
             if (!updated) return (200, [original]);
+            if (scenario == 'unlink during offer') revoked = true;
             return (
               200,
               [
@@ -1946,8 +2108,19 @@ void main() {
         expect(adapter.requests.skip(before).map((r) => r.path), [
           childrenPath,
           _familyCards,
+          if (scenario != 'another report') childrenPath,
         ]);
         expect(find.text(_remarks), findsNothing);
+        if (scenario == 'unlink during offer') {
+          expect(find.text('Access no longer available'), findsOneWidget);
+          expect(find.text('A newer report version is available'), findsNothing);
+          expect(find.text('Open newly released version'), findsNothing);
+          expect(
+            adapter.requests.where((r) => r.path == _familyDetail),
+            isEmpty,
+          );
+          return;
+        }
         if (scenario == 'another report') {
           expect(find.text('Open newly released version'), findsNothing);
           expect(
@@ -2139,7 +2312,12 @@ void main() {
       expect(find.text('Oak Grove · Linked child 52'), findsOneWidget);
       expect(find.text('Oak Grove · Linked child 51'), findsNothing);
       expect(find.text('Synthetic term 2'), findsOneWidget);
-      expect(adapter.requests.last.path, secondSibling);
+      final siblingRead = adapter.requests.lastWhere(
+        (r) => r.path == secondSibling,
+      );
+      expect(siblingRead.queryParameters, {'limit': 50});
+      expect(adapter.requests.last.path, childrenPath);
+      expect(adapter.requests.last.queryParameters['after'], anchor);
       expect(
         adapter.requests.where((r) => r.path == firstSibling),
         hasLength(1),
@@ -2266,6 +2444,7 @@ void main() {
         expect(adapter.requests.skip(listStart + 1).map((r) => r.path), [
           childrenPath,
           listed,
+          childrenPath,
         ]);
         adapter.incompletePath = childrenPath;
         final detailStart = adapter.requests.length;
