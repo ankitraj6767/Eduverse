@@ -42,7 +42,9 @@ class AdmissionPlacementExamReleaseTest {
     private static final String ROOT="/api/v1/schools/"+SCHOOL, REGISTRAR="admit-placement-release-registrar",
         ENTRY_A="admit-placement-release-entry-a", ENTRY_B="admit-placement-release-entry-b",
         REVIEWER="admit-placement-release-reviewer", LEARNER="admit-placement-release-learner",
-        REPORTER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian";
+        REPORTER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian",
+        ATTENDANCE_WRITER="admit-placement-release-attendance-writer";
+    private static final String IN_TERM="2025-03-04", OUTSIDE_TERM="2025-07-20";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ReportCardScheduleService scheduler;
@@ -87,6 +89,11 @@ class AdmissionPlacementExamReleaseTest {
         call(get(b+"/mark-roster"),ENTRY_B,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         call(put(markA),ENTRY_A,score).andExpect(status().isNotFound());
 
+        String present="{\"status\":\"PRESENT\",\"expectedRevision\":0}";
+        String absent="{\"status\":\"ABSENT\",\"expectedRevision\":0}";
+        String exactAttendance=attendance(CLASS_A,IN_TERM,learner);
+        call(put(exactAttendance),ATTENDANCE_WRITER,present).andExpect(status().isNotFound());
+
         String placement=ROOT+"/academic-years/"+YEAR+"/students/"+learner+"/placement";
         call(put(placement),REGISTRAR,"{\"classId\":\""+CLASS_A+"\"}").andExpect(status().isOk())
             .andExpect(jsonPath("$.studentId").value(learner)).andExpect(jsonPath("$.classId").value(CLASS_A.toString()));
@@ -97,6 +104,16 @@ class AdmissionPlacementExamReleaseTest {
         call(get(a+"/mark-roster"),ENTRY_B,null).andExpect(status().isNotFound());
         call(put(markA),ENTRY_B,score).andExpect(status().isNotFound());
         call(put(markB),ENTRY_B,score).andExpect(status().isNotFound());
+
+        // Attendance is independently recorded on the same admitted learner, not seeded into the report.
+        call(put(attendance(CLASS_B,IN_TERM,learner)),ATTENDANCE_WRITER,present)
+            .andExpect(status().isForbidden());
+        call(put(exactAttendance),ATTENDANCE_WRITER,present).andExpect(status().isOk())
+            .andExpect(jsonPath("$.studentId").value(learner))
+            .andExpect(jsonPath("$.status").value("PRESENT")).andExpect(jsonPath("$.revision").value(1));
+        call(put(attendance(CLASS_A,OUTSIDE_TERM,learner)),ATTENDANCE_WRITER,absent).andExpect(status().isOk())
+            .andExpect(jsonPath("$.studentId").value(learner))
+            .andExpect(jsonPath("$.status").value("ABSENT")).andExpect(jsonPath("$.revision").value(1));
 
         // Explicit test-only learner link; intake, enrollment and class placement do not provision a login.
         execute("""
@@ -123,6 +140,10 @@ class AdmissionPlacementExamReleaseTest {
         releaseSameCaseReport(admission,learner);
     }
 
+    private static String attendance(UUID cls,String date,String learner){
+        return ROOT+"/academic-years/"+YEAR+"/classes/"+cls+"/attendance/"+date+"/"+learner;
+    }
+
     private void releaseSameCaseReport(String admission,String learner)throws Exception{
         grant(REPORTER,14,"academics.manage","reports.cards.draft","reports.cards.approve","reports.cards.publish");
         // Synthetic guardian provisioning is explicit and uses the actual enrollment ID.
@@ -132,7 +153,9 @@ class AdmissionPlacementExamReleaseTest {
                 values('%1$s','%3$s','%2$s',now()-interval '1 day');
             insert into report_card_template(school_id,id,template_key,label,version)
                 values('%1$s','%4$s','synthetic-same-case-exams','Synthetic same-case report',1);
-            insert into report_card_template_section values('%1$s','%4$s',1,'EXAM_RESULTS','Synthetic examinations');
+            insert into report_card_template_section values
+                ('%1$s','%4$s',1,'EXAM_RESULTS','Synthetic examinations'),
+                ('%1$s','%4$s',2,'ATTENDANCE_SUMMARY','Synthetic attendance');
             """.formatted(SCHOOL,GUARDIAN,learner,TEMPLATE));
         String term=ROOT+"/academic-years/"+YEAR+"/terms/"+TERM;
         String report=term+"/students/"+learner+"/report-card", schedule=report+"/schedule";
@@ -143,7 +166,10 @@ class AdmissionPlacementExamReleaseTest {
             .andExpect(jsonPath("$.content.exams.length()").value(1))
             .andExpect(jsonPath("$.content.exams[0].examId").value(EXAM_A.toString()))
             .andExpect(jsonPath("$.content.exams[0].markVersion").value(1))
-            .andExpect(jsonPath("$.content.exams[0].points").value(82.5)));
+            .andExpect(jsonPath("$.content.exams[0].points").value(82.5))
+            .andExpect(jsonPath("$.content.attendance.length()").value(1))
+            .andExpect(jsonPath("$.content.attendance[0].status").value("PRESENT"))
+            .andExpect(jsonPath("$.content.attendance[0].recordedDays").value(1)));
         call(put(report+"/review"),REPORTER,"{\"action\":\"APPROVE\",\"expectedReviewRevision\":0,\"version\":1}")
             .andExpect(status().isOk()).andExpect(jsonPath("$.review.approvedVersion").value(1));
         var future=OffsetDateTime.now(ZoneOffset.UTC).plusHours(1).truncatedTo(ChronoUnit.MICROS);
@@ -170,7 +196,12 @@ class AdmissionPlacementExamReleaseTest {
         call(reportSelection(family+"/exact",selected),GUARDIAN,null)
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.studentName").value("Synthetic placement learner"))
+            .andExpect(jsonPath("$.exams.length()").value(1))
             .andExpect(jsonPath("$.exams[0].points").value(82.5))
+            .andExpect(jsonPath("$.attendance.length()").value(1))
+            .andExpect(jsonPath("$.attendance[0].status").value("PRESENT"))
+            .andExpect(jsonPath("$.attendance[0].recordedDays").value(1))
+            .andExpect(jsonPath("$.attendance[0].sessionDate").doesNotExist())
             .andExpect(jsonPath("$.exams[0].examId").doesNotExist()).andExpect(jsonPath("$.studentId").doesNotExist());
         call(reportSelection(family+"/exact",card),ENTRY_A,null).andExpect(status().isNotFound());
         var pdf=call(reportSelection(family+"/pdf",selected).param("version","1"),GUARDIAN,null);
@@ -314,7 +345,7 @@ class AdmissionPlacementExamReleaseTest {
             insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                 values('%1$s','synthetic-admission-placement-exam','Synthetic admissions school','#164E63','UTC','en-IN',false);
             insert into school_module_setting(school_id,module_key,enabled,revision)
-                values('%1$s','exams',true,1);
+                values('%1$s','exams',true,1),('%1$s','attendance',true,1);
             insert into academic_year(school_id,id,label,starts_on,ends_on)
                 values('%1$s','%2$s','Synthetic year','2025-01-01','2025-12-31');
             insert into academic_term(school_id,year_id,id,label,starts_on,ends_on)
@@ -334,10 +365,11 @@ class AdmissionPlacementExamReleaseTest {
         grant(ENTRY_B,11,"exams.marks.enter");
         grant(REVIEWER,12,"exams.marks.approve","exams.marks.publish");
         execute("""
+            insert into school_membership(school_id,subject) values('%1$s','%8$s');
             insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance) values
                 ('%1$s','%2$s','%3$s','%5$s',false),('%1$s','%2$s','%4$s','%6$s',false),
-                ('%1$s','%2$s','%3$s','%7$s',false);
-            """.formatted(SCHOOL,YEAR,CLASS_A,CLASS_B,ENTRY_A,ENTRY_B,REVIEWER));
+                ('%1$s','%2$s','%3$s','%7$s',false),('%1$s','%2$s','%3$s','%8$s',true);
+            """.formatted(SCHOOL,YEAR,CLASS_A,CLASS_B,ENTRY_A,ENTRY_B,REVIEWER,ATTENDANCE_WRITER));
     }
 
     private static void verifyPersistence(String admission,String learner)throws Exception{
