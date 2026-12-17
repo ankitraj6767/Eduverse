@@ -65,10 +65,7 @@ void _expectLinkedHistoryReads(
   final reads = requests.toList();
   expect(reads.map((r) => r.path), [childrenPath, history, childrenPath]);
   expect(reads[0].queryParameters, {'limit': 50});
-  expect(reads[1].queryParameters, {
-    'limit': 50,
-    if (after != null) 'after': after,
-  });
+  expect(reads[1].queryParameters, {'limit': 50, 'after': ?after});
   expect(reads[2].queryParameters, {'limit': 50});
 }
 
