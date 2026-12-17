@@ -12,6 +12,7 @@ const TTL='10m';
 const issuer='eduverse-web';
 const audience='eduverse-academic-year-agenda-v1';
 const claims=z.strictObject({ actor:z.string().regex(/^[0-9a-f]{64}$/), scope:yearAgendaScope, after:schoolIdSchema });
+const verifiedClaims=claims.extend({iss:z.literal(issuer),aud:z.literal(audience),iat:z.number().int(),exp:z.number().int()});
 const fingerprint=(token:string)=>createHash('sha256').update(token).digest('hex');
 const schoolPath=(school:string)=>'/api/v1/schools/'+schoolIdSchema.parse(school);
 
@@ -25,7 +26,7 @@ export async function openYearAgendaNext(key:Uint8Array,token:string,scope:YearA
   try{
     const {payload}=await jwtDecrypt(ticket,key,{issuer,audience,
       keyManagementAlgorithms:['dir'],contentEncryptionAlgorithms:['A256GCM'],requiredClaims:['iat','exp'],maxTokenAge:TTL});
-    const {actor,scope:actual,after}=claims.parse(payload);
+    const {actor,scope:actual,after}=verifiedClaims.parse(payload);
     return actor===fingerprint(token)&&scope.school===actual.school&&scope.year===actual.year&&
       scope.yearStart===actual.yearStart&&scope.yearEnd===actual.yearEnd&&scope.from===actual.from&&scope.to===actual.to?after:null;
   }catch{return null;}
