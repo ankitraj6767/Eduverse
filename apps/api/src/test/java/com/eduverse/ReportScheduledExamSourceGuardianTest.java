@@ -155,6 +155,43 @@ class ReportScheduledExamSourceGuardianTest {
         assertThat(auditCount(card,"reports.cards.release")).isOne();
         assertThat(auditCount(card,"reports.cards.scheduled-release-released")).isOne();
         assertThat(auditCount(card,"reports.cards.scheduled-release-blocked")).isOne();
+
+        assertWithdrawnReplacementDoesNotDisplaceReleasedReport(card);
+    }
+
+    private void assertWithdrawnReplacementDoesNotDisplaceReleasedReport(UUID card)throws Exception{
+        // Replacement V3 captures a different delivered source than the still-valid family V2.
+        var previous=body(call(exact(FAMILY+"/exact",card,2),GUARDIAN,null).andExpect(status().isOk()));
+        mark(94,6,3);
+        assertThat(draft(2,3,3,94).get("id").asText()).isEqualTo(card.toString());
+        approveReport(3,3);
+        schedule(3,4,4,5);
+        assertNoFamilyReport(card,3,GUARDIAN);
+
+        call(put(MARK+"/state"),EXAMINER,"{\"action\":\"WITHDRAW\",\"expectedRevision\":9,\"version\":3}")
+            .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(10))
+            .andExpect(jsonPath("$.version").value(3)).andExpect(jsonPath("$.releasedVersion").doesNotExist());
+        makeDue(card,5);
+        var rejected=assertThrows(ScheduledReleaseRejected.class,()->scheduler.next(SCHOOL));
+        assertThat(rejected.target()).isEqualTo(new ReportScheduleBlock(SCHOOL,card,5));
+        scheduler.blocked(rejected.target());
+        assertThat(scheduler.next(SCHOOL)).isFalse();
+        call(get(SCHEDULE),REPORTER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.state").value("BLOCKED")).andExpect(jsonPath("$.cardVersion").value(3))
+            .andExpect(jsonPath("$.scheduleRevision").value(6));
+        call(get(REVIEW),REPORTER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.review.reviewRevision").value(4))
+            .andExpect(jsonPath("$.review.approvedVersion").value(3))
+            .andExpect(jsonPath("$.review.releasedVersion").value(2));
+        call(get(LIST),GUARDIAN,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(card.toString()))
+            .andExpect(jsonPath("$[0].version").value(2));
+        assertThat(body(call(exact(FAMILY+"/exact",card,2),GUARDIAN,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")))).isEqualTo(previous);
+        assertNoFamilyReport(card,3,GUARDIAN);
+        assertThat(auditCount(card,"reports.cards.release")).isOne();
+        assertThat(auditCount(card,"reports.cards.scheduled-release-released")).isOne();
+        assertThat(auditCount(card,"reports.cards.scheduled-release-blocked")).isEqualTo(2);
     }
 
     private void mark(int points,int revision,int version)throws Exception{
