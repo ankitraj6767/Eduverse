@@ -17,7 +17,9 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -30,8 +32,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_MIGRATION_USER",matches="edu_migrate")
 class ExactGuardianReportPostgresTest {
     private static final UUID SCHOOL=id(1), YEAR=id(2), TERM=id(3), CLASS=id(4), CHILD=id(5), SIBLING=id(6),
-        TEMPLATE=id(7), ROLE=id(8), EAST=id(9), WEST=id(10);
+        TEMPLATE=id(7), ROLE=id(8), EAST=id(9), WEST=id(10), INVITATION=id(11);
     private static final String STAFF="synthetic-exact-guardian-pg-staff", GUARDIAN="synthetic-exact-guardian-pg-reader";
+    private static final String INVITED="synthetic-exact-report-new-guardian", INVITED_EMAIL="exact-guardian@example.test";
     private static final String CURSOR="X-Eduverse-Report-Cursor", VERSION="X-Eduverse-Report-Version";
 
     @Autowired MockMvc mvc;
@@ -127,6 +130,69 @@ class ExactGuardianReportPostgresTest {
         assertPdfDelivered(WEST,CHILD,west);
     }
 
+    @Test
+    void acceptedGuardianInvitationAllowsOnlyTheExactPreviouslyReleasedChildReportUntilLinkRevocation()throws Exception{
+        seedLinkedSiblings(INVITATION,"guardian-selected-report-invitation");
+        grantFixtureGuardianManager();
+        releaseFirst(INVITATION,CHILD,"Exact invited child report");
+        releaseFirst(INVITATION,SIBLING,"Independent sibling report");
+        var child=listed(INVITATION,CHILD,1);
+        var sibling=listed(INVITATION,SIBLING,1);
+        var existingChild=delivered(INVITATION,CHILD,child,"Exact invited child report");
+        var existingSibling=delivered(INVITATION,SIBLING,sibling,"Independent sibling report");
+
+        // This authenticated synthetic subject has neither a membership nor a relationship in this fixture.
+        request(get(root(INVITATION)+"/my-children"),INVITED,null).andExpect(status().isForbidden());
+        refused(INVITATION,CHILD,child,INVITED);
+        String students=root(INVITATION)+"/students/"+CHILD;
+        var issued=body(request(post(students+"/guardian-invites"),STAFF,
+            "{\"email\":\""+INVITED_EMAIL+"\"}").andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store")));
+        String token=issued.path("token").asText();
+        assertThat(token.matches("[A-Za-z0-9_-]{43}")).isTrue();
+        refused(INVITATION,CHILD,child,INVITED);
+        mvc.perform(post(root(INVITATION)+"/member-invites/redeem").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"token\":\""+token+"\"}")
+            .with(jwt().jwt(j->j.subject(INVITED).claim("email",INVITED_EMAIL).claim("email_verified",true))))
+            .andExpect(status().isNoContent());
+
+        request(get(root(INVITATION)+"/my-children"),INVITED,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].studentId").value(CHILD.toString()));
+        var released=body(request(get(root(INVITATION)+"/my-report-cards/children/"+CHILD),INVITED,null)
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
+        assertThat(released).isEqualTo(reportList(INVITATION,CHILD));
+        assertThat(delivered(INVITATION,CHILD,child,"Exact invited child report",INVITED)).isEqualTo(existingChild);
+        assertPdfDelivered(INVITATION,CHILD,child,INVITED);
+        request(get(root(INVITATION)+"/my-report-cards/children/"+SIBLING),INVITED,null)
+            .andExpect(status().isNotFound());
+        refused(INVITATION,SIBLING,sibling,INVITED);
+
+        request(delete(students+"/guardians"),STAFF,"{\"subject\":\""+INVITED+"\"}").andExpect(status().isNoContent());
+        request(get(root(INVITATION)+"/my-children"),INVITED,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(0));
+        request(get(root(INVITATION)+"/my-report-cards/children/"+CHILD),INVITED,null)
+            .andExpect(status().isNotFound());
+        refused(INVITATION,CHILD,child,INVITED);
+        assertThat(delivered(INVITATION,CHILD,child,"Exact invited child report")).isEqualTo(existingChild);
+        assertThat(delivered(INVITATION,SIBLING,sibling,"Independent sibling report")).isEqualTo(existingSibling);
+        assertPdfDelivered(INVITATION,CHILD,child);
+    }
+
+    private static void grantFixtureGuardianManager()throws Exception{
+        // Existing permission codes, only for the registrar in this isolated synthetic school.
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+                System.getenv("EDU_MIGRATION_PASSWORD"));var sql=c.prepareStatement("""
+            insert into role_permission(school_id,role_id,permission)
+            values(?,?,'students.read'),(?,?,'students.guardians.manage')
+            """)){
+            sql.setObject(1,INVITATION);
+            sql.setObject(2,ROLE);
+            sql.setObject(3,INVITATION);
+            sql.setObject(4,ROLE);
+            assertThat(sql.executeUpdate()).isEqualTo(2);
+        }
+    }
+
     private static void revokeSyntheticLink(UUID school,UUID child)throws Exception{
         try(var connection=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
                 System.getenv("EDU_MIGRATION_PASSWORD"));var change=connection.prepareStatement("""
@@ -209,7 +275,11 @@ class ExactGuardianReportPostgresTest {
     }
 
     private JsonNode delivered(UUID school,UUID child,Selection selection,String remarks)throws Exception{
-        return body(exact(school,child,selection).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        return delivered(school,child,selection,remarks,GUARDIAN);
+    }
+
+    private JsonNode delivered(UUID school,UUID child,Selection selection,String remarks,String actor)throws Exception{
+        return body(exact(school,child,selection,actor).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(selection.version())).andExpect(jsonPath("$.teacherRemarks").value(remarks))
             .andExpect(jsonPath("$.cardId").doesNotExist()).andExpect(jsonPath("$.studentId").doesNotExist())
             .andExpect(jsonPath("$.cursor").doesNotExist()));
@@ -220,10 +290,14 @@ class ExactGuardianReportPostgresTest {
     }
 
     private void refused(UUID school,UUID child,Selection selection)throws Exception{
-        exact(school,child,selection).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+        refused(school,child,selection,GUARDIAN);
+    }
+
+    private void refused(UUID school,UUID child,Selection selection,String actor)throws Exception{
+        exact(school,child,selection,actor).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist())
             .andExpect(jsonPath("$.studentName").doesNotExist());
-        var response=pdf(school,child,selection).andExpect(status().isNotFound())
+        var response=pdf(school,child,selection,actor).andExpect(status().isNotFound())
             .andExpect(header().doesNotExist("Content-Disposition"))
             .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"))
             .andReturn().getResponse();
@@ -231,7 +305,11 @@ class ExactGuardianReportPostgresTest {
     }
 
     private void assertPdfDelivered(UUID school,UUID child,Selection selection)throws Exception{
-        var response=pdf(school,child,selection);
+        assertPdfDelivered(school,child,selection,GUARDIAN);
+    }
+
+    private void assertPdfDelivered(UUID school,UUID child,Selection selection,String actor)throws Exception{
+        var response=pdf(school,child,selection,actor);
         String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
         if(fonts==null||fonts.isBlank()){
             response.andExpect(status().isServiceUnavailable())
@@ -247,15 +325,15 @@ class ExactGuardianReportPostgresTest {
         assertThat(new String(delivered.getContentAsByteArray(),StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
     }
 
-    private ResultActions pdf(UUID school,UUID child,Selection selection)throws Exception{
+    private ResultActions pdf(UUID school,UUID child,Selection selection,String actor)throws Exception{
         String version=Integer.toString(selection.version());
         return request(get(termRoot(school)+"/my-report-card/children/"+child+"/pdf")
-            .param("version",version).header(CURSOR,selection.card().toString()).header(VERSION,version),GUARDIAN,null);
+            .param("version",version).header(CURSOR,selection.card().toString()).header(VERSION,version),actor,null);
     }
 
-    private ResultActions exact(UUID school,UUID child,Selection selection)throws Exception{
+    private ResultActions exact(UUID school,UUID child,Selection selection,String actor)throws Exception{
         return request(get(termRoot(school)+"/my-report-card/children/"+child+"/exact")
-            .header(CURSOR,selection.card().toString()).header(VERSION,Integer.toString(selection.version())),GUARDIAN,null);
+            .header(CURSOR,selection.card().toString()).header(VERSION,Integer.toString(selection.version())),actor,null);
     }
 
     private void releaseFirst(UUID child,String remarks)throws Exception{
