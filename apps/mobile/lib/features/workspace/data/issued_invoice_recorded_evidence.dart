@@ -31,6 +31,7 @@ class IssuedInvoiceRecordedEvidence {
     String currency,
     int digits,
     BigInt invoice,
+    BigInt scheduledThroughSchoolDate,
     BigInt active,
     BigInt reversed,
     BigInt remaining,
@@ -64,6 +65,10 @@ class IssuedInvoiceRecordedEvidence {
       (
         'Invoice remainder after active internal records',
         format(summary.remaining),
+      ),
+      (
+        'Scheduled through school date',
+        format(summary.scheduledThroughSchoolDate),
       ),
     ];
   }
@@ -207,6 +212,7 @@ IssuedInvoiceRecordedEvidence _parseRecordedInvoiceEvidence(String input) {
     currency: currency,
     digits: digits,
     invoice: invoice,
+    scheduledThroughSchoolDate: scheduled,
     active: active,
     reversed: reversed,
     remaining: remaining,
