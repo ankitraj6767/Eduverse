@@ -57,6 +57,21 @@ Map<String, Object?> _summary() => {
   _ => (404, null),
 };
 
+void _expectLinkedHistoryReads(
+  Iterable<RequestOptions> requests,
+  String history, {
+  Object? after,
+}) {
+  final reads = requests.toList();
+  expect(reads.map((r) => r.path), [childrenPath, history, childrenPath]);
+  expect(reads[0].queryParameters, {'limit': 50});
+  expect(reads[1].queryParameters, {
+    'limit': 50,
+    if (after != null) 'after': after,
+  });
+  expect(reads[2].queryParameters, {'limit': 50});
+}
+
 bool _isAvailabilitySignal(String path) =>
     path == _available || path.startsWith('$_available/children/');
 
@@ -616,15 +631,17 @@ void main() {
       await mount(tester, wire);
       await tap(tester, 'Linked report cards');
       await tap(tester, 'Linked child 1');
+      final beforeNext = wire.requests.length;
       await tap(tester, 'Next page');
       expect(
         find.text('No more released report cards were found.'),
         findsOneWidget,
       );
-      expect(wire.requests.last.queryParameters, {
-        'limit': 50,
-        'after': cursor,
-      });
+      _expectLinkedHistoryReads(
+        wire.requests.skip(beforeNext),
+        reportPath,
+        after: cursor,
+      );
 
       var before = wire.requests.length;
       await tap(tester, _check);
@@ -644,14 +661,11 @@ void main() {
 
       before = wire.requests.length;
       await tap(tester, 'Return to report cards');
-      expect(wire.requests.skip(before).map((r) => r.path), [
-        childrenPath,
+      _expectLinkedHistoryReads(
+        wire.requests.skip(before),
         reportPath,
-      ]);
-      expect(wire.requests.last.queryParameters, {
-        'limit': 50,
-        'after': cursor,
-      });
+        after: cursor,
+      );
       expect(find.text('Return to first page'), findsOneWidget);
       expect(
         find.text('No more released report cards were found.'),
@@ -660,8 +674,9 @@ void main() {
       expect(find.text('Historical term 1'), findsNothing);
       expect(find.textContaining(_some), findsNothing);
 
+      before = wire.requests.length;
       await tap(tester, 'Return to first page');
-      expect(wire.requests.last.queryParameters, {'limit': 50});
+      _expectLinkedHistoryReads(wire.requests.skip(before), reportPath);
       expect(find.text('Historical term 1'), findsOneWidget);
       expect(
         wire.requests.every((r) => r.method == 'GET' && r.data == null),
@@ -738,9 +753,12 @@ void main() {
       expect(find.text('Linked child 2'), findsOneWidget);
       expect(wire.requests.where((r) => r.path == siblingHistory), isEmpty);
 
+      final beforeSibling = wire.requests.length;
       await tap(tester, 'Linked child 2');
-      expect(wire.requests.last.path, siblingHistory);
-      expect(wire.requests.last.queryParameters, {'limit': 50});
+      _expectLinkedHistoryReads(
+        wire.requests.skip(beforeSibling),
+        siblingHistory,
+      );
       expect(find.text('Fictional term'), findsOneWidget);
       expect(find.text('Private original term'), findsNothing);
       expect(wire.requests.where((r) => r.path == checkPath), hasLength(1));
@@ -821,12 +839,17 @@ void main() {
       expect(reads[2].followRedirects, isFalse);
       expect(reads.last.queryParameters, reads.first.queryParameters);
 
+      final beforeBack = wire.requests.length;
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
       expect(find.text('Historical term $last'), findsOneWidget);
       expect(find.text('Historical term 1'), findsNothing);
       expect(find.text(_openMatched), findsNothing);
-      expect(wire.requests.last.queryParameters['after'], pageAfter);
+      _expectLinkedHistoryReads(
+        wire.requests.skip(beforeBack),
+        history,
+        after: pageAfter,
+      );
       expect(wire.requests.where((r) => r.path == exact), hasLength(1));
       expect(
         wire.requests.every((r) => r.method == 'GET' && r.data == null),
