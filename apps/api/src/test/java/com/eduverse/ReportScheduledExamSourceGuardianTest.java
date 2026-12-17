@@ -141,17 +141,7 @@ class ReportScheduledExamSourceGuardianTest {
             .andExpect(jsonPath("$.exams[0].examId").doesNotExist()).andExpect(jsonPath("$.exams[0].markVersion").doesNotExist());
         assertNoFamilyReport(card,1,GUARDIAN);
         assertNoFamilyReport(card,2,OUTSIDER);
-        var pdf=call(exactPdf(card,2),GUARDIAN,null);
-        String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
-        if(fonts==null||fonts.isBlank()){
-            pdf.andExpect(status().isServiceUnavailable());
-        }else{
-            byte[] bytes=pdf.andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_PDF))
-                .andExpect(header().string("Cache-Control","no-store"))
-                .andExpect(header().string("X-Eduverse-Report-Selection","exact-v1"))
-                .andReturn().getResponse().getContentAsByteArray();
-            assertThat(new String(bytes,StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
-        }
+        assertFamilyPdfDelivered(card,2);
         assertThat(auditCount(card,"reports.cards.release")).isOne();
         assertThat(auditCount(card,"reports.cards.scheduled-release-released")).isOne();
         assertThat(auditCount(card,"reports.cards.scheduled-release-blocked")).isOne();
@@ -188,6 +178,8 @@ class ReportScheduledExamSourceGuardianTest {
             .andExpect(jsonPath("$[0].version").value(2));
         assertThat(body(call(exact(FAMILY+"/exact",card,2),GUARDIAN,null).andExpect(status().isOk())
             .andExpect(header().string("Cache-Control","no-store")))).isEqualTo(previous);
+        // The same authorized V2 remains downloadable after the V3 schedule is blocked.
+        assertFamilyPdfDelivered(card,2);
         assertNoFamilyReport(card,3,GUARDIAN);
         assertThat(auditCount(card,"reports.cards.release")).isOne();
         assertThat(auditCount(card,"reports.cards.scheduled-release-released")).isOne();
@@ -246,11 +238,35 @@ class ReportScheduledExamSourceGuardianTest {
     private static MockHttpServletRequestBuilder exactPdf(UUID card,int version){
         return exact(FAMILY+"/pdf",card,version).param("version",Integer.toString(version));
     }
+    private void assertFamilyPdfDelivered(UUID card,int version)throws Exception{
+        var pdf=call(exactPdf(card,version),GUARDIAN,null);
+        String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
+        if(fonts==null||fonts.isBlank()){
+            assertNoPdfAttachment(pdf.andExpect(status().isServiceUnavailable()));
+            return;
+        }
+        byte[] bytes=pdf.andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_PDF))
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().string("Content-Disposition","attachment; filename=\"Eduverse-Report-Card.pdf\""))
+            .andExpect(header().string("X-Content-Type-Options","nosniff"))
+            .andExpect(header().string("X-Eduverse-Report-Selection","exact-v1"))
+            .andReturn().getResponse().getContentAsByteArray();
+        // Delivery evidence only: the generated metadata is not byte-stable.
+        String envelope=new String(bytes,StandardCharsets.ISO_8859_1);
+        assertThat(envelope.startsWith("%PDF-")&&envelope.endsWith("%%EOF\n")).isTrue();
+    }
+
+    private static void assertNoPdfAttachment(ResultActions reply)throws Exception{
+        byte[] bytes=reply.andExpect(header().doesNotExist("Content-Disposition"))
+            .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"))
+            .andReturn().getResponse().getContentAsByteArray();
+        assertThat(new String(bytes,StandardCharsets.ISO_8859_1).startsWith("%PDF-")).isFalse();
+    }
+
     private void assertNoFamilyReport(UUID card,int version,String actor)throws Exception{
         call(exact(FAMILY+"/exact",card,version),actor,null).andExpect(status().isNotFound())
             .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.exams").doesNotExist());
-        call(exactPdf(card,version),actor,null).andExpect(status().isNotFound())
-            .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"));
+        assertNoPdfAttachment(call(exactPdf(card,version),actor,null).andExpect(status().isNotFound()));
     }
 
     private static void seed()throws Exception{
