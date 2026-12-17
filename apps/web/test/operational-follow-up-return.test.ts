@@ -20,7 +20,10 @@ const key=new Uint8Array(32).fill(11),denied=new Error('Synthetic not found');
 const list={screen:'list',state:'COMPLETED',after:{afterDueOn:date,afterId:anchor}} as const;
 const record:FollowUpRow={id:item,kind:'REVIEW_SUPPLY_LEVEL',priority:'NORMAL',dueOn:date,timezone:'Asia/Kolkata',state:'COMPLETED',revision:2};
 
-function fixture({permission=true,actor=token}:{permission?:boolean;actor?:string}={}){
+type DueFixture={
+  rows:FollowUpRow[];today:string;latest:string;timezone:string;listStatus?:number;exact?:FollowUpRow;
+};
+function fixture({permission=true,actor=token,due}:{permission?:boolean;actor?:string;due?:DueFixture}={}){
   const calls:string[]=[],modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -32,14 +35,24 @@ function fixture({permission=true,actor=token}:{permission?:boolean;actor?:strin
     calls.push(url.pathname+url.search);
     if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
       permissions:permission?['staff_followups.own']:[]}]);
-    if(url.pathname===api+'/capabilities')return Response.json({schoolToday:'2026-11-27',timezone:record.timezone,latestDueOn:'2027-02-25'});
+    if(url.pathname===api+'/capabilities')return Response.json({
+      schoolToday:due?.today??'2026-11-27',timezone:due?.timezone??record.timezone,latestDueOn:due?.latest??'2027-02-25',
+    });
     if(url.pathname===api+'/mine'){
+      if(due){
+        const {state,limit,afterDueOn,afterId}=Object.fromEntries(url.searchParams);
+        assert.equal(state,'OPEN');
+        assert.equal(limit,'31');
+        assert.equal(Boolean(afterDueOn),Boolean(afterId));
+        const rows=due.rows.filter(row=>!afterDueOn||row.dueOn+'|'+row.id>afterDueOn+'|'+afterId).slice(0,31);
+        return Response.json(rows,{status:due.listStatus??200});
+      }
       assert.deepEqual(Object.fromEntries(url.searchParams),{state:'COMPLETED',limit:'31',afterDueOn:date,afterId:anchor});
       return Response.json([record]);
     }
     assert.equal(url.search,'');
-    assert.equal(url.pathname,api+'/mine/'+item);
-    return Response.json(record);
+    assert.equal(url.pathname,api+'/mine/'+(due?.exact?.id??item));
+    return Response.json(due?.exact??record);
   };
   function load(file:string):Record<string,unknown>{
     const cached=modules.get(file);if(cached)return cached;
@@ -64,8 +77,8 @@ function fixture({permission=true,actor=token}:{permission?:boolean;actor?:strin
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/my-operational-follow-ups/page.tsx')) as
     typeof import('../app/workspace/[schoolId]/my-operational-follow-ups/page.tsx');
-  return {calls,async render(selection:string){return renderToStaticMarkup(await route.default(
-    {params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({selection})}));}};
+  return {calls,async render(selection?:string){return renderToStaticMarkup(await route.default(
+    {params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(selection?{selection}:{})}));}};
 }
 function selection(html:string,label:string){
   const href=html.match(new RegExp('href="([^"]+)"[^>]*>'+label+'</a>'))?.[1];
@@ -105,4 +118,58 @@ test('pre-existing direct own detail has no invented list context',async()=>{
   assert.match(html,/Exact follow-up/);
   assert.doesNotMatch(html,/Back to this follow-up list/);
   assert.deepEqual(f.calls,[member,api+'/capabilities',api+'/mine/'+item]);
+});
+
+const schoolClock={today:'2026-11-27',latest:'2027-02-25',timezone:'Asia/Kolkata'};
+const dueView={screen:'list',state:'OPEN',due:{schoolToday:schoolClock.today,timezone:schoolClock.timezone}} as const;
+const ownOpen=(n:number,dueOn:string,kind:FollowUpRow['kind']='CHECK_SHARED_EQUIPMENT'):FollowUpRow=>
+  ({...record,id:id(n),dueOn,kind,state:'OPEN',revision:1});
+
+test('due view only paginates when the complete ordered native page has a due lookahead',async()=>{
+  const onToday=ownOpen(50,schoolClock.today,'PREPARE_SHARED_MATERIALS');
+  const later=ownOpen(51,'2026-11-28','CHECK_RESOURCE_RETURN');
+  const cap=api+'/capabilities',current=api+'/mine?state=OPEN&limit=31';
+  const raw=Array.from({length:30},(_,i)=>ownOpen(i+100,'2026-11-26'));
+  const f=fixture({due:{...schoolClock,rows:[...raw,onToday,later],
+    exact:{...onToday,state:'COMPLETED',revision:2}}});
+  const initial=await f.render(),dueToken=selection(initial,'Due today and overdue');
+  const first=await f.render(dueToken),nextToken=selection(first,'Next page');
+  assert.doesNotMatch(first,/Prepare shared materials|Check resource return/);
+  const after={afterDueOn:raw[29].dueOn,afterId:raw[29].id};
+  assert.deepEqual(await openOwnFollowUp(key,token,school,nextToken),{...dueView,after});
+  assert.equal(await openOwnFollowUp(key,'synthetic-other-staff',school,nextToken),null);
+  assert.equal(await openOwnFollowUp(key,token,other,nextToken),null);
+  const page=await f.render(nextToken);
+  assert.match(page,/Prepare shared materials/);
+  assert.doesNotMatch(page,/Check resource return|Next page/);
+  assert.deepEqual(await openOwnFollowUp(key,token,school,selection(page,'First page')),dueView);
+  const detail=await f.render(selection(page,'Prepare shared materials'));
+  assert.match(detail,/Exact follow-up/);
+  assert.match(detail,/Marked complete/);
+  assert.deepEqual(await openOwnFollowUp(key,token,school,selection(detail,'Back to this follow-up list')),{...dueView,after});
+  assert.deepEqual(f.calls,[member,cap,current,member,cap,current,member,cap,
+    current+'&afterDueOn='+after.afterDueOn+'&afterId='+after.afterId,member,cap,api+'/mine/'+onToday.id]);
+
+  const onlyFutureLookahead=fixture({due:{...schoolClock,rows:[...raw,later]}});
+  const last=await onlyFutureLookahead.render(dueToken);
+  assert.doesNotMatch(last,/Check resource return|Next page/);
+  assert.deepEqual(onlyFutureLookahead.calls,[member,cap,current]);
+
+  const partial=fixture({due:{...schoolClock,rows:[...raw,later],listStatus:206}});
+  await assert.rejects(partial.render(dueToken),/Incomplete own follow-up read/);
+  assert.deepEqual(partial.calls,[member,cap,current]);
+});
+
+test('past school-clock cursor restarts the due view and invented non-OPEN due view is denied',async()=>{
+  const cap=api+'/capabilities',current=api+'/mine?state=OPEN&limit=31';
+  const tomorrow={today:'2026-11-28',latest:'2027-02-26',timezone:'Asia/Kolkata'};
+  const f=fixture({due:{...tomorrow,rows:[ownOpen(44,tomorrow.today,'CHECK_RESOURCE_RETURN')]}});
+  const state={...dueView,after:{afterDueOn:schoolClock.today,afterId:id(129)}};
+  const html=await f.render(await sealOwnFollowUp(key,token,school,state));
+  assert.match(html,/Check resource return/);
+  assert.doesNotMatch(html,/First page/);
+  assert.deepEqual(f.calls,[member,cap,current]);
+  const impossible=fixture({due:{...schoolClock,rows:[]}});
+  await assert.rejects(impossible.render(await sealOwnFollowUp(key,token,school,{...dueView,state:'DISMISSED'})),denied);
+  assert.deepEqual(impossible.calls,[member,cap]);
 });

@@ -32,7 +32,8 @@ export const followUpCreate=followUpChoice.extend({operationId:followUpId,expect
 export const followUpTransition=z.strictObject({expectedRevision:z.literal(1),state:followUpTerminal});
 export const followUpReceipt=z.strictObject({id:followUpId,state:followUpTerminal,revision:z.literal(2)});
 export const followUpCursor=z.strictObject({afterDueOn:followUpsDate,afterId:followUpId});
-const followUpListOrigin=z.strictObject({state:followUpState,after:followUpCursor.optional()});
+const followUpDueBasis=z.strictObject({schoolToday:followUpsDate,timezone});
+const followUpListOrigin=z.strictObject({state:followUpState,after:followUpCursor.optional(),due:followUpDueBasis.optional()});
 export const followUpSelection=z.discriminatedUnion('screen',[
   followUpListOrigin.extend({screen:z.literal('list')}),
   z.strictObject({screen:z.literal('new')}),
@@ -41,6 +42,7 @@ export const followUpSelection=z.discriminatedUnion('screen',[
   z.strictObject({screen:z.literal('transition-review'),id:followUpId,change:followUpTransition}),
 ]);
 export const followUpQuery=z.strictObject({selection:z.string().min(30).max(1700).optional()});
+export type FollowUpListOrigin=z.output<typeof followUpListOrigin>;
 export type FollowUpSelection=z.output<typeof followUpSelection>;
 export type FollowUpChoice=z.output<typeof followUpChoice>;
 export type FollowUpCapability=z.output<typeof followUpCapability>;
@@ -69,4 +71,23 @@ export function exactFollowUpPage(records:readonly FollowUpRow[],state:FollowUpS
     prev=key;
   }
   return new Set(records.map(({id})=>id)).size===records.length;
+}
+
+export function currentFollowUpListOrigin(origin:FollowUpListOrigin,capability:FollowUpCapability):FollowUpListOrigin|null{
+  if(!origin.due)return origin;
+  if(origin.state!=='OPEN'||(origin.after&&origin.after.afterDueOn>origin.due.schoolToday))return null;
+  const due={schoolToday:capability.schoolToday,timezone:capability.timezone};
+  if(origin.due.schoolToday===due.schoolToday&&origin.due.timezone===due.timezone)return origin;
+  // A changed school date or timezone starts a new due view, never an old cursor.
+  return {state:'OPEN',due};
+}
+export function selectFollowUpPage(rows:readonly FollowUpRow[],origin:FollowUpListOrigin){
+  // Native exclusive cursor is in dueOn/id order. Once a future row is seen,
+  // there are no more due rows; do not sign a Next link for a future sentinel.
+  const cutoff=origin.due?.schoolToday;
+  const visible=cutoff?rows.filter(row=>row.dueOn<=cutoff):rows;
+  const items=visible.slice(0,FOLLOWUPS_PAGE);
+  const tail=items.at(-1);
+  const after=visible.length>FOLLOWUPS_PAGE&&tail?{afterDueOn:tail.dueOn,afterId:tail.id}:undefined;
+  return {items,after};
 }
