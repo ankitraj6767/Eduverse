@@ -2,9 +2,10 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../lib/academic-view';
 import {ApiError} from '../../../../lib/api';
-import {schoolOperationsCapability,schoolOperationsOverview} from '../../../../lib/school-operations-api';
+import {schoolOperationsCapability,schoolOperationsDashboardOverview} from '../../../../lib/school-operations-api';
 import {OPERATIONS_READ,operationsArea,operationsDayLabel,operationsPath,operationsQuery,schoolOperationsCards}
   from '../../../../lib/school-operations-contracts';
+import {LIBRARY_MANAGE,LIBRARY_READ} from '../../../../lib/staff-library-contracts';
 import {HomeworkFrame} from '../homework/frame';
 import {operationsCsvPath} from '../../../../lib/operations-csv-contracts';
 import {OperationsCsvDownload} from './download';
@@ -22,13 +23,13 @@ export default async function OperationsOverview({params,searchParams}:{
   const selected=operationsArea.optional().safeParse(search.area);
   if(!selected.success)notFound();
   const area=selected.data;
-  const {result,clock}=await academicView((async()=>{
-    const daysOnly=async()=>({result:null,clock:await schoolOperationsCapability(token,school.id)});
+  const {result,clock,verifiedLibraryInventory}=await academicView((async()=>{
+    const daysOnly=async()=>({result:null,clock:await schoolOperationsCapability(token,school.id),verifiedLibraryInventory:false});
     const filter=operationsQuery.safeParse(search);
     if(!filter.success)return daysOnly();
     try{
-      const result=await schoolOperationsOverview(token,school.id,filter.data.day);
-      return {result,clock:result};
+      const overview=await schoolOperationsDashboardOverview(token,school.id,filter.data.day);
+      return {...overview,clock:overview.result};
     }catch(error){
       if(filter.data.day&&error instanceof ApiError&&error.status===400)return daysOnly();
       throw error;
@@ -37,6 +38,10 @@ export default async function OperationsOverview({params,searchParams}:{
   const available=result?schoolOperationsCards(result):[];
   const cards=area?available.filter(card=>card.id===area):available;
   const base=operationsPath(school.id);
+  // Link only from an authorized focused card; the destination independently checks Library and its native grant.
+  const libraryInventoryPath=area==='library-inventory'&&verifiedLibraryInventory&&
+    (school.permissions.includes(LIBRARY_READ)||school.permissions.includes(LIBRARY_MANAGE))
+    ? '/workspace/'+school.id+'/library/inventory-summary' : null;
   // The department filter is a projection only. Native overview still checks each current grant.
   // Pin even school today for focus links; only the explicit reset follows a later date.
   const selectedDay=result?.attendanceDay;
@@ -80,6 +85,10 @@ export default async function OperationsOverview({params,searchParams}:{
         <dl className={styles.metrics}>{card.metrics.map(metric=><div key={metric.label}>
           <dt>{metric.label}</dt><dd>{numbers.format(metric.count)}</dd>
         </div>)}</dl>
+        {card.id==='library-inventory'&&libraryInventoryPath&&<div>
+          <p>The full inventory summary includes all title states and retired physical copies. It does not show borrowing activity.</p>
+          <a className="button secondary" href={libraryInventoryPath}>Open full library inventory summary</a>
+        </div>}
       </section>)}
     </div>:result&&<section className={'panel '+styles.card} aria-labelledby="no-operation-summaries">
       <h2 id="no-operation-summaries">{area?'Report area unavailable':'No summaries available'}</h2>
