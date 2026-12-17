@@ -53,6 +53,18 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onResponse: (response, handler) {
+          final path = response.requestOptions.path;
+          if ((path == _capability || path == _student) &&
+              response.headers.value('cache-control') == null) {
+            response.headers.set('Cache-Control', 'no-store');
+          }
+          handler.next(response);
+        },
+      ),
+    );
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -116,6 +128,8 @@ void main() {
         _capability,
         _student,
         _own,
+        _capability,
+        _student,
       ]);
       expect(
         adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
@@ -374,6 +388,101 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _own), hasLength(2));
     },
   );
+
+  for (final proofPath in [_capability, _student]) {
+    for (final cacheable in [false, true]) {
+      test('own bed rejects cached or partial late proof: $proofPath $cacheable',
+          () async {
+        var allocationRead = false;
+        final adapter = DirectoryAdapter((request) {
+          if (request.path == _own) {
+            allocationRead = true;
+            return (200, _allocation);
+          }
+          if (allocationRead && request.path == proofPath && !cacheable) {
+            return (206, _standard(request).$2);
+          }
+          return _standard(request);
+        });
+        dio.httpClientAdapter = adapter;
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) {
+              if (allocationRead &&
+                  cacheable &&
+                  response.requestOptions.path == proofPath) {
+                response.headers.set('Cache-Control', 'public, max-age=60');
+              }
+              handler.next(response);
+            },
+          ),
+        );
+        await signIn();
+        final pass = await directory.hostelAccess(school);
+        await expectLater(
+          directory.memberHostelAllocation(school, pass),
+          failure(DirectoryFailureKind.invalidResponse),
+        );
+        expect(adapter.requests.map((r) => (r.method, r.path)), [
+          ('GET', _capability),
+          ('GET', _capability),
+          ('GET', _student),
+          ('GET', _own),
+          ('GET', _capability),
+          if (proofPath == _student) ('GET', _student),
+        ]);
+        expect(adapter.requests.every((r) => r.data == null), isTrue);
+      });
+    }
+  }
+
+  for (final moduleDisabled in [false, true]) {
+    final permission = moduleDisabled ? 'hostel module' : 'own student link';
+    testWidgets(
+      'same-session $permission loss withholds a pending own bed',
+      (tester) async {
+        final pending = Completer<(int, Object?)>();
+        var revoked = false;
+        final adapter = DirectoryAdapter(
+          (r) => switch (r.path) {
+            _own => pending.future,
+            _capability when revoked && moduleDisabled => (
+              200,
+              {'enabled': false},
+            ),
+            _student when revoked && !moduleDisabled => (404, null),
+            _ => _standard(r),
+          },
+        );
+        await open(tester, adapter);
+        await tapList(tester, 'My boarding bed', settle: false);
+        for (var i = 0; i < 15 && adapter.requests.last.path != _own; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(adapter.requests.last.path, _own);
+        final before = adapter.requests.length;
+        expect(find.text('Bed: BED-A_07'), findsNothing);
+        revoked = true;
+        pending.complete((200, _allocation));
+        await tester.pumpAndSettle();
+        expect(find.text('Access no longer available'), findsOneWidget);
+        for (final privateLabel in [
+          'Building: Synthetic building',
+          'Room: Synthetic room',
+          'Bed: BED-A_07',
+        ]) {
+          expect(find.text(privateLabel), findsNothing);
+        }
+        final proof = adapter.requests.skip(before);
+        expect(proof.map((r) => (r.method, r.path)), [
+          ('GET', _capability),
+          if (!moduleDisabled) ('GET', _student),
+        ]);
+        expect(proof.every((r) => r.data == null), isTrue);
+        expect(adapter.requests.where((r) => r.path == _own), hasLength(1));
+      },
+    );
+  }
 
   for (final moduleDisabled in [false, true]) {
     final permission = moduleDisabled ? 'hostel module' : 'selected child link';

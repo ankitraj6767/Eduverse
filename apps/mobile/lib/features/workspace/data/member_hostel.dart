@@ -158,6 +158,67 @@ extension MemberHostelDirectory on SchoolDirectory {
     }
   }
 
+  Future<void> _proveOwnHostelDelivery(
+    SchoolMembership school,
+    _HostelScope scope,
+    String root,
+    CancelToken? cancel,
+  ) async {
+    void current() {
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+      if (_session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          scope != _hostelScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    current();
+    await _read<void>(
+      '$root/capabilities',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 256,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final wire = _StaffCategoryWire(raw);
+        final fields = wire._object(
+          1,
+          (key) => key == 'enabled' ? wire._boolean() : throw _invalid,
+        );
+        wire._end();
+        if (fields['enabled'] != true) throw _forbidden;
+      },
+    );
+
+    current();
+    // This native witness proves there is a current own link for the same
+    // school and actor. It deliberately returns no stable student identity.
+    await _read<void>(
+      '/api/v1/schools/${school.id}/my-student',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 1024,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final wire = _StaffCategoryWire(raw);
+        final fields = wire._object(
+          1,
+          (key) => key == 'displayName' ? wire._string() : throw _invalid,
+        );
+        wire._end();
+        _field(fields, 'displayName', 160);
+      },
+    );
+    current();
+  }
+
   Future<MemberHostelAllocation?> memberHostelAllocation(
     SchoolMembership school,
     MemberHostelAccess access, {
@@ -188,11 +249,15 @@ extension MemberHostelDirectory on SchoolDirectory {
       onNotFound: () => null,
       parse: MemberHostelAllocation._parse,
     );
-    if (child != null && result != null) {
-      // A dated bed is private. Keep the exact response hidden until the
-      // same still-linked child and enabled module are proved again.
-      await _recheckHostel(school, scope, cancel);
-      await _verifyHostelChild(school, scope, child, cancel);
+    if (result != null) {
+      if (child == null) {
+        await _proveOwnHostelDelivery(school, scope, root, cancel);
+      } else {
+        // A dated bed is private. Keep the exact response hidden until the
+        // same still-linked child and enabled module are proved again.
+        await _recheckHostel(school, scope, cancel);
+        await _verifyHostelChild(school, scope, child, cancel);
+      }
     }
     if (scope != _hostelScope(school)) throw _forbidden;
     return result;
