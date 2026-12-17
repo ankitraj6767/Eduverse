@@ -40,6 +40,8 @@ class AdmissionPlacementExamReleaseTest {
     private static final UUID SCHOOL=id(1), YEAR=id(2), TERM=id(3), CLASS_A=id(4), CLASS_B=id(5),
         SUBJECT=id(6), EXAM_A=id(7), EXAM_B=id(8), TEMPLATE=id(13);
     private static final String ROOT="/api/v1/schools/"+SCHOOL, REGISTRAR="admit-placement-release-registrar",
+        PUBLIC_FORM="/api/v1/public/schools/synthetic-admission-placement-exam/admission-forms/source-form",
+        APPLICANT="admit-placement-release-applicant",
         ENTRY_A="admit-placement-release-entry-a", ENTRY_B="admit-placement-release-entry-b",
         REVIEWER="admit-placement-release-reviewer", LEARNER="admit-placement-release-learner",
         REPORTER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian",
@@ -70,9 +72,7 @@ class AdmissionPlacementExamReleaseTest {
                 {"key":"yes","label":"Admitted","entryPoint":false,"outcome":"ADMITTED"}],
                 "transitions":[{"fromStage":"start","toStage":"assess"},{"fromStage":"assess","toStage":"yes"}]}
             """).andExpect(status().isCreated()));
-        String admission=opaqueId(call(post(ROOT+"/admission-cases"),REGISTRAR,"""
-            {"pipelineId":"%s","reference":"SYN-MARK-HANDOFF","applicantName":"Synthetic placement learner"}
-            """.formatted(pipeline)).andExpect(status().isCreated()));
+        String admission=verifiedPublicApplication(pipeline);
         String caseRoot=ROOT+"/admission-cases/"+admission, enroll=caseRoot+"/enrollment";
         String enrollment="{\"studentNumber\":\"SYN-PLACED-EXAM\",\"expectedRevision\":2}";
         call(post(caseRoot+"/moves"),REGISTRAR,"{\"targetStage\":\"assess\",\"expectedRevision\":0}")
@@ -148,6 +148,42 @@ class AdmissionPlacementExamReleaseTest {
         assertThat(body(call(get(enroll),REGISTRAR,null).andExpect(status().isOk()))).isEqualTo(receipt);
         verifyPersistence(admission,learner);
         releaseSameCaseReport(admission,learner);
+    }
+
+    private String verifiedPublicApplication(String pipeline)throws Exception{
+        String form=opaqueId(call(post(ROOT+"/admission-forms"),REGISTRAR,"""
+            {"pipelineId":"%s","formKey":"source-form","title":"Synthetic exact admission form","guidance":"",
+                "questions":[{"key":"program","label":"Preferred program","required":true,"options":["Day","Boarding"]}]}
+            """.formatted(pipeline)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.revision").value(0)));
+        call(put(ROOT+"/admission-forms/"+form+"/publication"),REGISTRAR,
+            """
+            {"enabled":true,"expectedRevision":0}
+            """).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true))
+                .andExpect(jsonPath("$.revision").value(1));
+
+        // No school membership or staff grant is created for this verified public applicant.
+        var submitted=body(mvc.perform(post(PUBLIC_FORM+"/applications").contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"applicantName":"Synthetic placement learner","answers":{"program":"Day"}}
+                """).with(jwt().jwt(j->j.subject(APPLICANT).claim("email","ordinary-applicant@example.test")
+                    .claim("email_verified",true))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("OPEN"))
+            .andExpect(jsonPath("$.submittedAt").isString()).andExpect(jsonPath("$.caseId").doesNotExist())
+            .andExpect(jsonPath("$.studentId").doesNotExist()));
+        String reference=submitted.path("reference").asText();
+        assertThat(reference).matches("APP-[0-9A-F]{32}");
+
+        var selected=body(call(get(ROOT+"/admission-cases"),REGISTRAR,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].reference").value(reference))
+            .andExpect(jsonPath("$[0].pipelineId").value(pipeline)).andExpect(jsonPath("$[0].stageKey").value("start"))
+            .andExpect(jsonPath("$[0].applicantName").value("Synthetic placement learner"))
+            .andExpect(jsonPath("$[0].revision").value(0))).get(0);
+        String admission=UUID.fromString(selected.path("id").asText()).toString();
+        call(get(ROOT+"/admission-cases/"+admission+"/form-answers"),REGISTRAR,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].label").value("Preferred program"))
+            .andExpect(jsonPath("$[0].selected").value("Day"));
+        return admission;
     }
 
     private static String attendance(UUID cls,String date,String learner){
@@ -353,7 +389,7 @@ class AdmissionPlacementExamReleaseTest {
     private static void seedSchool()throws Exception{
         execute("""
             insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
-                values('%1$s','synthetic-admission-placement-exam','Synthetic admissions school','#164E63','UTC','en-IN',false);
+                values('%1$s','synthetic-admission-placement-exam','Synthetic admissions school','#164E63','UTC','en-IN',true);
             insert into school_module_setting(school_id,module_key,enabled,revision)
                 values('%1$s','exams',true,1),('%1$s','attendance',true,1);
             insert into academic_year(school_id,id,label,starts_on,ends_on)
@@ -385,8 +421,9 @@ class AdmissionPlacementExamReleaseTest {
     private static void verifyPersistence(String admission,String learner)throws Exception{
         try(var c=db();var s=c.createStatement();var r=s.executeQuery("""
             select (
-                select count(*) from admission_enrollment
-                where school_id='%1$s' and case_id='%2$s' and student_id='%3$s'
+                select count(*) from admission_enrollment e join public_admission_submission app
+                    on app.school_id=e.school_id and app.case_id=e.case_id and app.applicant_subject='%8$s'
+                where e.school_id='%1$s' and e.case_id='%2$s' and e.student_id='%3$s'
             ), (
                 select count(*) from student_placement where school_id='%1$s' and year_id='%4$s' and student_id='%3$s' and class_id='%5$s'
             ), (
@@ -404,7 +441,7 @@ class AdmissionPlacementExamReleaseTest {
                 select count(*) from audit_event where school_id='%1$s' and target_resource_id='%3$s'
                     and action in ('exams.marks.recorded','exams.marks.approve','exams.marks.release')
             )
-            """.formatted(SCHOOL,admission,learner,YEAR,CLASS_A,EXAM_A,REVIEWER))){
+            """.formatted(SCHOOL,admission,learner,YEAR,CLASS_A,EXAM_A,REVIEWER,APPLICANT))){
             assertThat(r.next()).isTrue();
             assertThat(List.of(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5),r.getLong(6),r.getLong(7)))
                 .containsExactly(1L,1L,1L,1L,1L,1L,3L);
