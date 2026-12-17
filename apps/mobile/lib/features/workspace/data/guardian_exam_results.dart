@@ -159,15 +159,46 @@ extension GuardianExamResultsDirectory on SchoolDirectory {
       cancel: cancel,
       rawJsonByteLimit: maxReleasedExamResultBytes,
       requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      retryUnauthorized: false,
       onNotFound: () => null,
       parse: _parseReleasedExamResult,
     );
     // Exact 404 also covers authority revoked since the two preflight reads.
     // Do not carry their labels into an unavailable result.
     if (result == null) return const GuardianExamResult._unavailable();
+    // A valid 200 can arrive after the guardian loses the selected link.
+    // Reprove the same original child page before revealing the result,
+    // without rereading it or trying a sibling, staff, or own route.
+    void ensureCurrentDelivery() {
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+      if (_session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          scope != _personalExamScope(school)) {
+        throw _forbidden;
+      }
+    }
+
+    ensureCurrentDelivery();
+    final currentChildren = await _readLinkedChildren(
+      school,
+      after: child._after,
+      cancel: cancel,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    );
+    final verifiedChild = currentChildren.children
+        .where((item) => item._studentId == child._studentId)
+        .firstOrNull;
+    ensureCurrentDelivery();
+    if (currentChildren.familyAccess?._scope != _familyScope(school) ||
+        verifiedChild == null) {
+      throw _forbidden;
+    }
     return GuardianExamResult._released(
       currentExam.title,
-      currentChild.displayName,
+      verifiedChild.displayName,
       result,
     );
   }
