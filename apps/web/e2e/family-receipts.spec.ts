@@ -156,7 +156,34 @@ test('guardian enters a full reference and checks one bank-independent recorded 
       { invoiceId, after: '', limit: 25 }, { invoiceId, after: '93be99a5-2978-4c3a-9d5a-000000000024', limit: 1 },
     ]);
     await page.setViewportSize({ width: 320, height: 760 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const viewport = await page.evaluate(() => {
+      const root = document.documentElement;
+      const width = root.scrollWidth;
+      if (width === 320) return { width };
+
+      // Only fixed categories and numeric geometry. Never capture receipt content or URLs.
+      const selectors = {
+        masthead: '.page-shell > .masthead',
+        main: 'main.workspace-main',
+        breadcrumb: 'main > .breadcrumb',
+        receipt: 'main > section[aria-labelledby="exact-receipt-status"]',
+        receiptFields: 'section[aria-labelledby="exact-receipt-status"] dl > div',
+        receiptActions: 'section[aria-labelledby="exact-receipt-status"] > a.button',
+        devChrome: 'nextjs-portal',
+      };
+      const categories = Object.fromEntries(Object.entries(selectors).map(([category, selector]) => {
+        const elements = Array.from(document.querySelectorAll(selector));
+        const bounds = elements.map((element) => element.getBoundingClientRect());
+        return [category, {
+          count: elements.length,
+          leftOverhangPx: Math.ceil(Math.max(0, ...bounds.map(({ left }) => -left))),
+          rightOverhangPx: Math.ceil(Math.max(0, ...bounds.map(({ right }) => right - root.clientWidth))),
+          internalOverflowPx: Math.max(0, ...elements.map((element) => element.scrollWidth - element.clientWidth)),
+        }];
+      }));
+      return { width, geometry: { viewportPx: window.innerWidth, clientPx: root.clientWidth, scrollLeftPx: root.scrollLeft, categories } };
+    });
+    expect(viewport.width, viewport.geometry ? 'Receipt viewport geometry: ' + JSON.stringify(viewport.geometry) : undefined).toBe(320);
 
     const reply = await page.goto(select(reversed));
     expect(reply?.headers()['cache-control']).toContain('no-store');
