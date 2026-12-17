@@ -7,10 +7,12 @@ import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show FocusManager;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, FilledButton, Scrollable, Size;
+    show AppLifecycleState, ChoiceChip, FilledButton, ListTile, Scrollable, Size;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -656,6 +658,137 @@ void main() {
       );
       expect(adapter.requests.where((r) => r.path == _history), hasLength(2));
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'local asset state filter preserves the full cursor and rejects a hidden row',
+    (tester) async {
+      const firstLabel = 'Synthetic first-page retired asset';
+      const nextLabel = 'Synthetic later available asset';
+      const otherLabel = 'Synthetic later retired asset';
+      final after = _assetId(50);
+      final nextPoint = '$_items/${_assetId(51)}';
+      final firstRows = List.generate(
+        50,
+        (i) => _asset(i + 1, label: i == 0 ? firstLabel : null),
+      );
+      final nextRow = _asset(
+        51,
+        state: 'AVAILABLE',
+        revision: 0,
+        label: nextLabel,
+      );
+      final adapter = _AssetAdapter((request) {
+        if (request.path == _items) {
+          final cursor = request.queryParameters['after'];
+          if (cursor == null) return (200, firstRows);
+          if (cursor == after) {
+            return (200, [nextRow, _asset(52, label: otherLabel)]);
+          }
+          return (400, null);
+        }
+        if (request.path == nextPoint) return (200, nextRow);
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tap(tester, _category);
+      final beforeFilter = adapter.requests.length;
+      final staleFirstRow = tester
+          .widget<ListTile>(
+            find.ancestor(
+              of: find.text(firstLabel),
+              matching: find.byType(ListTile),
+            ),
+          )
+          .onTap!;
+
+      await tap(tester, 'Out of service');
+      expect(find.text(firstLabel), findsNothing);
+      staleFirstRow();
+      await tester.pumpAndSettle();
+      expect(find.text('Assets in category'), findsOneWidget);
+      expect(
+        find.text('No assets on this page match the selected state.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(beforeFilter));
+
+      await tap(tester, 'All');
+      expect(find.text(firstLabel), findsOneWidget);
+      await tap(tester, 'Available');
+      expect(find.text(firstLabel), findsNothing);
+      expect(
+        find.text('No assets on this page match the selected state.'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(beforeFilter));
+      await tap(tester, 'Next page');
+      expect(find.text(nextLabel), findsOneWidget);
+      expect(find.text(otherLabel), findsNothing);
+      expect(find.text('Return to first page'), findsOneWidget);
+
+      final openAt = adapter.requests.length;
+      await tap(tester, nextLabel);
+      expect(
+        find.textContaining('State at last check: Available'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.skip(openAt).map((r) => r.path), [
+        _cap,
+        nextPoint,
+      ]);
+
+      final backAt = adapter.requests.length;
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text(nextLabel), findsOneWidget);
+      expect(find.text(firstLabel), findsNothing);
+      expect(find.text(otherLabel), findsNothing);
+      expect(find.text('Return to first page'), findsOneWidget);
+      expect(adapter.requests.skip(backAt).map((r) => r.path), [_cap, _items]);
+      final afterBack = adapter.requests.length;
+      final retiredChip = find.widgetWithText(ChoiceChip, 'Retired');
+      bool retiredHasKeyboardFocus() {
+        final focused = FocusManager.instance.primaryFocus?.context;
+        if (focused == null) return false;
+        final chip = retiredChip.evaluate().single;
+        if (identical(chip, focused)) return true;
+        var insideChip = false;
+        focused.visitAncestorElements((element) {
+          insideChip = identical(element, chip);
+          return !insideChip;
+        });
+        return insideChip;
+      }
+
+      for (var i = 0; i < 16 && !retiredHasKeyboardFocus(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      expect(retiredHasKeyboardFocus(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(retiredChip).selected, isTrue);
+      expect(find.text(otherLabel), findsOneWidget);
+      expect(find.text(nextLabel), findsNothing);
+      expect(adapter.requests, hasLength(afterBack));
+      expect(
+        adapter.requests.where((r) => r.path == _items).map(
+          (r) => r.queryParameters,
+        ),
+        [
+          {'limit': 50},
+          {'limit': 50, 'after': after},
+          {'limit': 50, 'after': after},
+        ],
+      );
+      expect(adapter.requests.where((r) => r.path == nextPoint), hasLength(1));
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
       expect(tester.takeException(), isNull);
     },
   );

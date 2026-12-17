@@ -26,6 +26,9 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
   _AssetScreen _screen = _AssetScreen.categories;
   SchoolAssetCategory? _category;
   SchoolAssetRecord? _selected;
+  SchoolAssetState? _itemState;
+  ({AssetBrowseCursor after, int page})? _itemsPosition;
+  Object? _visibleItemsPage;
   final _outOfService = GlobalKey<_AssetOutOfServiceConfirmState>();
   final _attempts = <AssetOutOfServiceFence>[];
 
@@ -42,6 +45,9 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
           break;
         case _AssetScreen.items:
           _category = null;
+          _itemState = null;
+          _itemsPosition = null;
+          _visibleItemsPage = null;
           _screen = _AssetScreen.categories;
         case _AssetScreen.detail:
           _selected = null;
@@ -104,40 +110,140 @@ class _SchoolAssetsViewState extends State<_SchoolAssetsView> {
         ),
       );
 
-  Widget _items(SchoolAssetCategory category) =>
-      _WorkspacePager<AssetBrowsePage<SchoolAssetRecord>, AssetBrowseCursor>(
-        load: (after, cancel) => widget.runtime.directory.schoolAssets(
-          widget.school,
-          category,
-          after: after,
-          cancel: cancel,
-        ),
-        signOut: widget.runtime.session.signOut,
-        errorTitle: 'Assets could not be loaded',
-        content: (data, page, first, next) => _browse(
-          title: 'Assets in category',
-          subtitle: category.label,
-          refresh: 'Refresh assets',
-          empty: page == 1
-              ? 'No fixed assets are recorded in this category.'
-              : 'No more fixed assets were found.',
-          data: data,
-          page: page,
-          first: first,
-          next: next,
-          tile: (asset) => Card(
+  Widget _items(
+    SchoolAssetCategory category,
+  ) => _WorkspacePager<
+    ({
+      AssetBrowsePage<SchoolAssetRecord> page,
+      AssetBrowseCursor? after,
+      Object stamp,
+    }),
+    AssetBrowseCursor
+  >(
+    initialPosition: _itemsPosition,
+    load: (after, cancel) async => (
+      page: await widget.runtime.directory.schoolAssets(
+        widget.school,
+        category,
+        after: after,
+        cancel: cancel,
+      ),
+      after: after,
+      stamp: Object(),
+    ),
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'Assets could not be loaded',
+    content: (data, page, first, next) {
+      _visibleItemsPage = data.stamp;
+      final school = widget.school;
+      final runtime = widget.runtime;
+      final session = runtime.session;
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
+      bool currentPage() =>
+          mounted &&
+          _screen == _AssetScreen.items &&
+          identical(_category, category) &&
+          identical(_visibleItemsPage, data.stamp) &&
+          identical(widget.school, school) &&
+          identical(widget.runtime, runtime) &&
+          school.canReadAssets &&
+          session.phase == SessionPhase.signedIn &&
+          !session.protectedReadsSuspended &&
+          session.generation == generation &&
+          session.protectedReadEpoch == epoch;
+
+      final selectedState = _itemState;
+      final rows = selectedState == null
+          ? data.page.rows
+          : data.page.rows
+                .where((row) => row.state == selectedState)
+                .toList(growable: false);
+      final onward = data.page.next;
+      return _List(
+        count: rows.length + 4,
+        item: (_, index) {
+          if (index == 0) return _Heading('Assets in category', category.label);
+          if (index == 1) {
+            return _WorkspacePageStart(
+              page: page,
+              first: () {
+                if (!currentPage()) return;
+                _visibleItemsPage = null;
+                first();
+              },
+              label: 'Refresh assets',
+            );
+          }
+          if (index == 2) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Filter this page by state'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final state in [null, ...SchoolAssetState.values])
+                      ChoiceChip(
+                        label: Text(state?.label ?? 'All'),
+                        selected: _itemState == state,
+                        onSelected: (_) {
+                          if (!currentPage() || _itemState == state) return;
+                          setState(() => _itemState = state);
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            );
+          }
+          if (index == rows.length + 3) {
+            return _WorkspacePageEnd(
+              page: page,
+              empty: rows.isNotEmpty
+                  ? null
+                  : selectedState != null
+                  ? 'No assets on this page match the selected state.'
+                  : page == 1
+                  ? 'No fixed assets are recorded in this category.'
+                  : 'No more fixed assets were found.',
+              onNext: onward == null
+                  ? null
+                  : () {
+                      if (!currentPage()) return;
+                      _visibleItemsPage = null;
+                      next(onward);
+                    },
+            );
+          }
+          final asset = rows[index - 3];
+          return Card(
             child: ListTile(
               title: Text(asset.label),
               subtitle: Text('${asset.tag} · ${asset.state.label}'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() {
-                _selected = asset;
-                _screen = _AssetScreen.detail;
-              }),
+              onTap: () {
+                if (!currentPage() ||
+                    (_itemState != null && _itemState != asset.state)) {
+                  return;
+                }
+                final after = data.after;
+                setState(() {
+                  _itemsPosition = after == null
+                      ? null
+                      : (after: after, page: page);
+                  _visibleItemsPage = null;
+                  _selected = asset;
+                  _screen = _AssetScreen.detail;
+                });
+              },
             ),
-          ),
-        ),
+          );
+        },
       );
+    },
+  );
 
   Widget _browse<T>({
     required String title,
