@@ -43,7 +43,9 @@ const member='/api/v1/me/schools',root='/api/v1/schools/'+school.id;
 const years=root+'/academic-years',classes=years+'/'+year.id+'/classes',students=root+'/students',detail=students+'/'+student.id;
 const placements=detail+'/placements';
 const reportCohortsPath=root+'/report-card-cohorts';
-const reportContextPath=years+'/'+year.id+'/terms/'+term+'/students/'+student.id+'/report-card/context';
+const reportDraftPath=years+'/'+year.id+'/terms/'+term+'/students/'+student.id+'/report-card';
+const reportContextPath=reportDraftPath+'/context';
+const reportTemplatesPath=root+'/report-card-templates';
 
 const caseApi=root+'/admission-cases/'+admission.id,pipelineApi=root+'/admission-pipelines/'+admission.pipelineId;
 
@@ -136,6 +138,8 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       return reportCohortReply?.(url.searchParams) ?? Response.json([reportCohort()]);
     }
     if(path===reportContextPath)return reportContextReply?.()??Response.json(reportTarget);
+    if(path===reportDraftPath) return Response.json({}, {status:404});
+    if(path===reportTemplatesPath) return Response.json([]);
     if(path===roster||path===classes+'/'+assignedElsewhere.id+'/students')return Response.json(provenanceRoster?[student,other]:[other]);
     if(provenanceRoster&&(path===provenanceApi(student.id)||path===provenanceApi(other.id)||
       (academicPaging&&path===provenanceApi(pagedRoster[24].id))))return Response.json({
@@ -219,11 +223,13 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
       from,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}},{location:{reload:()=>{reloadCount++;}}});
     return module.exports;
   }
-  const page=async(filepath:string,query:Query={},routeSchool=school.id)=>{
+  const page=async(filepath:string,query:Query={},routeSchool=school.id,reportStudent=student.id,reportYear=year.id)=>{
     const route=load(resolve(web,'app/workspace/[schoolId]',filepath,'page.tsx')) as {
-      default:(props:{params:Promise<{schoolId:string;studentId:string;caseId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
+      default:(props:{params:Promise<{schoolId:string;studentId:string;caseId:string;yearId:string;termId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
     };
-    return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId:routeSchool,studentId:student.id,caseId:admission.id}),
+    return renderToStaticMarkup(await route.default({params:Promise.resolve({
+      schoolId:routeSchool,studentId:reportStudent,caseId:admission.id,yearId:reportYear,termId:term,
+    }),
       searchParams:Promise.resolve(query)}));
   };
   return {calls,revalidated,prepared,paths:()=>calls.map(({path})=>path),student:(query?:Query)=>page('students/[studentId]',query),academics:(query:Query)=>page('academics',query),
@@ -235,6 +241,7 @@ function fixture({permissions=full,token=originalToken,readStudent=student,readC
     },
     attendance:(query:Query)=>page('attendance',query),corrections:(query:Query)=>page('attendance/corrections',query),admission:(query?:Query)=>page('admissions/[caseId]',query),
     reports:(query:Query,routeSchool?:string)=>page('report-cards',query,routeSchool),
+    draft:(query:Query,reportStudent?:string,reportYear?:string)=>page('report-cards/[yearId]/[termId]/[studentId]',query,school.id,reportStudent,reportYear),
     provenance:(query:Query)=>page('academics/placement-provenance',query),
     renderPlacementForm(change:Change,state:AcademicState={kind:'idle'}){
       placementView=state;reducer=undefined;
@@ -1550,6 +1557,50 @@ test('admission placement opens its own report-term choices and verifies one exa
     [member,'GET'],[placements,'GET'],[reportCohortsPath,'GET'],[reportContextPath,'GET']]);
   assert.deepEqual(extract(verified,'Leave this check and open the regular class report roster'),
     {path:reportPreviewPath,query:{cohort:reportCohort().cursor}});
+});
+
+test('a verified admission term opens the same learner draft only after a deliberate scoped click',async()=>{
+  let current=()=>Response.json(reportTarget);
+  const f=fixture({permissions:reportGrants,existingPlacements:[placed()],reportContextReply:()=>current()});
+  const start=await reportPlacementLink(f);
+  const choice=extract(await f.reports(start.query),'Check report context');
+  const beforePreview=f.calls.length;
+  const html=await f.reports(choice.query);
+  const handoff=extract(html,'Continue to the exact report draft');
+  assert.deepEqual(handoff,{path:reportPreviewPath+'/'+year.id+'/'+term+'/'+student.id,query:start.query});
+  assert.match(html,/<a[^>]*data-prefetch="off"[^>]*>Continue to the exact report draft/);
+  assert.deepEqual(f.paths().slice(beforePreview),[member,placements,reportCohortsPath,reportContextPath]);
+  assert.doesNotMatch(html,/<form|No private draft yet/);
+
+  const beforeOpen=f.calls.length;
+  const draft=await f.draft(handoff.query);
+  assert.match(draft,/No private draft yet/);
+  assert.match(draft,/Synthetic enrolled learner/);
+  assert.deepEqual(f.paths().slice(beforeOpen),[member,reportContextPath,reportDraftPath,reportTemplatesPath]);
+
+  current=()=>Response.json({}, {status:503});
+  const beforeRetry=f.calls.length;
+  const unavailable=await f.draft(handoff.query);
+  assert.doesNotMatch(unavailable,/Synthetic enrolled learner|No private draft yet/);
+  assert.deepEqual(extract(unavailable,'Retry this exact draft context'),handoff);
+  assert.deepEqual(f.paths().slice(beforeRetry),[member,reportContextPath]);
+  current=()=>Response.json({...reportTarget,classId:assignedElsewhere.id});
+  const beforeDrift=f.calls.length;
+  await assert.rejects(f.draft(handoff.query),denied);
+  assert.deepEqual(f.paths().slice(beforeDrift),[member,reportContextPath]);
+  assert.ok(f.calls.every(({method})=>method==='GET'));
+
+  for(const [candidate, query, who, inYear] of [
+    [fixture({permissions:reportGrants,token:'other synthetic account'}),handoff.query,student.id,year.id],
+    [fixture({permissions:reportGrants.filter(grant=>grant!=='admissions.read')}),handoff.query,student.id,year.id],
+    [fixture({permissions:reportGrants}),handoff.query,other.id,year.id],
+    [fixture({permissions:reportGrants}),handoff.query,student.id,id(900)],
+    [fixture({permissions:reportGrants}),{...handoff.query,version:'1'},student.id,year.id],
+    [fixture({permissions:reportGrants}),{reportPlacement:[handoff.query.reportPlacement,handoff.query.reportPlacement]},student.id,year.id],
+  ] as const) {
+    await assert.rejects(candidate.draft(query as Query,who,inYear),denied);
+    assert.deepEqual(candidate.paths(),[member]);
+  }
 });
 
 test('a recorded class outside the capped directory can still open its exact read-only report context',async()=>{
