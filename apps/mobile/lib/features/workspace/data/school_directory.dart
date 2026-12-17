@@ -101,6 +101,7 @@ part 'member_certificates.dart';
 part 'member_helpdesk.dart';
 part 'staff_helpdesk_categories.dart';
 part 'staff_helpdesk_claim.dart';
+part 'staff_helpdesk_followthrough.dart';
 part 'staff_helpdesk_claim_notes.dart';
 part 'member_helpdesk_notes.dart';
 part 'member_hostel.dart';

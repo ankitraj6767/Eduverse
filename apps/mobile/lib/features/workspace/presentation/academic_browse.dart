@@ -51,6 +51,7 @@ class _SchoolTools extends StatelessWidget {
     required this.helpdesk,
     required this.staffHelpdeskCategories,
     required this.staffHelpdeskClaims,
+    required this.staffHelpdeskFollowthrough,
     required this.stock,
     required this.stockAlerts,
     required this.assets,
@@ -117,6 +118,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback helpdesk;
   final VoidCallback staffHelpdeskCategories;
   final VoidCallback staffHelpdeskClaims;
+  final VoidCallback staffHelpdeskFollowthrough;
   final VoidCallback stock;
   final VoidCallback stockAlerts;
   final VoidCallback assets;
@@ -477,6 +479,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review open requests and claim an exact ticket when authorized.',
           allowed: true,
           open: staffHelpdeskClaims,
+        ),
+      if (school.canReadStaffHelpdeskQueue)
+        _tool(
+          icon: Icons.inbox_outlined,
+          label: 'Helpdesk follow-through',
+          description: 'Read recorded status for active and closed follow-through.',
+          allowed: true,
+          open: staffHelpdeskFollowthrough,
         ),
       if (school.canViewHelpdeskConfiguration)
         _tool(

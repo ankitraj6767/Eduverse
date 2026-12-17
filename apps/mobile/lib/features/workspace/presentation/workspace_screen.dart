@@ -72,6 +72,7 @@ part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
 part 'staff_helpdesk_categories_view.dart';
 part 'staff_helpdesk_claim_view.dart';
+part 'staff_helpdesk_followthrough_view.dart';
 part 'member_hostel_view.dart';
 part 'member_learning_progress_view.dart';
 part 'member_learning_quizzes_view.dart';
@@ -189,6 +190,7 @@ enum _WorkspaceArea {
   helpdesk,
   staffHelpdeskCategories,
   staffHelpdeskClaims,
+  staffHelpdeskFollowthrough,
   stock,
   stockAlerts,
   assets,
@@ -365,6 +367,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _CertificateReturn? _certificateReturn;
   final _helpdesk = GlobalKey<_MemberHelpdeskViewState>();
   final _staffHelpdeskClaims = GlobalKey<_StaffHelpdeskClaimViewState>();
+  final _staffHelpdeskFollowthrough =
+      GlobalKey<_StaffHelpdeskFollowthroughViewState>();
   final _stock = GlobalKey<_SchoolStockViewState>();
   final _stockAlerts = GlobalKey<_SchoolStockAlertsViewState>();
   final _assets = GlobalKey<_SchoolAssetsViewState>();
@@ -540,6 +544,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_stock.currentState?._back() ?? false) {
         return;
       } else if (_stockAlerts.currentState?._back() ?? false) {
+        return;
+      } else if (_staffHelpdeskFollowthrough.currentState?._back() ?? false) {
         return;
       } else if (_staffHelpdeskClaims.currentState?._back() ?? false) {
         return;
@@ -988,6 +994,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffHelpdeskFollowthrough =>
+                  _StaffHelpdeskFollowthroughView(
+                    key: _staffHelpdeskFollowthrough,
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.staffHelpdeskClaims => _StaffHelpdeskClaimView(
                   key: _staffHelpdeskClaims,
                   school: school,
@@ -1208,6 +1220,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   stock: () => setState(() => _area = _WorkspaceArea.stock),
                   helpdesk: () =>
                       setState(() => _area = _WorkspaceArea.helpdesk),
+                  staffHelpdeskFollowthrough: () => setState(
+                    () => _area = _WorkspaceArea.staffHelpdeskFollowthrough,
+                  ),
                   staffHelpdeskClaims: () => setState(
                     () => _area = _WorkspaceArea.staffHelpdeskClaims,
                   ),
