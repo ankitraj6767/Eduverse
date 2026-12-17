@@ -246,6 +246,21 @@ class ReportCardAvailabilityTest {
             releaseFirst(school);
             var path=family(school)+"/children/"+STUDENT;
             req(get(path),GUARD,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+            String listedCursor=null;
+            if(school.equals(DETAIL_REVOKE)){
+                // Retain the originally deliverable exact selector, not a wrong or freshly minted one.
+                var rows=json.readTree(req(get(school(school)+"/my-report-cards/children/"+STUDENT),GUARD,null)
+                    .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].version").value(1))
+                    .andExpect(jsonPath("$[0].yearId").value(YEAR.toString()))
+                    .andExpect(jsonPath("$[0].termId").value(TERM.toString()))
+                    .andReturn().getResponse().getContentAsString());
+                listedCursor=UUID.fromString(rows.get(0).path("cursor").asText()).toString();
+                req(exactGuardianReport(path,listedCursor),GUARD,null).andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(jsonPath("$.version").value(1))
+                    .andExpect(jsonPath("$.studentName").value("Synthetic private learner"));
+            }
             long before=audits(school);
             try(var workers=Executors.newFixedThreadPool(2);var blocker=db()){
                 blocker.setAutoCommit(false);
@@ -278,10 +293,21 @@ class ReportCardAvailabilityTest {
                 assertThat(denied.has("version")).isFalse();
             }
             req(get(path),GUARD,null).andExpect(status().isNotFound());
-            if(school.equals(DETAIL_REVOKE))
+            if(school.equals(DETAIL_REVOKE)){
+                req(exactGuardianReport(path,listedCursor),GUARD,null).andExpect(status().isNotFound())
+                    .andExpect(header().string("Cache-Control","no-store"))
+                    .andExpect(jsonPath("$.version").doesNotExist())
+                    .andExpect(jsonPath("$.studentName").doesNotExist())
+                    .andExpect(jsonPath("$.attendance").doesNotExist())
+                    .andExpect(jsonPath("$.teacherRemarks").doesNotExist());
                 req(get(family(school)),LEARN,null).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(1));
+            }
             assertThat(audits(school)).isEqualTo(before+1); // only the independent transition wrote audit
         }
+    }
+
+    private static MockHttpServletRequestBuilder exactGuardianReport(String path,String cursor){
+        return get(path+"/exact").header("X-Eduverse-Report-Cursor",cursor).header("X-Eduverse-Report-Version","1");
     }
 
     private static void awaitBlockedDetail(int blockerPid)throws Exception{
