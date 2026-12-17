@@ -40,6 +40,7 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
   bool missing = false;
   bool ranged = false;
   bool substitute = false;
+  bool loseAssignedOnExactAnswer = false;
   bool loseSaveReply = false;
   bool loseReleaseReply = false;
   bool mismatchReleaseTime = false;
@@ -145,6 +146,7 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
     if (path == _answers) {
       if (request.queryParameters['limit'] == 1) {
         expect(request.queryParameters['after'], _peer);
+        if (loseAssignedOnExactAnswer) assigned = false;
         return send([
           substitute
               ? answer(_peer, 'Do not render this peer answer.')
@@ -234,6 +236,84 @@ void main() {
     dio.close(force: true);
     session.dispose();
   });
+
+  for (final scenario in [
+    'no draft',
+    'different learner',
+    'later submission revision',
+    'assignment lost after answer',
+  ]) {
+    testWidgets('read-only submitted answer: $scenario', (tester) async {
+      adapter.missing = true;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(String label) async {
+        final target = find.text(label).hitTestable();
+        await tester.scrollUntilVisible(
+          target,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('My classes');
+      await tap('My assigned Grade One');
+      await tap('Review homework feedback drafts');
+      await tap('Fictional pool observations');
+      expect(find.text('This exact current answer.'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _feedback), isEmpty);
+
+      switch (scenario) {
+        case 'different learner':
+          adapter.substitute = true;
+        case 'later submission revision':
+          adapter.answerRevision++;
+        case 'assignment lost after answer':
+          adapter.loseAssignedOnExactAnswer = true;
+      }
+      final start = adapter.requests.length;
+      await tap('Read submitted answer for Exact fictional learner');
+      if (scenario == 'no draft') {
+        expect(find.text('Read submitted answer'), findsOneWidget);
+        expect(find.text('This exact current answer.'), findsOneWidget);
+        await tap('Check the same submitted answer again');
+        expect(find.text('This exact current answer.'), findsOneWidget);
+        await tap('Back to submitted answers');
+        expect(find.text('Submitted written homework'), findsOneWidget);
+        expect(find.text('This exact current answer.'), findsNothing);
+      } else {
+        expect(find.text('Access no longer available'), findsOneWidget);
+        expect(find.text('This exact current answer.'), findsNothing);
+        expect(find.text('Do not render this peer answer.'), findsNothing);
+        expect(find.text('Exact fictional learner'), findsNothing);
+      }
+      expect(find.text(_learner, skipOffstage: false), findsNothing);
+      expect(find.text('Save private feedback draft'), findsNothing);
+      final reads = adapter.requests.skip(start);
+      expect(reads.every((r) => r.method == 'GET' && r.data == null), isTrue);
+      expect(reads.any((r) => r.path.contains('/feedback')), isFalse);
+      final exact = reads
+          .where((r) => r.path == _answers && r.queryParameters['limit'] == 1)
+          .toList();
+      expect(exact, hasLength(scenario == 'no draft' ? 2 : 1));
+      expect(exact.every((r) => r.queryParameters['after'] == _peer), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   Future<StaffHomeworkAnswerChoice> select() async {
     final tasks = await directory.staffHomeworkDraftTasks(

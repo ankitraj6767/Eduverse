@@ -27,6 +27,8 @@ class _StaffHomeworkDraftReleaseViewState
   StaffHomeworkTask? _task;
   StaffHomeworkTask? _instructionsTask;
   ({StaffHomeworkCursor after, int page})? _taskPage;
+  ({StaffHomeworkCursor after, int page})? _answerPage;
+  StaffHomeworkAnswerChoice? _answerPreview;
   StaffHomeworkAnswerChoice? _selected;
   StaffHomeworkDraftReview? _draft;
   StaffHomeworkSavedDraft? _saved;
@@ -55,6 +57,10 @@ class _StaffHomeworkDraftReleaseViewState
   }
 
   bool _back() {
+    if (_answerPreview != null) {
+      setState(() => _answerPreview = null);
+      return true;
+    }
     if (_instructionsTask != null) {
       setState(() => _instructionsTask = null);
       return true;
@@ -70,6 +76,7 @@ class _StaffHomeworkDraftReleaseViewState
         _wipeDraft();
       } else {
         _task = null;
+        _answerPage = null;
       }
     });
     return true;
@@ -90,6 +97,7 @@ class _StaffHomeworkDraftReleaseViewState
     final cancel = _request = CancelToken();
     setState(() {
       _selected = choice;
+      _answerPage = null;
       _wipeDraft();
       _status = null;
       _busy = true;
@@ -324,9 +332,35 @@ class _StaffHomeworkDraftReleaseViewState
           ]),
         );
       }
+      if (_answerPreview case final choice?) {
+        return _WorkspacePager<String, Never>(
+          key: ObjectKey(choice),
+          load: (_, cancel) => directory.readStaffSubmittedHomeworkAnswer(
+            school,
+            choice,
+            cancel: cancel,
+          ),
+          signOut: widget.runtime.session.signOut,
+          errorTitle: 'This submitted answer could not be verified',
+          content: (answer, _, refresh, _) => _page([
+            _Heading('Read submitted answer', task.title),
+            const Text('Read only. Feedback has not been checked or changed.'),
+            Text(answer),
+            OutlinedButton(
+              onPressed: refresh,
+              child: const Text('Check the same submitted answer again'),
+            ),
+            OutlinedButton(
+              onPressed: _back,
+              child: const Text('Back to submitted answers'),
+            ),
+          ]),
+        );
+      }
       final selected = _selected;
       if (selected == null) {
         return _WorkspacePager<StaffHomeworkAnswerPage, StaffHomeworkCursor>(
+          initialPosition: _answerPage,
           load: (after, cancel) => directory.staffHomeworkSubmittedAnswers(
             school,
             task,
@@ -338,15 +372,36 @@ class _StaffHomeworkDraftReleaseViewState
           content: (page, number, first, next) => _page([
             _Heading('Submitted written homework', task.title),
             for (final row in page.items)
-              ListTile(
-                title: Text(row.name),
-                subtitle: const Text('Check existing feedback'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _check(row),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ListTile(
+                    title: Text(row.name),
+                    subtitle: const Text('Check existing feedback'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _check(row),
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      if (!_current ||
+                          !identical(_task, task) ||
+                          _selected != null ||
+                          _answerPreview != null ||
+                          _busy) {
+                        return;
+                      }
+                      setState(() => _answerPreview = row);
+                    },
+                    child: Text('Read submitted answer for ${row.name}'),
+                  ),
+                ],
               ),
             _WorkspacePageStart(
               page: number,
-              first: first,
+              first: () {
+                _answerPage = null;
+                first();
+              },
               label: 'Refresh submitted answers',
             ),
             _WorkspacePageEnd(
@@ -354,7 +409,12 @@ class _StaffHomeworkDraftReleaseViewState
               empty: page.items.isEmpty
                   ? 'No submitted answers on this page.'
                   : null,
-              onNext: page.next == null ? null : () => next(page.next!),
+              onNext: page.next == null
+                  ? null
+                  : () {
+                      _answerPage = (after: page.next!, page: number + 1);
+                      next(page.next!);
+                    },
             ),
           ]),
         );
