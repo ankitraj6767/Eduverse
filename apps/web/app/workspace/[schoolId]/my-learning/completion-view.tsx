@@ -13,9 +13,9 @@ const CompletionContext = createContext<{
   pendingLesson?: string; mark: (lessonId: string) => void;
 } | null>(null);
 
-export function CourseCompletion({ initial, editable, schoolId, courseId, lessonTargets, continuationHref, children }: {
+export function CourseCompletion({ initial, editable, schoolId, courseId, lessonTargets, continuationHref, compact = false, children }: {
   initial: LearningProgress | null; editable: boolean; schoolId: string; courseId: string;
-  lessonTargets: readonly string[]; continuationHref?: string; children: ReactNode;
+  lessonTargets: readonly string[]; continuationHref?: string; compact?: boolean; children: ReactNode;
 }) {
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const [pending, start] = useTransition();
@@ -28,7 +28,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, lesson
   const canCheckContinuation = editable && initial && !locked && continuationHref &&
     lessonTargets.some((id) => !completed.has(id));
   const mark = (lessonId: string) => {
-    if (!hydrated || !editable || !initial || locked || pending || completed.has(lessonId)) return;
+    if (!hydrated || !editable || !initial || locked || pending || !lessonTargets.includes(lessonId) || completed.has(lessonId)) return;
     setNotice(undefined);
     setPendingLesson(lessonId);
     start(async () => {
@@ -51,7 +51,7 @@ export function CourseCompletion({ initial, editable, schoolId, courseId, lesson
 
   return <CompletionContext.Provider value={{ completed, notice, available: Boolean(initial), canWrite: editable && !locked, readOnly: !editable,
     pendingLesson: pending ? pendingLesson : undefined, mark }}>
-    {initial ? <p aria-live="polite">{completed.size} of {initial.lessonCount} lessons completed.</p>
+    {initial ? !compact && <p aria-live="polite">{completed.size} of {initial.lessonCount} lessons completed.</p>
       : <p role="status">Lesson completion is unavailable right now. Reload the course to try again.</p>}
     {canCheckContinuation && <p><a className="button secondary" href={continuationHref}>Check first lesson not marked complete</a></p>}
     {children}

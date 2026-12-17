@@ -24,3 +24,8 @@ export function ownPublishedLessonUrl(school: string, course: string, lesson: st
   const root = '/workspace/' + school + '/my-learning/courses/' + course + '/lessons/' + lesson;
   return after && after < course ? root + '?' + new URLSearchParams({ after }) : root;
 }
+
+export function ownPublishedLessonCompletionUrl(school: string, course: string, lesson: string, after?: string) {
+  return ownPublishedLessonUrl(school, course, lesson) + '/completion' +
+    (after && after < course ? '?' + new URLSearchParams({ after }) : '');
+}

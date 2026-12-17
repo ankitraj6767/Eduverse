@@ -86,6 +86,28 @@ async function completePrivateJson(result: Response, maxBytes: number): Promise<
   }
 }
 
+async function verifiedCourseProgress(token: string, path: string, lessons: readonly { id: string }[]) {
+  const exact = progressKeys.safeParse(await completePrivateJson(await response(path + '/progress', token), 32 * 1024));
+  if (!exact.success) return null;
+  const progress = learningProgressSchema.safeParse(exact.data);
+  return progress.success && matchesLearningProgress(progress.data, lessons) ? progress.data : null;
+}
+
+export async function readOwnLessonCompletionReview(token: string, school: string, course: string, lesson: string) {
+  const scope = ownCourseContinuationQuery(school, course, {});
+  if (!scope || !id.safeParse(lesson).success) throw new Error('Invalid own lesson completion scope');
+  const path = '/api/v1/schools/' + scope.school + '/my-learning/courses/' + scope.course;
+  // Keep the same complete, private bounded transport as course continuation.
+  // Only the selected title and its own completion date reach the review.
+  const detail = memberLearningDetail.safeParse(await completePrivateJson(await response(path, token), 24 * 1024 * 1024));
+  if (!detail.success || detail.data.course.id !== scope.course) return null;
+  const selected = detail.data.lessons.find(({ id }) => id === lesson);
+  if (!selected) return null;
+  const progress = await verifiedCourseProgress(token, path, detail.data.lessons);
+  if (!progress) return null;
+  return { title: selected.title, completed: progress.completed.find(({ lessonId }) => lessonId === lesson) ?? null };
+}
+
 export async function readOwnCourseContinuation(token: string, school: string, course: string): Promise<Choice | null> {
   const scope = ownCourseContinuationQuery(school, course, {});
   if (!scope) throw Error('Invalid own course scope');
@@ -96,11 +118,9 @@ export async function readOwnCourseContinuation(token: string, school: string, c
   // escape size; no lesson bodies leave the server's authorized snapshot.
   const detail = memberLearningDetail.safeParse(await completePrivateJson(await response(path, token), 24 * 1024 * 1024));
   if (!detail.success || detail.data.course.id !== course || !detail.data.lessons.length) return null;
-  const exactProgress = progressKeys.safeParse(await completePrivateJson(await response(path + '/progress', token), 32 * 1024));
-  if (!exactProgress.success) return null;
-  const progress = learningProgressSchema.safeParse(exactProgress.data);
-  if (!progress.success || !matchesLearningProgress(progress.data, detail.data.lessons)) return null;
-  const completed = new Set(progress.data.completed.map(({ lessonId }) => lessonId));
+  const progress = await verifiedCourseProgress(token, path, detail.data.lessons);
+  if (!progress) return null;
+  const completed = new Set(progress.completed.map(({ lessonId }) => lessonId));
   const lesson = detail.data.lessons.find(({ id }) => !completed.has(id));
   if (next.data.state === 'ALL_MARKED_COMPLETE') return lesson ? null : { kind: 'all' };
   if (!lesson || lesson.id !== next.data.lessonId || lesson.position !== next.data.position) return null;
