@@ -101,7 +101,9 @@ test('staff month navigation uses the existing read scope and clears cursors acr
   const before = await (await request.get(stats)).json();
   expect((await page.goto(foreign + '?month=2025-11'))?.status()).toBe(404);
   await page.goto(maple + '?month=2025-11&from=2025-11-05&to=2025-11-05');
-  await expect(page.getByRole('alert')).toContainText('Choose a valid calendar month on its own');
+  const invalidMonthAlert = page.getByRole('main').getByRole('alert');
+  await expect(invalidMonthAlert).toBeVisible();
+  await expect(invalidMonthAlert).toHaveText('Choose a valid calendar month on its own; changing month starts on its first page.');
   await expect(page.getByRole('heading', { name: 'Fixture read-only event' })).toHaveCount(0);
 
   const cursor = 'cc4a9913-00c8-4eb4-9800-d72258d39ea7';
