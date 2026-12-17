@@ -124,9 +124,10 @@ class PrivateFacility {
 typedef _FacilityClock = ({DateTime schoolToday, String timezone});
 
 class FacilityDetail {
-  const FacilityDetail._(this.record, this.schedule);
+  const FacilityDetail._(this.record, this.schedule, this.canReviewOwnUpcoming);
   final PrivateFacility record;
   final FacilityScheduleProof? schedule;
+  final bool canReviewOwnUpcoming;
 }
 
 class FacilityScheduleProof {
@@ -264,6 +265,43 @@ class FacilityReservation {
   }
 }
 
+List<FacilityReservation> _parseOwnUpcomingFacilities(
+  _StaffCategoryWire wire,
+  FacilityScheduleSelection selection,
+) {
+  wire._require(0x5b);
+  final rows = <FacilityReservation>[];
+  final ids = <String>{};
+  if (!wire._take(0x5d)) {
+    do {
+      if (rows.length >= 100) throw _invalid;
+      final row = FacilityReservation._parse(
+        selection,
+        wire._object(
+          6,
+          (key) => switch (key) {
+            'id' || 'startsAt' || 'endsAt' || 'timezone' || 'state' =>
+              wire._string(),
+            'revision' => wire._revision(),
+            _ => throw _invalid,
+          },
+        ),
+      );
+      final previous = rows.lastOrNull;
+      final order = previous?.starts.instant.compareTo(row.starts.instant);
+      if (row.state != FacilityReservationState.booked ||
+          !ids.add(row._key) ||
+          (order != null &&
+              (order > 0 || (order == 0 && previous!._key.compareTo(row._key) >= 0)))) {
+        throw _invalid;
+      }
+      rows.add(row);
+    } while (wire._take(0x2c));
+    wire._require(0x5d);
+  }
+  return List.unmodifiable(rows);
+}
+
 String _facilityZone(Map<String, Object?> json) {
   final zone = _field(json, 'timezone', 64);
   if (_transportZoneLabel.stringMatch(zone) != zone) throw _invalid;
@@ -293,6 +331,19 @@ class FacilitySchedulePage {
   final List<FacilityReservation> reservations;
   final FacilityScheduleCursor? next;
 }
+
+extension OwnUpcomingFacilityGrant on SchoolMembership {
+  bool get canReadOwnUpcomingFacilities =>
+      canReadFacilityCatalogue &&
+      permissions.contains('facilities.reservations.book');
+}
+
+typedef OwnUpcomingFacilities = ({
+  DateTime from,
+  DateTime to,
+  String windowTimezone,
+  List<FacilityReservation> reservations,
+});
 
 extension OwnFacilityCancellationGrant on SchoolMembership {
   bool get canCheckOwnFacilityCancellation =>
@@ -480,6 +531,7 @@ extension SchoolFacilityDirectory on SchoolDirectory {
       permitted.schedule
           ? FacilityScheduleProof._(exact, permitted.clock)
           : null,
+      school.canReadOwnUpcomingFacilities && permitted.book,
     );
   }
 
@@ -543,6 +595,95 @@ extension SchoolFacilityDirectory on SchoolDirectory {
           : null,
     );
   }
+
+  /// Read only this member's future bookings in one already verified room.
+  Future<OwnUpcomingFacilities> ownUpcomingFacilityReservations(
+    SchoolMembership school,
+    PrivateFacility selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(
+    cancel,
+    (request) async {
+      final scope = selected._scope;
+      void assertCurrent() {
+        if (cancel.isCancelled ||
+            request.isCancelled ||
+            _session.phase != SessionPhase.signedIn ||
+            _session.protectedReadsSuspended ||
+            !school.canReadOwnUpcomingFacilities ||
+            scope != _facilityScope(school)) {
+          throw _forbidden;
+        }
+      }
+
+      Future<_FacilityClock> prove() async {
+        assertCurrent();
+        final matching = (await _readMemberships(
+          cancel: request,
+          retryUnauthorized: false,
+          requireCompleteResponse: true,
+          exactPrivateJson: true,
+        )).where((member) => member.id == school.id);
+        if (matching.length != 1 ||
+            !matching.single.canReadOwnUpcomingFacilities) {
+          throw _forbidden;
+        }
+        final access = await _facilityCapability(
+          school, scope, request, exactPrivate: true,
+        );
+        assertCurrent();
+        if (!access.book) throw _forbidden;
+        return access.clock;
+      }
+
+      final clock = await prove();
+      final from = clock.schoolToday;
+      final to = from.add(const Duration(days: 6));
+      final proof = FacilityScheduleProof._(selected, clock);
+      final selection = FacilityScheduleSelection._(proof, from, to);
+      final result = await _read<OwnUpcomingFacilities>(
+        '${_facilityPath(school, selected._exact)}/reservations/mine/upcoming',
+        query: {'from': _schoolDatePath(from), 'to': _schoolDatePath(to)},
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 65536,
+        parse: (raw) {
+          if (raw is! String) throw _invalid;
+          final wire = _StaffCategoryWire(raw);
+          final envelope = wire._object(
+            7,
+            (key) => switch (key) {
+              'schoolId' || 'categoryId' || 'facilityId' ||
+              'from' || 'to' || 'windowTimezone' => wire._string(),
+              'reservations' => _parseOwnUpcomingFacilities(wire, selection),
+              _ => throw _invalid,
+            },
+          );
+          wire._end();
+          if (_id(envelope, 'schoolId') != school.id ||
+              _id(envelope, 'categoryId') != selected._exact.$1 ||
+              _id(envelope, 'facilityId') != selected._exact.$2 ||
+              _date(envelope, 'from') != from ||
+              _date(envelope, 'to') != to ||
+              envelope['windowTimezone'] != clock.timezone) {
+            throw _forbidden;
+          }
+          return (
+            from: from,
+            to: to,
+            windowTimezone: clock.timezone,
+            reservations: envelope['reservations']! as List<FacilityReservation>,
+          );
+        },
+      );
+      if (await prove() != clock) throw _invalid;
+      assertCurrent();
+      return result;
+    },
+  );
 
   /// Check only the already selected cancelled row, not anyone's booking history.
   Future<bool> checkOwnFacilityCancellation(

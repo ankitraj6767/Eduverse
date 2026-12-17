@@ -6,6 +6,7 @@ enum _FacilityScreen {
   detail,
   dates,
   schedule,
+  ownUpcoming,
   maintenance,
   staffTriage,
   unavailable,
@@ -76,6 +77,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         case _FacilityScreen.schedule:
           _clearDates();
           _screen = _FacilityScreen.dates;
+        case _FacilityScreen.ownUpcoming:
         case _FacilityScreen.unavailable:
         case _FacilityScreen.capacity:
         case _FacilityScreen.maintenance:
@@ -120,6 +122,7 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.detail => _record(_selected!, dateForm: false),
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
+      _FacilityScreen.ownUpcoming => _ownUpcoming(_selected!),
       _FacilityScreen.unavailable => _reviewUnavailable(_selected!),
       _FacilityScreen.capacity => _FacilityCapacityView(
         school: widget.school,
@@ -300,8 +303,15 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
           record.state != FacilityState.retired &&
           widget.school.canReviewFacilityUnavailable;
       final capacityIndex = ordinary + (canReviewUnavailable ? 1 : 0);
+      final upcomingIndex = capacityIndex + (canReviewCapacity ? 1 : 0);
+      final canOpenOwn = data.canReviewOwnUpcoming;
+      final school = widget.school;
+      final runtime = widget.runtime;
+      final session = runtime.session;
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
       return _List(
-        count: capacityIndex + (canReviewCapacity ? 1 : 0),
+        count: upcomingIndex + (canOpenOwn ? 1 : 0),
         item: (context, index) => switch (index) {
           0 => _Heading(record.label, widget.school.displayName),
           1 => Text(
@@ -349,6 +359,26 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
               child: const Text('Change configured capacity'),
             ),
           ),
+          _ when canOpenOwn && index == upcomingIndex => OutlinedButton(
+            onPressed: () {
+              if (!mounted ||
+                  _screen != _FacilityScreen.detail ||
+                  !identical(_selected, selected) ||
+                  !identical(widget.school, school) ||
+                  !identical(widget.runtime, runtime) ||
+                  session.phase != SessionPhase.signedIn ||
+                  session.protectedReadsSuspended ||
+                  session.generation != generation ||
+                  session.protectedReadEpoch != epoch) {
+                return;
+              }
+              setState(() {
+                _selected = record;
+                _screen = _FacilityScreen.ownUpcoming;
+              });
+            },
+            child: const Text('View my upcoming reservations'),
+          ),
           _ => _maintenanceEntry(
             record,
             own: index == 4 && widget.school.canReportFacilityMaintenance,
@@ -357,6 +387,33 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       );
     },
   );
+
+  Widget _ownUpcoming(PrivateFacility room) =>
+      _WorkspacePager<OwnUpcomingFacilities, Never>(
+        load: (_, cancel) =>
+            widget.runtime.directory.ownUpcomingFacilityReservations(
+              widget.school, room, cancel: cancel,
+            ),
+        signOut: widget.runtime.session.signOut,
+        errorTitle: 'Your upcoming reservations could not be verified',
+        content: (data, page, refresh, _) => _List(
+          count: data.reservations.isEmpty ? 4 : 3 + data.reservations.length,
+          item: (context, index) => switch (index) {
+            0 => _Heading('My upcoming reservations', room.label),
+            1 => Text(
+              '${_labelDateRange(context, data.from, data.to)} · School calendar dates\n'
+              'Search time zone: ${data.windowTimezone}. Only your upcoming bookings are shown.',
+            ),
+            2 => _WorkspacePageStart(
+              page: page, first: refresh, label: 'Refresh my upcoming reservations',
+            ),
+            _ when data.reservations.isEmpty => const Text(
+              'You have no upcoming reservations in this window.',
+            ),
+            _ => _FacilityReservationCard(data.reservations[index - 3]),
+          },
+        ),
+      );
 
   Widget _maintenanceEntry(PrivateFacility record, {required bool own}) =>
       Align(

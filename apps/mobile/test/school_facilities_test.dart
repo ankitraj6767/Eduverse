@@ -98,6 +98,60 @@ Map<String, Object?> _standardSlot(int n) => {
 
 const _book = 'facilities.reservations.book';
 final _ownCancellation = '$_calendar/${_slotId(2)}/own-cancellation';
+final _ownUpcoming = '$_calendar/mine/upcoming';
+const _upcomingEntry = 'View my upcoming reservations';
+
+class _OwnUpcomingAdapter extends DirectoryAdapter {
+  _OwnUpcomingAdapter({this.revoke = false, this.foreign = false})
+      : super(_standard);
+  final bool revoke;
+  final bool foreign;
+  bool served = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? data,
+    Future<void>? cancel,
+  ) async {
+    requests.add(options);
+    final path = options.path;
+    final (status, body) = switch (path) {
+      membershipPath => (
+        200,
+        [
+          {
+            ..._member,
+            'permissions': [_readCat, if (!(served && revoke)) _book],
+          },
+        ],
+      ),
+      _cap => (200, _capability(schedule: false)),
+      _ when path == _ownUpcoming => (
+        200,
+        {
+          'schoolId': schoolId,
+          'categoryId': _catId(1),
+          'facilityId': _facilityId(foreign ? 2 : 1),
+          'from': _date,
+          'to': '2028-11-11',
+          'windowTimezone': _zone,
+          'reservations': [_dst(1)],
+        },
+      ),
+      _ => _standard(options),
+    };
+    if (path == _ownUpcoming) served = true;
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+        'cache-control': ['no-store'],
+      },
+    );
+  }
+}
 
 class _OwnCancellationAdapter extends DirectoryAdapter {
   _OwnCancellationAdapter(this.fault) : super(_standard);
@@ -458,6 +512,48 @@ void main() {
     );
     await tester.enterText(fields.at(1), end);
     await tester.pump();
+  }
+
+  testWidgets('booker opens only an exact private upcoming window', (
+    tester,
+  ) async {
+    final adapter = _OwnUpcomingAdapter();
+    await showRoom(tester, adapter);
+    expect(find.text('Choose reservation dates'), findsNothing);
+    expect(adapter.served, isFalse);
+    await tap(tester, _upcomingEntry);
+    expect(find.text('My upcoming reservations'), findsOneWidget);
+    expect(find.text('Booking time zone: $_bookingZone'), findsOneWidget);
+    expect(find.text(_slotId(1)), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+    expect(
+      adapter.requests.singleWhere((r) => r.path == _ownUpcoming).queryParameters,
+      {'from': _date, 'to': '2028-11-11'},
+    );
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('a catalogue reader without book grant does not query own bookings', (
+    tester,
+  ) async {
+    final adapter = DirectoryAdapter(_standard);
+    await showRoom(tester, adapter);
+    expect(find.text(_upcomingEntry), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _ownUpcoming), isEmpty);
+  });
+
+  for (final revoke in [true, false]) {
+    testWidgets('unproven own bookings stay private, revoked=$revoke', (
+      tester,
+    ) async {
+      final adapter = _OwnUpcomingAdapter(revoke: revoke, foreign: !revoke);
+      await showRoom(tester, adapter);
+      await tap(tester, _upcomingEntry);
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('Booking time zone: $_bookingZone'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _ownUpcoming), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _calendar), isEmpty);
+    });
   }
 
   for (final fault in [
