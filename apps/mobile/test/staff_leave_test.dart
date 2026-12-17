@@ -191,7 +191,7 @@ void main() {
     'requires effective self-request permission and exact active capability',
     () async {
       var active = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) =>
             r.path == _cap ? (200, _capability(allowed: active)) : _standard(r),
       );
@@ -219,7 +219,7 @@ void main() {
   test(
     'pages UUID-sorted own records and binds a cursor to list and membership',
     () async {
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => switch (r.path) {
           _categories => (200, List.generate(50, (i) => _category(i + 1))),
           _requests => (
@@ -268,7 +268,8 @@ void main() {
         )).canWithdraw,
         isTrue,
       );
-      expect(adapter.requests.last.path, _detail);
+      expect(adapter.requests.last.path, _cap);
+      expect(adapter.requests[adapter.requests.length - 2].path, _detail);
       expect(
         adapter.requests.every((r) => r.method == 'GET' && !r.followRedirects),
         isTrue,
@@ -280,7 +281,7 @@ void main() {
   test(
     'only canonical prospective school days within inclusive 1–30 bound',
     () async {
-      final access = await authorized(DirectoryAdapter(_standard));
+      final access = await authorized(_ReferenceAdapter(_standard));
       final category = (await directory.staffLeaveCategories(
         school,
         access,
@@ -303,7 +304,7 @@ void main() {
     () async {
       var shiftDay = false;
       var renamed = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => switch (r.path) {
           _cap => (
             200,
@@ -354,7 +355,7 @@ void main() {
         'a ranged $method $status staff leave receipt is unconfirmed ($range)',
         () async {
           final target = method == 'POST' ? _requests : _withdraw;
-          final adapter = DirectoryAdapter((request) {
+          final adapter = _ReferenceAdapter((request) {
             final (code, body) = _standard(request);
             return request.method == method && request.path == target
                 ? (status, body)
@@ -418,7 +419,7 @@ void main() {
     'exact pending withdrawal rejects fresh revision mismatch and validates success',
     () async {
       var approved = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => r.path == _detail && approved
             ? (200, _request(1, state: 'APPROVED', revision: 1))
             : _standard(r),
@@ -451,7 +452,7 @@ void main() {
     'foreign detail or malformed range fails without exposing a substitute record',
     () async {
       var mismatched = false;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => switch (r.path) {
           _requests when mismatched => (
             200,
@@ -706,7 +707,7 @@ void main() {
           'categoryId': _categoryId(2),
           'categoryLabel': shared,
         };
-        final adapter = DirectoryAdapter((request) {
+        final adapter = _ReferenceAdapter((request) {
           if (request.path == _categories) {
             return (
               200,
@@ -770,7 +771,7 @@ void main() {
     'review is mandatory; uncertain submit checks history then reuses exact wire body',
     (tester) async {
       var posts = 0;
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => r.method == 'POST'
             ? (++posts == 1 ? (503, null) : (200, _request(1)))
             : _standard(r),
@@ -830,7 +831,7 @@ void main() {
           final target = atCapability ? _cap : _detail;
           var partial = false;
           var approved = false;
-          final adapter = DirectoryAdapter((request) {
+          final adapter = _ReferenceAdapter((request) {
             final path = request.path;
             final status = partial && !ranged && path == target ? 206 : 200;
             if (path == _cap) return (status, _capability());
@@ -888,7 +889,7 @@ void main() {
                 .skip(retry)
                 .map((request) => request.path)
                 .toList(),
-            [_cap, _detail],
+            [_cap, _detail, _cap],
           );
           expect(
             adapter.requests.every((request) => request.method == 'GET'),
@@ -903,7 +904,7 @@ void main() {
     'exact own leave denial after fresh capability hides the previous outcome',
     (tester) async {
       var revoked = false;
-      final adapter = DirectoryAdapter((request) {
+      final adapter = _ReferenceAdapter((request) {
         if (request.path == _detail) {
           return revoked
               ? (403, null)
@@ -935,10 +936,149 @@ void main() {
   );
 
   testWidgets(
+    'an uncertain withdrawal can check a settled outcome without sending again',
+    (tester) async {
+      var writes = 0;
+      final adapter = _ReferenceAdapter((request) {
+        if (request.path == _withdraw && request.method == 'PUT') {
+          writes++;
+          return (503, null);
+        }
+        if (request.path == _detail && writes != 0) {
+          return (200, _request(1, state: 'WITHDRAWN', revision: 1));
+        }
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My leave requests');
+      await tapList(tester, _label);
+      await tapList(tester, 'Review leave withdrawal');
+      await tapList(tester, 'Confirm leave withdrawal');
+      expect(
+        find.text('The leave change could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(writes, 1);
+
+      final cut = adapter.requests.length;
+      await tester.tap(find.text('Check current leave request'));
+      await tester.pumpAndSettle();
+      expect(find.text('$_label · Withdrawn'), findsOneWidget);
+      expect(find.text('The school confirmed the withdrawal.'), findsNothing);
+      expect(find.text('Review leave withdrawal'), findsNothing);
+      final followup = adapter.requests.skip(cut).toList();
+      expect(followup.map((request) => request.path), [_cap, _detail, _cap]);
+      expect(followup.every((request) => request.method == 'GET'), isTrue);
+      expect(writes, 1);
+    },
+  );
+
+  testWidgets(
+    'private exact refresh hides an outcome if access is lost after its GET',
+    (tester) async {
+      var revokeAfterRead = false;
+      var allow = true;
+      final adapter = _ReferenceAdapter((request) {
+        if (request.path == _cap && !allow) {
+          return (200, {..._capability(), 'canRequest': false});
+        }
+        if (request.path == _detail && revokeAfterRead) {
+          allow = false;
+          return (200, _request(1, state: 'WITHDRAWN', revision: 1));
+        }
+        return _standard(request);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'My leave requests');
+      await tapList(tester, _label);
+      expect(find.text('$_label · Pending'), findsOneWidget);
+      revokeAfterRead = true;
+      final cut = adapter.requests.length;
+
+      await tapList(tester, 'Refresh leave request');
+      expect(find.text('Access no longer available'), findsOneWidget);
+      expect(find.text('$_label · Pending'), findsNothing);
+      expect(find.text('$_label · Withdrawn'), findsNothing);
+      expect(find.text('Review leave withdrawal'), findsNothing);
+      expect(adapter.requests.skip(cut).map((r) => r.path), [
+        _cap,
+        _detail,
+        _cap,
+      ]);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'exact own refresh rejects missing no-store and revision contradictions',
+    () async {
+      var detail = _request(1, state: 'APPROVED', revision: 1);
+      final adapter = _ReferenceAdapter((request) => switch (request.path) {
+        _requests => (200, [_request(1, state: 'APPROVED', revision: 1)]),
+        _ when request.path == _detail => (200, detail),
+        _ => _standard(request),
+      });
+      final access = await authorized(adapter);
+      final known = (await directory.ownStaffLeaveRequests(
+        school,
+        access,
+      )).rows.single;
+      Future<OwnStaffLeave> recheck() =>
+          directory.ownStaffLeave(school, access, known);
+      final invalid = failure(DirectoryFailureKind.invalidResponse);
+      adapter.private = false;
+      await expectLater(recheck(), invalid);
+      adapter.private = true;
+      detail = _request(1);
+      await expectLater(recheck(), invalid);
+      detail = _request(1, state: 'WITHDRAWN', revision: 1);
+      await expectLater(recheck(), invalid);
+      detail = _request(1, state: 'APPROVED', revision: 1);
+      expect((await recheck()).state, OwnStaffLeaveState.approved);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  test(
+    'withdrawal preflight does not send if exact lookup outlives its grant',
+    () async {
+      var canRequest = true;
+      final adapter = _ReferenceAdapter((request) {
+        if (request.path == _cap && !canRequest) {
+          return (200, {..._capability(), 'canRequest': false});
+        }
+        if (request.path == _detail) {
+          canRequest = false;
+          return (200, _request(1));
+        }
+        return _standard(request);
+      });
+      final access = await authorized(adapter);
+      final reviewed = (await directory.ownStaffLeaveRequests(
+        school,
+        access,
+      )).rows.single;
+      final cut = adapter.requests.length;
+      await expectLater(
+        directory.withdrawReviewedStaffLeave(
+          school,
+          access,
+          reviewed,
+          cancel: CancelToken(),
+        ),
+        _issue(StaffLeaveWriteIssue.denied),
+      );
+      final checked = adapter.requests.skip(cut);
+      expect(checked.map((request) => request.path), [_cap, _detail, _cap]);
+      expect(checked.every((request) => request.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'withdrawal requires reviewing one exact pending request, then shows the saved state',
     (tester) async {
       var withdrawn = false;
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReferenceAdapter((r) {
         if (r.path == _withdraw && r.method == 'PUT') {
           withdrawn = true;
           return (200, _request(1, state: 'WITHDRAWN', revision: 1));
@@ -968,7 +1108,7 @@ void main() {
   testWidgets(
     'staff without self-request grant do not see an entry and do not query capability',
     (tester) async {
-      final adapter = DirectoryAdapter(
+      final adapter = _ReferenceAdapter(
         (r) => r.path == membershipPath
             ? (
                 200,
@@ -997,7 +1137,7 @@ void main() {
     (tester) async {
       final gate = Completer<(int, Object?)>();
       final started = Completer<void>();
-      final adapter = DirectoryAdapter((r) {
+      final adapter = _ReferenceAdapter((r) {
         if (r.method == 'POST') {
           started.complete();
           return gate.future;

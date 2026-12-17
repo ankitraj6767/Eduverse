@@ -366,15 +366,25 @@ extension OwnStaffLeaveDirectory on SchoolDirectory {
   }) async {
     final scope = _leaveScope(school);
     if (access._scope != scope || selected._scope != scope) throw _forbidden;
-    await _recheckLeave(school, scope, cancel);
+    await _recheckLeave(school, scope, cancel, exactPrivate: true);
     final row = await _readCompleteLeaveObject(
       '${_leaveEndpoint(school)}/requests/${selected._requestId}',
       cancel: cancel,
+      exactPrivate: true,
       parse: (row) => OwnStaffLeave._parse(scope, row),
     );
     if (scope != _leaveScope(school) || !row._sameRequest(selected)) {
       throw _forbidden;
     }
+    // The native state and revision move together. Do not replace a retained
+    // outcome with an older or contradictory response.
+    if (row._revision < selected._revision ||
+        (row._revision == selected._revision && row.state != selected.state)) {
+      throw _invalid;
+    }
+    // A GET can finish after leave access was removed. Publish only after a
+    // fresh read-only capability check, also during withdrawal recovery.
+    await _recheckLeave(school, scope, cancel, exactPrivate: true);
     return row;
   }
 
