@@ -63,11 +63,22 @@ final class ExactOwnReportReadContractTest {
         f.done(2,1);
     }
 
-    @Test void legacyOwnRouteKeepsItsExistingResultAndReadCount() throws Exception {
-        var f=new Fixture(EXACT);
+    @Test void legacyOwnRouteKeepsTheExistingResultWhenOnlyTheDraftMoves() throws Exception {
+        var f=new Fixture(EXACT,new CardReleaseIdentity(LEARNER,CARD,5,2));
         f.read(false,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.teacherRemarks").value("Exact stored note"));
-        f.done(1,1);
+        f.done(2,1);
+    }
+
+    @Test void legacyOwnRouteDiscardsAPreparedReportWhenItsExactAuthorityOrReleaseChanges() throws Exception {
+        for(var latest:new CardReleaseIdentity[]{null,
+                new CardReleaseIdentity(LEARNER,CARD,5,3),
+                new CardReleaseIdentity(OTHER,OTHER_CARD,5,2)}) {
+            var f=new Fixture(EXACT,latest);
+            f.read(false,null).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist());
+            f.done(2,1);
+        }
     }
 
     @Test void requireOnceOnlyCanonicalHeadersBeforeAnyRead() throws Exception {
@@ -124,6 +135,7 @@ final class ExactOwnReportReadContractTest {
         JdbcClient.StatementSpec statement(String source){
             var sql=source.strip().replaceAll("\\s+"," ");
             boolean scope=sql.equals("select set_config('eduverse.school_id', :school, true)");
+            boolean pinned=!scope&&(exact||reads>0);
             if(!scope){
                 assertTrue(sql.contains("join school s on s.id=c.school_id and s.active"));
                 assertTrue(sql.contains("m.school_id=c.school_id and m.subject=:actor and m.active"));
@@ -131,7 +143,7 @@ final class ExactOwnReportReadContractTest {
                 assertTrue(sql.contains("a.school_id=c.school_id and a.student_id=c.student_id and a.subject=:actor and a.revoked_at is null"));
                 assertTrue(sql.contains("from student_account a"));
                 assertTrue(sql.contains("r.school_id=c.school_id and r.card_id=c.id and r.released_version is not null"));
-                assertEquals(exact,sql.contains("c.id=:expectedCard and r.released_version=:expectedVersion"));
+                assertEquals(pinned,sql.contains("c.id=:expectedCard and r.released_version=:expectedVersion"));
                 assertFalse(sql.contains("guardian_relationship"));
             }
             var bindings=new HashMap<String,Object>();
@@ -143,14 +155,14 @@ final class ExactOwnReportReadContractTest {
                     assertEquals(scope?String.class:CardReleaseIdentity.class,args[0]);
                     var wanted=new HashMap<String,Object>(scope?Map.of("school",SCHOOL.toString()):
                         Map.of("school",SCHOOL,"year",YEAR,"term",TERM,"actor",ACTOR));
-                    if(!scope&&exact){wanted.put("expectedCard",CARD); wanted.put("expectedVersion",2L);}
+                    if(pinned){wanted.put("expectedCard",CARD); wanted.put("expectedVersion",2L);}
                     assertEquals(wanted,bindings);
                     yield proxy(JdbcClient.MappedQuerySpec.class,(ignored,out,unused)->{
                         assertEquals(scope?"single":"optional",out.getName());
                         if(scope){scopes++; return SCHOOL.toString();}
                         reads++;
                         var result=rows.removeFirst();
-                        return exact?result.filter(r->r.id().equals(bindings.get("expectedCard"))&&
+                        return pinned?result.filter(r->r.id().equals(bindings.get("expectedCard"))&&
                             r.releasedVersion()==(Long)bindings.get("expectedVersion")):result;
                     });
                 }
