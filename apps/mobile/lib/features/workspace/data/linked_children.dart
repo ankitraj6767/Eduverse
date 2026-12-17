@@ -74,6 +74,7 @@ extension LinkedChildrenDirectory on SchoolDirectory {
     LinkedChildCursor? after,
     CancelToken? cancel,
     bool requireCompleteResponse = false,
+    bool exactPrivateJson = false,
   }) async {
     final generation = _session.generation;
     final readEpoch = _session.protectedReadEpoch;
@@ -90,7 +91,9 @@ extension LinkedChildrenDirectory on SchoolDirectory {
       '/api/v1/schools/${school.id}/my-children',
       query: {'limit': SchoolDirectory.pageSize, 'after': ?cursor},
       cancel: cancel,
+      retryUnauthorized: !exactPrivateJson,
       requireCompleteResponse: requireCompleteResponse,
+      exactPrivateJson: exactPrivateJson,
       parse: LinkedChild._parse,
     );
     String? previous = cursor;
