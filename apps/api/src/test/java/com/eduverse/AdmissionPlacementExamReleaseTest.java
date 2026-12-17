@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.ApplicationContext;
@@ -30,7 +31,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties="eduverse.scheduled-report-release=true")
-@AutoConfigureMockMvc
+// Never print the generated synthetic invitation capability in a hosted failure dump.
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Import(AdmissionPlacementExamReleaseTest.SyntheticJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 @EnabledIfEnvironmentVariable(named="EDU_DB_URL",matches="jdbc:postgresql://(?:localhost|127\\.0\\.0\\.1):5432/eduverse_test")
@@ -45,7 +47,8 @@ class AdmissionPlacementExamReleaseTest {
         ENTRY_A="admit-placement-release-entry-a", ENTRY_B="admit-placement-release-entry-b",
         REVIEWER="admit-placement-release-reviewer", LEARNER="admit-placement-release-learner",
         REPORTER="admit-placement-release-reporter", GUARDIAN="admit-placement-release-guardian",
-        ATTENDANCE_WRITER="admit-placement-release-attendance-writer";
+        ATTENDANCE_WRITER="admit-placement-release-attendance-writer",
+        ACCOUNT_MANAGER="admit-placement-release-account-manager", LEARNER_EMAIL="ordinary-enrolled-learner@example.test";
     private static final String IN_TERM="2025-03-04", OUTSIDE_TERM="2025-07-20";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -115,11 +118,8 @@ class AdmissionPlacementExamReleaseTest {
             .andExpect(jsonPath("$.studentId").value(learner))
             .andExpect(jsonPath("$.status").value("ABSENT")).andExpect(jsonPath("$.revision").value(1));
 
-        // Explicit test-only learner link; intake, enrollment and class placement do not provision a login.
-        execute("""
-            insert into school_membership(school_id,subject) values('%1$s','%2$s');
-            insert into student_account(school_id,student_id,subject) values('%1$s','%3$s','%2$s');
-            """.formatted(SCHOOL,LEARNER,learner));
+        // Prove the exact admitted learner is linked by the native account lifecycle, not by seeded SQL.
+        claimAdmittedLearnerAccount(learner);
         String ownA=ROOT+"/my-exams/"+EXAM_A+"/result", ownB=ROOT+"/my-exams/"+EXAM_B+"/result";
         call(put(markA),ENTRY_A,score).andExpect(status().isOk())
             .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.revision").value(1));
@@ -186,6 +186,28 @@ class AdmissionPlacementExamReleaseTest {
         return admission;
     }
 
+    private void claimAdmittedLearnerAccount(String learner)throws Exception{
+        String account=ROOT+"/students/"+learner, own=ROOT+"/my-student";
+        call(get(own),LEARNER,null).andExpect(status().isNotFound());
+        call(get(account+"/account"),ACCOUNT_MANAGER,null).andExpect(status().isNotFound());
+        var issued=body(call(post(account+"/account-invites"),ACCOUNT_MANAGER,"{\"email\":\""+LEARNER_EMAIL+"\"}")
+            .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store")));
+        String token=issued.path("token").asText();
+        // Assert only a boolean so a failed check cannot print the synthetic capability.
+        assertThat(token.matches("[A-Za-z0-9_-]{43}")).isTrue();
+        call(get(own),LEARNER,null).andExpect(status().isNotFound());
+        mvc.perform(post(ROOT+"/member-invites/redeem").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"token\":\""+token+"\"}")
+            .with(jwt().jwt(j->j.subject(LEARNER).claim("email",LEARNER_EMAIL).claim("email_verified",true))))
+            .andExpect(status().isNoContent());
+        call(get(own),LEARNER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.displayName").value("Synthetic placement learner"))
+            .andExpect(jsonPath("$.studentId").doesNotExist());
+        call(get(account+"/account"),ACCOUNT_MANAGER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.subject").value(LEARNER)).andExpect(jsonPath("$.active").value(true));
+        call(get(own),APPLICANT,null).andExpect(status().isNotFound());
+    }
+
     private static String attendance(UUID cls,String date,String learner){
         return ROOT+"/academic-years/"+YEAR+"/classes/"+cls+"/attendance/"+date+"/"+learner;
     }
@@ -224,6 +246,9 @@ class AdmissionPlacementExamReleaseTest {
             """.formatted(future)).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("PENDING")).andExpect(jsonPath("$.scheduleRevision").value(1));
         call(get(list),GUARDIAN,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        String ownList=ROOT+"/my-report-cards", ownExact=term+"/my-report-card/exact";
+        call(get(ownList),LEARNER,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        call(reportSelection(ownExact,card),LEARNER,null).andExpect(status().isNotFound());
         try(var c=db();var statement=c.prepareStatement("""
             update school_report_card_schedule set publish_at=now()-interval '1 minute'
             where school_id=? and card_id=? and schedule_revision=1 and card_version=1 and state='PENDING'
@@ -239,6 +264,16 @@ class AdmissionPlacementExamReleaseTest {
             .andExpect(jsonPath("$[0].cursor").value(card)).andExpect(jsonPath("$[0].version").value(1))
             .andExpect(jsonPath("$[0].yearId").value(YEAR.toString())).andExpect(jsonPath("$[0].termId").value(TERM.toString())));
         String selected=UUID.fromString(listed.get(0).get("cursor").asText()).toString();
+        call(get(ownList),LEARNER,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].cursor").value(selected))
+            .andExpect(jsonPath("$[0].version").value(1));
+        call(reportSelection(ownExact,selected),LEARNER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.studentName").value("Synthetic placement learner"))
+            .andExpect(jsonPath("$.section").value("A")).andExpect(jsonPath("$.exams[0].points").value(82.5))
+            .andExpect(jsonPath("$.studentId").doesNotExist());
+        call(get(ownList),APPLICANT,null).andExpect(status().isNotFound());
+        call(reportSelection(ownExact,selected),APPLICANT,null).andExpect(status().isNotFound());
         call(reportSelection(family+"/exact",selected),GUARDIAN,null)
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.studentName").value("Synthetic placement learner"))
@@ -410,6 +445,7 @@ class AdmissionPlacementExamReleaseTest {
         grant(ENTRY_A,10,"exams.marks.enter");
         grant(ENTRY_B,11,"exams.marks.enter");
         grant(REVIEWER,12,"exams.marks.approve","exams.marks.publish");
+        grant(ACCOUNT_MANAGER,15,"students.read","students.accounts.manage");
         execute("""
             insert into school_membership(school_id,subject) values('%1$s','%8$s');
             insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance) values
@@ -440,11 +476,20 @@ class AdmissionPlacementExamReleaseTest {
             ), (
                 select count(*) from audit_event where school_id='%1$s' and target_resource_id='%3$s'
                     and action in ('exams.marks.recorded','exams.marks.approve','exams.marks.release')
+            ), (
+                select count(*) from student_account a join school_membership m
+                    on m.school_id=a.school_id and m.subject=a.subject and m.active
+                join school_member_invite i
+                    on i.school_id=a.school_id and i.student_account_student_id=a.student_id
+                    and i.redeemed_subject=a.subject and i.redeemed_at is not null
+                join audit_event e on e.school_id=a.school_id and e.resource_id=a.student_id
+                    and e.actor_subject=a.subject and e.action='school.student-account.linked'
+                where a.school_id='%1$s' and a.student_id='%3$s' and a.subject='%9$s' and a.revoked_at is null
             )
-            """.formatted(SCHOOL,admission,learner,YEAR,CLASS_A,EXAM_A,REVIEWER,APPLICANT))){
+            """.formatted(SCHOOL,admission,learner,YEAR,CLASS_A,EXAM_A,REVIEWER,APPLICANT,LEARNER))){
             assertThat(r.next()).isTrue();
-            assertThat(List.of(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5),r.getLong(6),r.getLong(7)))
-                .containsExactly(1L,1L,1L,1L,1L,1L,3L);
+            assertThat(List.of(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5),r.getLong(6),r.getLong(7),r.getLong(8)))
+                .containsExactly(1L,1L,1L,1L,1L,1L,3L,1L);
         }
     }
 
