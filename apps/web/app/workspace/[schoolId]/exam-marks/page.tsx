@@ -7,7 +7,7 @@ import { key } from '../../../../lib/auth';
 import { markDecisionLinks } from '../../../../lib/exam-mark-decision-check';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { currentExamMark, IncompleteExamMarkRead, markRoster, markSessions } from '../../../../lib/exam-mark-api';
-import { examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery, type MarkViewQuery } from '../../../../lib/exam-mark-contracts';
+import { adjacentMarkRosterStudents, examMarksUrl, MARK_GRANTS, MARK_PAGE, markQuery, type MarkViewQuery } from '../../../../lib/exam-mark-contracts';
 import { HomeworkFrame, HomeworkPager } from '../homework/frame';
 import styles from '../exams/exam.module.css';
 import { MarkEditor } from './forms';
@@ -91,6 +91,9 @@ export default async function ExamMarksPage({ params, searchParams }: {
   const reviewIssue = markUnavailable ? 'This mark could not be checked right now.' :
     conflictingMaximum ? 'This mark could not be verified against the exam’s permanent maximum.' :
       conflictingRelease ? 'This mark’s release status could not be verified.' : null;
+  const adjacent = session && student && !reviewIssue ? adjacentMarkRosterStudents(currentRoster, student.studentId) : {};
+  const adjacentUrl = (selected?: string) => selected
+    ? examMarksUrl(school.id, { ...rosterQuery, after: query.after, student: selected }) : undefined;
   const decisionChecks=mark&&session&&student&&!reviewIssue ? await markDecisionLinks(key(),token,
     {school:school.id,exam:session.id,student:student.studentId,after:query.after,sessionAfter:query.sessionAfter},
     markGrants,session,mark) : undefined;
@@ -144,7 +147,8 @@ export default async function ExamMarksPage({ params, searchParams }: {
               <p className="hint">Released marks are not visible in linked portals while this exam is unpublished or cancelled.</p>}
           </> : <p>No mark recorded for this student.</p>}
           <MarkEditor key={session.id + ':' + student.studentId} schoolId={school.id} exam={session}
-            studentId={student.studentId} permissions={markGrants} value={mark} decisionChecks={decisionChecks} />
+            studentId={student.studentId} permissions={markGrants} value={mark} decisionChecks={decisionChecks}
+            adjacent={{ previous: adjacentUrl(adjacent.previous), next: adjacentUrl(adjacent.next) }} />
         </>}
       </section>}
     </div>}

@@ -126,7 +126,7 @@ const workflowExam = markContracts.markSessionSchema.parse({
   state:'PUBLISHED',maximumPoints:10,
 });
 
-function loadWorkflow<T>(loc:string, imports:(name:string)=>unknown):T{
+function loadWorkflow<T>(loc:string, imports:(name:string)=>unknown, browser?: unknown):T{
   const file = new URL(loc, import.meta.url);
   const {outputText, diagnostics} = ts.transpileModule(readFileSync(file,'utf8'), {
     fileName:file.pathname,reportDiagnostics:true,
@@ -134,7 +134,7 @@ function loadWorkflow<T>(loc:string, imports:(name:string)=>unknown):T{
   });
   assert.deepEqual(diagnostics,[]);
   const exports = {} as T;
-  compileFunction(outputText,['require','exports'])(imports,exports);
+  compileFunction(outputText,['require','exports','window'])(imports,exports,browser);
   return exports;
 }
 class WorkflowApiError extends Error {
@@ -440,19 +440,23 @@ test('canonical parameterized JSON allows the same isolated approval and refresh
 
 type MarkInputProps = {
   children?: ReactNode; name?: string; value?: string | number; defaultValue?: number; disabled?: boolean; type?: string;
-  'aria-label'?: string; onChange?: (event: {target: {value: string}}) => void;
+  'aria-label'?: string; onChange?: (event: {target: {value: string}}) => void; onClick?: () => void;
 };
 function findMarkElement(tree: ReactNode, match: (node: ReactElement<MarkInputProps>) => boolean): ReactElement<MarkInputProps> | undefined {
   if (Array.isArray(tree)) return tree.map((child) => findMarkElement(child, match)).find(Boolean);
   if (!isValidElement<MarkInputProps>(tree)) return undefined;
   return match(tree) ? tree : findMarkElement(tree.props.children, match);
 }
-function authorEditor() {
+function authorEditor(adjacent?: {previous?: string; next?: string}) {
   // Run the actual components and their change handlers, with state isolated by the rendered component key.
   const rootState: unknown[] = [], childState = new Map<string | null, unknown[]>();
   let state = rootState, index = 0;
+  let actionState: Reply = {kind:'idle'}, pending = false, accepts = false;
+  const prompts: string[] = [], navigation: string[] = [];
+  const browser = {confirm: (message: string) => { prompts.push(message); return accepts; },
+    location: {assign: (href: string) => navigation.push(href)}};
   const forms = loadWorkflow<typeof import('../app/workspace/[schoolId]/exam-marks/forms.tsx')>(markPath + 'forms.tsx', (name) => {
-    if (name === 'react') return { useSyncExternalStore: () => true, useActionState: () => [{kind:'idle'}, () => {}, false],
+    if (name === 'react') return { useSyncExternalStore: () => true, useActionState: () => [actionState, () => {}, pending],
       useState: (seed?: unknown) => {
         const activeState = state, i = index++;
         if (!(i in activeState)) activeState[i] = seed;
@@ -461,10 +465,10 @@ function authorEditor() {
     if (name === './actions' || name.endsWith('.module.css')) return {};
     if (name.endsWith('/exam-mark-contracts')) return markContracts;
     return external(name);
-  });
+  }, browser);
   const renderTree = (value: markContracts.StaffMark | null, permissions: string[]) => {
     index = 0; state = rootState;
-    return forms.MarkEditor({schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value,permissions});
+    return forms.MarkEditor({schoolId:receiptSchool,exam:workflowExam,studentId:receiptLearner,value,permissions,adjacent});
   };
   const render = (value: markContracts.StaffMark | null, editorPermissions = [markContracts.MARKS_ENTER]) => {
     const tree = renderTree(value,editorPermissions);
@@ -487,8 +491,62 @@ function authorEditor() {
   };
   const transition = (value: markContracts.StaffMark) =>
     findMarkElement(renderTree(value,[markContracts.MARKS_PUBLISH]),(node)=>node.props['aria-label']==='Approve, release or withdraw exam mark');
-  return {render, input, edit, transition};
+  const button = (label: string, value = workflowMark, permissions = [markContracts.MARKS_ENTER]) =>
+    findMarkElement(renderTree(value, permissions), node => node.type === 'button' && node.props.children === label);
+  return {render, input, edit, transition, button, prompts, navigation,
+    setAccepts: (value: boolean) => { accepts = value; },
+    setPending: (value: boolean) => { pending = value; },
+    setAction: (value: Reply) => { actionState = value; }};
+
 }
+
+test('adjacent mark choices never select the roster lookahead or another page', () => {
+  const rows = Array.from({ length: markContracts.MARK_PAGE + 1 }, (_, i) => ({ studentId: String(i) }));
+  assert.deepEqual(markContracts.adjacentMarkRosterStudents(rows, '0'), { previous: undefined, next: '1' });
+  assert.deepEqual(markContracts.adjacentMarkRosterStudents(rows, '12'), { previous: '11', next: '13' });
+  assert.deepEqual(markContracts.adjacentMarkRosterStudents(rows, '24'), { previous: '23', next: undefined });
+  assert.deepEqual(markContracts.adjacentMarkRosterStudents(rows, '25'), {});
+});
+
+test('adjacent mark editor navigation confirms unsaved work and stops during pending or unverified writes', () => {
+  const target = '/workspace/' + receiptSchool + '/exam-marks?exam=' + receiptExam + '&student=synthetic-next';
+  const f = authorEditor({next:target});
+  assert.equal(f.button('Previous student'), undefined);
+  f.edit(f.render(workflowMark), 'points', '0.25');
+  f.button('Next student')?.props.onClick?.();
+  assert.equal(f.prompts.length, 1);
+  assert.deepEqual(f.navigation, []);
+  assert.equal(f.input(f.render(workflowMark), 'points')?.props.value, '0.25');
+  f.setAccepts(true);
+  f.button('Next student')?.props.onClick?.();
+  assert.deepEqual(f.navigation, [target]);
+
+  const refreshed = {...workflowMark, revision: workflowMark.revision + 1};
+  f.setAccepts(false);
+  f.button('Next student', refreshed)?.props.onClick?.();
+  assert.equal(f.prompts.length, 2);
+  assert.deepEqual(f.navigation, [target, target]);
+
+  f.setPending(true);
+  assert.equal(f.button('Next student')?.props.disabled, true);
+  f.button('Next student')?.props.onClick?.();
+  f.setPending(false);
+  f.setAction({kind:'unconfirmed'});
+  assert.equal(f.button('Next student')?.props.disabled, true);
+  f.button('Next student')?.props.onClick?.();
+  assert.deepEqual(f.navigation, [target, target]);
+  f.setAction({kind:'access-unavailable'});
+  assert.equal(f.button('Next student'), undefined);
+});
+
+test('choosing a mark publication action also protects the exact editor from an accidental adjacent move', () => {
+  const target = '/workspace/' + receiptSchool + '/exam-marks?exam=' + receiptExam + '&student=synthetic-previous';
+  const f = authorEditor({previous:target});
+  f.edit(f.transition(workflowMark), 'action', 'RELEASE');
+  f.button('Previous student', workflowMark, [markContracts.MARKS_PUBLISH])?.props.onClick?.();
+  assert.equal(f.prompts.length, 1);
+  assert.deepEqual(f.navigation, []);
+});
 
 test('a teacher’s edited score survives a status toggle on the same exact record, but only scored marks send points', () => {
   const f = authorEditor();

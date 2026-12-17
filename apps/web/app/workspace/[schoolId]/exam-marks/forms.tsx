@@ -51,12 +51,15 @@ export function PermanentMarkPolicy({ schoolId, exam, scale }: {
 type Transition = { action: 'APPROVE' | 'RELEASE' | 'WITHDRAW'; version: number; label: string; note: string };
 type TransitionChoice = Pick<Transition, 'action' | 'version'> & { scope: string };
 
-function RecordMarkForm({ value, maximumPoints, action, blocked, pending }: {
+function RecordMarkForm({ value, maximumPoints, action, blocked, pending, onEdited }: {
   value: StaffMark | null; maximumPoints: MarkSession['maximumPoints'];
-  action: (data: FormData) => void; blocked: boolean; pending: boolean;
+  action: (data: FormData) => void; blocked: boolean; pending: boolean; onEdited: (dirty: boolean) => void;
 }) {
   const [status, selectStatus] = useState(value?.status ?? '');
-  const [points, setPoints] = useState(value?.points == null ? '' : String(value.points));
+  const originalPoints = value?.points == null ? '' : String(value.points);
+  const [points, setPoints] = useState(originalPoints);
+  const edited = (nextStatus: string, nextPoints: string) =>
+    onEdited(nextStatus !== (value?.status ?? '') || (nextStatus === 'SCORED' && nextPoints !== originalPoints));
   return <form className={styles.form} action={action} aria-label="Record private exam mark"
     onReset={(event) => event.preventDefault()} onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
     <h3>{value ? 'Record a corrected version' : 'Record the first mark'}</h3>
@@ -64,23 +67,32 @@ function RecordMarkForm({ value, maximumPoints, action, blocked, pending }: {
     <input type="hidden" name="intent" value="record" />
     <input type="hidden" name="expectedRevision" value={value?.revision ?? 0} />
     <label>Mark status<select name="status" required value={status} disabled={blocked}
-      onChange={(event) => selectStatus(event.target.value as '' | NonNullable<StaffMark['status']>)}>
+      onChange={(event) => {
+        const next = event.target.value as '' | NonNullable<StaffMark['status']>;
+        selectStatus(next);
+        edited(next, points);
+      }}>
       <option value="">Select status</option><option value="SCORED">Scored</option><option value="ABSENT">Absent</option><option value="EXEMPT">Exempt</option>
     </select></label>
     {status === 'SCORED' && <label>Points<input type="number" min={0} max={maximumPoints ?? undefined} step={0.01}
       inputMode="decimal" name="points" required disabled={blocked} value={points}
-      onChange={(event) => setPoints(event.target.value)} /></label>}
+      onChange={(event) => {
+        setPoints(event.target.value);
+        edited(status, event.target.value);
+      }} /></label>}
     <div className={styles.actions}><button type="submit" className="button" disabled={blocked || !status}>{pending ? 'Saving…' : 'Save private mark'}</button></div>
   </form>;
 }
 
-export function MarkEditor({ schoolId, exam, studentId, permissions, value, decisionChecks }: {
+export function MarkEditor({ schoolId, exam, studentId, permissions, value, decisionChecks, adjacent }: {
   schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null; decisionChecks?:MarkDecisionLinks;
+  adjacent?: { previous?: string; next?: string };
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [transition, selectTransition] = useState<TransitionChoice | null>(null);
   type Withdrawal = Extract<MarkActionReply, {kind:'success'}>['withdrawal'];
   const [withdrawal, setWithdrawal] = useState<Withdrawal>();
+  const [editedScope, setEditedScope] = useState<string | null>(null);
   const exactWithdrawal = (receipt?: Withdrawal) =>
     receipt?.schoolId === schoolId && receipt.examId === exam.id && receipt.studentId === studentId ? receipt.version : undefined;
   const withdrawnVersion = exactWithdrawal(withdrawal);
@@ -95,6 +107,7 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
       changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
     if (reply.kind === 'success') {
       selectTransition(null);
+      setEditedScope(null);
       if (reply.withdrawal) setWithdrawal(reply.withdrawal);
     }
     const exactCheck=reply.kind==='unconfirmed'&&data.get('intent')==='transition'&&value&&
@@ -130,10 +143,23 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
   const chosen = transition?.scope === transitionScope
     ? controls.find(({ action, version }) => action === transition.action && version === transition.version)
     : undefined;
+  const navigationBlocked = !ready || pending || needsReload(state.kind);
+  const go = (href?: string) => {
+    if (!href || navigationBlocked) return;
+    if ((editedScope === transitionScope || chosen) && !window.confirm('Leave this mark without saving your changes?')) return;
+    window.location.assign(href);
+  };
   return <div className={styles.form}>
+    {(adjacent?.previous || adjacent?.next) && <nav className={styles.actions} aria-label="Adjacent students on this roster page">
+      {adjacent.previous && <button className="button secondary" type="button" disabled={navigationBlocked}
+        onClick={() => go(adjacent?.previous)}>Previous student</button>}
+      {adjacent.next && <button className="button secondary" type="button" disabled={navigationBlocked}
+        onClick={() => go(adjacent?.next)}>Next student</button>}
+    </nav>}
     {/* Do not carry a locally edited score or status into a new exact review revision. */}
     {mayRecord && <RecordMarkForm key={schoolId + ':' + exam.id + ':' + studentId + ':' + (value?.revision ?? 0)}
-      value={value} maximumPoints={exam.maximumPoints} action={action} blocked={blocked} pending={pending} />}
+      value={value} maximumPoints={exam.maximumPoints} action={action} blocked={blocked} pending={pending}
+      onEdited={(dirty) => setEditedScope(dirty ? transitionScope : null)} />}
     {value && controls.length > 0 && <form key={'transition-' + transitionScope} className={styles.form + ' ' + styles.state}
       action={action} aria-label="Approve, release or withdraw exam mark" onReset={(event) => event.preventDefault()}
       onSubmit={(event) => { if (blocked) event.preventDefault(); }}>
