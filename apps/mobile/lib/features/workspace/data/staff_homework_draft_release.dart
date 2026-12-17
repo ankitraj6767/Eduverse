@@ -38,11 +38,15 @@ final class StaffHomeworkAnswerChoice {
     this._task,
     this._id,
     this._after,
+    this._revision,
+    this._submittedAt,
     this.name,
   );
   final StaffHomeworkTask _task;
   final String _id;
   final String? _after;
+  final int _revision;
+  final DateTime _submittedAt;
   final String name;
 }
 
@@ -391,7 +395,16 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     for (final item in raw) {
       final row = _staffHwAnswer(item);
       if (prior != null && row.id.compareTo(prior) <= 0) throw _invalid;
-      choices.add(StaffHomeworkAnswerChoice._(task, row.id, prior, row.name));
+      choices.add(
+        StaffHomeworkAnswerChoice._(
+          task,
+          row.id,
+          prior,
+          row.revision,
+          row.at,
+          row.name,
+        ),
+      );
       prior = row.id;
     }
     await _stillPublishedHw(school, task, cancel);
@@ -429,6 +442,32 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     final answer = _staffHwAnswer(raw.single);
     if (answer.name != selected.name) throw _forbidden;
     return answer;
+  }
+
+  /// Read one previously selected submission without using its feedback.
+  Future<String> readStaffSubmittedHomeworkAnswer(
+    SchoolMembership school,
+    StaffHomeworkAnswerChoice selected, {
+    required CancelToken cancel,
+  }) async {
+    final task = selected._task;
+    final assigned = task._assigned;
+    await _proveHwStaff(school, assigned, cancel);
+    bool exactTask(_PublishedHomeworkWire row) =>
+        row.termId == task._termId && row.subjectId == task._subjectId;
+    if (!exactTask(await _stillPublishedHw(school, task, cancel))) {
+      throw _forbidden;
+    }
+    final answer = await _exactHwAnswer(school, selected, cancel);
+    if (answer.revision != selected._revision ||
+        answer.at != selected._submittedAt) {
+      throw _forbidden;
+    }
+    if (!exactTask(await _stillPublishedHw(school, task, cancel))) {
+      throw _forbidden;
+    }
+    await _proveHwStaff(school, assigned, cancel);
+    return answer.text;
   }
 
   String _hwFeedbackPath(
