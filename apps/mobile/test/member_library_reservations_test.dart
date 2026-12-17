@@ -76,6 +76,17 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        final request = response.requestOptions;
+        if (request.method == 'GET' &&
+            (request.path == _root ||
+                request.path.startsWith('$_root/children/'))) {
+          response.headers.set('Cache-Control', 'no-store');
+        }
+        handler.next(response);
+      }),
+    );
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -132,6 +143,103 @@ void main() {
     await tap(tester, 'Library catalog');
     await tap(tester, 'Library reservations');
   }
+
+  test('private own and linked history reject invalid envelopes before consuming rows', () async {
+    final adapter = DirectoryAdapter(_standard);
+    final access = await signIn(adapter);
+    final children = await directory.libraryReservationChildren(school, access);
+    final selected = children.children.first;
+    var observedChunks = 0;
+    String? cache;
+    var ranged = false;
+    var media = 'application/json';
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        final request = response.requestOptions;
+        if (request.path == _root || request.path == _linked(1)) {
+          if (cache case final policy?) {
+            response.headers.set('Cache-Control', policy);
+          } else {
+            response.headers.removeAll('cache-control');
+          }
+          if (ranged) response.headers.set('Content-Range', 'items 0-0/2');
+          response.headers.set(Headers.contentTypeHeader, media);
+          final body = response.data as ResponseBody;
+          response.data = ResponseBody(
+            body.stream.map((chunk) {
+              observedChunks++;
+              return chunk;
+            }),
+            body.statusCode,
+            headers: body.headers,
+          );
+        }
+        handler.next(response);
+      }),
+    );
+    for (final (policy, range, type) in [
+      (null, false, 'application/json'),
+      ('public, no-store', false, 'application/json'),
+      ('no-store', true, 'application/json'),
+      ('no-store', false, 'text/plain'),
+    ]) {
+      cache = policy;
+      ranged = range;
+      media = type;
+      final beforeOwn = adapter.requests.length;
+      await expectLater(
+        directory.memberLibraryReservations(school, access),
+        malformed,
+      );
+      expect(adapter.requests.skip(beforeOwn).map((r) => r.path), [
+        _libraryCap,
+        _cap,
+        _student,
+        _root,
+      ]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
+      final beforeLinked = adapter.requests.length;
+      await expectLater(
+        directory.memberLibraryReservations(school, access, child: selected),
+        malformed,
+      );
+      expect(adapter.requests.skip(beforeLinked).map((r) => r.path), [
+        _libraryCap,
+        _cap,
+        childrenPath,
+        _linked(1),
+      ]);
+      expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
+      expect(observedChunks, 0);
+    }
+
+    cache = 'no-store';
+    media = 'application/json';
+    final verifiedAt = adapter.requests.length;
+    final own = await directory.memberLibraryReservations(school, access);
+    final linked = await directory.memberLibraryReservations(
+      school,
+      access,
+      child: selected,
+    );
+    expect(own.rows.map((row) => row.title), [_label, 'Synthetic reserved book 2']);
+    expect(linked.rows.single.title, _label);
+    expect(adapter.requests.skip(verifiedAt).map((r) => r.path), [
+      _libraryCap,
+      _cap,
+      _student,
+      _root,
+      _libraryCap,
+      _cap,
+      childrenPath,
+      _linked(1),
+    ]);
+    expect(observedChunks, greaterThan(0));
+    expect(
+      adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+      isTrue,
+    );
+  });
 
   test(
     'learner page rechecks both modules and current own learner; cap cannot authorize guardian',

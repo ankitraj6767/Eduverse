@@ -98,6 +98,17 @@ void main() {
   setUp(() {
     session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
+    dio.interceptors.add(
+      InterceptorsWrapper(onResponse: (response, handler) {
+        final request = response.requestOptions;
+        if (request.method == 'GET' &&
+            (request.path == _rows ||
+                request.path.startsWith('$_rows/children/'))) {
+          response.headers.set('Cache-Control', 'no-store');
+        }
+        handler.next(response);
+      }),
+    );
     directory = SchoolDirectory(dio, session);
   });
 

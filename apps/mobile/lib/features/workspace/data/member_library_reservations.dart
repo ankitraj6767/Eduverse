@@ -221,19 +221,45 @@ extension MemberLibraryReservationsDirectory on SchoolDirectory {
       path = '$root/children/${child._student}';
     }
     if (scope != _libraryScope(school)) throw _forbidden;
-    final rows = await _get(
-      path,
-      query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
-      cancel: cancel,
-      parse: (row) => MemberLibraryReservation._parse(
-        row,
-        scope,
-        after,
-        own: child == null,
-      ),
-    );
+    final request = cancel ?? CancelToken();
+    final List<MemberLibraryReservation> rows;
+    try {
+      // A native page contains at most 50 short, bounded reservation rows.
+      // Reject an incomplete or non-private envelope before reading the body.
+      rows = await _read<List<MemberLibraryReservation>>(
+        path,
+        query: {'limit': SchoolDirectory.pageSize, 'after': ?after?._last},
+        cancel: request,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 128 * 1024,
+        parse: (body) {
+          if (body is! String) throw _invalid;
+          final data = jsonDecode(body);
+          if (data is! List<Object?> ||
+              data.length > SchoolDirectory.pageSize) {
+            throw _invalid;
+          }
+          return data.map((row) {
+            if (row is! Map<String, Object?>) throw _invalid;
+            return MemberLibraryReservation._parse(
+              row,
+              scope,
+              after,
+              own: child == null,
+            );
+          }).toList(growable: false);
+        },
+      );
+    } on DirectoryFailure catch (error) {
+      if (error.kind == DirectoryFailureKind.invalidResponse &&
+          !request.isCancelled) {
+        request.cancel();
+      }
+      rethrow;
+    }
     if (scope != _libraryScope(school)) throw _forbidden;
-    if (rows.length > SchoolDirectory.pageSize) throw _invalid;
     var last = after?._last;
     for (final row in rows) {
       if (last != null && row._key.compareTo(last) <= 0) throw _invalid;
