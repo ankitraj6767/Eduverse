@@ -8,6 +8,7 @@ import {compileFunction} from 'node:vm';
 import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
+import {openFacility} from '../lib/facility-ticket.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 const id=(n:number)=>'afd248a5-cf00-4df7-a683-'+String(n).padStart(12,'0');
@@ -17,6 +18,7 @@ const api='/api/v1/schools/'+school+'/facilities',capability=api+'/maintenance/c
 const review=api+'/categories/'+categoryId+'/items/'+facilityId+'/maintenance/requests';
 const root='/workspace/'+school+'/facility-maintenance/'+categoryId+'/'+facilityId,detail=root+'/'+request;
 const denied=new Error('Synthetic not found'),signedOut=new Error('Synthetic signed-out redirect'),put=review+'/'+request+'/state';
+const fixtureKey=new Uint8Array(32).fill(47);
 type Query=Record<string,string|string[]|undefined>;
 const historical={id:request,kind:'LIGHTING',summary:'Synthetic historical entry',
   reportedAt:'2026-12-04T00:00:00Z',changedAt:'2026-12-05T00:00:00Z',state:'RESOLVED',revision:3};
@@ -26,7 +28,7 @@ const queue=[...Array.from({length:20},(_,i)=>({...historical,id:id(i+11),summar
 function fixture(mixed=false){
   const modules=new Map<string,Record<string,unknown>>(),calls:string[]=[];
   let canRead=true,knownOnly=false,manager=false,exactStatus=200,terminal=true,listStatus=200,writeStatus=200;
-  let current=active,reviewed=active;
+  let current=active,reviewed=active,canReadSchedule=false;
   const writes:unknown[]=[],revalidations:string[]=[];
   let writeHeaders:HeadersInit={'Cache-Control':'no-store'};
   let listHeaders:HeadersInit={'Cache-Control':'no-store'};
@@ -50,7 +52,8 @@ function fixture(mixed=false){
     assert.equal(options?.method,'GET');
     assert.equal(options?.body,undefined);
     if(url.pathname===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:[...(!knownOnly?['facilities.maintenance.read']:[]),...(manager||knownOnly?['facilities.maintenance.manage']:[])]}]);
+      permissions:[...(!knownOnly?['facilities.maintenance.read']:[]),...(manager||knownOnly?['facilities.maintenance.manage']:[]),
+        ...(canReadSchedule?['facilities.reservations.read']:[])]}]);
     if(url.pathname===capability)return Response.json({canReport:false,canRead,canManage:manager||knownOnly});
     if(url.pathname===review){
       assert.equal(url.searchParams.get('limit'),'21');
@@ -82,7 +85,7 @@ function fixture(mixed=false){
         ?createElement('span',{},'Synthetic permitted known-ID triage')
         :manager?createElement('a',{href:reloadUrl},'Synthetic guided exact triage'):assert.fail('No write controls for the read-only actor')};
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,appOrigin:()=>origin,key:()=>fixtureKey};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     },mod,mod.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:origin}});
     return mod.exports;
@@ -92,6 +95,7 @@ function fixture(mixed=false){
   const list=load(resolve(folder,'page.tsx')).default as Page;
   const record=load(resolve(folder,'[requestId]/page.tsx')).default as Page;
   return {calls,writes,revalidations,asGuided(){manager=true;terminal=false;},dropRead(){canRead=false;},setDetailStatus(status:number){exactStatus=status;},asOpen(){terminal=false;},
+    enableScheduleRead(){canReadSchedule=true;},
     setListEnvelope(status:number,headers:HeadersInit){listStatus=status;listHeaders=headers;},
     setDetailHeaders(headers:HeadersInit){detailHeaders=headers;},setDetailFailure(error?:Error){detailFailure=error;},
     setManageOnly(){knownOnly=true;canRead=false;terminal=false;},
@@ -415,4 +419,37 @@ test('a single mixed-case parameterized JSON and private no-store confirms only 
     assert.deepEqual(f.writes,[{state:'RESOLVED',expectedRevision:2}]);
     assert.deepEqual(f.revalidations,knownOnly?[]:[root,detail]);
   }
+});
+
+test('verified active maintenance can offer the exact reservation date chooser only to current schedule readers',async()=>{
+  const f=fixture(),label='Check this room’s reservation schedule';
+  f.asOpen();
+  assert.doesNotMatch(await f.render('detail'),/Check this room’s reservation schedule/);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+
+  f.enableScheduleRead();
+  const html=await f.render('detail',{queueAfter:after});
+  const href=link(html,label);
+  assert.equal(href.pathname,'/workspace/'+school+'/facilities');
+  assert.deepEqual([...href.searchParams.keys()],['selection']);
+  assert.ok(!href.href.includes(request)&&!href.href.includes(after)&&!href.href.includes(facilityId));
+  assert.match(html.match(/<a [^>]*>Check this room’s reservation schedule<\/a>/)?.[0]??'',/referrerPolicy="no-referrer"/i);
+  const sealed=href.searchParams.get('selection');
+  assert.ok(sealed);
+  assert.deepEqual(await openFacility(fixtureKey,sealed,token,school),{
+    kind:'schedule-form',exact:{category:categoryId,facility:facilityId},
+  });
+  assert.equal(await openFacility(fixtureKey,sealed,'another-cookie',school),null);
+  assert.equal(await openFacility(fixtureKey,sealed,token,id(2)),null);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.revalidations,[]);
+
+  f.setDetailStatus(206);
+  assert.doesNotMatch(await f.render('detail'),/Check this room’s reservation schedule/);
+  assert.deepEqual(f.calls,[...authorised,review+'/'+request]);
+  const closed=fixture();
+  closed.enableScheduleRead();
+  assert.doesNotMatch(await closed.render('detail',{queueView:'closed'}),/Check this room’s reservation schedule/);
+  assert.deepEqual(closed.calls,[...authorised,review+'/'+request]);
 });
