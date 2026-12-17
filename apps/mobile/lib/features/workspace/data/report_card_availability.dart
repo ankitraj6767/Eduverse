@@ -90,6 +90,11 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
           },
         ),
       );
+      if (!_isPrivateAvailabilityEnvelope(response.headers)) {
+        // The availability bit itself is private, even without an open action.
+        cancel.cancel();
+        throw _invalid;
+      }
       final body = response.data;
       if (body == null) throw _invalid;
       final bytes = <int>[];
@@ -108,9 +113,7 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
       }
       if (!current() || !_session.isCurrent(lease)) throw _signedOut;
       final parser = _AvailabilityJson(utf8.decode(bytes));
-      if (!allowHandoff ||
-          child == null ||
-          !_canOfferAvailabilityHandoff(response.headers)) {
+      if (!allowHandoff || child == null) {
         return (status: parser.parse(), exactSelection: null);
       }
       // Only a selection originally minted by the normal complete report list
@@ -149,7 +152,7 @@ extension ReportAvailabilityDirectory on SchoolDirectory {
   }
 }
 
-bool _canOfferAvailabilityHandoff(Headers headers) {
+bool _isPrivateAvailabilityEnvelope(Headers headers) {
   final entries = headers.map.entries;
   if (entries.any((header) => header.key.toLowerCase() == 'content-range')) {
     return false;
