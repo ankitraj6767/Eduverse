@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
@@ -24,7 +25,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
-@AutoConfigureMockMvc
+// Avoid dumping the transient synthetic guardian invitation capability on assertion failure.
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Import(ReportCardAvailabilityTest.SyntheticJwt.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 @EnabledIfEnvironmentVariable(named="EDU_DB_URL",matches="jdbc:postgresql://(?:localhost|127\\.0\\.0\\.1):5432/eduverse_test")
@@ -131,7 +133,7 @@ class ExactGuardianReportPostgresTest {
     }
 
     @Test
-    void acceptedGuardianInvitationAllowsOnlyTheExactPreviouslyReleasedChildReportUntilLinkRevocation()throws Exception{
+    void guardianInvitedDuringApprovedReplacementSeesOnlyThePriorReleaseUntilLinkRevocation()throws Exception{
         seedLinkedSiblings(INVITATION,"guardian-selected-report-invitation");
         grantFixtureGuardianManager();
         releaseFirst(INVITATION,CHILD,"Exact invited child report");
@@ -140,6 +142,11 @@ class ExactGuardianReportPostgresTest {
         var sibling=listed(INVITATION,SIBLING,1);
         var existingChild=delivered(INVITATION,CHILD,child,"Exact invited child report");
         var existingSibling=delivered(INVITATION,SIBLING,sibling,"Independent sibling report");
+        draft(INVITATION,CHILD,1,"Unpublished replacement for invited child");
+        var replacement=new Selection(child.card(),2);
+        change(INVITATION,CHILD,"APPROVE",2,2).andExpect(jsonPath("$.review.approvedVersion").value(2))
+            .andExpect(jsonPath("$.review.releasedVersion").value(1));
+        assertThat(listed(INVITATION,CHILD,1)).isEqualTo(child);
 
         // This authenticated synthetic subject has neither a membership nor a relationship in this fixture.
         request(get(root(INVITATION)+"/my-children"),INVITED,null).andExpect(status().isForbidden());
@@ -161,8 +168,11 @@ class ExactGuardianReportPostgresTest {
         var released=body(request(get(root(INVITATION)+"/my-report-cards/children/"+CHILD),INVITED,null)
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
         assertThat(released).isEqualTo(reportList(INVITATION,CHILD));
+        assertThat(released.size()).isOne();
+        assertThat(released.get(0).path("version").asInt()).isEqualTo(1);
         assertThat(delivered(INVITATION,CHILD,child,"Exact invited child report",INVITED)).isEqualTo(existingChild);
         assertPdfDelivered(INVITATION,CHILD,child,INVITED);
+        refused(INVITATION,CHILD,replacement,INVITED);
         request(get(root(INVITATION)+"/my-report-cards/children/"+SIBLING),INVITED,null)
             .andExpect(status().isNotFound());
         refused(INVITATION,SIBLING,sibling,INVITED);
@@ -176,6 +186,11 @@ class ExactGuardianReportPostgresTest {
         assertThat(delivered(INVITATION,CHILD,child,"Exact invited child report")).isEqualTo(existingChild);
         assertThat(delivered(INVITATION,SIBLING,sibling,"Independent sibling report")).isEqualTo(existingSibling);
         assertPdfDelivered(INVITATION,CHILD,child);
+        refused(INVITATION,CHILD,replacement);
+        request(get(report(INVITATION,CHILD)+"/review"),STAFF,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.review.approvedVersion").value(2))
+            .andExpect(jsonPath("$.review.releasedVersion").value(1))
+            .andExpect(jsonPath("$.review.reviewRevision").value(3));
     }
 
     private static void grantFixtureGuardianManager()throws Exception{
