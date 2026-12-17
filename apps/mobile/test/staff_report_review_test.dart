@@ -121,6 +121,7 @@ Map<String, Object?> _draftEvidence(int n) => {
 class _PrivateAdapter extends DirectoryAdapter {
   _PrivateAdapter(super.reply);
   bool validPrivate = true;
+  bool privateMembership = false;
   String? raw;
   @override
   Future<ResponseBody> fetch(
@@ -129,7 +130,9 @@ class _PrivateAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     if (options.path == membershipPath) {
-      return super.fetch(options, data, cancel);
+      final response = await super.fetch(options, data, cancel);
+      if (privateMembership) response.headers['cache-control'] = ['no-store'];
+      return response;
     }
     requests.add(options);
     final (code, body) = await reply(options);
@@ -197,6 +200,109 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  const sourceAction = 'Check released attendance evidence';
+  final attendanceSource =
+      '$_root/academic-years/$_year/terms/$_term/students/'
+      '${_learner(1)}/report-card/source-review';
+  final attendanceReviewer = {
+    ...activeMember,
+    'permissions': [_publish, 'academics.manage', 'attendance.read'],
+  };
+  final releasedStatus = {..._recorded(1), 'releasedVersion': 2};
+  const sourceWire = {
+    'version': 2,
+    'examSources': 'WITHDRAWN_REFERENCE',
+    'attendanceSources': 'CAPTURED_ROWS_MATCH',
+  };
+
+  for (final scenario in ['verified', 'late role loss', 'different version']) {
+    testWidgets('released attendance evidence is deliberate: $scenario', (
+      tester,
+    ) async {
+      final pending = Completer<(int, Object?)>();
+      var lost = false;
+      final adapter = _PrivateAdapter((r) {
+        if (r.path == attendanceSource) return pending.future;
+        return switch (r.path) {
+          membershipPath => (
+            200,
+            [
+              lost
+                  ? {
+                      ...activeMember,
+                      'permissions': [_publish, 'academics.manage'],
+                    }
+                  : attendanceReviewer,
+            ],
+          ),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ when r.path == _status(1) => (200, releasedStatus),
+          _ => (404, null),
+        };
+      })..privateMembership = true;
+      await mount(tester, adapter);
+      await tapVisible(tester, _tile);
+      await tapVisible(tester, 'Example class · B');
+      await tapVisible(tester, 'Example learner 1');
+
+      final action = find.text(sourceAction).hitTestable();
+      for (var i = 0; i < 10 && action.evaluate().isEmpty; i++) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -130));
+        await tester.pumpAndSettle();
+      }
+      expect(action, findsOneWidget);
+      expect(adapter.requests.where((r) => r.path == attendanceSource), isEmpty);
+      final before = adapter.requests.length;
+      await tester.tap(action);
+      for (var i = 0; i < 25 && adapter.requests.length < before + 2; i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        attendanceSource,
+      ]);
+      expect(adapter.requests.last.queryParameters, {
+        'version': 2,
+        'compareAttendance': 'true',
+      });
+
+      lost = scenario == 'late role loss';
+      final mismatch = scenario == 'different version';
+      pending.complete((200, {...sourceWire, 'version': mismatch ? 3 : 2}));
+      await tester.pumpAndSettle();
+      const match = 'The current recorded rows match the captured rows.';
+      if (lost) {
+        expect(find.text('Access no longer available'), findsOneWidget);
+      } else if (mismatch) {
+        expect(
+          find.text('Released attendance evidence could not be checked'),
+          findsOneWidget,
+        );
+      } else {
+        expect(find.text(match), findsOneWidget);
+        expect(
+          find.text('Recorded release version 2 · Read only'),
+          findsOneWidget,
+        );
+      }
+      if (lost || mismatch) expect(find.text(match), findsNothing);
+      expect(find.textContaining('Example learner 1'), findsNothing);
+      expect(find.textContaining('WITHDRAWN_REFERENCE'), findsNothing);
+      expect(find.textContaining('Recorded days'), findsNothing);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        membershipPath,
+        attendanceSource,
+        if (!mismatch) membershipPath,
+      ]);
+      expect(
+        adapter.requests.every((r) => r.method == 'GET' && r.data == null),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('same report refresh cannot resurrect older published pointers', (
     tester,
   ) async {
@@ -247,6 +353,7 @@ void main() {
     await tapVisible(tester, 'Example class · B');
     await tapVisible(tester, 'Example learner 1');
     expect(value('Released version', '4'), findsOneWidget);
+    expect(find.text(sourceAction), findsNothing);
 
     // A new draft does not rewrite already recorded approval/publication.
     firstStatus = {...firstStatus, 'currentDraftVersion': 5};

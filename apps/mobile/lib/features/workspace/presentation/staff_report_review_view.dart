@@ -20,6 +20,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   ({StaffReportReviewObservation status, StaffReportReviewIntent intent})?
   _check;
   StaffReportReviewObservation? _draftPreview;
+  StaffReportReviewObservation? _attendanceSource;
   StaffReportReviewContinuity? _statusContinuity;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
@@ -47,6 +48,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     setState(() {
       _check = null;
       _draftPreview = null;
+      _attendanceSource = null;
       _statusContinuity = null;
       _learner = null;
       _cohort = null;
@@ -64,7 +66,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_draftPreview != null) {
+      if (_attendanceSource != null) {
+        _attendanceSource = null;
+      } else if (_draftPreview != null) {
         _draftPreview = null;
       } else if (_check != null) {
         _check = null;
@@ -91,6 +95,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final learner = _learner;
     final check = _check;
     final preview = _draftPreview;
+    final source = _attendanceSource;
     if (cohort == null) return _cohorts();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -100,7 +105,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
           child: TextButton(
             onPressed: _back,
             child: Text(
-              check != null || preview != null
+              check != null || preview != null || source != null
                   ? 'Back to recorded report status'
                   : learner == null
                   ? 'Back to report cohorts'
@@ -111,6 +116,8 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         Expanded(
           child: learner == null
               ? _learners(cohort)
+              : source != null
+              ? _sourceEvidence(cohort, learner, source)
               : preview != null
               ? _preview(cohort, learner, preview)
               : check == null
@@ -317,15 +324,20 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         final status = observed.pointers;
         final intents = observed.checkableIntents;
         final showPreview = observed.canPreviewDraft;
+        final showSource =
+            school.canCheckReleasedAttendanceSource &&
+            observed.canCheckReleasedAttendanceSource;
+        final firstIntent = 6 + (showPreview ? 1 : 0);
         bool current() =>
             mounted &&
             _current &&
             _check == null &&
             _draftPreview == null &&
+            _attendanceSource == null &&
             identical(_cohort, cohort) &&
             identical(_learner, learner);
         return _List(
-          count: 6 + intents.length + (showPreview ? 1 : 0),
+          count: firstIntent + intents.length + (showSource ? 1 : 0),
           item: (_, index) => switch (index) {
             0 => _Heading(
               'Recorded report review status',
@@ -358,18 +370,25 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
               },
               child: const Text('Preview saved draft'),
             ),
+            _ when showSource && index == firstIntent + intents.length =>
+              OutlinedButton(
+                onPressed: () {
+                  if (current()) setState(() => _attendanceSource = observed);
+                },
+                child: const Text('Check released attendance evidence'),
+              ),
             _ => OutlinedButton(
               onPressed: () {
                 if (!current()) return;
                 setState(
                   () => _check = (
                     status: observed,
-                    intent: intents[index - 6 - (showPreview ? 1 : 0)],
+                    intent: intents[index - firstIntent],
                   ),
                 );
               },
               child: Text(
-                'Check recorded ${intents[index - 6 - (showPreview ? 1 : 0)].label} state',
+                'Check recorded ${intents[index - firstIntent].label} state',
               ),
             ),
           },
@@ -451,6 +470,53 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       }
       return _List(count: rows.length, item: (_, i) => rows[i]);
     },
+  );
+
+  Widget _sourceEvidence(
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected,
+  ) => _WorkspacePager<StaffReleasedAttendanceSource, Never>(
+    key: ValueKey(('released-attendance-source', selected)),
+    load: (_, cancel) =>
+        widget.runtime.directory.checkStaffReleasedAttendanceSource(
+          widget.school,
+          cohort,
+          learner,
+          selected,
+          cancel: cancel,
+        ),
+    signOut: _session.signOut,
+    errorTitle: 'Released attendance evidence could not be checked',
+    content: (result, _, _, _) => _List(
+      count: 3,
+      item: (_, index) => switch (index) {
+        0 => _Heading(
+          'Released attendance evidence',
+          'Recorded release version ${selected.pointers.released} · Read only',
+        ),
+        1 => Semantics(
+          liveRegion: true,
+          child: Text(
+            switch (result) {
+              StaffReleasedAttendanceSource.notIncluded =>
+                'Attendance is not included in this release.',
+              StaffReleasedAttendanceSource.notVersioned =>
+                'No versioned attendance evidence is available for this release.',
+              StaffReleasedAttendanceSource.unavailable =>
+                'The captured attendance rows could not be compared.',
+              StaffReleasedAttendanceSource.capturedRowsMatch =>
+                'The current recorded rows match the captured rows.',
+              StaffReleasedAttendanceSource.capturedRowsDiffer =>
+                'The current recorded rows differ from the captured rows.',
+            },
+          ),
+        ),
+        _ => const Text(
+          'This check does not confirm full-term attendance or change the report.',
+        ),
+      },
+    ),
   );
 
   Widget _intentEvidence(
