@@ -62,7 +62,8 @@ class _ReportDirectoryAdapter extends DirectoryAdapter {
   ) async {
     final response = await super.fetch(options, data, cancel);
     final path = options.path;
-    if (path.startsWith('$_cards/children/') ||
+    if (path.endsWith('/my-children') ||
+        path.startsWith('$_cards/children/') ||
         path == otherPrivateReportList ||
         (path.contains('/my-report-card/children/') &&
             path.endsWith('/exact'))) {
@@ -1320,7 +1321,9 @@ void main() {
           find.textContaining('Original classroom before promotion'),
           findsOneWidget,
         );
-        final opened = adapter.requests.last;
+        final opened = adapter.requests.lastWhere(
+          (request) => request.path == historicalPath,
+        );
         expect(opened.path, historicalPath);
         expect(opened.headers[_cursorHeader], historical['cursor']);
 
@@ -1567,6 +1570,7 @@ void main() {
           childrenPath,
           _familyCards,
           exactDetailPath,
+          childrenPath,
         ]);
         for (final offset in [0, 3]) {
           expect(detailReads[offset].queryParameters, {'limit': 50});
@@ -1643,6 +1647,78 @@ void main() {
       expect(heading, findsNothing);
     },
   );
+
+  for (final problem in ['revoked', 'public-cache']) {
+    testWidgets(
+      'guardian refresh holds a valid report if the fresh child proof is $problem',
+      (tester) async {
+        Completer<(int, Object?)>? confirmLink;
+        var waitingForLink = false;
+        final adapter = _ReportDirectoryAdapter((request) {
+          if (request.path == _familyDetail && confirmLink != null) {
+            waitingForLink = true;
+            return (200, _card);
+          }
+          if (request.path == childrenPath && waitingForLink) {
+            return confirmLink!.future;
+          }
+          return standard(request);
+        });
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onResponse: (response, handler) {
+              if (waitingForLink &&
+                  problem == 'public-cache' &&
+                  response.requestOptions.path == childrenPath) {
+                response.headers.set('Cache-Control', 'public, no-store');
+              }
+              handler.next(response);
+            },
+          ),
+        );
+        await mount(tester, adapter);
+        await tapInList(tester, 'Linked report cards');
+        await tapInList(tester, 'Linked child 1');
+        await tapInList(tester, 'Synthetic term 1');
+        expect(find.text('Learning reflections'), findsOneWidget);
+
+        final cut = adapter.requests.length;
+        final proof = confirmLink = Completer<(int, Object?)>();
+        await tester.tap(find.text('Refresh report card').hitTestable());
+        for (var i = 0; i < 40 && adapter.requests.length < cut + 4; i++) {
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+        final reads = adapter.requests.skip(cut).toList();
+        expect(reads.map((r) => r.path), [
+          childrenPath,
+          _familyCards,
+          _familyDetail,
+          childrenPath,
+        ]);
+        expect(reads.last.queryParameters, reads.first.queryParameters);
+        expect(reads[2].headers[_versionHeader], '7');
+        expect(find.text('Learning reflections'), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+
+        final revoked = problem == 'revoked';
+        proof.complete((200, [child(revoked ? 2 : 1)]));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            revoked
+                ? 'Access no longer available'
+                : 'Report card could not be verified',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Learning reflections'), findsNothing);
+        expect(find.text(_remarks), findsNothing);
+        expect(find.text('Try again'), revoked ? findsNothing : findsOneWidget);
+        expect(adapter.requests, hasLength(cut + 4));
+        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      },
+    );
+  }
 
   testWidgets(
     'guardian report refresh announces unavailable content without claiming a revoked link',
@@ -1794,6 +1870,7 @@ void main() {
         childrenPath,
         _familyCards,
         exactReport,
+        childrenPath,
       ]);
       expect(adapter.requests[before + 1].queryParameters, {
         'limit': 50,
@@ -1890,7 +1967,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(adapter.requests.skip(explicit).map((r) => r.path), [
           childrenPath,
-          if (!revoked) ...[_familyCards, _familyDetail],
+          if (!revoked) ...[_familyCards, _familyDetail, childrenPath],
         ]);
         if (revoked) {
           expect(find.text('Access no longer available'), findsOneWidget);
@@ -2204,9 +2281,14 @@ void main() {
         await tapInList(tester, 'Try again');
         expect(find.text('Learning reflections'), findsOneWidget);
         final recovered = adapter.requests.skip(detailStart + 1).toList();
-        expect(recovered.map((r) => r.path), [childrenPath, listed, exact]);
-        expect(recovered.last.headers[_cursorHeader], _summary(1)['cursor']);
-        expect(recovered.last.headers[_versionHeader], '7');
+        expect(recovered.map((r) => r.path), [
+          childrenPath,
+          listed,
+          exact,
+          childrenPath,
+        ]);
+        expect(recovered[2].headers[_cursorHeader], _summary(1)['cursor']);
+        expect(recovered[2].headers[_versionHeader], '7');
 
         linked = false;
         final revoke = adapter.requests.length;
@@ -2349,6 +2431,7 @@ void main() {
         childrenPath,
         _familyCards,
         exact,
+        childrenPath,
       ]);
       for (final index in [1, 3]) {
         expect(actual[index].queryParameters, {
@@ -2356,9 +2439,9 @@ void main() {
           'after': _summary(50)['cursor'],
         });
       }
-      expect(actual.last.headers[_cursorHeader], selected['cursor']);
-      expect(actual.last.headers[_versionHeader], '7');
-      expect(actual.last.queryParameters, isEmpty);
+      expect(actual[4].headers[_cursorHeader], selected['cursor']);
+      expect(actual[4].headers[_versionHeader], '7');
+      expect(actual[4].queryParameters, isEmpty);
       expect(actual.every((r) => r.method == 'GET'), isTrue);
     },
   );

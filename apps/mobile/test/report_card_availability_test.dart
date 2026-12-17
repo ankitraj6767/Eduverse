@@ -67,7 +67,8 @@ class _PrivateHistoryAdapter extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     final response = await super.fetch(options, data, cancel);
-    if (options.path.startsWith('$_list/children/')) {
+    if (options.path == childrenPath ||
+        options.path.startsWith('$_list/children/')) {
       response.headers['cache-control'] = ['no-store'];
     }
     return response;
@@ -735,15 +736,21 @@ void main() {
       await tap(tester, _openMatched);
       expect(find.text(_privateRemark), findsOneWidget);
       final reads = wire.requests.skip(beforeOpen).toList();
-      expect(reads.map((r) => r.path), [childrenPath, history, exact]);
+      expect(reads.map((r) => r.path), [
+        childrenPath,
+        history,
+        exact,
+        childrenPath,
+      ]);
       expect(reads[1].queryParameters, {
         'limit': SchoolDirectory.pageSize,
         'after': pageAfter,
       });
-      expect(reads.last.queryParameters, isEmpty);
-      expect(reads.last.headers['X-Eduverse-Report-Cursor'], _cursor(last));
-      expect(reads.last.headers['X-Eduverse-Report-Version'], '9');
-      expect(reads.last.followRedirects, isFalse);
+      expect(reads[2].queryParameters, isEmpty);
+      expect(reads[2].headers['X-Eduverse-Report-Cursor'], _cursor(last));
+      expect(reads[2].headers['X-Eduverse-Report-Version'], '9');
+      expect(reads[2].followRedirects, isFalse);
+      expect(reads.last.queryParameters, reads.first.queryParameters);
 
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();

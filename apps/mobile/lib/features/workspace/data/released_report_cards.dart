@@ -347,8 +347,9 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     _ReportScope scope,
     ReportCardChild? child,
     ReportCardCursor? after,
-    CancelToken? cancel,
-  ) async {
+    CancelToken? cancel, {
+    bool exactPrivateChildProof = false,
+  }) async {
     if ((child != null && child._scope != scope) ||
         (after != null &&
             (after._scope != scope || after._childId != child?._id))) {
@@ -368,6 +369,7 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
         after: child._after,
         cancel: cancel,
         requireCompleteResponse: true,
+        exactPrivateJson: exactPrivateChildProof,
       );
       verifiedChildName = verifiedLinkedReportChildName(
         verifiedFamilyScope:
@@ -518,6 +520,23 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
       requireExactUtf8JsonMediaType: child != null,
       parse: (wire) => _parseReleasedReportCard(wire, selection),
     );
+    if (child != null && card != null) {
+      // The report endpoint can finish after the guardian loses the link.
+      // Reprove the same child on its original roster page before exposing
+      // any part of the already verified release. Do not reopen the report.
+      await _verifyReportAudience(
+        school,
+        scope,
+        child,
+        after,
+        cancel,
+        exactPrivateChildProof: true,
+      );
+      if (cancel?.isCancelled ?? false) throw _unavailable;
+      if (_session.protectedReadsSuspended || scope != _reportScope(school)) {
+        throw _forbidden;
+      }
+    }
     return (card: card, newer: null);
   }
 }

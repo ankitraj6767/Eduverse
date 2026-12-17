@@ -47,6 +47,21 @@ test('real JWT validation and tenant resource checks reject unauthenticated and 
   // Same-key positive controls prove that the 401s aren't just an unavailable verifier.
   expect((await request(cedarPath, cedarToken)).status).toBe(200);
   expect((await request(willowPath, willowToken)).status).toBe(200);
+  await test.step('authenticated native child roster is complete private no-store JSON', async () => {
+    // This existing Cedar test principal has no child links. Exercise the
+    // same native envelope with no guardian fixture grants or data changes.
+    const roster = await request(`/api/v1/schools/${cedar}/my-children?limit=50`, cedarToken);
+    expect(roster.status).toBe(200);
+    expect(roster.headers.has('content-range')).toBe(false);
+    const media = roster.headers.get('content-type')?.trim() ?? '';
+    expect(/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)).toBe(true);
+    const directives = (roster.headers.get('cache-control') ?? '').split(',')
+      .map(value => value.trim().toLowerCase());
+    const allowed = new Set(['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate']);
+    expect(directives.includes('no-store') && directives.every(value => allowed.has(value))).toBe(true);
+    const rows: unknown = await roster.json();
+    expect(Array.isArray(rows) && rows.length === 0).toBe(true);
+  });
   expect((await request(cedarPath, undefined, true)).status, 'no bearer').toBe(401);
   for (const defect of defects) {
     expect((await request(cedarPath, token(defect), true)).status, defect).toBe(401);
