@@ -59,6 +59,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   PendingReviewedAttendance? _pendingProof;
   String? _receiptMessage;
   bool _receiptRequiresSignIn = false;
+  bool _leaveReceiptPrompt = false;
   late final int _openingAccount;
   late final int _openingEpoch;
 
@@ -85,6 +86,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     _pendingProof = null;
     _receiptMessage = null;
     _discardPrompt = false;
+    _leaveReceiptPrompt = false;
   }
 
   @override
@@ -110,6 +112,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     // Keep the exact reviewed operation in this session until it resolves or
     // the staff member explicitly chooses to return without checking it.
     if (widget.reviewed != null && (_saving || _pendingProof != null)) {
+      if (_leaveReceiptPrompt) _keepReceiptCheck();
       return true;
     }
     switch (attendanceDraftBackAction(
@@ -244,7 +247,12 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   Future<void> _checkReceipt() async {
     final pending = _pendingProof;
     final reviewed = widget.reviewed;
-    if (_request != null || pending == null || reviewed == null) return;
+    if (_leaveReceiptPrompt ||
+        _request != null ||
+        pending == null ||
+        reviewed == null) {
+      return;
+    }
     final request = CancelToken();
     final account = widget.session.generation;
     final epoch = widget.session.protectedReadEpoch;
@@ -298,7 +306,39 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     }
   }
 
+  void _offerLeaveReceiptCheck() {
+    if (_request != null || _saving || _pendingProof == null) return;
+    setState(() => _leaveReceiptPrompt = true);
+  }
+
+  void _keepReceiptCheck() => setState(() => _leaveReceiptPrompt = false);
+
+  void _closeReceiptCheck() {
+    if (!_leaveReceiptPrompt || _request != null || _pendingProof == null) {
+      return;
+    }
+    _leaveReceiptPrompt = false;
+    _pendingProof = null;
+    widget.exitAndRefresh();
+  }
+
   Widget _pendingReceiptNotice() {
+    if (_leaveReceiptPrompt) {
+      return Semantics(
+        key: const ValueKey('reviewed-attendance-exit-confirmation'),
+        liveRegion: true,
+        child: _Notice(
+          'Close this attendance receipt check?',
+          'The earlier save is still unconfirmed. Closing this check means '
+              'you cannot check this receipt again from here. Review official '
+              'attendance before making another change.',
+          actions: [
+            ('Keep receipt check', _keepReceiptCheck),
+            ('Close receipt check and return', _closeReceiptCheck),
+          ],
+        ),
+      );
+    }
     final message =
         _receiptMessage ??
         'The batch may have reached the school. Checking the receipt does not resend the save.';
@@ -309,7 +349,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         '$message Returning to official attendance closes this receipt check.',
         actions: [
           ('Check whether saved', _checkReceipt),
-          ('Return to official attendance', widget.exitAndRefresh),
+          ('Return to official attendance', _offerLeaveReceiptCheck),
         ],
       ),
     );

@@ -7,10 +7,11 @@ import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, ChoiceChip, Scrollable;
+    show AppLifecycleState, ChoiceChip, Focus, Scrollable;
 
 import 'assigned_classes_test.dart'
     show firstAssignment, myClassesPath, staffMember;
@@ -796,7 +797,7 @@ void main() {
   );
 
   testWidgets(
-    'reviewed save keeps the exact receipt check through both Back controls',
+    'reviewed receipt survives both Back controls and an unconfirmed exit',
     (tester) async {
       final wire = Completer<(int, Object?)>();
       final adapter = DirectoryAdapter((r) {
@@ -807,6 +808,9 @@ void main() {
         return _standard(r);
       });
       await openOfficial(tester, adapter);
+      final originalOfficial = adapter.requests
+          .where((r) => r.path == projection28)
+          .single;
       await markReviewed(tester, confirm: false);
       await tap(tester, find.text('Confirm and save 1 mark'), settle: false);
       for (var i = 0; i < 25 && adapter.requests.last.path != _reviewed; i++) {
@@ -844,7 +848,54 @@ void main() {
       expect((verify.method, verify.path), ('POST', _verify));
       expect(verify.data, save.data);
 
+      final beforeExit = adapter.requests.length;
+      final opener = find.text('Return to official attendance');
+      await tester.scrollUntilVisible(
+        opener.hitTestable(),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final openerFocus = Focus.of(tester.element(opener));
+      openerFocus.requestFocus();
+      await tester.pump();
+      expect(openerFocus.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Close this attendance receipt check?'),
+        findsOneWidget,
+      );
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      final destructive = find.text('Close receipt check and return');
+      expect(
+        Focus.of(tester.element(destructive)).hasPrimaryFocus,
+        isFalse,
+      );
+      expect(adapter.requests, hasLength(beforeExit));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Check whether saved'), findsOneWidget);
+      expect(
+        find.textContaining('does not prove the original save failed'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(beforeExit));
+
       await tap(tester, find.text('Return to official attendance'));
+      await tap(tester, find.text('Keep receipt check'));
+      expect(find.text('Check whether saved'), findsOneWidget);
+      expect(adapter.requests, hasLength(beforeExit));
+      await tap(tester, find.text('Return to official attendance'));
+      await tap(tester, find.text('Close receipt check and return'));
+      final refreshed = adapter.requests.skip(beforeExit).toList();
+      expect(refreshed.map((r) => (r.method, r.path)), [
+        ('GET', myClassesPath),
+        ('GET', projection28),
+      ]);
+      expect(refreshed.first.queryParameters, isEmpty);
+      expect(refreshed.last.queryParameters, originalOfficial.queryParameters);
+      expect(refreshed.every((r) => r.data == null), isTrue);
       expect(find.text('Check whether saved'), findsNothing);
       expect(find.text('Attendance save could not be confirmed'), findsNothing);
       expect(
