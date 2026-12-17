@@ -41,9 +41,14 @@ final class StaffReportTemplatesCursor {
 }
 
 final class StaffReportTemplatesPage {
-  const StaffReportTemplatesPage._(this.rows, this.next);
+  const StaffReportTemplatesPage._(
+    this.rows,
+    this.next,
+    this.sourcePageCursor,
+  );
   final List<StaffReportTemplate> rows;
   final StaffReportTemplatesCursor? next;
+  final StaffReportTemplatesCursor? sourcePageCursor;
 }
 
 final _templateKey = RegExp(r'^[a-z][a-z0-9-]{0,39}$');
@@ -88,6 +93,7 @@ extension StaffReportTemplatesDirectory on SchoolDirectory {
           rows.length == _templatePageSize
               ? StaffReportTemplatesCursor._(scope, rows.last._id)
               : null,
+          after,
         );
       },
     );

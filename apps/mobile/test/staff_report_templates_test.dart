@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart' show ListTile, Scrollable;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -309,6 +309,144 @@ void main() {
       expect(adapter.requests.where((r) => r.path == _detail), hasLength(1));
     },
   );
+
+  testWidgets('Back restores the exact template catalogue page', (
+    tester,
+  ) async {
+    final first = List.generate(15, (i) => _row(i + 1));
+    final laterDetail = '$_aList/${_id(16)}';
+    const back = 'Back to report card templates';
+    var returned = false;
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        membershipPath => (200, [_a]),
+        _aList when r.queryParameters['after'] == _id(15) => (
+          200,
+          returned ? [_row(17)] : [_row(16), _row(17)],
+        ),
+        _aList when r.queryParameters['after'] == null => (200, first),
+        _detail => (200, _exact()),
+        _ when r.path == laterDetail => (
+          200,
+          {..._exact(), ..._row(16)},
+        ),
+        _ => (404, null),
+      },
+    );
+    Future<void> choose(String label) async {
+      final tile = find.text(label).hitTestable();
+      await tester.scrollUntilVisible(
+        tile,
+        145,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+
+    void expectReads(int from, String path, Map<String, Object> query) {
+      final reads = adapter.requests.skip(from).toList();
+      expect(reads.map((r) => (r.method, r.path)), [
+        ('GET', membershipPath),
+        ('GET', path),
+      ]);
+      expect(reads.last.queryParameters, query);
+      expect(reads.every((r) => r.data == null), isTrue);
+    }
+
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    var from = adapter.requests.length;
+    await choose('School template 1');
+    expect(find.text('My exam outcomes'), findsOneWidget);
+    expectReads(from, _detail, {});
+    from = adapter.requests.length;
+    await tester.tap(find.text(back));
+    await tester.pumpAndSettle();
+    expectReads(from, _aList, {'limit': 15});
+    expect(find.text('Return to first page'), findsNothing);
+    final oldTile = tester.widget<ListTile>(
+      find.ancestor(
+        of: find.text('School template 1'),
+        matching: find.byType(ListTile),
+      ),
+    );
+    final oldTap = oldTile.onTap!;
+
+    from = adapter.requests.length;
+    await choose('Next page');
+    expectReads(from, _aList, {'limit': 15, 'after': _id(15)});
+    expect(find.text('School template 16'), findsOneWidget);
+    expect(find.text('School template 1'), findsNothing);
+
+    final beforeStaleTap = adapter.requests.length;
+    oldTap();
+    await tester.pumpAndSettle();
+    expect(adapter.requests, hasLength(beforeStaleTap));
+    expect(find.text('School template 16'), findsOneWidget);
+    expect(find.text(back), findsNothing);
+
+    from = adapter.requests.length;
+    await choose('School template 16');
+    expect(find.text('My exam outcomes'), findsOneWidget);
+    expectReads(from, laterDetail, {});
+    expect(find.text(back), findsOneWidget);
+
+    returned = true;
+    from = adapter.requests.length;
+    await tester.tap(find.text(back));
+    await tester.pumpAndSettle();
+    expectReads(from, _aList, {'limit': 15, 'after': _id(15)});
+    expect(find.text('School template 17'), findsOneWidget);
+    expect(find.text('School template 16'), findsNothing);
+    expect(find.text('School template 1'), findsNothing);
+    expect(find.text('My exam outcomes'), findsNothing);
+    expect(find.text('Return to first page'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('role loss on Back never falls back to page one', (
+    tester,
+  ) async {
+    var revoked = false;
+    final laterDetail = '$_aList/${_id(16)}';
+    final adapter = DirectoryAdapter(
+      (r) => switch (r.path) {
+        membershipPath => (200, [revoked ? _reader : _a, _b]),
+        _aList when r.queryParameters['after'] == _id(15) => (200, [_row(16)]),
+        _aList => (200, List.generate(15, (i) => _row(i + 1))),
+        _ when r.path == laterDetail => (200, {..._exact(), ..._row(16)}),
+        _ => (404, null),
+      },
+    );
+    await mount(tester, adapter);
+    await open(tester, 'Oak Grove');
+    final next = find.text('Next page').hitTestable();
+    await tester.scrollUntilVisible(
+      next,
+      145,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('School template 16'));
+    await tester.pumpAndSettle();
+    expect(find.text('My exam outcomes'), findsOneWidget);
+
+    revoked = true;
+    final before = adapter.requests.length;
+    await tester.tap(find.text('Back to report card templates'));
+    await tester.pumpAndSettle();
+    expect(adapter.requests.skip(before).map((r) => (r.method, r.path)), [
+      ('GET', membershipPath),
+    ]);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text('School template 16'), findsNothing);
+    expect(find.text('School template 1'), findsNothing);
+    expect(find.text('My exam outcomes'), findsNothing);
+    expect(find.text('Return to first page'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'changing school while exact detail awaits cancels and ignores late headings',

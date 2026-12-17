@@ -17,9 +17,27 @@ class _StaffReportTemplatesView extends StatefulWidget {
 
 class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
   StaffReportTemplate? _selection;
+  StaffReportTemplatesPage? _visibleCatalogue;
+  ({StaffReportTemplatesCursor after, int page})? _returnPosition;
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _account = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+
+  bool get _current =>
+      mounted &&
+      identical(widget.school, _school) &&
+      identical(widget.runtime, _runtime) &&
+      _school.canReadStaffReportTemplates &&
+      _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended &&
+      _session.generation == _account &&
+      _session.protectedReadEpoch == _epoch;
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _selection;
@@ -28,6 +46,7 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
         StaffReportTemplatesPage,
         StaffReportTemplatesCursor
       >(
+        initialPosition: _returnPosition,
         load: (after, cancel) => runtime.directory.staffReportTemplates(
           school,
           after: after,
@@ -35,44 +54,71 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
         ),
         signOut: runtime.session.signOut,
         errorTitle: 'Report card templates could not be loaded',
-        content: (data, page, first, next) => _List(
-          count: data.rows.length + 3,
-          item: (_, index) {
-            if (index == 0) {
-              return _Heading(
-                'Report card templates',
-                '${school.displayName} · Latest configured versions · Read only',
+        content: (data, page, first, next) {
+          _visibleCatalogue = data;
+          bool currentPage() =>
+              _current &&
+              _selection == null &&
+              identical(_visibleCatalogue, data);
+          return _List(
+            count: data.rows.length + 3,
+            item: (_, index) {
+              if (index == 0) {
+                return _Heading(
+                  'Report card templates',
+                  '${school.displayName} · Latest configured versions · Read only',
+                );
+              }
+              if (index == 1) {
+                return _WorkspacePageStart(
+                  page: page,
+                  first: () {
+                    if (!currentPage()) return;
+                    _visibleCatalogue = null;
+                    first();
+                  },
+                  label: 'Refresh report card templates',
+                );
+              }
+              if (index == data.rows.length + 2) {
+                return _WorkspacePageEnd(
+                  page: page,
+                  empty: data.rows.isEmpty
+                      ? (page == 1
+                            ? 'No report card templates were found.'
+                            : 'No more report card templates were found.')
+                      : null,
+                  onNext: data.next == null
+                      ? null
+                      : () {
+                          if (!currentPage()) return;
+                          _visibleCatalogue = null;
+                          next(data.next!);
+                        },
+                );
+              }
+              final row = data.rows[index - 2];
+              return Card(
+                child: ListTile(
+                  title: Text(row.label),
+                  subtitle: Text('Version ${row.version}'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    if (!currentPage()) return;
+                    final cursor = data.sourcePageCursor;
+                    setState(() {
+                      _visibleCatalogue = null;
+                      _returnPosition = cursor == null
+                          ? null
+                          : (after: cursor, page: page);
+                      _selection = row;
+                    });
+                  },
+                ),
               );
-            }
-            if (index == 1) {
-              return _WorkspacePageStart(
-                page: page,
-                first: first,
-                label: 'Refresh report card templates',
-              );
-            }
-            if (index == data.rows.length + 2) {
-              return _WorkspacePageEnd(
-                page: page,
-                empty: data.rows.isEmpty
-                    ? (page == 1
-                          ? 'No report card templates were found.'
-                          : 'No more report card templates were found.')
-                    : null,
-                onNext: data.next == null ? null : () => next(data.next!),
-              );
-            }
-            final row = data.rows[index - 2];
-            return Card(
-              child: ListTile(
-                title: Text(row.label),
-                subtitle: Text('Version ${row.version}'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _selection = row),
-              ),
-            );
-          },
-        ),
+            },
+          );
+        },
       );
     }
     return Column(
@@ -81,7 +127,10 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
         Padding(
           padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 0),
           child: TextButton(
-            onPressed: () => setState(() => _selection = null),
+            onPressed: () {
+              if (!_current || !identical(_selection, selected)) return;
+              setState(() => _selection = null);
+            },
             child: const Text('Back to report card templates'),
           ),
         ),
