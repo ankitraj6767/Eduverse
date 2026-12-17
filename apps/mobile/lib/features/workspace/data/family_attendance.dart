@@ -394,7 +394,15 @@ extension FamilyAttendanceDirectory on SchoolDirectory {
       ensureCurrent();
       final body = response.data;
       final contentType = response.headers[Headers.contentTypeHeader];
+      final cacheControl = response.headers.map.entries
+          .where((header) => header.key.toLowerCase() == 'cache-control')
+          .expand((header) => header.value)
+          .toList();
+      // Both native attendance routes return one bare no-store policy.
+      // A current guardian link cannot vouch for a cached attendance mark.
       if (response.statusCode != 200 ||
+          cacheControl.length != 1 ||
+          cacheControl.single.trim().toLowerCase() != 'no-store' ||
           response.headers.map.keys.any(
             (header) => header.toLowerCase() == 'content-range',
           ) ||
