@@ -124,7 +124,7 @@ test('the selected guardian can recheck a changed mark without inferring a corre
   assert.match(first,/<dd>Absent<\/dd>/);
   assert.match(first,/not an absence reason, a correction decision, or a change to a report/);
   assert.doesNotMatch(first,/Different synthetic child|SYNTHETIC-PROTECTED-REASON|Correction approved/);
-  assert.deepEqual(f.calls,[member,linked,point]);
+  assert.deepEqual(f.calls,[member,linked,point,linked]);
   const check=href(first,'Check current mark again');
   assert.equal(check.pathname,markPath);
   assert.deepEqual(Object.fromEntries(check.searchParams),{childAfter});
@@ -135,7 +135,7 @@ test('the selected guardian can recheck a changed mark without inferring a corre
   const changed=await f.render(Object.fromEntries(check.searchParams));
   assert.match(changed,/<dd>Excused<\/dd>/);
   assert.doesNotMatch(changed,/<dd>Absent<\/dd>|SYNTHETIC-PROTECTED-REASON/);
-  assert.deepEqual(f.calls,[member,linked,point]);
+  assert.deepEqual(f.calls,[member,linked,point,linked]);
 });
 
 test('retained exact linked-child attendance stays concealed until the same URL is checked again',async()=>{
@@ -144,7 +144,7 @@ test('retained exact linked-child attendance stays concealed until the same URL 
   assert.match(before,/<p id="checking-current-attendance-access"[^>]*role="status" hidden="">Checking current attendance access…<\/p>\s*<main id="content"/);
   assert.match(before,/Linked child<\/dt><dd>Selected synthetic learner/);
   assert.match(before,/<dd>Absent<\/dd>/);
-  assert.deepEqual(f.calls,[member,linked,point]);
+  assert.deepEqual(f.calls,[member,linked,point,linked]);
   assert.equal(history.effects.length,1);
   const cleanup=history.effects[0]!();
 
@@ -163,7 +163,7 @@ test('retained exact linked-child attendance stays concealed until the same URL 
   history.event('pageshow',true);
   history.concealed();
   assert.equal(history.reloads(),1);
-  assert.deepEqual(f.calls,[member,linked,point],'the guard issues no background scope or mark read');
+  assert.deepEqual(f.calls,[member,linked,point,linked],'the guard issues no background scope or mark read');
   assert.equal(typeof cleanup,'function');
   cleanup?.();
   assert.equal(history.listeners.size,0);
@@ -221,6 +221,45 @@ test('final native denial or wrong date/year cannot be rendered as the selected 
   f.state.markReply=()=>new Response(null,{status:401});
   await assert.rejects(f.render(),signIn);
   assert.deepEqual(f.calls,[member,linked,point]);
+});
+
+test('a complete late link read alone decides whether the already-read exact mark can render',async()=>{
+  const f=fixture();
+  f.state.markReply=()=>{
+    f.state.linkReply=()=>Response.json([{...selected,displayName:'Newly confirmed synthetic learner'},sibling]);
+    return Response.json([current]);
+  };
+  const renamed=await f.render();
+  assert.match(renamed,/Newly confirmed synthetic learner/);
+  assert.match(renamed,/<dd>Absent<\/dd>/);
+  assert.doesNotMatch(renamed,/Selected synthetic learner|Different synthetic child/);
+  assert.deepEqual(f.calls,[member,linked,point,linked]);
+
+  for(const reply of [
+    ()=>Response.json([sibling]),
+    ()=>Response.json([selected,selected]),
+    ()=>new Response(null,{status:404}),
+  ]){
+    const f=fixture();
+    f.state.markReply=()=>{f.state.linkReply=reply;return Response.json([current]);};
+    await assert.rejects(f.render(),denied);
+    assert.deepEqual(f.calls,[member,linked,point,linked]);
+  }
+  for(const reply of [
+    ()=>new Response(null,{status:503}),
+    ()=>Response.json([selected],{status:206}),
+    ()=>Response.json([selected],{headers:{'Content-Range':'items 0-0/1'}}),
+  ]){
+    const f=fixture();
+    f.state.markReply=()=>{f.state.linkReply=reply;return Response.json([current]);};
+    const html=await f.render();
+    assert.match(html,/Attendance mark unavailable/);
+    assert.doesNotMatch(html,/Selected synthetic learner|Different synthetic child|<dd>Absent|Grade 5|2026–27/);
+    const retry=href(html,'Retry this exact mark');
+    assert.equal(retry.pathname,markPath);
+    assert.deepEqual(Object.fromEntries(retry.searchParams),{childAfter});
+    assert.deepEqual(f.calls,[member,linked,point,linked]);
+  }
 });
 
 test('malformed point URLs do not fetch a profile, child link, or attendance record',async()=>{
