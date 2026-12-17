@@ -2,6 +2,7 @@ package com.eduverse;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -108,6 +109,31 @@ class ExactGuardianReportPostgresTest {
         refused(WEST,CHILD,replacement);
         assertThat(listed(WEST,CHILD,1)).isEqualTo(west);
         assertThat(delivered(WEST,CHILD,west,"West synthetic original")).isEqualTo(westOriginal);
+
+        assertPdfDelivered(EAST,CHILD,replacement);
+        assertPdfDelivered(WEST,CHILD,west);
+        // Fixture-only revocation of the one link, not a release withdrawal and
+        // not a new role. Replay the exact originally authorized bytes selector.
+        revokeSyntheticLink(EAST,CHILD);
+        request(get(root(EAST)+"/my-report-cards/children/"+CHILD),GUARDIAN,null)
+            .andExpect(status().isNotFound());
+        refused(EAST,CHILD,replacement);
+        request(get(report(EAST,CHILD)+"/review"),STAFF,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.review.releasedVersion").value(2));
+        assertPdfDelivered(WEST,CHILD,west);
+    }
+
+    private static void revokeSyntheticLink(UUID school,UUID child)throws Exception{
+        try(var connection=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
+                System.getenv("EDU_MIGRATION_PASSWORD"));var change=connection.prepareStatement("""
+            update guardian_relationship set revoked_at=now()
+            where school_id=? and student_id=? and subject=? and revoked_at is null
+            """)){
+            change.setObject(1,school);
+            change.setObject(2,child);
+            change.setString(3,GUARDIAN);
+            assertThat(change.executeUpdate()).isOne();
+        }
     }
 
     private void seedLinkedSiblings()throws Exception{
@@ -193,6 +219,34 @@ class ExactGuardianReportPostgresTest {
         exact(school,child,selection).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.version").doesNotExist()).andExpect(jsonPath("$.teacherRemarks").doesNotExist())
             .andExpect(jsonPath("$.studentName").doesNotExist());
+        var response=pdf(school,child,selection).andExpect(status().isNotFound())
+            .andExpect(header().doesNotExist("Content-Disposition"))
+            .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"))
+            .andReturn().getResponse();
+        assertThat(response.getContentAsString()).doesNotStartWith("%PDF-");
+    }
+
+    private void assertPdfDelivered(UUID school,UUID child,Selection selection)throws Exception{
+        var response=pdf(school,child,selection);
+        String fonts=System.getenv("EDU_REPORT_PDF_FONT_DIR");
+        if(fonts==null||fonts.isBlank()){
+            response.andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(header().doesNotExist("X-Eduverse-Report-Selection"));
+            return;
+        }
+        var delivered=response.andExpect(status().isOk()).andExpect(content().contentType(MediaType.APPLICATION_PDF))
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().string("X-Eduverse-Report-Selection","exact-v1"))
+            .andReturn().getResponse();
+        assertThat(delivered.getHeader("Content-Disposition")).startsWith("attachment;");
+        assertThat(new String(delivered.getContentAsByteArray(),StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
+    }
+
+    private ResultActions pdf(UUID school,UUID child,Selection selection)throws Exception{
+        String version=Integer.toString(selection.version());
+        return request(get(termRoot(school)+"/my-report-card/children/"+child+"/pdf")
+            .param("version",version).header(CURSOR,selection.card().toString()).header(VERSION,version),GUARDIAN,null);
     }
 
     private ResultActions exact(UUID school,UUID child,Selection selection)throws Exception{
