@@ -24,13 +24,18 @@ const serverKey=new Uint8Array(32).fill(112);
 const member='/api/v1/me/schools',base='/api/v1/schools/'+school+'/facilities';
 const cap=base+'/capabilities',schedule=base+'/categories/'+category+'/items/'+facility+'/reservations';
 const navigationOnly=[member,cap];
+const maintenanceRead='facilities.maintenance.read',maintenanceManage='facilities.maintenance.manage';
+const maintenanceHref='/workspace/'+school+'/facility-maintenance/'+category+'/'+facility+'?view=closed';
+const maintenanceCap=base+'/maintenance/capabilities';
+const maintenanceQueue=base+'/categories/'+category+'/items/'+facility+'/maintenance/requests';
 const denied=new Error('Synthetic private not found');
 const selected={
   kind:'schedule-reservation',category,facility,reservation,after,from:'2027-11-06',to:'2027-11-08',
   startsAt:'2027-11-07T01:45:00-04:00',endsAt:'2027-11-07T01:15:00-05:00',recordedZone:'America/New_York',
 } satisfies Extract<FacilityChoice,{kind:'schedule-reservation'}>;
 
-function fixture({actor=token,schoolToday='2027-10-01'}={}){
+function fixture({actor=token,schoolToday='2027-10-01',permissions=[] as string[],maintenanceCanRead=permissions.includes(maintenanceRead),
+  exactReservation=true,partial=false}={}){
   const calls:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   const request:typeof fetch=async(url,opts)=>{
@@ -41,13 +46,29 @@ function fixture({actor=token,schoolToday='2027-10-01'}={}){
     assert.equal(opts?.body,undefined);
     assert.equal(new Headers(opts?.headers).get('Authorization'),'Bearer '+actor);
     calls.push(url.pathname+url.search);
-    if(url.pathname===member)return Response.json([{id:school,displayName:'Synthetic school',slug:'synthetic-school',permissions:[]}]);
+    if(url.pathname===member)return Response.json([{id:school,displayName:'Synthetic school',slug:'synthetic-school',permissions}]);
     if(url.pathname===cap)return Response.json({canReadCatalogue:false,canManageCatalogue:false,canReadReservations:true,
       canBook:false,canManageReservations:false,schoolToday,timezone:selected.recordedZone});
+    if(url.pathname===maintenanceCap)return Response.json({canRead:maintenanceCanRead,
+      canManage:permissions.includes(maintenanceManage),canReport:false});
+    if(url.pathname===maintenanceQueue){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{limit:'21'});
+      return Response.json([
+        {id:'8bbfd343-b613-49bd-a418-000000000071',kind:'LIGHTING',summary:'Historical closed light issue',
+          reportedAt:'2027-10-10T10:00:00Z',changedAt:'2027-10-11T10:00:00Z',state:'RESOLVED',revision:3},
+        {id:'8bbfd343-b613-49bd-a418-000000000072',kind:'FURNISHINGS',summary:'Separate unclosed issue',
+          reportedAt:'2027-10-10T10:00:00Z',changedAt:'2027-10-10T10:00:00Z',state:'OPEN',revision:0},
+      ],{headers:{'Cache-Control':'no-store'}});
+    }
+    if(url.pathname.endsWith('/maintenance/requests'))return new Response(null,{status:404});
     assert.equal(url.pathname,schedule);
-    assert.deepEqual(Object.fromEntries(url.searchParams),{from:selected.from,to:selected.to,limit:'1',after:predecessor});
-    return Response.json([{id:reservation,startsAt:selected.startsAt,endsAt:selected.endsAt,state:'BOOKED',
-      revision:0,timezone:selected.recordedZone}],{headers:{'Cache-Control':'no-store'}});
+    const query=Object.fromEntries(url.searchParams);
+    if(query.from===selected.startsAt.slice(0,10))assert.deepEqual(query,{
+      from:selected.startsAt.slice(0,10),to:selected.startsAt.slice(0,10),limit:'1',after:predecessor,
+    });
+    else assert.deepEqual(query,{from:selected.from,to:selected.to,limit:'1',after:predecessor});
+    return Response.json(exactReservation?[{id:reservation,startsAt:selected.startsAt,endsAt:selected.endsAt,state:'BOOKED',
+      revision:0,timezone:selected.recordedZone}]:[],{status:partial?206:200,headers:{'Cache-Control':'no-store'}});
   };
   function load(file:string):Record<string,unknown>{
     const previous=modules.get(file);
@@ -65,6 +86,7 @@ function fixture({actor=token,schoolToday='2027-10-01'}={}){
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>actor,key:()=>serverKey};
       if(name.endsWith('/homework/frame'))return {HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',null,children)};
       if(name.endsWith('/print-controls'))return {RevalidatePrivatePage:()=>null};
+      if(name==='../../form'&&file.includes('/facility-maintenance/'))return {MaintenanceTriageForm:()=>assert.fail('Closed maintenance must not render triage controls')};
       if(name==='./proposed-start-form')return {ProposedStartTime:()=>assert.fail('No time drafting inside status')};
       if(name==='./controls')return Object.fromEntries(['BookingControls','CancellationControls','CatalogueControls','ScheduleControls']
         .map(key=>[key,()=>assert.fail('No booking or cancellation controls inside status')]));
@@ -73,7 +95,14 @@ function fixture({actor=token,schoolToday='2027-10-01'}={}){
     return mod.exports;
   }
   const route=load(resolve(web,'app/workspace/[schoolId]/facilities/page.tsx')) as typeof import('../app/workspace/[schoolId]/facilities/page.tsx');
-  return {calls,async render(selection:string,schoolId=school){
+  async function renderHistory(href:string){
+    const url=new URL(href,origin),[, ,schoolId,,categoryId,facilityId]=url.pathname.split('/');
+    const history=load(resolve(web,'app/workspace/[schoolId]/facility-maintenance/[categoryId]/[facilityId]/page.tsx')) as
+      typeof import('../app/workspace/[schoolId]/facility-maintenance/[categoryId]/[facilityId]/page.tsx');
+    return renderToStaticMarkup(await history.default({params:Promise.resolve({schoolId,categoryId,facilityId}),
+      searchParams:Promise.resolve(Object.fromEntries(url.searchParams))}));
+  }
+  return {calls,renderHistory,async render(selection:string,schoolId=school){
     calls.length=0;
     return renderToStaticMarkup(await route.default({params:Promise.resolve({schoolId}),searchParams:Promise.resolve({selection})}));
   }};
@@ -149,4 +178,42 @@ test('invalid signed date/cursor/resource variants and stale school window discl
   assert.match(html,/outside the current school schedule window/);
   assert.doesNotMatch(html,/Booked in Eduverse|Back to schedule|Recheck this exact reservation/);
   assert.deepEqual(expiredWindow.calls,navigationOnly);
+});
+
+test('verified booking status opens only this room’s recorded closed maintenance with an independent read grant',async()=>{
+  const f=fixture({permissions:[maintenanceRead]});
+  const booked={kind:'booked-reservation',category,facility,reservation,
+    startsAt:selected.startsAt,endsAt:selected.endsAt,recordedZone:selected.recordedZone} as const;
+  for(const choice of [selected,booked]){
+    const html=await f.render(await sealFacility(serverKey,token,school,choice));
+    const href=/<a[^>]*href="([^"]+)"[^>]*referrerPolicy="no-referrer"[^>]*>View recorded closed maintenance for this facility<[/]a>/.exec(html)?.[1];
+    assert.equal(href,maintenanceHref);
+    assert(!href?.includes(reservation)&&!href?.includes(after)&&!href?.includes(selected.from));
+    assert.doesNotMatch(html,/Historical closed light issue|Separate unclosed issue/);
+    assert.deepEqual(f.calls.map(path=>path.split('?')[0]),[member,cap,schedule]);
+    const history=await f.renderHistory(href!);
+    assert.match(history,/Historical closed light issue/);
+    assert.doesNotMatch(history,/Separate unclosed issue|Triage an already known request|Booked in Eduverse/);
+    assert.deepEqual(f.calls.slice(3),[member,maintenanceCap,maintenanceQueue+'?limit=21']);
+  }
+});
+
+test('uncertain or absent reservation and missing maintenance read never open room history',async()=>{
+  const ticket=await sealFacility(serverKey,token,school,selected);
+  for(const options of [
+    {permissions:[maintenanceManage]}, {permissions:[]}, {permissions:[maintenanceRead],exactReservation:false},
+    {permissions:[maintenanceRead],partial:true}, {permissions:[maintenanceRead],schoolToday:'2028-02-05'},
+  ]){
+    const f=fixture(options);
+    const html=await f.render(ticket);
+    assert.doesNotMatch(html,/View recorded closed maintenance|facility-maintenance\/[^"]*view=closed/);
+    assert(!f.calls.includes(maintenanceCap));
+  }
+
+  const revoked=fixture({permissions:[maintenanceRead,maintenanceManage],maintenanceCanRead:false});
+  await assert.rejects(revoked.renderHistory(maintenanceHref),cause=>cause===denied);
+  assert.deepEqual(revoked.calls,[member,maintenanceCap]);
+  const allowed=fixture({permissions:[maintenanceRead]});
+  await assert.rejects(allowed.renderHistory(maintenanceHref.replace(facility,'8bbfd343-b613-49bd-a418-000000000092')),cause=>cause===denied);
+  assert.deepEqual(allowed.calls,[member,maintenanceCap,maintenanceQueue.replace(facility,'8bbfd343-b613-49bd-a418-000000000092')+'?limit=21']);
 });
