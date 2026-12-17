@@ -40,8 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class AdmissionDocumentCustodyTest {
-    private static final UUID CEDAR=id(1), PIPELINE=id(2), CASE=id(3), ROLE=id(4);
+    private static final UUID CEDAR=id(1), PIPELINE=id(2), CASE=id(3), ROLE=id(4), REGISTER_CASE=id(5);
     private static final String ROOT="/api/v1/schools/"+CEDAR+"/admission-cases/"+CASE,
+        REGISTER_ROOT="/api/v1/schools/"+CEDAR+"/admission-cases/"+REGISTER_CASE,
         INTERNAL="/api/v1/internal/schools/"+CEDAR+"/admission-documents/";
     private static final String STAFF="custody-synth-staff", SCAN="custody-synth-scanner", INGEST="custody-synth-ingest",
         SCAN_ROLE="eduverse-document-scanner", INGEST_ROLE="eduverse-document-ingest";
@@ -68,7 +69,8 @@ class AdmissionDocumentCustodyTest {
             s.execute("insert into admission_stage(school_id,pipeline_id,stage_key,label,entry_point,outcome,sort_order) values ('"+CEDAR+
                 "','"+PIPELINE+"','open','Open',true,'OPEN',0)");
             s.execute("insert into admission_case(school_id,id,pipeline_id,reference,applicant_name,stage_key) values ('"+CEDAR+"','"+CASE+
-                "','"+PIPELINE+"','SYNTH-CUSTODY','Synthetic fictional applicant','open')");
+                "','"+PIPELINE+"','SYNTH-CUSTODY','Synthetic fictional applicant','open'),('"+CEDAR+
+                "','"+REGISTER_CASE+"','"+PIPELINE+"','SYNTH-CUSTODY-REGISTER','Synthetic register applicant','open')");
         }
     }
 
@@ -138,9 +140,65 @@ class AdmissionDocumentCustodyTest {
         assertThat(downloads(second.doc())).isZero();
     }
 
+    @Test
+    void exactCaseRegisterKeepsMinimalCursorRowsAcrossQuarantineWithoutChangingEvidence()throws Exception{
+        String changingLabel="Synthetic changing custody state", pendingLabel="Synthetic independent pending row";
+        var document=putAndClean(REGISTER_ROOT,changingLabel);
+        String peer=intent(REGISTER_ROOT,pendingLabel).path("id").asText();
+        String outside=intent("Synthetic different case row").path("id").asText();
+        var baseline=List.of(custodyEvidence(document.doc()),custodyEvidence(peer),custodyEvidence(outside));
+
+        assertExactRegisterPages(document.doc(),changingLabel,"CLEAN",peer,pendingLabel,outside);
+        assertThat(List.of(custodyEvidence(document.doc()),custodyEvidence(peer),custodyEvidence(outside))).isEqualTo(baseline);
+
+        callback(document.doc(),verdict("custody-register-quarantine",document.key(),document.version(),document.digest(),"FAILED"))
+            .andExpect(status().isNoContent());
+        var quarantined=List.of(custodyEvidence(document.doc()),custodyEvidence(peer),custodyEvidence(outside));
+        assertThat(quarantined).containsExactly(
+            new CustodyEvidence(baseline.getFirst().audit()+1,baseline.getFirst().verdicts()+1,0),
+            baseline.get(1),baseline.get(2));
+        assertExactRegisterPages(document.doc(),changingLabel,"QUARANTINED",peer,pendingLabel,outside);
+        assertThat(List.of(custodyEvidence(document.doc()),custodyEvidence(peer),custodyEvidence(outside))).isEqualTo(quarantined);
+    }
+
+    private void assertExactRegisterPages(String document,String label,String state,String peer,String peerLabel,
+            String outside)throws Exception{
+        var changed=json.createObjectNode().put("id",document).put("label",label).put("state",state);
+        var pending=json.createObjectNode().put("id",peer).put("label",peerLabel).put("state","PENDING");
+        var sorted=document.compareTo(peer)<0?List.of(changed,pending):List.of(pending,changed);
+        String cursor=sorted.getFirst().path("id").asText();
+        assertThat(registerPage(null)).isEqualTo(json.createArrayNode().add(sorted.getFirst()));
+        assertThat(registerPage(cursor)).isEqualTo(json.createArrayNode().add(sorted.getLast()));
+        assertThat(registerPage(sorted.getLast().path("id").asText())).isEqualTo(json.createArrayNode());
+
+        // Verify the control really lives in the other authorized case without disclosing custody metadata.
+        var other=parse(mvc.perform(get(ROOT+"/documents").with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isOk()).andExpect(header().doesNotExist("Content-Disposition")));
+        var outsideRow=json.createObjectNode().put("id",outside).put("label","Synthetic different case row").put("state","PENDING");
+        assertThat(other.findValuesAsText("id")).doesNotContain(document,peer).contains(outside);
+        assertThat(java.util.stream.StreamSupport.stream(other.spliterator(),false).anyMatch(outsideRow::equals)).isTrue();
+    }
+
+    private JsonNode registerPage(String after)throws Exception{
+        var request=get(REGISTER_ROOT+"/documents").param("limit","1");
+        if(after!=null)request.param("after",after);
+        return parse(mvc.perform(request.with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isOk()).andExpect(header().doesNotExist("Content-Disposition")));
+    }
+
+    private record CustodyEvidence(long audit,long verdicts,long downloads){}
+    private static CustodyEvidence custodyEvidence(String doc)throws Exception {
+        return new CustodyEvidence(auditCount(doc),verdictCount(doc),downloads(doc));
+    }
+
     private CleanFixture putAndClean(String label)throws Exception {
-        var object=intent(label);String doc=object.get("id").asText();
-        mvc.perform(put(contentRoute(doc)).with(jwt().jwt(j->j.subject(STAFF))).contentType(MediaType.APPLICATION_PDF).content(SAMPLE))
+        return putAndClean(ROOT,label);
+    }
+
+    private CleanFixture putAndClean(String caseRoot,String label)throws Exception {
+        var object=intent(caseRoot,label);String doc=object.get("id").asText();
+        mvc.perform(put(caseRoot+"/documents/"+doc+"/content").with(jwt().jwt(j->j.subject(STAFF)))
+            .contentType(MediaType.APPLICATION_PDF).content(SAMPLE))
             .andExpect(status().isCreated());
         String find="/api/v1/internal/schools/"+CEDAR+"/admission-document-scan-queue";
         var queue=parse(mvc.perform(get(find).with(machine(SCAN,SCAN_ROLE))).andExpect(status().isOk()));
@@ -152,7 +210,11 @@ class AdmissionDocumentCustodyTest {
         throw new AssertionError("Exact synthetic document not queued");
     }
     private JsonNode intent(String label)throws Exception{
-        return parse(mvc.perform(post(ROOT+"/document-intents").with(jwt().jwt(j->j.subject(STAFF))).contentType(MediaType.APPLICATION_JSON)
+        return intent(ROOT,label);
+    }
+
+    private JsonNode intent(String caseRoot,String label)throws Exception{
+        return parse(mvc.perform(post(caseRoot+"/document-intents").with(jwt().jwt(j->j.subject(STAFF))).contentType(MediaType.APPLICATION_JSON)
             .content("{\"label\":\""+label+"\"}")).andExpect(status().isCreated()));
     }
     private static String contentRoute(String doc){return ROOT+"/documents/"+doc+"/content";}
