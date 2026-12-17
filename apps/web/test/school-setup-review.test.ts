@@ -155,3 +155,46 @@ test('a bounded retired campus page does not assert there are no active campuses
   await assert.rejects(bad.render({arbitrary:year}),missing);
   assert.deepEqual(bad.calls,[]);
 });
+
+const terminologyPath='/staff-terminology';
+const savedTerms={revision:2,schoolLocale:'en-IN',appliesToLocale:true,profile:{classTerm:'GRADE',sectionTerm:'DIVISION'},
+  labels:{classSingular:'Grade',classPlural:'Grades',sectionSingular:'Division',sectionPlural:'Divisions'}};
+
+test('setup verifies current selected-school terminology only with the independent established grant',async()=>{
+  const ordinary=fixture({overrides:{[terminologyPath]:savedTerms}});
+  assert.doesNotMatch(await ordinary.render(),/Current staff display labels|Open staff terminology/);
+  assert.ok(!ordinary.calls.includes(suffix+terminologyPath));
+  for(const grant of ['staff_terminology.read','staff_terminology.configure']){
+    const f=fixture({grants:[...manage,grant],overrides:{[terminologyPath]:savedTerms}});
+    const html=await f.render();
+    assert.match(html,/Current staff display labels: Grade and Division/);
+    assert.match(html,/School locale en-IN · Terminology revision 2/);
+    assert.match(html,/These labels do not change any class, section, role or family view/);
+    assert.ok(html.includes('href="/workspace/'+school+'/staff-terminology">Open staff terminology</a>'));
+    assert.deepEqual(f.calls,[...started,suffix+terminologyPath]);
+    const secondHtml=await f.render({},second);
+    assert.doesNotMatch(secondHtml,/Current staff display labels|Open staff terminology/);
+    assert.ok(!f.calls.includes(schoolB+terminologyPath));
+  }
+  const terminologyOnly=fixture({grants:['staff_terminology.configure']});
+  await assert.rejects(()=>terminologyOnly.render(),error=>error===missing);
+  assert.deepEqual(terminologyOnly.calls,['/api/v1/me/schools']);
+});
+
+test('setup uses only checked currently effective terminology and does not infer status when native evidence fails',async()=>{
+  const f=fixture({grants:[...manage,'staff_terminology.read'],overrides:{[terminologyPath]:{...savedTerms,schoolLocale:'hi-IN',
+    appliesToLocale:false,labels:{classSingular:'Class',classPlural:'Classes',sectionSingular:'Section',sectionPlural:'Sections'}}}});
+  const html=await f.render();
+  assert.match(html,/Current staff display labels: Class and Section/);
+  assert.match(html,/The saved choices do not apply to this locale/);
+  assert.doesNotMatch(html,/Grade and Division/);
+  for(const response of [new Response(null,{status:403}),new Response(null,{status:503}),
+    new Response(JSON.stringify(savedTerms),{status:206,headers:{'Content-Type':'application/json','Content-Range':'bytes 0-1/5'}}),
+    {...savedTerms,schoolLocale:'hi-IN'}]){
+    const denied=fixture({grants:[...manage,'staff_terminology.read'],overrides:{[terminologyPath]:response}});
+    const page=await denied.render();
+    assert.match(page,/No status was inferred/);
+    assert.doesNotMatch(page,/Current staff display labels|Open staff terminology/);
+    assert.deepEqual(denied.calls,[...started,suffix+terminologyPath]);
+  }
+});

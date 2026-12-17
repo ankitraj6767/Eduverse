@@ -5,7 +5,8 @@ import {ACADEMICS_MANAGE,ACADEMICS_READ,BRAND_PERMISSION} from '../../../../lib/
 import {CAMPUS_DIRECTORY_MANAGE,CAMPUS_DIRECTORY_READ,campusPath} from '../../../../lib/campus-directory-contracts';
 import {canHomepageManage,homepageCmsPath} from '../../../../lib/homepage-cms-contracts';
 import {schoolModuleLabel} from '../../../../lib/school-module-contracts';
-import {setupBrand,setupCampus,setupHomepage,setupModules,setupYearDetails,setupYears} from '../../../../lib/school-setup-review-api';
+import {canUseStaffTerminology,staffTerminologyPath} from '../../../../lib/staff-terminology-contracts';
+import {setupBrand,setupCampus,setupHomepage,setupModules,setupStaffTerminology,setupYearDetails,setupYears} from '../../../../lib/school-setup-review-api';
 import {canOpenSchoolSetupReview,schoolSetupReviewPath,schoolSetupReviewQuery,SETUP_MODULES_MANAGE} from '../../../../lib/school-setup-review-contracts';
 import {HomeworkFrame} from '../homework/frame';
 
@@ -37,12 +38,14 @@ export default async function SchoolSetupReview({params,searchParams}:{
   const base='/workspace/'+school.id;
   const brandAllowed=has(BRAND_PERMISSION),homepageAllowed=canHomepageManage(grants);
   const modulesAllowed=has(SETUP_MODULES_MANAGE),campusRead=has(CAMPUS_DIRECTORY_READ),campusManage=has(CAMPUS_DIRECTORY_MANAGE);
-  const [years,brand,homepage,modules,campus]=await academicView(Promise.all([
+  const terminologyAllowed=canUseStaffTerminology(grants);
+  const [years,brand,homepage,modules,campus,terminology]=await academicView(Promise.all([
     canAcademic?setupYears(token,school.id):undefined,
     brandAllowed?setupBrand(token,school.id,school.slug):undefined,
     homepageAllowed?setupHomepage(token,school.id):undefined,
     modulesAllowed?setupModules(token,school.id):undefined,
     campusRead?setupCampus(token,school.id):undefined,
+    terminologyAllowed?setupStaffTerminology(token,school.id):undefined,
   ]));
   const selected=years?.kind==='available'?years.data.find(row=>row.id===query.data.year):undefined;
   if(query.data.year&&years?.kind==='available'&&!selected)notFound();
@@ -75,6 +78,16 @@ export default async function SchoolSetupReview({params,searchParams}:{
       </>:<Unconfirmed kind={years?.kind}/>}
       {(has(ACADEMICS_MANAGE)||canAcademic)&&<p><a href={base+'/academics'+(selected?'?year='+selected.id:'')}>Open academic setup</a>
         {selected&&<> · <a href={base+'/curriculum?year='+selected.id}>Open terms and subjects</a></>}</p>}
+      {terminologyAllowed&&<>
+        <h3>Staff academic terminology</h3>
+        {terminology?.kind==='available'?<>
+          <p>Current staff display labels: {terminology.data.classLabel} and {terminology.data.sectionLabel}.</p>
+          <p>School locale {terminology.data.schoolLocale} · Terminology revision {terminology.data.revision}.</p>
+          {!terminology.data.appliesToLocale&&<p>The saved choices do not apply to this locale; built-in staff labels are in use.</p>}
+          <p>These labels do not change any class, section, role or family view.</p>
+          <p><a href={staffTerminologyPath(school.id)}>Open staff terminology</a></p>
+        </>:<Unconfirmed kind={terminology?.kind}/>}
+      </>}
     </section>
     <section className="panel" aria-labelledby="setup-website">
       <h2 id="setup-website">Website and branding</h2>

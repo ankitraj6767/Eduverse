@@ -5,6 +5,7 @@ import {subjectSchema,termSchema} from './curriculum-contracts';
 import {CAMPUS_PAGE_SIZE,parseCampusPage} from './campus-directory-contracts';
 import {homepageCmsWorkspace} from './homepage-cms-contracts';
 import {moduleSettingSchema} from './school-module-contracts';
+import {staffTerminologyView} from './staff-terminology-contracts';
 import {ApiError,response} from './api';
 
 type SetupRead<T>={kind:'available';data:T}|{kind:'unavailable'|'forbidden'};
@@ -46,6 +47,12 @@ export const setupHomepage=(token:string,school:string)=>evidence(token,base(sch
 
 export const setupModules=(token:string,school:string)=>evidence(token,base(school)+'/modules',json=>
   unique(z.array(moduleSettingSchema.strict()).max(100).parse(json),row=>row.key));
+
+export const setupStaffTerminology=(token:string,school:string)=>evidence(token,base(school)+'/staff-terminology',json=>{
+  const value=staffTerminologyView.parse(json);
+  return {classLabel:value.labels.classSingular,sectionLabel:value.labels.sectionSingular,
+    revision:value.revision,schoolLocale:value.schoolLocale,appliesToLocale:value.appliesToLocale};
+});
 
 export const setupCampus=(token:string,school:string)=>evidence(token,base(school)+'/campuses?limit='+String(CAMPUS_PAGE_SIZE+1),json=>{
   // Campus parser verifies the entire ordered bounded page. Don't report the total or labels.
