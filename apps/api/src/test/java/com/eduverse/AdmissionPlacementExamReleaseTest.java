@@ -124,10 +124,20 @@ class AdmissionPlacementExamReleaseTest {
         call(put(markA),ENTRY_A,score).andExpect(status().isOk())
             .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.revision").value(1));
         call(get(ownA),LEARNER,null).andExpect(status().isNotFound());
-        call(put(markA+"/state"),REVIEWER,"{\"action\":\"APPROVE\",\"expectedRevision\":1,\"version\":1}")
-            .andExpect(status().isOk()).andExpect(jsonPath("$.approvedVersion").value(1));
+        String approveMark="{\"action\":\"APPROVE\",\"expectedRevision\":1,\"version\":1}";
+        String publishMark="{\"action\":\"RELEASE\",\"expectedRevision\":2,\"version\":1}";
+        // Valid exact actions must still fail for the assigned author who recorded this learner's mark.
+        call(put(markA+"/state"),ENTRY_A,approveMark).andExpect(status().isForbidden());
+        call(get(markA),ENTRY_A,null).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+            .andExpect(jsonPath("$.approvedVersion").doesNotExist()).andExpect(jsonPath("$.releasedVersion").doesNotExist());
+        call(put(markA+"/state"),REVIEWER,approveMark)
+            .andExpect(status().isOk()).andExpect(jsonPath("$.approvedVersion").value(1))
+            .andExpect(jsonPath("$.revision").value(2));
+        call(put(markA+"/state"),ENTRY_A,publishMark).andExpect(status().isForbidden());
+        call(get(markA),ENTRY_A,null).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2))
+            .andExpect(jsonPath("$.approvedVersion").value(1)).andExpect(jsonPath("$.releasedVersion").doesNotExist());
         call(get(ownA),LEARNER,null).andExpect(status().isNotFound());
-        call(put(markA+"/state"),REVIEWER,"{\"action\":\"RELEASE\",\"expectedRevision\":2,\"version\":1}")
+        call(put(markA+"/state"),REVIEWER,publishMark)
             .andExpect(status().isOk()).andExpect(jsonPath("$.releasedVersion").value(1))
             .andExpect(jsonPath("$.revision").value(3));
         call(get(ownA),LEARNER,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
