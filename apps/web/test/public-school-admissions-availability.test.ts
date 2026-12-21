@@ -23,7 +23,7 @@ const shortcut = 'href="#school-open-applications"';
 const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
 
-function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
+function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; origin?: string; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
   const received: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (input, init) => {
@@ -76,14 +76,18 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
       }
     };
     compileFunction(output.outputText,['require','module','exports','fetch','process'],{filename:file})(
-      requireSource,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080'}},
+      requireSource,module,module.exports,fetchFixture,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080',EDUVERSE_PUBLIC_WEB_ORIGIN:options.origin}},
     );
     return module.exports;
   }
 
-  const route = load(resolve(web,'app/schools/[slug]/page.tsx')) as {default:(props: {params:Promise<{slug:string}>}) => Promise<ReactNode>};
+  const route = load(resolve(web,'app/schools/[slug]/page.tsx')) as {
+    default:(props: {params:Promise<{slug:string}>}) => Promise<ReactNode>;
+    generateMetadata:(props: {params:Promise<{slug:string}>}) => Promise<Record<string, unknown>>;
+  };
   return {
     received,
+    metadata(slug = brand.slug) { return route.generateMetadata({params:Promise.resolve({slug})}); },
     async render(slug = brand.slug) { return renderToStaticMarkup(await route.default({params:Promise.resolve({slug})})); },
     async renderPage(query:Record<string,string|string[]> = {}) {
       const page=load(resolve(web,'app/schools/[slug]/admission-forms/page.tsx')) as {
@@ -277,4 +281,25 @@ test('public school can browse beyond 100 forms without replaying an unverified 
   assert.ok(failure.includes('href="'+url+'?after=form-100">Retry this page'));
   assert.doesNotMatch(failure,/Public form|No more published forms/);
   assert.deepEqual(unavailable.received,[schoolPath,schoolPath+'/admission-forms?pagination=keyset&after=form-100']);
+});
+
+test('public metadata declares an exact canonical URL only for a configured public origin', async () => {
+  const fixtureWithOrigin = fixture({origin:'https://schools.example.test/'});
+  const metadata = await fixtureWithOrigin.metadata();
+  assert.deepEqual(metadata.alternates, {canonical:'https://schools.example.test/schools/orchard-school'});
+  assert.deepEqual(fixtureWithOrigin.received,[schoolPath]);
+  for (const origin of [undefined, 'https://schools.example.test/path', 'http://schools.example.test']) {
+    const metadata = await fixture({origin}).metadata();
+    assert.equal(metadata.alternates, undefined);
+    assert.equal(metadata.title, brand.displayName);
+  }
+});
+
+test('missing or mismatched branding cannot produce public canonical metadata', async () => {
+  const origin = 'https://schools.example.test';
+  const invalidSlug = fixture({origin});
+  await assert.rejects(invalidSlug.metadata('../private'), (error: unknown) => error === notFound);
+  assert.deepEqual(invalidSlug.received, []);
+  await assert.rejects(fixture({origin,brand:404}).metadata(), (error: unknown) => error === notFound);
+  await assert.rejects(fixture({origin,brand:{...brand,slug:'other-school'}}).metadata(), /Brand identifier mismatch/);
 });

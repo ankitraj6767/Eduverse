@@ -1,6 +1,6 @@
 # Implementation tracker
 
-The full requirements are in [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md). A checked item does not imply its entire roadmap phase is done.
+The full requirements are in [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md). A checked item does not imply its entire roadmap phase is done. For the ten end-to-end scenarios and their remaining gates, see the [acceptance matrix](ACCEPTANCE_MATRIX.md).
 
 | Scope | Status | Evidence / remaining |
 | --- | --- | --- |

@@ -62,6 +62,31 @@ record SchoolAuditCursor(OffsetDateTime time,UUID id) {
     }
 }
 
+record SchoolAuditWindow(OffsetDateTime from, OffsetDateTime to, SchoolAuditCursor cursor) {
+    // PostgreSQL/JDBC bindings must never silently turn an extreme Java date into
+    // infinity, or round a sub-microsecond page boundary to a different event.
+    private static final OffsetDateTime MIN = OffsetDateTime.parse("0001-01-01T00:00:00Z");
+    private static final OffsetDateTime MAX = OffsetDateTime.parse("+10000-01-01T00:00:00Z");
+
+    static SchoolAuditWindow parse(OffsetDateTime from, OffsetDateTime to, String after) {
+        if (!databaseBoundary(from) || !databaseBoundary(to) || !from.isBefore(to)
+            || Duration.between(from, to).compareTo(Duration.ofDays(31)) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        var cursor = SchoolAuditCursor.parse(after);
+        if (cursor != null && (!databaseBoundary(cursor.time()) || cursor.time().isBefore(from)
+            || !cursor.time().isBefore(to))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        return new SchoolAuditWindow(from.withOffsetSameInstant(ZoneOffset.UTC),
+            to.withOffsetSameInstant(ZoneOffset.UTC), cursor);
+    }
+
+    private static boolean databaseBoundary(OffsetDateTime value) {
+        return !value.isBefore(MIN) && value.isBefore(MAX) && value.getNano() % 1_000 == 0;
+    }
+}
+
 @Service
 class SchoolAuditTimelineService {
     private final JdbcClient db;
@@ -72,15 +97,14 @@ class SchoolAuditTimelineService {
     List<SchoolAuditEntry> read(String actor,UUID school,OffsetDateTime from,OffsetDateTime to,String prefix,int limit,String after) {
         schools.scope(school);
         schools.require(actor,school,"audit.events.read");
-        if(!from.isBefore(to)||Duration.between(from,to).compareTo(Duration.ofDays(31))>0)
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        var cursor=SchoolAuditCursor.parse(after);
+        var window=SchoolAuditWindow.parse(from,to,after);
+        var cursor=window.cursor();
         var sql="""
             select id,action,occurred_at from audit_event
             where school_id=:school and occurred_at>=:from and occurred_at<:to
             """+(prefix==null?"":" and starts_with(action,:prefix)")
              +(cursor==null?"":" and (occurred_at,id)<(:afterTime,:afterId)")+" order by occurred_at desc,id desc limit :limit";
-        var query=db.sql(sql).param("school",school).param("from",from).param("to",to).param("limit",limit);
+        var query=db.sql(sql).param("school",school).param("from",window.from()).param("to",window.to()).param("limit",limit);
         if(prefix!=null) query.param("prefix",prefix);
         if(cursor!=null) query.param("afterTime",cursor.time()).param("afterId",cursor.id());
         return query.query((r,n)->{

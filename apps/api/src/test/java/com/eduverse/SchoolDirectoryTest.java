@@ -3659,6 +3659,10 @@ class SchoolDirectoryTest {
             mvc.perform(get(origin+query).with(reader).param("after",cursor)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].action").value("qa.audit.created"));
             mvc.perform(get(origin+query).with(reader).param("after","invalid--token")).andExpect(status().isBadRequest());
+            mvc.perform(get(origin).with(reader).param("from","2025-04-02T09:00:00Z")
+                .param("to","2025-04-03T00:00:00Z").param("after",cursor)).andExpect(status().isBadRequest());
+            mvc.perform(get(origin).with(reader).param("from","2025-04-01T00:00:00.000000001Z")
+                .param("to","2025-04-03T00:00:00Z")).andExpect(status().isBadRequest());
             mvc.perform(get(origin+"?from=2025-01-01T00:00:00Z&to=2025-04-03T00:00:00Z").with(reader))
                 .andExpect(status().isBadRequest());
             mvc.perform(get(origin+query).with(outsider)).andExpect(status().isForbidden());

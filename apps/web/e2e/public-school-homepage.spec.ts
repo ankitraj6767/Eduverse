@@ -13,6 +13,11 @@ test('anonymous published homepage preserves reviewed block order and only inclu
     const response=await page.goto(root+'?preview=draft');
     expect(response?.status()).toBe(200);
     expect(response?.headers()['cache-control']).toContain('no-store');
+    const canonical = 'https://schools.example.test' + root;
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', canonical);
+    const sitemap = await request.get('/schools/sitemap.xml?school=homepage-example');
+    expect(sitemap.ok()).toBe(true);
+    expect(await sitemap.text()).toContain('<loc>' + canonical + '</loc>');
     const main=page.getByRole('main');
     await expect(main.getByRole('heading',{level:1})).toHaveText('Homepage Example School');
     await expect(main.getByRole('heading',{level:2})).toHaveText([
@@ -67,6 +72,8 @@ test('unlisted branding is not bypassable and failed CMS reads do not pretend co
   try {
     expect((await set('unlisted')).ok()).toBe(true);
     expect((await page.goto(root))?.status()).toBe(404);
+    await expect(page.locator('link[rel="canonical"]')).toHaveCount(0);
+    expect((await request.get('/schools/sitemap.xml?school=homepage-example')).status()).toBe(404);
     expect(await (await request.get(fixture)).json()).not.toContainEqual({resource:'homepage',credential:false});
     expect((await set('failure')).ok()).toBe(true);
     await page.goto(root);

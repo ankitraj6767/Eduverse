@@ -22,6 +22,7 @@ export default defineConfig({
       timeout: 180_000,
       env: {
         EDUVERSE_WEB_ORIGIN: baseURL, EDUVERSE_API_ORIGIN: api,
+        EDUVERSE_PUBLIC_WEB_ORIGIN: 'https://schools.example.test',
         EDUVERSE_ALLOW_LOCAL_HTTP: '1', EDUVERSE_OIDC_ISSUER: api,
         EDUVERSE_OIDC_CLIENT_ID: 'fixture', EDUVERSE_OIDC_CLIENT_SECRET: 'non-secret-test-value',
         EDUVERSE_SESSION_KEY: Buffer.alloc(32, 93).toString('base64url'),

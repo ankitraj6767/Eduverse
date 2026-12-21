@@ -3144,10 +3144,10 @@ paths:
       description: Minimal scoped school activity history. No staff identities, learner details, artifact URLs, or resource IDs are included.
       security: [{bearerAuth: []}]
       parameters:
-        - {in: query, name: from, required: true, schema: {type: string, format: date-time}}
-        - {in: query, name: to, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: from, required: true, description: 'Inclusive timestamp. Use UTC years 0001–9999 and exact microsecond precision or coarser.', schema: {type: string, format: date-time}}
+        - {in: query, name: to, required: true, description: 'Exclusive timestamp. Use the same date and precision constraints as from; the window is at most 31 days.', schema: {type: string, format: date-time}}
         - {in: query, name: prefix, schema: {type: string, pattern: '^[a-z][a-z0-9.-]{0,39}$'}}
-        - {in: query, name: after, schema: {type: string, maxLength: 128}}
+        - {in: query, name: after, description: 'Opaque cursor returned by the previous page of the same window.', schema: {type: string, minLength: 1, maxLength: 128}}
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
       responses:
         '200':

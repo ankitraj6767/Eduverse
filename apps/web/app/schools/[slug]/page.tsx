@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../lib/api';
+import { publicSchoolUrl } from '../../../lib/public-school-url';
 import { publishedForms } from '../../../lib/applicant-api';
 import { publishedHomepage } from '../../../lib/school-homepage-api';
 import { SCHOOL_ADMISSION_LIST_ID, SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
@@ -26,7 +27,12 @@ const loadSchool = cache(async (slug: string) => {
 });
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const school = await loadSchool((await params).slug);
-  return { title: school.displayName, description: 'The public school page for ' + school.displayName };
+  const canonical = publicSchoolUrl(school.slug);
+  return {
+    title: school.displayName,
+    description: 'The public school page for ' + school.displayName,
+    ...(canonical ? { alternates: { canonical } } : {}),
+  };
 }
 export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
