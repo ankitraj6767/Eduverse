@@ -9,14 +9,14 @@ import type { z } from 'zod';
 type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null };
 export { SCHOOL_ADMISSION_LIST_ID } from '../../lib/applicant-contracts';
 
-export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy }: {
+export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy, authoredLang }: {
   blocks: readonly SchoolHomepageBlock[];
   admissions?: Admissions;
   preview?: boolean;
   copy?: PublicSchoolCopy;
+  authoredLang?: '';
 }) {
   const labels = copy ?? publicSchoolCopy();
-  const authoredLang = copy?.lang === 'hi' ? '' : undefined;
   return <>{blocks.map((block) =>
     <section key={block.kind} className={styles.section} aria-labelledby={authoredLang !== undefined ? `school-block-${block.kind}` : undefined} aria-label={authoredLang === undefined ? block.heading : undefined}>
       <div className={styles.heading}>
@@ -33,14 +33,14 @@ export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy
           : <p className={styles.body} lang={authoredLang}>{block.body}</p>}
         {block.kind === 'ADMISSIONS' && (preview
           ? <p className={styles.note}>Live application links are not included in this private preview.</p>
-          : admissions && <SchoolAdmissionLinks {...admissions} copy={copy} showEmpty/>)}
+          : admissions && <SchoolAdmissionLinks {...admissions} copy={copy} authoredLang={authoredLang} showEmpty/>)}
       </div>
     </section>
   )}</>;
 }
 
-export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogueLink = true,copy = publicSchoolCopy()}: Admissions &
-    {showEmpty?: boolean; showCatalogueLink?: boolean; copy?: PublicSchoolCopy}) {
+export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogueLink = true,copy = publicSchoolCopy(),authoredLang}: Admissions &
+    {showEmpty?: boolean; showCatalogueLink?: boolean; copy?: PublicSchoolCopy; authoredLang?: ''}) {
   const school = slugSchema.safeParse(slug);
   if (!school.success) return null;
   if (forms === null) return <p className={styles.note} role="status">{copy.admissionUnavailable}</p>;
@@ -56,7 +56,7 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogue
   const showCodes = new Set(names).size < names.length;
   return <><ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label={copy.open} role="list" tabIndex={-1}>
     {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
-      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{copy.lang === 'hi' ? <span lang="">{title}</span> : title}{showCodes ? copy.formCode(formKey) : null}</a>
+      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{authoredLang !== undefined ? <span lang={authoredLang}>{title}</span> : title}{showCodes ? copy.formCode(formKey) : null}</a>
     </li>)}
   </ul>{forms.length === 100 && showCatalogueLink &&
     <p><a className="text-link" href={'/schools/' + school.data + '/admission-forms'}>{copy.catalogue}</a></p>}</>;

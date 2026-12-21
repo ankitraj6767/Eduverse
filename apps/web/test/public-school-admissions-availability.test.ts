@@ -82,13 +82,15 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
   }
 
   const route = load(resolve(web,'app/schools/[slug]/page.tsx')) as {
-    default:(props: {params:Promise<{slug:string}>}) => Promise<ReactNode>;
+    default:(props: {params:Promise<{slug:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>}) => Promise<ReactNode>;
     generateMetadata:(props: {params:Promise<{slug:string}>}) => Promise<Record<string, unknown>>;
   };
   return {
     received,
     metadata(slug = brand.slug) { return route.generateMetadata({params:Promise.resolve({slug})}); },
-    async render(slug = brand.slug) { return renderToStaticMarkup(await route.default({params:Promise.resolve({slug})})); },
+    async render(slug = brand.slug, query:Record<string,string|string[]|undefined> = {}) {
+      return renderToStaticMarkup(await route.default({params:Promise.resolve({slug}),searchParams:Promise.resolve(query)}));
+    },
     async renderPage(query:Record<string,string|string[]> = {}) {
       const page=load(resolve(web,'app/schools/[slug]/admission-forms/page.tsx')) as {
         default:(props:{params:Promise<{slug:string}>;searchParams:Promise<typeof query>})=>Promise<ReactNode>;
@@ -331,4 +333,25 @@ test('localized outage stays unavailable rather than advertising a form or sayin
   assert.match(html, /role="status">ऑनलाइन आवेदन अभी उपलब्ध नहीं हैं।/);
   assert.doesNotMatch(html, /Grade one application|कोई ऑनलाइन आवेदन फ़ॉर्म खुला नहीं है/);
   assert.doesNotMatch(html, /href="#school-open-applications"/);
+});
+
+test('only Hindi-configured schools can switch via a single exact language option', async () => {
+  const school = fixture({brand:{...brand,locale:'hi-IN'},origin:'https://schools.example.test'});
+  const english = await school.render(brand.slug,{language:'en',preview:'private-token'});
+  assert.match(english,/class="page-shell" lang="en"/);
+  assert.match(english,/<nav class="workspace-tools" aria-label="Homepage language">/);
+  assert.match(english,/href="\/schools\/orchard-school" lang="hi">हिन्दी<\/a>/);
+  assert.match(english,/href="\/schools\/orchard-school\?language=en" lang="en" aria-current="true">English<\/a>/);
+  assert.match(english,/<span lang="">Grade one application<\/span>/);
+  assert.doesNotMatch(english,/private-token|स्कूल का आधिकारिक पृष्ठ/);
+  const metadata = await school.metadata();
+  assert.deepEqual(metadata.alternates,{canonical:'https://schools.example.test/schools/orchard-school'});
+  for (const language of ['EN','hi','', ['en','en'], ['en','hi']]) {
+    const html = await school.render(brand.slug,{language});
+    assert.match(html,/class="page-shell" lang="hi"/);
+    assert.match(html,/lang="hi" aria-current="true">हिन्दी<\/a>/);
+  }
+  const unsupported = await fixture({brand:{...brand,locale:'fr-FR'}}).render(brand.slug,{language:'en'});
+  assert.match(unsupported,/class="page-shell" lang="en"/);
+  assert.doesNotMatch(unsupported,/Homepage language|\?language=en/);
 });

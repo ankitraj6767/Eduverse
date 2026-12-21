@@ -1,4 +1,4 @@
-import { publicSchoolCopy } from '../../../lib/public-school-language';
+import { publicHomepageLanguage, publicSchoolCopy } from '../../../lib/public-school-language';
 import { cache } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -14,7 +14,10 @@ import { SchoolBrandArtwork, SchoolBrandDetails, SchoolWordmark, schoolBrandStyl
 
 export const dynamic = 'force-dynamic';
 
-type Props = { params: Promise<{ slug: string }> };
+type Props = {
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
 const loadSchool = cache(async (slug: string) => {
   if (!slugSchema.safeParse(slug).success) notFound();
   try {
@@ -26,7 +29,7 @@ const loadSchool = cache(async (slug: string) => {
     throw error;
   }
 });
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params }: Pick<Props, 'params'>): Promise<Metadata> {
   const school = await loadSchool((await params).slug);
   const canonical = publicSchoolUrl(school.slug);
   return {
@@ -35,10 +38,11 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     ...(canonical ? { alternates: { canonical } } : {}),
   };
 }
-export default async function SchoolPage({ params }: Props) {
+export default async function SchoolPage({ params, searchParams }: Props) {
   const school = await loadSchool((await params).slug);
-  const copy = publicSchoolCopy(school.locale);
-  const authoredLang = copy.lang === 'hi' ? '' : undefined;
+  const { canSwitch, copy } = publicHomepageLanguage(school.locale, (await searchParams).language);
+  const schoolPath = '/schools/' + school.slug;
+  const authoredLang = canSwitch ? '' : undefined;
   const [admissions, homepage] = await Promise.all([
     publishedForms(school.slug).catch((error: unknown) => {
       if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
@@ -54,7 +58,7 @@ export default async function SchoolPage({ params }: Props) {
   const hasOpenApplications = (admissions?.length ?? 0) > 0;
   return <div className="page-shell" lang={copy.lang} style={schoolBrandStyle(school.brandColor)}>
     <header className="masthead">
-      <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><SchoolWordmark name={school.displayName} nameLanguage={authoredLang} /></Link>
+      <Link className="wordmark school-wordmark" href={schoolPath}><SchoolWordmark name={school.displayName} nameLanguage={authoredLang} /></Link>
       <Link className="text-link" href="/workspace">{copy.workspace} <span aria-hidden="true">↗</span></Link>
     </header>
     <main id="content" tabIndex={-1}>
@@ -63,6 +67,10 @@ export default async function SchoolPage({ params }: Props) {
           <p className="eyebrow">{copy.official}</p>
           <h1 id="school-title" lang={authoredLang}>{school.displayName}</h1>
           <p className="lead">{copy.welcome}</p>
+          {canSwitch && <nav className="workspace-tools" aria-label={copy.languageOptions}>
+            <Link className="text-link" href={schoolPath} lang="hi" aria-current={copy.lang === 'hi' ? 'true' : undefined}>हिन्दी</Link>
+            <Link className="text-link" href={schoolPath + '?language=en'} lang="en" aria-current={copy.lang === 'en' ? 'true' : undefined}>English</Link>
+          </nav>}
           <nav className="workspace-tools" aria-label={copy.actions}>
             {hasOpenApplications ? <a href={'#' + SCHOOL_ADMISSION_LIST_ID} className="button">{copy.viewApplications} <span aria-hidden="true">↓</span></a> : null}
             <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>{copy.openWorkspace} <span aria-hidden="true">→</span></Link>
@@ -72,10 +80,10 @@ export default async function SchoolPage({ params }: Props) {
       </section>
       {homepage === null
         ? <p role="status">{copy.unavailable}</p>
-        : <SchoolHomepageBlocks blocks={homepage} copy={copy} admissions={{slug:school.slug,forms:admissions}}/>}
+        : <SchoolHomepageBlocks blocks={homepage} copy={copy} authoredLang={authoredLang} admissions={{slug:school.slug,forms:admissions}}/>}
       {!hasAdmissionsBlock && (admissions === null || admissions.length > 0) && <section className="school-information" aria-labelledby="school-admissions">
         <div><p className="eyebrow">{copy.admission}</p><h2 id="school-admissions">{admissions === null ? copy.online : copy.open}</h2></div>
-        <SchoolAdmissionLinks slug={school.slug} forms={admissions} copy={copy}/>
+        <SchoolAdmissionLinks slug={school.slug} forms={admissions} copy={copy} authoredLang={authoredLang}/>
       </section>}
       <section className="school-information" aria-labelledby="school-info">
         <div><p className="eyebrow">{copy.information}</p><h2 id="school-info">{copy.details}</h2></div>

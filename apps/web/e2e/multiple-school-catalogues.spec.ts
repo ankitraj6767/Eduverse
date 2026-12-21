@@ -99,3 +99,42 @@ test('three anonymous school catalogues keep branding and exact forms separate a
     await set('open');
   }
 });
+
+test('Hindi homepage visitors can switch locale without changing school routes or canonical URL', async ({page,request}) => {
+  test.setTimeout(120_000);
+  expect((await request.post(fixture,{data:{state:'open'}})).ok()).toBe(true);
+  try {
+    await page.goto(river + '?preview=unused');
+    const shell = page.locator('.page-shell');
+    const canonical = page.locator('link[rel="canonical"]');
+    const canonicalUrl = 'https://schools.example.test' + river;
+    const english = page.getByRole('link',{name:'English',exact:true});
+    const hindi = page.getByRole('link',{name:'हिन्दी',exact:true});
+    await expect(shell).toHaveAttribute('lang','hi');
+    await expect(canonical).toHaveAttribute('href',canonicalUrl);
+    await expect(hindi).toHaveAttribute('aria-current','true');
+    await expect(english).toHaveAttribute('lang','en');
+    await expect(english).toHaveAttribute('href',river+'?language=en');
+    await english.click();
+    await expect(page).toHaveURL(river+'?language=en');
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(english).toHaveAttribute('aria-current','true');
+    await expect(hindi).toHaveAttribute('lang','hi');
+    await expect(canonical).toHaveAttribute('href',canonicalUrl);
+    await expect(page.getByRole('link',{name:'Primary intake',exact:true})).toHaveAttribute('href',river+'/apply/new-intake');
+    await hindi.click();
+    await expect(page).toHaveURL(river);
+    await expect(shell).toHaveAttribute('lang','hi');
+    await page.goto(river+'?language=en&language=en');
+    await expect(shell).toHaveAttribute('lang','hi');
+    await page.goto(sky+'?language=en');
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(english).toHaveCount(0);
+    await expect(hindi).toHaveCount(0);
+    expect((await request.post(fixture,{data:{state:'unlisted'}})).ok()).toBe(true);
+    expect((await page.goto(sky+'?language=en'))?.status()).toBe(404);
+    await expect(canonical).toHaveCount(0);
+  } finally {
+    await request.post(fixture,{data:{state:'open'}});
+  }
+});

@@ -3,6 +3,7 @@
 const english = {
   lang: 'en',
   workspace: 'School workspace',
+  languageOptions: 'Homepage language',
   official: 'Official school page',
   welcome: 'Welcome to our school’s home on Eduverse. Staff and families with school access can sign in to the workspace.',
   actions: 'School actions',
@@ -28,6 +29,7 @@ const english = {
 const hindi: typeof english = {
   lang: 'hi',
   workspace: 'स्कूल कार्यक्षेत्र',
+  languageOptions: 'मुखपृष्ठ की भाषा',
   official: 'स्कूल का आधिकारिक पृष्ठ',
   welcome: 'Eduverse पर हमारे स्कूल के पृष्ठ में आपका स्वागत है। अधिकृत कर्मचारी और परिवार कार्यक्षेत्र में साइन इन कर सकते हैं।',
   actions: 'स्कूल के विकल्प',
@@ -53,4 +55,11 @@ const hindi: typeof english = {
 export type PublicSchoolCopy = typeof english;
 export function publicSchoolCopy(locale = 'en'): PublicSchoolCopy {
   return locale.split('-')[0]?.toLowerCase() === 'hi' ? hindi : english;
+}
+
+// Only the published Hindi configuration offers a homepage alternative.
+export function publicHomepageLanguage(locale: string, requested: string | string[] | undefined) {
+  const defaultCopy = publicSchoolCopy(locale);
+  const canSwitch = defaultCopy.lang === 'hi';
+  return { canSwitch, copy: canSwitch && requested === 'en' ? english : defaultCopy };
 }
