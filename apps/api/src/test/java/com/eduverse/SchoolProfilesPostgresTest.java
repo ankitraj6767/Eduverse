@@ -2,6 +2,8 @@ package com.eduverse;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.ArrayList;
@@ -12,7 +14,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -21,6 +26,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -31,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
-@AutoConfigureMockMvc
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @Import(SchoolProfilesPostgresTest.ClaimsOnly.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class SchoolProfilesPostgresTest {
@@ -52,14 +58,25 @@ class SchoolProfilesPostgresTest {
         new Profile(3,"grove","#2B674A","Asia/Kolkata","en-IN",Map.of("transport",false,"hostel",false,"exams",false)));
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
+    @Value("${eduverse.qa.profile.signed:false}") boolean signed;
+    @Value("${eduverse.qa.profile.token.file:}") String tokenFile;
+    private JsonNode bearerFixture;
+
 
     @TestConfiguration(proxyBeanMethods=false)
     static class ClaimsOnly {
-        @Bean JwtDecoder decoder(){return token->{throw new JwtException("Use dedicated synthetic request claims");};}
+        @Bean
+        @ConditionalOnProperty(name="eduverse.qa.profile.signed",havingValue="false",matchIfMissing=true)
+        JwtDecoder decoder(){return token->{throw new JwtException("Use dedicated synthetic request claims");};}
     }
 
     @Test
     void threeProfilesIsolateMembershipModulesAndLearnersInOneApplication()throws Exception{
+        loadSignedFixture();
+        mvc.perform(get("/api/v1/me/schools")).andExpect(status().isUnauthorized());
+        if(signed)
+            mvc.perform(get("/api/v1/me/schools").header("Authorization","Bearer synthetic-invalid"))
+                .andExpect(status().isUnauthorized());
         try(var db=owner()){
             db.setAutoCommit(false);
             for(var p:PROFILES) seed(db,p);
@@ -67,7 +84,7 @@ class SchoolProfilesPostgresTest {
         }
 
         for(var p:PROFILES){
-            var actor=jwt().jwt(t->t.subject(p.actor()));
+            var actor=identity(p);
             mvc.perform(get("/api/v1/public/schools/"+p.slug())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.slug").value(p.slug())).andExpect(jsonPath("$.brandColor").value(p.color()))
                 .andExpect(jsonPath("$.timezone").value(p.timezone())).andExpect(jsonPath("$.locale").value(p.locale()));
@@ -89,7 +106,7 @@ class SchoolProfilesPostgresTest {
         verifyFeeSchedules();
         verifyInternationalCampuses();
         var river=PROFILES.getFirst();
-        var actor=jwt().jwt(t->t.subject(river.actor()));
+        var actor=identity(river);
         mvc.perform(put(river.route()+"/modules/exams").with(actor).contentType(MediaType.APPLICATION_JSON)
             .content("{\"enabled\":false,\"expectedRevision\":1}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.key").value("exams")).andExpect(jsonPath("$.revision").value(2))
@@ -104,7 +121,7 @@ class SchoolProfilesPostgresTest {
             try(var rows=audit.executeQuery()){
                 assertThat(rows.next()).isTrue();
                 assertThat(rows.getObject("school_id",UUID.class)).isEqualTo(river.school());
-                assertThat(rows.getString("actor_subject")).isEqualTo(river.actor());
+                assertThat(rows.getString("actor_subject")).isEqualTo(subject(river));
                 assertThat(rows.getString("action")).isEqualTo("school.module.exams.disabled");
                 assertThat(rows.next()).isFalse();
             }
@@ -113,7 +130,7 @@ class SchoolProfilesPostgresTest {
 
     private void verifyInternationalCampuses()throws Exception {
         var sky=PROFILES.get(1);
-        var admin=jwt().jwt(t->t.subject(sky.actor()));
+        var admin=identity(sky);
         String catalogue=sky.route()+"/campuses";
         var campuses=new LinkedHashMap<String,String>();
         for(var code:List.of("SKY_NORTH","SKY_SOUTH")){
@@ -130,7 +147,7 @@ class SchoolProfilesPostgresTest {
         }
         for(var peer:PROFILES){
             if(peer==sky)continue;
-            var foreign=jwt().jwt(t->t.subject(peer.actor()));
+            var foreign=identity(peer);
             mvc.perform(get(peer.route()+"/campuses").with(foreign)).andExpect(status().isForbidden());
             mvc.perform(post(peer.route()+"/campuses").with(foreign).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"code\":\"NOPE\",\"label\":\"Synthetic blocked campus\"}")).andExpect(status().isForbidden());
@@ -147,7 +164,7 @@ class SchoolProfilesPostgresTest {
             try(var rows=audit.executeQuery()){
                 while(rows.next()){
                     assertThat(rows.getObject("school_id",UUID.class)).isEqualTo(sky.school());
-                    assertThat(rows.getString("actor_subject")).isEqualTo(sky.actor());
+                    assertThat(rows.getString("actor_subject")).isEqualTo(subject(sky));
                     created.add(rows.getObject("resource_id",UUID.class).toString());
                 }
             }
@@ -177,7 +194,7 @@ class SchoolProfilesPostgresTest {
         for(int i=0;i<PROFILES.size();i++){
             var profile=PROFILES.get(i);
             var schedule=schedules.get(i);
-            var actor=jwt().jwt(t->t.subject(profile.actor()));
+            var actor=identity(profile);
             var lines=new ArrayList<Map<String,Object>>();
             for(var due:schedule.dueDates())
                 lines.add(Map.of("label","Synthetic installment","amountMinor",schedule.installmentMinor(),"dueOn",due));
@@ -192,7 +209,7 @@ class SchoolProfilesPostgresTest {
         for(int i=0;i<PROFILES.size();i++){
             var profile=PROFILES.get(i);
             var schedule=schedules.get(i);
-            var actor=jwt().jwt(t->t.subject(profile.actor()));
+            var actor=identity(profile);
             var plans=profile.route()+"/fee-plans";
             mvc.perform(get(plans).with(actor)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -216,7 +233,7 @@ class SchoolProfilesPostgresTest {
     }
 
     private void assertModules(Profile p,Map<String,Boolean> expected,int examRevision)throws Exception{
-        var result=mvc.perform(get(p.route()+"/modules").with(jwt().jwt(t->t.subject(p.actor()))))
+        var result=mvc.perform(get(p.route()+"/modules").with(identity(p)))
             .andExpect(status().isOk()).andReturn();
         JsonNode entries=json.readTree(result.getResponse().getContentAsByteArray());
         for(var entry:expected.entrySet()){
@@ -230,14 +247,46 @@ class SchoolProfilesPostgresTest {
         }
     }
 
+    private void loadSignedFixture()throws Exception{
+        String requested=System.getenv("EDUVERSE_QA_PROFILE_SIGNED");
+        if(requested!=null&&(!List.of("true","false").contains(requested)||Boolean.parseBoolean(requested)!=signed))
+            throw new IllegalStateException("Signed profile request and Spring mode do not match");
+        if(!signed){
+            if(!tokenFile.isEmpty())throw new IllegalStateException("Bearer profile fixture requires signed mode");
+            return;
+        }
+        if(tokenFile.isBlank())throw new IllegalStateException("Signed profile fixture is absent");
+        try(var input=Files.newInputStream(Path.of(tokenFile))){
+            bearerFixture=json.readTree(input);
+            if(!bearerFixture.isObject()||bearerFixture.size()!=PROFILES.size()
+                ||PROFILES.stream().anyMatch(profile->!bearerFixture.path(profile.key()).isTextual()
+                    ||!bearerFixture.path(profile.key()).asText().matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")))
+                throw new IllegalStateException("Invalid fixture shape");
+        }catch(Exception rejected){
+            throw new IllegalStateException("Signed profile fixture is missing or invalid");
+        }
+    }
+
+    private String subject(Profile profile){
+        return signed?new UUID(0xd15c201000004000L,0x8000000000000080L+profile.n()).toString():profile.actor();
+    }
+
+    private RequestPostProcessor identity(Profile profile){
+        if(!signed)return jwt().jwt(t->t.subject(subject(profile)));
+        return request->{
+            request.addHeader("Authorization","Bearer "+bearerFixture.path(profile.key()).asText());
+            return request;
+        };
+    }
+
     private static Connection owner()throws Exception{
         return DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),
             System.getenv("EDU_MIGRATION_PASSWORD"));
     }
-    private static void seed(Connection db,Profile p)throws Exception{
+    private void seed(Connection db,Profile p)throws Exception{
         execute(db,"insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values (?,?,?,?,?,?,true)",
             p.school(),p.slug(),p.name(),p.color(),p.timezone(),p.locale());
-        execute(db,"insert into school_membership(school_id,subject) values (?,?)",p.school(),p.actor());
+        execute(db,"insert into school_membership(school_id,subject) values (?,?)",p.school(),subject(p));
         var role=new UUID(0xd15c201000004000L,0x8000000000000050L+p.n());
         execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic profile recorder')",p.school(),role);
         for(var perm:List.of("schools.modules.manage","students.read","fees.manage","fees.read"))
@@ -245,7 +294,7 @@ class SchoolProfilesPostgresTest {
         if(p.n()==2)
             for(var perm:List.of("campuses.directory.read","campuses.directory.manage"))
                 execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),role,perm);
-        execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),p.actor(),role);
+        execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),subject(p),role);
         execute(db,"insert into student(school_id,id,student_number,display_name) values (?,?,?,?)",
             p.school(),p.learner(),SHARED_LOCAL_NUMBER,p.learnerName());
         execute(db,"insert into academic_year(school_id,id,label,starts_on,ends_on) values (?,?,?,date '2031-01-01',date '2031-12-31')",
