@@ -25,7 +25,11 @@ test('three anonymous school catalogues keep branding and exact forms separate a
       await expect(page.getByRole('heading',{level:1})).toHaveText(name);
       await expect(page.locator('.page-shell')).toHaveCSS('--school-color',color);
       await expect(page.getByText(locale,{exact:true})).toBeVisible();
-      const list=page.getByRole('list',{name:'Open applications',exact:true});
+      const hindi = root === river;
+      await expect(page.locator('.page-shell')).toHaveAttribute('lang', hindi ? 'hi' : 'en');
+      await expect(page.getByText(hindi ? 'स्कूल का आधिकारिक पृष्ठ' : 'Official school page',{exact:true})).toBeVisible();
+      await expect(page.getByText(hindi ? 'Official school page' : 'स्कूल का आधिकारिक पृष्ठ',{exact:true})).toHaveCount(0);
+      const list=page.getByRole('list',{name:hindi ? 'खुले आवेदन' : 'Open applications',exact:true});
       await expect(list.getByRole('link')).toHaveCount(root===sky ? 2 : 1);
       for (const link of await list.getByRole('link').all())
         expect(await link.getAttribute('href')).toMatch(new RegExp('^'+root+'/apply/[a-z0-9-]+$'));

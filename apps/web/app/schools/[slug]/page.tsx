@@ -1,3 +1,4 @@
+import { publicSchoolCopy } from '../../../lib/public-school-language';
 import { cache } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -30,12 +31,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const canonical = publicSchoolUrl(school.slug);
   return {
     title: school.displayName,
-    description: 'The public school page for ' + school.displayName,
+    description: publicSchoolCopy(school.locale).description(school.displayName),
     ...(canonical ? { alternates: { canonical } } : {}),
   };
 }
 export default async function SchoolPage({ params }: Props) {
   const school = await loadSchool((await params).slug);
+  const copy = publicSchoolCopy(school.locale);
+  const authoredLang = copy.lang === 'hi' ? '' : undefined;
   const [admissions, homepage] = await Promise.all([
     publishedForms(school.slug).catch((error: unknown) => {
       if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
@@ -49,36 +52,36 @@ export default async function SchoolPage({ params }: Props) {
   ]);
   const hasAdmissionsBlock = homepage?.some((block) => block.kind === 'ADMISSIONS');
   const hasOpenApplications = (admissions?.length ?? 0) > 0;
-  return <div className="page-shell" style={schoolBrandStyle(school.brandColor)}>
+  return <div className="page-shell" lang={copy.lang} style={schoolBrandStyle(school.brandColor)}>
     <header className="masthead">
-      <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><SchoolWordmark name={school.displayName} /></Link>
-      <Link className="text-link" href="/workspace">School workspace <span aria-hidden="true">↗</span></Link>
+      <Link className="wordmark school-wordmark" href={'/schools/' + school.slug}><SchoolWordmark name={school.displayName} nameLanguage={authoredLang} /></Link>
+      <Link className="text-link" href="/workspace">{copy.workspace} <span aria-hidden="true">↗</span></Link>
     </header>
     <main id="content" tabIndex={-1}>
       <section className="home-grid school-hero" aria-labelledby="school-title">
         <div className="hero-copy">
-          <p className="eyebrow">Official school page</p>
-          <h1 id="school-title">{school.displayName}</h1>
-          <p className="lead">Welcome to our school’s home on Eduverse. Staff and families with school access can sign in to the workspace.</p>
-          <nav className="workspace-tools" aria-label="School actions">
-            {hasOpenApplications ? <a href={'#' + SCHOOL_ADMISSION_LIST_ID} className="button">View open applications <span aria-hidden="true">↓</span></a> : null}
-            <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>Open school workspace <span aria-hidden="true">→</span></Link>
+          <p className="eyebrow">{copy.official}</p>
+          <h1 id="school-title" lang={authoredLang}>{school.displayName}</h1>
+          <p className="lead">{copy.welcome}</p>
+          <nav className="workspace-tools" aria-label={copy.actions}>
+            {hasOpenApplications ? <a href={'#' + SCHOOL_ADMISSION_LIST_ID} className="button">{copy.viewApplications} <span aria-hidden="true">↓</span></a> : null}
+            <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>{copy.openWorkspace} <span aria-hidden="true">→</span></Link>
           </nav>
         </div>
-        <SchoolBrandArtwork name={school.displayName} />
+        <SchoolBrandArtwork name={school.displayName} nameLanguage={authoredLang} />
       </section>
       {homepage === null
-        ? <p role="status">School website content is temporarily unavailable.</p>
-        : <SchoolHomepageBlocks blocks={homepage} admissions={{slug:school.slug,forms:admissions}}/>}
+        ? <p role="status">{copy.unavailable}</p>
+        : <SchoolHomepageBlocks blocks={homepage} copy={copy} admissions={{slug:school.slug,forms:admissions}}/>}
       {!hasAdmissionsBlock && (admissions === null || admissions.length > 0) && <section className="school-information" aria-labelledby="school-admissions">
-        <div><p className="eyebrow">Admissions</p><h2 id="school-admissions">{admissions === null ? 'Online applications' : 'Open applications'}</h2></div>
-        <SchoolAdmissionLinks slug={school.slug} forms={admissions}/>
+        <div><p className="eyebrow">{copy.admission}</p><h2 id="school-admissions">{admissions === null ? copy.online : copy.open}</h2></div>
+        <SchoolAdmissionLinks slug={school.slug} forms={admissions} copy={copy}/>
       </section>}
       <section className="school-information" aria-labelledby="school-info">
-        <div><p className="eyebrow">School information</p><h2 id="school-info">Local details</h2></div>
-        <SchoolBrandDetails timezone={school.timezone} locale={school.locale} />
+        <div><p className="eyebrow">{copy.information}</p><h2 id="school-info">{copy.details}</h2></div>
+        <SchoolBrandDetails timezone={school.timezone} locale={school.locale} copy={copy} />
       </section>
     </main>
-    <footer className="footer"><Link className="wordmark footermark" href="/"><EduverseMark />Powered by Eduverse</Link><span>{school.displayName}</span></footer>
+    <footer className="footer"><Link className="wordmark footermark" href="/"><EduverseMark />{copy.powered}</Link><span lang={authoredLang}>{school.displayName}</span></footer>
   </div>;
 }

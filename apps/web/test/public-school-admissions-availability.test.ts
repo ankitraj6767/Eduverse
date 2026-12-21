@@ -303,3 +303,32 @@ test('missing or mismatched branding cannot produce public canonical metadata', 
   await assert.rejects(fixture({origin,brand:404}).metadata(), (error: unknown) => error === notFound);
   await assert.rejects(fixture({origin,brand:{...brand,slug:'other-school'}}).metadata(), /Brand identifier mismatch/);
 });
+
+test('the same homepage uses school locale for chrome without translating authored content', async () => {
+  const hindi = fixture({brand:{...brand, locale:'hi-IN'}, origin:'https://schools.example.test'});
+  const html = await hindi.render();
+  assert.match(html, /class="page-shell" lang="hi"/);
+  assert.match(html, /स्कूल का आधिकारिक पृष्ठ/);
+  assert.match(html, /aria-label="खुले आवेदन"/);
+  assert.match(html, /<span lang="">Grade one application<\/span>/);
+  assert.match(html, /<h2 id="school-block-ABOUT" lang="">About Orchard<\/h2>/);
+  assert.match(html, /A fictional local school/);
+  assert.match(html, /href="\/schools\/orchard-school\/apply\/first-grade"/);
+  const metadata = await hindi.metadata();
+  assert.equal(metadata.description, 'Orchard School का सार्वजनिक स्कूल पृष्ठ');
+  assert.deepEqual(metadata.alternates, {canonical:'https://schools.example.test/schools/orchard-school'});
+
+  const fallback = await fixture({brand:{...brand, locale:'fr-FR'}}).render();
+  assert.match(fallback, /class="page-shell" lang="en"/);
+  assert.match(fallback, /Official school page/);
+  assert.match(fallback, /aria-label="Open applications"/);
+  assert.doesNotMatch(fallback, /स्कूल|खुले आवेदन/);
+});
+
+test('localized outage stays unavailable rather than advertising a form or saying none are open', async () => {
+  const html = await fixture({brand:{...brand,locale:'hi-IN'},admission:503,homepage:503}).render();
+  assert.match(html, /role="status">स्कूल की वेबसाइट की सामग्री अभी उपलब्ध नहीं है।/);
+  assert.match(html, /role="status">ऑनलाइन आवेदन अभी उपलब्ध नहीं हैं।/);
+  assert.doesNotMatch(html, /Grade one application|कोई ऑनलाइन आवेदन फ़ॉर्म खुला नहीं है/);
+  assert.doesNotMatch(html, /href="#school-open-applications"/);
+});
