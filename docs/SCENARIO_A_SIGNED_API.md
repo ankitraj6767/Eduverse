@@ -29,13 +29,13 @@ python3 scripts/qa/run-signed-school-profiles.py "$REVIEWED_KEYCLOAK_DIR" mvn -B
 ```
 
 The runner copies the verified distribution to private scratch, imports a
-new realm with three isolated test users and random credentials, binds
+new realm with three school-scoped test authors and a separate Sky reviewer, all with random credentials. It binds
 only to loopback, and never prints tokens. It stops its own Keycloak
 process and removes the realm, credentials and bearers on exit. Direct
 password grants are used **only** to acquire synthetic test tokens in
 this local runner; this does not prescribe or test a deployed login flow.
 Do not point the lane at a production or shared database. An opted-in run
-without all three fixture bearers fails, rather than substituting injected
+without all four fixture bearers fails, rather than substituting injected
 claims. The ordinary Maven test remains claims-only unless explicitly
 opted in.
 
@@ -47,11 +47,15 @@ Three Keycloak identities establish exact school memberships; the
 acceptance also checks no-bearer/invalid-bearer denial, public branding,
 school-local students and module revisions, INR/GBP fee schedules,
 two International campus records, cross-school denials, and the precise
-persisted rows and successful audit subjects. Preserve the exact run SHA
+persisted rows and successful audit subjects. A configured, ordered private
+objective set is drafted for each school. The Sky author holds both grants
+but cannot publish their own draft; a separate publisher can, without
+altering the public school projection. The other two drafts stay private. Preserve the exact run SHA
 and test report without logging request headers, token contents or
 synthetic passwords.
 
 This is not a signed mobile or browser login, real provisioning, complete
 OIDC negative-family qualification, deployed TLS verification, recurring
-billing, curriculum localization, or preschool attendance/assessment.
+billing, official curriculum compliance, GPA conversion, curriculum
+localization, or preschool attendance/assessment.
 It does not close Scenario A or change production readiness.

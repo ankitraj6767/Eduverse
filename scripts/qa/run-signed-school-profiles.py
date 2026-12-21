@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 import uuid
 
 VERSION = "26.8.2"
-USERS = ("river", "sky", "grove")
+USERS = ("river", "sky", "grove", "curriculum-reviewer")
 REALM = "synthetic-school-profiles"
 CLIENT = "profile-fixture"
 AUDIENCE = "eduverse-api"
@@ -118,12 +118,12 @@ def run(keycloak, maven_args):
                                           "username": key, "password": passwords[key]}).encode()
                         tokens[key] = receive(issuer + "/protocol/openid-connect/token", data=data)["access_token"]
                 except (OSError, ValueError, KeyError):
-                    fail("Keycloak did not issue all three fixture bearers")
+                    fail("Keycloak did not issue all four fixture bearers")
                 token_file = private / "bearers.json"
                 token_file.write_text(json.dumps(tokens), encoding="utf-8")
                 env = dict(os.environ, EDU_OIDC_ISSUER=issuer, EDU_OIDC_AUDIENCE=AUDIENCE,
                            EDUVERSE_QA_PROFILE_SIGNED="true", EDUVERSE_QA_PROFILE_TOKEN_FILE=str(token_file))
-                print("Signed school profiles: Keycloak issued three disposable access tokens.", flush=True)
+                print("Signed school profiles: Keycloak issued four disposable access tokens.", flush=True)
                 report = repo / "apps/api/target/surefire-reports/TEST-com.eduverse.SchoolProfilesPostgresTest.xml"
                 started = time.time_ns()
                 subprocess.run(maven_args + ["-f", "apps/api/pom.xml", "-Dtest=SchoolProfilesPostgresTest",

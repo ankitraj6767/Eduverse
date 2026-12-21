@@ -49,8 +49,14 @@ class SchoolProfilesPostgresTest {
         String actor(){return "synthetic-qa-profile-"+key;}
         String name(){return "Synthetic "+key+" school";}
         String learnerName(){return "Synthetic "+key+" learner";}
+        UUID term(){return resource(0x100+n);}
+        UUID classroom(){return resource(0x110+n);}
+        UUID course(){return resource(0x120+n);}
+        String objectiveRoute(){return route()+"/academic-years/"+year()+"/terms/"+term()+"/classes/"+classroom()+"/subjects/"+course()+"/curriculum-objectives";}
         String route(){return "/api/v1/schools/"+school();}
     }
+    private static final String REVIEWER="curriculum-reviewer";
+    private static UUID resource(long low){return new UUID(0xd15c201000004000L,0x8000000000000000L+low);}
     private static final String SHARED_LOCAL_NUMBER="QA-PROFILE-1";
     private static final List<Profile> PROFILES=List.of(
         new Profile(1,"river","#245EA8","Asia/Kolkata","hi-IN",Map.of("transport",true,"hostel",false,"exams",true)),
@@ -105,6 +111,7 @@ class SchoolProfilesPostgresTest {
         }
         verifyFeeSchedules();
         verifyInternationalCampuses();
+        verifyConfiguredCurriculumObjectives();
         var river=PROFILES.getFirst();
         var actor=identity(river);
         mvc.perform(put(river.route()+"/modules/exams").with(actor).contentType(MediaType.APPLICATION_JSON)
@@ -183,6 +190,89 @@ class SchoolProfilesPostgresTest {
         }
     }
 
+    private void verifyConfiguredCurriculumObjectives()throws Exception{
+        var objectiveSets=List.of(
+            List.of("Compare equivalent fractions","Explain a calculation in two ways"),
+            List.of("Use evidence to explain a hypothesis","Discuss two interpretations of a result"),
+            List.of("Sort textured shapes","Describe a pattern during play"));
+        var expectedAudit=new ArrayList<List<String>>();
+        var snapshots=new LinkedHashMap<Profile,String>();
+        var publicBefore=new LinkedHashMap<Profile,String>();
+        for(var p:PROFILES){
+            var authored=objectiveSets.get(p.n()-1);
+            var author=identity(p);
+            String route=p.objectiveRoute();
+            publicBefore.put(p,mvc.perform(get("/api/v1/public/schools/"+p.slug()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            mvc.perform(get(route+"/context").with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.subjectLabel").value("Synthetic "+p.key()+" course"));
+            var command=json.writeValueAsString(Map.of("expectedRevision",0,"objectives",authored));
+            var saved=mvc.perform(put(route+"/draft").with(author).contentType(MediaType.APPLICATION_JSON).content(command))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1)).andReturn();
+            String snapshot=json.readTree(saved.getResponse().getContentAsByteArray()).path("snapshotId").asText();
+            assertThat(UUID.fromString(snapshot)).isNotNull();
+            snapshots.put(p,snapshot);
+            var draft=mvc.perform(get(route+"/draft").with(author)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.snapshotId").value(snapshot)).andExpect(jsonPath("$.canPublish").value(false)).andReturn();
+            assertThat(json.readTree(draft.getResponse().getContentAsByteArray()).get("objectives"))
+                .isEqualTo(json.valueToTree(authored));
+            mvc.perform(get(route+"/published").with(author)).andExpect(status().isNotFound());
+            mvc.perform(get(route+"/draft")).andExpect(status().isUnauthorized());
+            mvc.perform(get(route+"/published")).andExpect(status().isUnauthorized());
+            for(var peer:PROFILES){
+                if(peer==p)continue;
+                mvc.perform(get(peer.objectiveRoute()+"/draft").with(author)).andExpect(status().isForbidden());
+            }
+            expectedAudit.add(List.of(p.school().toString(),subject(p),"curriculum.objectives.drafted",snapshot));
+        }
+        var sky=PROFILES.get(1);
+        var author=identity(sky);
+        var reviewer=identity(REVIEWER,subject(REVIEWER,4));
+        String route=sky.objectiveRoute();
+        String publish=json.writeValueAsString(Map.of("expectedRevision",1,"snapshotId",snapshots.get(sky)));
+        mvc.perform(post(route+"/publish").with(author).contentType(MediaType.APPLICATION_JSON).content(publish))
+            .andExpect(status().isConflict());
+        mvc.perform(put(route+"/draft").with(reviewer).contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("expectedRevision",1,"objectives",objectiveSets.get(1)))))
+            .andExpect(status().isForbidden());
+        mvc.perform(get(route+"/draft").with(reviewer)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.canPublish").value(true));
+        for(var other:List.of(PROFILES.getFirst(),PROFILES.getLast())){
+            mvc.perform(post(other.objectiveRoute()+"/publish").with(reviewer).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().isForbidden());
+        }
+        mvc.perform(post(route+"/publish").with(reviewer).contentType(MediaType.APPLICATION_JSON).content(publish))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(2));
+        var published=mvc.perform(get(route+"/published").with(author)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.snapshotId").value(snapshots.get(sky))).andReturn();
+        assertThat(json.readTree(published.getResponse().getContentAsByteArray()).get("objectives"))
+            .isEqualTo(json.valueToTree(objectiveSets.get(1)));
+        mvc.perform(get(route+"/published").with(reviewer)).andExpect(status().isForbidden());
+        mvc.perform(get(route+"/published")).andExpect(status().isUnauthorized());
+        expectedAudit.add(List.of(sky.school().toString(),subject(REVIEWER,4),"curriculum.objectives.published",snapshots.get(sky)));
+        for(var p:PROFILES){
+            if(p!=sky){
+                mvc.perform(get(p.objectiveRoute()+"/published").with(identity(p))).andExpect(status().isNotFound());
+                mvc.perform(get(route+"/published").with(identity(p))).andExpect(status().isForbidden());
+            }
+            var publicAfter=mvc.perform(get("/api/v1/public/schools/"+p.slug()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            assertThat(publicAfter).isEqualTo(publicBefore.get(p));
+        }
+        try(var db=owner();var audit=db.prepareStatement("""
+            select school_id,actor_subject,action,resource_id from audit_event
+            where school_id in (?,?,?) and action like 'curriculum.objectives.%'
+            """)){
+            for(int i=0;i<PROFILES.size();i++)audit.setObject(i+1,PROFILES.get(i).school());
+            var recorded=new ArrayList<List<String>>();
+            try(var rows=audit.executeQuery()){
+                while(rows.next())recorded.add(List.of(rows.getString("school_id"),rows.getString("actor_subject"),
+                    rows.getString("action"),rows.getString("resource_id")));
+            }
+            assertThat(recorded).containsExactlyInAnyOrderElementsOf(expectedAudit);
+        }
+    }
+
     private record FeeSchedule(String currency,List<String> dueDates,long installmentMinor) {}
 
     private void verifyFeeSchedules()throws Exception{
@@ -258,9 +348,10 @@ class SchoolProfilesPostgresTest {
         if(tokenFile.isBlank())throw new IllegalStateException("Signed profile fixture is absent");
         try(var input=Files.newInputStream(Path.of(tokenFile))){
             bearerFixture=json.readTree(input);
-            if(!bearerFixture.isObject()||bearerFixture.size()!=PROFILES.size()
-                ||PROFILES.stream().anyMatch(profile->!bearerFixture.path(profile.key()).isTextual()
-                    ||!bearerFixture.path(profile.key()).asText().matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")))
+            if(!bearerFixture.isObject()||bearerFixture.size()!=PROFILES.size()+1
+                ||java.util.stream.Stream.concat(PROFILES.stream().map(Profile::key),java.util.stream.Stream.of(REVIEWER))
+                    .anyMatch(key->!bearerFixture.path(key).isTextual()
+                    ||!bearerFixture.path(key).asText().matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")))
                 throw new IllegalStateException("Invalid fixture shape");
         }catch(Exception rejected){
             throw new IllegalStateException("Signed profile fixture is missing or invalid");
@@ -268,13 +359,19 @@ class SchoolProfilesPostgresTest {
     }
 
     private String subject(Profile profile){
-        return signed?new UUID(0xd15c201000004000L,0x8000000000000080L+profile.n()).toString():profile.actor();
+        return signed?subject(profile.key(),profile.n()):profile.actor();
     }
 
-    private RequestPostProcessor identity(Profile profile){
-        if(!signed)return jwt().jwt(t->t.subject(subject(profile)));
+    private String subject(String key,int index){
+        return signed?resource(0x80+index).toString():"synthetic-qa-profile-"+key;
+    }
+
+    private RequestPostProcessor identity(Profile profile){return identity(profile.key(),subject(profile));}
+
+    private RequestPostProcessor identity(String key,String actor){
+        if(!signed)return jwt().jwt(t->t.subject(actor));
         return request->{
-            request.addHeader("Authorization","Bearer "+bearerFixture.path(profile.key()).asText());
+            request.addHeader("Authorization","Bearer "+bearerFixture.path(key).asText());
             return request;
         };
     }
@@ -289,7 +386,7 @@ class SchoolProfilesPostgresTest {
         execute(db,"insert into school_membership(school_id,subject) values (?,?)",p.school(),subject(p));
         var role=new UUID(0xd15c201000004000L,0x8000000000000050L+p.n());
         execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic profile recorder')",p.school(),role);
-        for(var perm:List.of("schools.modules.manage","students.read","fees.manage","fees.read"))
+        for(var perm:List.of("schools.modules.manage","students.read","fees.manage","fees.read","academics.read","curriculum_objectives.read","curriculum_objectives.draft"))
             execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),role,perm);
         if(p.n()==2)
             for(var perm:List.of("campuses.directory.read","campuses.directory.manage"))
@@ -301,6 +398,23 @@ class SchoolProfilesPostgresTest {
             p.school(),p.year(),"Synthetic 2031");
         execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'campuses',?,1)",
             p.school(),p.n()==2);
+        execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'curriculum_objectives',true,1)",
+            p.school());
+        execute(db,"insert into academic_term(school_id,year_id,id,label,starts_on,ends_on) values (?,?,?,'Synthetic term',date '2031-01-01',date '2031-04-30')",
+            p.school(),p.year(),p.term());
+        execute(db,"insert into academic_class(school_id,year_id,id,label,section) values (?,?,?,'Synthetic class','SYNTH')",
+            p.school(),p.year(),p.classroom());
+        execute(db,"insert into academic_subject(school_id,year_id,id,code,label) values (?,?,?,'OBJECTIVE',?)",
+            p.school(),p.year(),p.course(),"Synthetic "+p.key()+" course");
+        if(p.n()==2){
+            execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,'curriculum_objectives.publish')",p.school(),role);
+            var reviewerRole=resource(0x130);
+            execute(db,"insert into school_membership(school_id,subject) values (?,?)",p.school(),subject(REVIEWER,4));
+            execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic separate reviewer')",p.school(),reviewerRole);
+            for(var perm:List.of("academics.read","curriculum_objectives.publish"))
+                execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),reviewerRole,perm);
+            execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),subject(REVIEWER,4),reviewerRole);
+        }
         for(var module:p.modules().entrySet())
             execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,?,?,1)",
                 p.school(),module.getKey(),module.getValue());
