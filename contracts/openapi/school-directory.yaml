@@ -1763,6 +1763,8 @@ paths:
       responses:
         '200':
           description: Minimum self identity
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
               schema: {type: object, required: [displayName], properties: {displayName: {type: string, maxLength: 160}}}
@@ -1813,6 +1815,8 @@ paths:
       responses:
         '200':
           description: Existing identity link without contact address
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
               schema:

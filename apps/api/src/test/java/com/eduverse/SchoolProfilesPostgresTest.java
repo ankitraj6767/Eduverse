@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -24,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -34,6 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SchoolProfilesPostgresTest {
     private record Profile(int n,String key,String color,String timezone,String locale,Map<String,Boolean> modules) {
         UUID school(){return new UUID(0xd15c201000004000L,0x8000000000000000L+n);}
+        UUID year(){return new UUID(0xd15c201000004000L,0x8000000000000020L+n);}
         UUID learner(){return new UUID(0xd15c201000004000L,0x8000000000000010L+n);}
         String slug(){return "qa-profiles-"+key;}
         String actor(){return "synthetic-qa-profile-"+key;}
@@ -82,6 +86,7 @@ class SchoolProfilesPostgresTest {
                     .content("{\"enabled\":true,\"expectedRevision\":1}")).andExpect(status().isForbidden());
             }
         }
+        verifyFeeSchedules();
         var river=PROFILES.getFirst();
         var actor=jwt().jwt(t->t.subject(river.actor()));
         mvc.perform(put(river.route()+"/modules/exams").with(actor).contentType(MediaType.APPLICATION_JSON)
@@ -101,6 +106,55 @@ class SchoolProfilesPostgresTest {
                 assertThat(rows.getString("actor_subject")).isEqualTo(river.actor());
                 assertThat(rows.getString("action")).isEqualTo("school.module.exams.disabled");
                 assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    private record FeeSchedule(String currency,List<String> dueDates,long installmentMinor) {}
+
+    private void verifyFeeSchedules()throws Exception{
+        var schedules=List.of(
+            new FeeSchedule("INR",List.of("2031-01-05","2031-02-05","2031-03-05"),120000),
+            new FeeSchedule("GBP",List.of("2031-01-05","2031-04-05","2031-07-05"),37000),
+            new FeeSchedule("INR",List.of("2031-01-05"),25000));
+        var planIds=new LinkedHashMap<Profile,String>();
+        for(int i=0;i<PROFILES.size();i++){
+            var profile=PROFILES.get(i);
+            var schedule=schedules.get(i);
+            var actor=jwt().jwt(t->t.subject(profile.actor()));
+            var lines=new ArrayList<Map<String,Object>>();
+            for(var due:schedule.dueDates())
+                lines.add(Map.of("label","Synthetic installment","amountMinor",schedule.installmentMinor(),"dueOn",due));
+            var plans=profile.route()+"/fee-plans";
+            var result=mvc.perform(post(plans).with(actor).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("yearId",profile.year(),"label","Synthetic fee schedule",
+                    "currency",schedule.currency(),"lines",lines))))
+                .andExpect(status().isCreated()).andReturn();
+            planIds.put(profile,json.readTree(result.getResponse().getContentAsByteArray()).path("plan").path("id").asText());
+            assertThat(UUID.fromString(planIds.get(profile))).isNotNull();
+        }
+        for(int i=0;i<PROFILES.size();i++){
+            var profile=PROFILES.get(i);
+            var schedule=schedules.get(i);
+            var actor=jwt().jwt(t->t.subject(profile.actor()));
+            var plans=profile.route()+"/fee-plans";
+            mvc.perform(get(plans).with(actor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(planIds.get(profile)));
+            var detail=mvc.perform(get(plans+"/"+planIds.get(profile)).with(actor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.plan.yearId").value(profile.year().toString()))
+                .andExpect(jsonPath("$.plan.currency").value(schedule.currency()))
+                .andExpect(jsonPath("$.plan.currencyMinorDigits").value(2))
+                .andExpect(jsonPath("$.lines.length()").value(schedule.dueDates().size()))
+                .andExpect(jsonPath("$.totalMinor").value(schedule.installmentMinor()*schedule.dueDates().size()));
+            for(int n=0;n<schedule.dueDates().size();n++){
+                detail.andExpect(jsonPath("$.lines["+n+"].dueOn").value(schedule.dueDates().get(n)))
+                    .andExpect(jsonPath("$.lines["+n+"].amountMinor").value(schedule.installmentMinor()));
+            }
+            for(var peer:PROFILES){
+                if(peer==profile)continue;
+                mvc.perform(get(plans+"/"+planIds.get(peer)).with(actor)).andExpect(status().isNotFound());
+                mvc.perform(get(peer.route()+"/fee-plans/"+planIds.get(peer)).with(actor)).andExpect(status().isForbidden());
             }
         }
     }
@@ -130,11 +184,13 @@ class SchoolProfilesPostgresTest {
         execute(db,"insert into school_membership(school_id,subject) values (?,?)",p.school(),p.actor());
         var role=new UUID(0xd15c201000004000L,0x8000000000000050L+p.n());
         execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic profile recorder')",p.school(),role);
-        for(var perm:List.of("schools.modules.manage","students.read"))
+        for(var perm:List.of("schools.modules.manage","students.read","fees.manage","fees.read"))
             execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),role,perm);
         execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),p.actor(),role);
         execute(db,"insert into student(school_id,id,student_number,display_name) values (?,?,?,?)",
             p.school(),p.learner(),SHARED_LOCAL_NUMBER,p.learnerName());
+        execute(db,"insert into academic_year(school_id,id,label,starts_on,ends_on) values (?,?,?,date '2031-01-01',date '2031-12-31')",
+            p.school(),p.year(),"Synthetic 2031");
         for(var module:p.modules().entrySet())
             execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,?,?,1)",
                 p.school(),module.getKey(),module.getValue());

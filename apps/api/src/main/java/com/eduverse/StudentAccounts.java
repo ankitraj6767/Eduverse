@@ -22,8 +22,9 @@ class StudentAccounts {
     StudentAccounts(StudentAccountService accounts,SchoolInvitationService invites) { this.accounts=accounts; this.invites=invites; }
 
     @GetMapping("/my-student")
-    MyStudent me(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
-        return accounts.me(SchoolDirectory.subject(jwt),school);
+    ResponseEntity<MyStudent> me(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(accounts.me(SchoolDirectory.subject(jwt),school));
     }
 
     @PostMapping("/students/{student}/account-invites")
@@ -40,8 +41,9 @@ class StudentAccounts {
     }
 
     @GetMapping("/students/{student}/account")
-    StudentAccountLink account(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
-        return accounts.get(SchoolDirectory.subject(jwt),school,student);
+    ResponseEntity<StudentAccountLink> account(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(accounts.get(SchoolDirectory.subject(jwt),school,student));
     }
 
     @DeleteMapping("/students/{student}/account")
