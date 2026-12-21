@@ -5,6 +5,7 @@ export LC_ALL=C
 umask 077
 
 die() { printf 'Native V106 fixture: %s\n' "$1" >&2; exit 1; }
+source_commit=e9c1540c81c999ed6b8407655049fd7afa1b4bde
 api=a0cb11b744129e2f7ea037bfc26ab6be863f56f7
 pre=92e75ada839a16056e4dc7818eeb18c427eea225
 post=a14b699de3b4171bd4feddf78ef13260b2a8df7a
@@ -25,10 +26,18 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 git_local=(env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1
   GIT_CONFIG_GLOBAL=/dev/null GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
   GIT_TERMINAL_PROMPT=0 git -c protocol.allow=never)
-[[ $("${git_local[@]}" -C "$repo" rev-parse --verify HEAD) == "$sha" &&
-   $("${git_local[@]}" -C "$repo" rev-parse --verify "$sha:apps/api") == "$api" &&
-   $("${git_local[@]}" -C "$repo" rev-parse --verify "$sha:$rel") == "$pre" ]] ||
-  die 'the event does not pin the approved API tree and test preimage.'
+[[ $("${git_local[@]}" -C "$repo" rev-parse --verify HEAD) == "$sha" ]] ||
+  die 'the event does not match the checked-out workflow source.'
+# The current main branch can change independently of the historical synthetic
+# fixture. Only the pinned history checkout supplies API bytes. The overlay is
+# read from the event commit and must still match the separately sealed hash.
+source_repo=$repo/.eduverse-v106-source
+[[ -d $source_repo && ! -L $source_repo &&
+   $("${git_local[@]}" -C "$source_repo" rev-parse --show-toplevel) == "$source_repo" &&
+   $("${git_local[@]}" -C "$source_repo" rev-parse --verify HEAD) == "$source_commit" &&
+   $("${git_local[@]}" -C "$source_repo" rev-parse --verify "$source_commit:apps/api") == "$api" &&
+   $("${git_local[@]}" -C "$source_repo" rev-parse --verify "$source_commit:$rel") == "$pre" ]] ||
+  die 'the approved guardian witness checkout, API tree or test preimage does not match.'
 
 docker_cmd=(timeout 20s docker --host unix:///var/run/docker.sock)
 identity=$("${docker_cmd[@]}" container inspect --format '{{.Id}}/{{.Config.Image}}/{{.State.Running}}' "$id") ||
@@ -68,7 +77,7 @@ trap 'exit 1' HUP INT TERM
 # SHA pins refer only to existing local Git objects; archive cannot fetch objects.
 # This 3.2 MB API tree consists of ordinary files/dirs, not symlinks/submodules.
 mkdir -p "$scratch/apps/api"
-(ulimit -f 8192; "${git_local[@]}" -C "$repo" archive --format=tar "$api" > "$scratch/api.tar")
+(ulimit -f 8192; "${git_local[@]}" -C "$source_repo" archive --format=tar "$api" > "$scratch/api.tar")
 tar -xf "$scratch/api.tar" --no-same-owner --no-same-permissions -C "$scratch/apps/api"
 (ulimit -f 64; "${git_local[@]}" -C "$repo" show "$sha:scripts/qa/v106-provider-off-fixture.patch" > "$scratch/fixture.patch")
 [[ $(sha256sum "$scratch/fixture.patch" | cut -d' ' -f1) == "$patch_sha" &&

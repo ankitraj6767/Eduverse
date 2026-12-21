@@ -57,6 +57,14 @@ jobs:
         run: bash scripts/test-admission-case-lock.sh
         env:
           EDUVERSE_QA_PG_SERVICE_ID: ${{ job.services.postgres.id }}
+      - name: Check out the approved guardian witness API source
+        if: ${{ !cancelled() && steps.native-postgres-api.outcome == 'success' && github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/checkout@v6
+        with:
+          ref: e9c1540c81c999ed6b8407655049fd7afa1b4bde
+          path: .eduverse-v106-source
+          fetch-depth: 1
+          persist-credentials: false
       - name: Qualify committed guardian provider-off witness on synthetic PostgreSQL
         if: ${{ !cancelled() && steps.native-postgres-api.outcome == 'success' && github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: bash scripts/qa/qualify-v106-provider-off.sh
