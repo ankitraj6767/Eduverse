@@ -87,6 +87,7 @@ class SchoolProfilesPostgresTest {
             }
         }
         verifyFeeSchedules();
+        verifyInternationalCampuses();
         var river=PROFILES.getFirst();
         var actor=jwt().jwt(t->t.subject(river.actor()));
         mvc.perform(put(river.route()+"/modules/exams").with(actor).contentType(MediaType.APPLICATION_JSON)
@@ -106,6 +107,61 @@ class SchoolProfilesPostgresTest {
                 assertThat(rows.getString("actor_subject")).isEqualTo(river.actor());
                 assertThat(rows.getString("action")).isEqualTo("school.module.exams.disabled");
                 assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    private void verifyInternationalCampuses()throws Exception {
+        var sky=PROFILES.get(1);
+        var admin=jwt().jwt(t->t.subject(sky.actor()));
+        String catalogue=sky.route()+"/campuses";
+        var campuses=new LinkedHashMap<String,String>();
+        for(var code:List.of("SKY_NORTH","SKY_SOUTH")){
+            var created=mvc.perform(post(catalogue).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("code",code,"label","Synthetic "+code))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(0)).andReturn();
+            campuses.put(code,json.readTree(created.getResponse().getContentAsByteArray()).path("id").asText());
+        }
+        assertThat(campuses.values()).doesNotHaveDuplicates();
+        mvc.perform(get(catalogue).with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        for(var row:campuses.entrySet()){
+            mvc.perform(get(catalogue+"/"+row.getValue()).with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(row.getKey())).andExpect(jsonPath("$.state").value("ACTIVE"));
+        }
+        for(var peer:PROFILES){
+            if(peer==sky)continue;
+            var foreign=jwt().jwt(t->t.subject(peer.actor()));
+            mvc.perform(get(peer.route()+"/campuses").with(foreign)).andExpect(status().isForbidden());
+            mvc.perform(post(peer.route()+"/campuses").with(foreign).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"code\":\"NOPE\",\"label\":\"Synthetic blocked campus\"}")).andExpect(status().isForbidden());
+            mvc.perform(get(catalogue).with(foreign)).andExpect(status().isForbidden());
+            mvc.perform(get(catalogue+"/"+campuses.get("SKY_NORTH")).with(foreign)).andExpect(status().isForbidden());
+            mvc.perform(get(peer.route()+"/campuses/"+campuses.get("SKY_NORTH")).with(admin)).andExpect(status().isForbidden());
+        }
+        try(var db=owner();var audit=db.prepareStatement("""
+            select school_id,actor_subject,resource_id from audit_event
+            where school_id in (?,?,?) and action='campus.created'
+            """)){
+            for(int i=0;i<PROFILES.size();i++)audit.setObject(i+1,PROFILES.get(i).school());
+            var created=new ArrayList<String>();
+            try(var rows=audit.executeQuery()){
+                while(rows.next()){
+                    assertThat(rows.getObject("school_id",UUID.class)).isEqualTo(sky.school());
+                    assertThat(rows.getString("actor_subject")).isEqualTo(sky.actor());
+                    created.add(rows.getObject("resource_id",UUID.class).toString());
+                }
+            }
+            assertThat(created).containsExactlyInAnyOrderElementsOf(campuses.values());
+            try(var persisted=db.prepareStatement("select school_id,id from school_campus where school_id in (?,?,?)")){
+                for(int i=0;i<PROFILES.size();i++)persisted.setObject(i+1,PROFILES.get(i).school());
+                var saved=new ArrayList<String>();
+                try(var rows=persisted.executeQuery()){
+                    while(rows.next()){
+                        assertThat(rows.getObject("school_id",UUID.class)).isEqualTo(sky.school());
+                        saved.add(rows.getObject("id",UUID.class).toString());
+                    }
+                }
+                assertThat(saved).containsExactlyInAnyOrderElementsOf(campuses.values());
             }
         }
     }
@@ -186,11 +242,16 @@ class SchoolProfilesPostgresTest {
         execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic profile recorder')",p.school(),role);
         for(var perm:List.of("schools.modules.manage","students.read","fees.manage","fees.read"))
             execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),role,perm);
+        if(p.n()==2)
+            for(var perm:List.of("campuses.directory.read","campuses.directory.manage"))
+                execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",p.school(),role,perm);
         execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),p.actor(),role);
         execute(db,"insert into student(school_id,id,student_number,display_name) values (?,?,?,?)",
             p.school(),p.learner(),SHARED_LOCAL_NUMBER,p.learnerName());
         execute(db,"insert into academic_year(school_id,id,label,starts_on,ends_on) values (?,?,?,date '2031-01-01',date '2031-12-31')",
             p.school(),p.year(),"Synthetic 2031");
+        execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'campuses',?,1)",
+            p.school(),p.n()==2);
         for(var module:p.modules().entrySet())
             execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,?,?,1)",
                 p.school(),module.getKey(),module.getValue());
