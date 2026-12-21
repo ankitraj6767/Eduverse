@@ -54,6 +54,12 @@ altering the public school projection. The other two drafts stay private. Preser
 and test report without logging request headers, token contents or
 synthetic passwords.
 
+The Grove fixture also checks a private group activity on one assigned class
+and school-local date. An unrelated school cannot read or record the entry,
+and a same-school unassigned class cannot be updated. Repeating the authorized
+record operation leaves exactly one activity and one matching audit event.
+Group activities contain no learner, assessment, attendance or custody data.
+
 This is not a signed mobile or browser login, real provisioning, complete
 OIDC negative-family qualification, deployed TLS verification, recurring
 billing, official curriculum compliance, GPA conversion, curriculum

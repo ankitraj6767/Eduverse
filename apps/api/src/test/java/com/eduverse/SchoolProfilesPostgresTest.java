@@ -33,6 +33,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -120,6 +121,7 @@ class SchoolProfilesPostgresTest {
             .andExpect(jsonPath("$.enabled").value(false));
         assertModules(river,Map.of("transport",true,"hostel",false,"exams",false),2);
         for(var peer:PROFILES.subList(1,3)) assertModules(peer,peer.modules(),1);
+        verifyAssignedGroupActivities();
         try(var db=owner();var audit=db.prepareStatement("""
             select school_id,actor_subject,action from audit_event
             where school_id in (?,?,?) and action like 'school.module.%'
@@ -186,6 +188,60 @@ class SchoolProfilesPostgresTest {
                     }
                 }
                 assertThat(saved).containsExactlyInAnyOrderElementsOf(campuses.values());
+            }
+        }
+    }
+
+    private void verifyAssignedGroupActivities()throws Exception{
+        var grove=PROFILES.get(2);
+        var river=PROFILES.getFirst();
+        UUID year=resource(0x280),room=resource(0x281),unassigned=resource(0x282),role=resource(0x283);
+        try(var db=owner()){
+            db.setAutoCommit(false);
+            execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'class_activities',true,1)",grove.school());
+            execute(db,"insert into academic_year(school_id,id,label,starts_on,ends_on) values (?,?,'Synthetic activity year',date '2025-01-01',date '2025-12-31')",
+                grove.school(),year);
+            for(var classroom:List.of(room,unassigned))
+                execute(db,"insert into academic_class(school_id,year_id,id,label,section) values (?,?,?,'Synthetic activity class',?)",
+                    grove.school(),year,classroom,classroom.equals(room)?"A":"B");
+            execute(db,"insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance) values (?,?,?,?,false)",
+                grove.school(),year,room,subject(grove));
+            execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic activity recorder')",grove.school(),role);
+            execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",grove.school(),subject(grove),role);
+            for(var permission:List.of("class_activities.read","class_activities.record"))
+                execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",grove.school(),role,permission);
+            db.commit();
+        }
+        var base=grove.route()+"/academic-years/"+year+"/classes/";
+        var day=base+room+"/activity-log/2025-06-12";
+        var item=day+"/GROUP_PLAY";
+        mvc.perform(get(day).with(identity(grove))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.categories").isEmpty());
+        mvc.perform(get(day).with(identity(river))).andExpect(status().isForbidden());
+        mvc.perform(put(item).with(identity(river)).contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(base+unassigned+"/activity-log/2025-06-12/ART").with(identity(grove))
+            .contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isNotFound());
+        for(int retry=0;retry<2;retry++)
+            mvc.perform(put(item).with(identity(grove)).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"));
+        mvc.perform(get(day).with(identity(grove))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.day").value("2025-06-12")).andExpect(jsonPath("$.timezone").value(grove.timezone()))
+            .andExpect(jsonPath("$.categories.length()").value(1)).andExpect(jsonPath("$.categories[0]").value("GROUP_PLAY"));
+        try(var db=owner();var query=db.prepareStatement("""
+            select a.class_id,a.activity_on,a.category,e.actor_subject
+            from school_class_activity a left join audit_event e
+                on e.school_id=a.school_id and e.resource_id=a.id and e.action='class.activity.recorded'
+            where a.school_id=? and a.year_id=?
+            """)){
+            query.setObject(1,grove.school());query.setObject(2,year);
+            try(var rows=query.executeQuery()){
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getObject("class_id",UUID.class)).isEqualTo(room);
+                assertThat(rows.getString("activity_on")).isEqualTo("2025-06-12");
+                assertThat(rows.getString("category")).isEqualTo("GROUP_PLAY");
+                assertThat(rows.getString("actor_subject")).isEqualTo(subject(grove));
+                assertThat(rows.next()).isFalse();
             }
         }
     }
