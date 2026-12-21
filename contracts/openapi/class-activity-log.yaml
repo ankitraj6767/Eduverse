@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private class activity log
+  version: 1.0.0
+  description: >-
+    Group activity categories only. No individual learner records, notes, attendance,
+    check-in/out, custody, assessment, photos, or family/public access.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/activity-log/{day}:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Year'}
+      - {$ref: '#/components/parameters/Class'}
+      - {$ref: '#/components/parameters/Day'}
+    get:
+      operationId: readPrivateClassActivityDay
+      description: Requires enabled class_activities, class_activities.read and current exact class assignment.
+      responses:
+        '200':
+          description: The distinct categories recorded on the school-local date, sorted alphabetically.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [day, timezone, categories]
+                properties:
+                  day: {type: string, format: date}
+                  timezone: {type: string}
+                  categories:
+                    type: array
+                    uniqueItems: true
+                    maxItems: 6
+                    items: {$ref: '#/components/schemas/Category'}
+        '400': {description: Malformed date or outside the exact academic year.}
+        '401': {description: Authentication required.}
+        '403': {description: Module or read permission unavailable.}
+        '404': {description: No exact class assignment.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/activity-log/{day}/{category}:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Year'}
+      - {$ref: '#/components/parameters/Class'}
+      - {$ref: '#/components/parameters/Day'}
+      - {name: category, in: path, required: true, schema: {$ref: '#/components/schemas/Category'}}
+    put:
+      operationId: recordPrivateClassActivityCategory
+      description: >-
+        Requires the same scope as read, plus class_activities.record. A new category is
+        recorded and audited once. Repeating it is a no-op. Future school-local dates are
+        not recordable. No edit or delete operation is available in this slice.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '204':
+          description: Category is recorded. The response does not distinguish a retry from a new entry.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+        '400': {description: Invalid category, date or request document.}
+        '401': {description: Authentication required.}
+        '403': {description: Module or required permissions unavailable.}
+        '404': {description: No exact class assignment.}
+        '415': {description: Expected application/json.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Year: {name: year, in: path, required: true, schema: {type: string, format: uuid}}
+    Class: {name: classId, in: path, required: true, schema: {type: string, format: uuid}}
+    Day: {name: day, in: path, required: true, schema: {type: string, format: date}}
+  schemas:
+    Category: {type: string, enum: [ART, GROUP_PLAY, MOVEMENT, MUSIC, OUTDOOR_PLAY, STORY_TIME]}
