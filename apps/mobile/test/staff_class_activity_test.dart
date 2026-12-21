@@ -17,6 +17,11 @@ import 'workspace_directory_test.dart' show allowedSchool, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _grant = 'class_activities.read';
+const _record = 'class_activities.record';
+final _recordingSchool = SchoolMembership.fromJson({
+  ..._schoolJson,
+  'permissions': [_grant, _record],
+});
 final _schoolJson = {
   ...allowedSchool,
   'permissions': [_grant],
@@ -33,6 +38,14 @@ class _ActivityAdapter implements HttpClientAdapter {
   String body =
       '{"day":"$day28","timezone":"Asia/Kolkata","categories":["ART","STORY_TIME"]}';
   bool noStore = true;
+  bool recorder = false;
+  bool save = true;
+  bool dropResponse = false;
+  int writeStatus = 204;
+  bool writeNoStore = true;
+  String writeBody = '';
+  String? submittedBody;
+  void Function()? onActivityRead;
 
   @override
   Future<ResponseBody> fetch(
@@ -42,12 +55,37 @@ class _ActivityAdapter implements HttpClientAdapter {
   ) async {
     requests.add(options);
     final path = options.path;
+    if (options.method == 'PUT' && path == '$_logPath/MUSIC') {
+      submittedBody = data == null
+          ? null
+          : await utf8.decoder.bind(data).join();
+      if (writeStatus == 204 && save) {
+        body =
+            '{"day":"$day28","timezone":"Asia/Kolkata","categories":["ART","MUSIC","STORY_TIME"]}';
+      }
+      if (dropResponse) {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
+        );
+      }
+      return ResponseBody.fromString(
+        writeBody,
+        writeStatus,
+        headers: {
+          if (writeNoStore) 'cache-control': ['no-store'],
+        },
+      );
+    }
     final (status, payload) = switch (path) {
       membershipPath => (
         200,
         jsonEncode([
           allowed
-              ? _schoolJson
+              ? {
+                  ..._schoolJson,
+                  if (recorder) 'permissions': [_grant, _record],
+                }
               : {
                   ...allowedSchool,
                   'permissions': ['class_activities.record'],
@@ -58,7 +96,10 @@ class _ActivityAdapter implements HttpClientAdapter {
       final path when path == _logPath => (200, body),
       _ => (404, '{}'),
     };
-    if (path == _logPath && loseGrantAfterRead) allowed = false;
+    if (path == _logPath) {
+      if (loseGrantAfterRead) allowed = false;
+      onActivityRead?.call();
+    }
     return ResponseBody.fromString(
       payload,
       status,
@@ -183,6 +224,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Art'), findsOneWidget);
       expect(find.text('Story time'), findsOneWidget);
+      expect(find.text('Review Music'), findsNothing);
       expect(find.text('School date: $day28 · Asia/Kolkata'), findsOneWidget);
       await tester.tap(find.text('Choose another date'));
       await tester.pumpAndSettle();
@@ -191,4 +233,181 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+  test(
+    'exact JSON write is confirmed only by an authorized read-back',
+    () async {
+      wire.recorder = true;
+      final assigned = (await directory.myClasses(_recordingSchool)).single;
+      final review = await directory.readAssignedClassActivity(
+        _recordingSchool,
+        assigned,
+        day28,
+        cancel: CancelToken(),
+      );
+      expect(review.availableLabels, contains('Music'));
+      wire.requests.clear();
+      final result = await directory.recordAssignedClassActivity(
+        _recordingSchool,
+        assigned,
+        review,
+        'Music',
+        cancel: CancelToken(),
+      );
+      expect(result.labels, ['Art', 'Music', 'Story time']);
+      final write = wire.requests.singleWhere((r) => r.method == 'PUT');
+      expect(write.path, '$_logPath/MUSIC');
+      expect(write.followRedirects, isFalse);
+      expect(wire.submittedBody, '{}');
+      expect(wire.requests.where((r) => r.path == _logPath).length, 2);
+    },
+  );
+
+  test(
+    'revoked write grant never sends, and rejected or uncertain writes are not retried',
+    () async {
+      wire.recorder = true;
+      final assigned = (await directory.myClasses(_recordingSchool)).single;
+      final review = await directory.readAssignedClassActivity(
+        _recordingSchool,
+        assigned,
+        day28,
+        cancel: CancelToken(),
+      );
+      Future<StaffClassActivityDay> record() =>
+          directory.recordAssignedClassActivity(
+            _recordingSchool,
+            assigned,
+            review,
+            'Music',
+            cancel: CancelToken(),
+          );
+      wire.requests.clear();
+      wire.recorder = false;
+      await expectLater(
+        record(),
+        throwsA(StaffClassActivityRecordIssue.notSent),
+      );
+      expect(wire.requests.where((r) => r.method == 'PUT'), isEmpty);
+      wire.recorder = true;
+      wire.writeStatus = 400;
+      await expectLater(
+        record(),
+        throwsA(StaffClassActivityRecordIssue.rejected),
+      );
+      wire.writeStatus = 204;
+      wire.save = false;
+      await expectLater(
+        record(),
+        throwsA(StaffClassActivityRecordIssue.uncertain),
+      );
+      wire.dropResponse = true;
+      wire.save = true;
+      await expectLater(
+        record(),
+        throwsA(StaffClassActivityRecordIssue.uncertain),
+      );
+      expect(wire.requests.where((r) => r.method == 'PUT').length, 3);
+      final recovered = await directory.readAssignedClassActivity(
+        _recordingSchool,
+        assigned,
+        day28,
+        cancel: CancelToken(),
+      );
+      expect(recovered.labels, contains('Music'));
+      expect(wire.requests.where((r) => r.method == 'PUT').length, 3);
+    },
+  );
+
+  test('malformed 204 receipts never confirm or automatically retry', () async {
+    wire.recorder = true;
+    wire.save = false;
+    final assigned = (await directory.myClasses(_recordingSchool)).single;
+    final review = await directory.readAssignedClassActivity(
+      _recordingSchool,
+      assigned,
+      day28,
+      cancel: CancelToken(),
+    );
+    for (final (noStore, body) in [(false, ''), (true, 'x')]) {
+      wire.writeNoStore = noStore;
+      wire.writeBody = body;
+      await expectLater(
+        directory.recordAssignedClassActivity(
+          _recordingSchool,
+          assigned,
+          review,
+          'Music',
+          cancel: CancelToken(),
+        ),
+        throwsA(StaffClassActivityRecordIssue.uncertain),
+      );
+    }
+    expect(wire.requests.where((r) => r.method == 'PUT').length, 2);
+  });
+
+  test('session epoch change during re-review prevents dispatch', () async {
+    wire.recorder = true;
+    final assigned = (await directory.myClasses(_recordingSchool)).single;
+    final review = await directory.readAssignedClassActivity(
+      _recordingSchool,
+      assigned,
+      day28,
+      cancel: CancelToken(),
+    );
+    wire.requests.clear();
+    wire.onActivityRead = session.suspendProtectedReads;
+    await expectLater(
+      directory.recordAssignedClassActivity(
+        _recordingSchool,
+        assigned,
+        review,
+        'Music',
+        cancel: CancelToken(),
+      ),
+      throwsA(StaffClassActivityRecordIssue.notSent),
+    );
+    expect(wire.requests.where((r) => r.method == 'PUT'), isEmpty);
+  });
+
+  testWidgets('record requires explicit review and fresh confirmation', (
+    tester,
+  ) async {
+    wire.recorder = true;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWithValue(
+            WorkspaceRuntime(session, directory),
+          ),
+        ],
+        child: const EduverseApp(initialLocation: '/workspace'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final title in [
+      'Oak Grove',
+      'My classes',
+      firstAssignment['label'],
+      'Group activities',
+    ]) {
+      await tester.tap(find.text(title as String));
+      await tester.pumpAndSettle();
+    }
+    await tester.enterText(find.byType(TextField), day28);
+    await tester.tap(find.text('View group activities'));
+    await tester.pumpAndSettle();
+    final choice = find.text('Review Music');
+    await tester.ensureVisible(choice);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('on $day28 (Asia/Kolkata)?'), findsOneWidget);
+    expect(wire.requests.where((r) => r.method == 'PUT'), isEmpty);
+    final confirm = find.text('Confirm group activity');
+    await tester.ensureVisible(confirm);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text('Music is recorded for this date.'), findsOneWidget);
+    expect(wire.requests.where((r) => r.method == 'PUT').length, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

@@ -22,6 +22,58 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
   String? _day;
   bool _invalid = false;
   late int _epoch;
+  CancelToken? _operation;
+  String? _review;
+  String? _notice;
+  StaffClassActivityDay? _confirmed;
+
+  void _clearRecording() {
+    _operation?.cancel();
+    _operation = null;
+    _review = null;
+    _notice = null;
+    _confirmed = null;
+  }
+
+  Future<void> _confirm(StaffClassActivityDay result, String label) async {
+    if (_operation != null || _review != label || _day != result.day) return;
+    final operation = CancelToken();
+    setState(() {
+      _operation = operation;
+      _review = null;
+      _notice = null;
+      _confirmed = null;
+    });
+    try {
+      final confirmed = await widget.runtime.directory
+          .recordAssignedClassActivity(
+            widget.school,
+            widget.assigned,
+            result,
+            label,
+            cancel: operation,
+          );
+      if (!mounted || !identical(_operation, operation)) return;
+      setState(() {
+        _operation = null;
+        _confirmed = confirmed;
+        _notice = '$label is recorded for this date.';
+      });
+    } catch (error) {
+      if (!mounted || !identical(_operation, operation)) return;
+      setState(() {
+        _operation = null;
+        _notice = switch (error) {
+          StaffClassActivityRecordIssue.notSent =>
+            'Nothing was sent. Refresh and review the current date and access.',
+          StaffClassActivityRecordIssue.rejected =>
+            'The school did not accept this record. Refresh to check the date and access.',
+          _ =>
+            'Recording could not be confirmed. Refresh to check what is recorded.',
+        };
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -29,6 +81,29 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
     final session = widget.runtime.session;
     _epoch = session.protectedReadEpoch;
     session.addListener(_clearOnSessionChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffClassActivityView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final session = widget.runtime.session;
+    if (!identical(session, oldWidget.runtime.session)) {
+      oldWidget.runtime.session.removeListener(_clearOnSessionChange);
+      session.addListener(_clearOnSessionChange);
+    }
+    if (!identical(widget.runtime, oldWidget.runtime) ||
+        !identical(widget.assigned, oldWidget.assigned) ||
+        widget.school.id != oldWidget.school.id ||
+        widget.school.canReadClassActivity !=
+            oldWidget.school.canReadClassActivity ||
+        widget.school.canRecordClassActivity !=
+            oldWidget.school.canRecordClassActivity) {
+      _epoch = session.protectedReadEpoch;
+      _day = null;
+      _invalid = false;
+      _input.clear();
+      _clearRecording();
+    }
   }
 
   void _clearOnSessionChange() {
@@ -41,6 +116,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
     setState(() {
       _epoch = session.protectedReadEpoch;
       _day = null;
+      _clearRecording();
       _invalid = false;
       _input.clear();
     });
@@ -49,6 +125,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
   @override
   void dispose() {
     widget.runtime.session.removeListener(_clearOnSessionChange);
+    _clearRecording();
     _input.dispose();
     super.dispose();
   }
@@ -84,26 +161,71 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
         ),
         signOut: session.signOut,
         errorTitle: 'Group activities unavailable',
-        content: (result, _, refresh, _) => _List(
-          count: 4 + (result.labels.isEmpty ? 1 : result.labels.length),
-          item: (_, index) => switch (index) {
-            0 => _Heading('Group activities', assigned.label),
-            1 => Text('School date: ${result.day} · ${result.timezone}'),
-            2 => OutlinedButton(
-              onPressed: () => setState(() => _day = null),
+        content: (snapshot, _, refresh, _) {
+          final result = _confirmed ?? snapshot;
+          final review = _review;
+          final pending = _operation != null;
+          final hidden = pending || (_notice != null && _confirmed == null);
+          final children = <Widget>[
+            _Heading('Group activities', assigned.label),
+            Text('School date: ${result.day} · ${result.timezone}'),
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _clearRecording();
+                _day = null;
+              }),
               child: const Text('Choose another date'),
             ),
-            3 => OutlinedButton(
-              onPressed: refresh,
+            OutlinedButton(
+              onPressed: pending
+                  ? null
+                  : () {
+                      setState(_clearRecording);
+                      refresh();
+                    },
               child: const Text('Refresh group activities'),
             ),
-            _ => Text(
-              result.labels.isEmpty
-                  ? 'No group activity categories recorded for this date.'
-                  : result.labels[index - 4],
-            ),
-          },
-        ),
+            if (pending)
+              Semantics(
+                liveRegion: true,
+                child: const Text('Checking the recorded activity…'),
+              ),
+            if (_notice case final message?)
+              Semantics(liveRegion: true, child: Text(message)),
+            if (!hidden) ...[
+              if (result.labels.isEmpty)
+                const Text(
+                  'No group activity categories recorded for this date.',
+                ),
+              for (final label in result.labels) Text(label),
+              if (review != null) ...[
+                Text(
+                  'Record $review for ${assigned.label} · ${assigned.section} on ${result.day} (${result.timezone})?',
+                ),
+                FilledButton(
+                  onPressed: () => _confirm(result, review),
+                  child: const Text('Confirm group activity'),
+                ),
+                OutlinedButton(
+                  onPressed: () => setState(() => _review = null),
+                  child: const Text('Cancel review'),
+                ),
+              ] else
+                for (final label in result.availableLabels)
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      _review = label;
+                      _notice = null;
+                    }),
+                    child: Text('Review $label'),
+                  ),
+            ],
+          ];
+          return _List(
+            count: children.length,
+            item: (_, index) => children[index],
+          );
+        },
       );
     }
     return _List(
@@ -111,7 +233,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
       item: (_, index) => switch (index) {
         0 => _Heading('Group activities', assigned.label),
         1 => const Text(
-          'Read-only group categories. No child details or attendance.',
+          'Group categories only. No child details or attendance.',
         ),
         2 => TextField(
           controller: _input,
