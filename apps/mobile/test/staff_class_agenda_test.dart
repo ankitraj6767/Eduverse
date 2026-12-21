@@ -8,7 +8,13 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, MaterialLocalizations, Scrollable, Size, TextField;
+    show
+        AppLifecycleState,
+        DatePickerDialog,
+        MaterialLocalizations,
+        Scrollable,
+        Size,
+        TextField;
 
 import 'academic_browse_test.dart'
     show firstClass, firstClassesPath, firstYear, secondYear, yearsPath;
@@ -600,54 +606,162 @@ void main() {
     },
   );
 
+  testWidgets(
+    'date pickers confirm civil dates without fetching until review',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(690, 1080));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _agenda
+            ? (
+                200,
+                {
+                  ..._result(),
+                  'from': '2029-02-26',
+                  'to': '2029-02-28',
+                  'calendar': _source([]),
+                  'exams': _source([]),
+                },
+              )
+            : _standard(r),
+      );
+      await form(tester, adapter);
+      final fromField = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == 'From school date',
+      );
+      await tester.scrollUntilVisible(
+        fromField.hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(fromField, '2029-02-27');
+      await tester.pump();
+      final startPicker = find.byTooltip('Pick start school date');
+      await tester.tap(startPicker);
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<DatePickerDialog>(
+        find.byType(DatePickerDialog),
+      );
+      expect(dialog.initialDate, DateTime(2029, 2, 27));
+      expect(dialog.lastDate, DateTime(2029, 2, 28));
+      await tester.tap(find.text('26'));
+      await tester.tap(
+        find.textContaining(RegExp(r'^cancel$', caseSensitive: false)),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(fromField).controller!.text,
+        '2029-02-27',
+      );
+
+      await tester.tap(startPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('26'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(fromField).controller!.text,
+        '2029-02-26',
+      );
+
+      final endPicker = find.byTooltip('Pick end school date');
+      await tester.scrollUntilVisible(
+        endPicker.hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final toField = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == 'To school date',
+      );
+      await tester.enterText(toField, '2029-02-27');
+      await tester.pump();
+      await tester.tap(endPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('28'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+
+      await tap(tester, 'View exact class agenda');
+      expect(find.text('Published class agenda'), findsOneWidget);
+      final read = adapter.requests.where((r) => r.path == _agenda).single;
+      expect(read.method, 'GET');
+      expect(read.queryParameters, {'from': '2029-02-26', 'to': '2029-02-28'});
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('sign-out removes an open agenda date picker without fetching', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(690, 1080));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final adapter = DirectoryAdapter(_standard);
+    await form(tester, adapter);
+    final picker = find.byTooltip('Pick start school date');
+    await tester.scrollUntilVisible(
+      picker.hitTestable(),
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+
+    await session.signOut();
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsNothing);
+    expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (action, from, to) in [
     ('View start date only', '2029-02-28', '2029-02-28'),
     ('View up to 7 days from start date', '2029-02-26', '2029-02-28'),
   ]) {
-    testWidgets(
-      '$action stays in the selected class and academic year',
-      (tester) async {
-        await tester.binding.setSurfaceSize(const Size(690, 1080));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-        final adapter = DirectoryAdapter(
-          (r) => r.path == _agenda
-              ? (
-                  200,
-                  {
-                    ..._result(),
-                    'from': from,
-                    'to': to,
-                    'calendar': _source([]),
-                    'exams': _source([]),
-                  },
-                )
-              : _standard(r),
-        );
-        await form(tester, adapter);
-        expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
-        await startDateLayout(tester, from, action: action);
-        final header = find.text('Published class agenda by day');
-        final local = MaterialLocalizations.of(tester.element(header));
-        expect(
-          find.text(local.formatFullDate(DateTime.utc(2029, 2, 28))),
-          findsOneWidget,
-        );
-        expect(
-          find.text(local.formatFullDate(DateTime.utc(2029, 3, 1))),
-          findsNothing,
-        );
-        expect(
-          find.text('No published entries from these sources.'),
-          findsWidgets,
-        );
-        final read = adapter.requests.where((r) => r.path == _agenda).single;
-        expect(read.queryParameters, {'from': from, 'to': to});
-        expect(read.method, 'GET');
-        expect(read.data, isNull);
-        expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
-        expect(tester.takeException(), isNull);
-      },
-    );
+    testWidgets('$action stays in the selected class and academic year', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(690, 1080));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _agenda
+            ? (
+                200,
+                {
+                  ..._result(),
+                  'from': from,
+                  'to': to,
+                  'calendar': _source([]),
+                  'exams': _source([]),
+                },
+              )
+            : _standard(r),
+      );
+      await form(tester, adapter);
+      expect(adapter.requests.where((r) => r.path == _agenda), isEmpty);
+      await startDateLayout(tester, from, action: action);
+      final header = find.text('Published class agenda by day');
+      final local = MaterialLocalizations.of(tester.element(header));
+      expect(
+        find.text(local.formatFullDate(DateTime.utc(2029, 2, 28))),
+        findsOneWidget,
+      );
+      expect(
+        find.text(local.formatFullDate(DateTime.utc(2029, 3, 1))),
+        findsNothing,
+      );
+      expect(
+        find.text('No published entries from these sources.'),
+        findsWidgets,
+      );
+      final read = adapter.requests.where((r) => r.path == _agenda).single;
+      expect(read.queryParameters, {'from': from, 'to': to});
+      expect(read.method, 'GET');
+      expect(read.data, isNull);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final truncated in [false, true]) {

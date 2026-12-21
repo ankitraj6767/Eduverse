@@ -24,6 +24,8 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
   StaffClassAgendaRange? _range;
   bool _invalid = false;
   _AgendaLayout _layout = _AgendaLayout.range;
+  Object? _pickerInteraction;
+  ModalRoute<DateTime>? _pickerRoute;
 
   bool _back() {
     if (_range == null) return false;
@@ -54,12 +56,77 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
     });
   }
 
+  void _dismissPicker(ModalRoute<DateTime> route) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
   @override
   void dispose() {
+    _pickerInteraction = null;
+    if (_pickerRoute case final route?) _dismissPicker(route);
+    _pickerRoute = null;
     _from.dispose();
     _to.dispose();
     _range = null;
     super.dispose();
+  }
+
+  Future<void> _pickSchoolDate(TextEditingController controller) async {
+    final access = widget.access;
+    final session = widget.runtime.session;
+    if (_pickerInteraction != null ||
+        session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended) {
+      return;
+    }
+    final generation = session.generation;
+    final epoch = session.protectedReadEpoch;
+    final interaction = _pickerInteraction = Object();
+    final typed = StaffClassAgendaRange.reviewDay(access, controller.text);
+    final DateTime? picked;
+    try {
+      picked = await showDatePicker(
+        context: context,
+        initialDate: typed == null ? null : DateUtils.dateOnly(typed.from),
+        firstDate: DateUtils.dateOnly(access.startsOn),
+        lastDate: DateUtils.dateOnly(access.endsOn),
+        // No school clock is provided; never preselect the device's today.
+        initialEntryMode: typed == null
+            ? DatePickerEntryMode.inputOnly
+            : DatePickerEntryMode.calendar,
+        builder: (context, dialog) {
+          if (ModalRoute.of<DateTime>(context) case final route?) {
+            if (mounted && identical(_pickerInteraction, interaction)) {
+              _pickerRoute = route;
+            } else {
+              _dismissPicker(route);
+            }
+          }
+          return dialog!;
+        },
+      );
+    } finally {
+      if (identical(_pickerInteraction, interaction)) {
+        _pickerInteraction = null;
+        _pickerRoute = null;
+      }
+    }
+    if (!mounted ||
+        picked == null ||
+        widget.access != access ||
+        !identical(widget.runtime.session, session) ||
+        session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended ||
+        session.generation != generation ||
+        session.protectedReadEpoch != epoch) {
+      return;
+    }
+    // School dates are civil dates. Do not shift the calendar day via toUtc().
+    final value = DateTime.utc(picked.year, picked.month, picked.day);
+    controller.text = value.toIso8601String().substring(0, 10);
+    if (_invalid) setState(() => _invalid = false);
   }
 
   Widget _field(
@@ -69,7 +136,15 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
   }) => TextField(
     controller: controller,
     maxLength: 10,
-    decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DD'),
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: 'YYYY-MM-DD',
+      suffixIcon: IconButton(
+        tooltip: last ? 'Pick end school date' : 'Pick start school date',
+        onPressed: () => _pickSchoolDate(controller),
+        icon: const Icon(Icons.calendar_today_outlined),
+      ),
+    ),
     keyboardType: TextInputType.datetime,
     textInputAction: last ? TextInputAction.done : TextInputAction.next,
     onSubmitted: last ? (_) => _review() : null,
