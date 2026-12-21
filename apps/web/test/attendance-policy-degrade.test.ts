@@ -9,6 +9,7 @@ import ts from 'typescript';
 import * as marks from '../lib/attendance-contracts.ts';
 import * as corrections from '../lib/attendance-correction-contracts.ts';
 import * as batch from '../lib/attendance-batch-contracts.ts';
+import * as activity from '../lib/class-activity-contracts.ts';
 import * as homework from '../lib/homework-contracts.ts';
 import { ownRegularTimetablePath } from '../lib/own-regular-timetable.ts';
 import { cursorSchema, schoolIdSchema } from '../lib/contracts.ts';
@@ -58,7 +59,7 @@ const roster = [
 const capability = (requiresApprovalForExisting: boolean) =>
   ({canRequest: true, canDecide: false, requiresApprovalForExisting, classLabel: group.label, section: group.section, yearLabel: year.label});
 
-type Options = { writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
+type Options = { activityAccess?: 'enabled' | 'disabled'; writeCapabilities?: unknown; writeError?: Error; policy?: unknown; policyError?: Error; rosterError?: Error; eligible?: boolean; mark?: boolean; session?: boolean; assigned?: boolean;
   markBody?: marks.AttendanceMark; markError?: Error; membershipError?: Error; rosterResponse?: unknown; markResponse?: () => Response;
   editorState?: marks.AttendanceMarkState; clientTransportError?: Error;
   academicYears?: typeof year[]; academicClasses?: typeof academicClass[];
@@ -68,7 +69,9 @@ function fixture(route: Route, options: Options = {}) {
   const calls: unknown[][] = [], writes: unknown[][] = [], revalidations: string[] = [], updates: unknown[] = [];
   let dispatch: ((prior: marks.AttendanceMarkState, form: FormData) => Promise<marks.AttendanceMarkState>) | undefined;
   let clientCalls = 0;
+  const activityReads: unknown[][] = [];
   const permissions = ['attendance.read', 'academics.read', 'students.read',
+    ...(options.activityAccess ? [activity.ACTIVITY_READ] : []),
     ...(options.mark === false ? [] : ['attendance.manage']),
     ...(options.eligible === false ? [] : [corrections.CORRECTIONS_REQUEST])];
   const assigned = {...group, canMarkAttendance: options.mark !== false};
@@ -156,6 +159,14 @@ function fixture(route: Route, options: Options = {}) {
     '../../../../lib/assigned-class-api': assignedApi,
     '../../../../lib/homework-contracts': homework,
     '../../../../lib/own-regular-timetable': {ownRegularTimetablePath},
+    '../../../../lib/class-activity-contracts': activity,
+    '../../../../lib/class-activity-api': {
+      readActivityDay: async (session: string, scope: activity.ActivityScope, day: string) => {
+        activityReads.push([session, scope, day]);
+        if (options.activityAccess !== 'enabled') throw new ApiError(403);
+        return {day, timezone: 'Asia/Kolkata', categories: ['ART']};
+      },
+    },
     '../homework/homework.module.css': {},
     '../../../mark': {EduverseMark: () => null},
   };
@@ -181,7 +192,7 @@ function fixture(route: Route, options: Options = {}) {
     root + route + '/page.tsx', {...deps, './row': editor, './mark-form': editor},
   );
   return {
-    calls, writes, actions, revalidations, updates, clientCalls: () => clientCalls,
+    calls, writes, actions, revalidations, updates, activityReads, clientCalls: () => clientCalls,
     editorMarkup(current?:marks.AttendanceMark) {
       return renderToStaticMarkup(createElement(editor[route === 'attendance' ? 'MarkEditor' : 'AssignedMarkForm'], {
         context: {...scope, studentId: current?.studentId??newId}, studentName: current?'Synthetic recorded':'Synthetic initial',current,
@@ -773,4 +784,23 @@ test('staff attendance ignores unrelated metadata duplicates but still requires 
   const missing = fixture('attendance', {academicClasses:[otherClass]});
   await assert.rejects(missing.page(), /fixture-not-found/);
   assert.deepEqual(missing.calls, [['membership',token]]);
+});
+
+test('assigned attendance keeps the optional activity log off unless the exact class probe succeeds', async () => {
+  const noGrant = fixture('my-classes');
+  assert.doesNotMatch(await noGrant.page(), />Class activity log<\/a>/);
+  assert.deepEqual(noGrant.activityReads, []);
+
+  const exactScope = {schoolId, yearId, classId};
+  const exactProbe = [[token, exactScope, group.startsOn]];
+  const disabled = fixture('my-classes', {activityAccess: 'disabled'});
+  assert.doesNotMatch(await disabled.page(), />Class activity log<\/a>/);
+  assert.deepEqual(disabled.activityReads, exactProbe);
+
+  const enabled = fixture('my-classes', {activityAccess: 'enabled'});
+  const html = await enabled.page();
+  assert.match(html, />Class activity log<\/a>/);
+  assert.ok(html.includes(activity.activityPath(exactScope).replaceAll('&', '&amp;')));
+  assert.doesNotMatch(html, />Art<\/li>/);
+  assert.deepEqual(enabled.activityReads, exactProbe);
 });
