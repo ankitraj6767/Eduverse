@@ -86,11 +86,8 @@ class StudentPromotionService {
             where p.school_id=:school and p.year_id=:source and p.student_id=:student
             """).param("school",school).param("source",source).param("student",student).query(LocalDate.class).optional()
             .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        var next=db.sql("""
-            select id from academic_year where school_id=:school and starts_on=(
-                select min(starts_on) from academic_year where school_id=:school and starts_on>:end)
-            """).param("school",school).param("end",previousEnd).query(UUID.class).list();
-        if(!next.contains(body.targetYearId())) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        if(!AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId()))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         academics.place(actor,school,body.targetYearId(),student,body.targetClassId());
         var result=db.sql("""
             insert into student_promotion(school_id,student_id,source_year_id,target_year_id,target_class_id)

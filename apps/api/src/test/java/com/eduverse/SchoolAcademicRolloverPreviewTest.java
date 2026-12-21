@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SchoolAcademicRolloverPreviewTest {
     private static final UUID CEDAR=id(1),WILLOW=id(2),SOURCE=id(3),NEXT=id(4),TIED=id(5),LATER=id(6),NEW_EARLIEST=id(7),
         SOURCE_CLASS=id(8),OTHER_SOURCE=id(9),TARGET=id(10),OTHER_TARGET=id(11),TIED_CLASS=id(12),LATER_CLASS=id(13),EARLIEST_CLASS=id(14),
-        EMPTY=id(15),LARGE=id(16),TERM=id(17),SUBJECT=id(18),EXAM=id(19),FEE_PLAN=id(20),INVOICE=id(21),
+        EMPTY=id(15),LARGE=id(16),TERM=id(17),SUBJECT=id(18),EXAM=id(19),FEE_PLAN=id(20),INVOICE=id(21),BOUNDARY=id(22),BOUNDARY_CLASS=id(23),
         A=id(31),B=id(32),C=id(33),D=id(34),E=id(35),OUTSIDE=id(36);
     private static final String ROOT="/api/v1/schools/"+CEDAR,CAP=ROOT+"/academic-rollover/capabilities";
     private static final String PLANNER="rollover-synthetic-planner", MANUAL="rollover-synthetic-manual",
@@ -63,6 +63,8 @@ class SchoolAcademicRolloverPreviewTest {
             offering(s,CEDAR,SOURCE,"Previous year",today.minusDays(60),today.minusDays(2),SOURCE_CLASS,"Source class");
             addClass(s,CEDAR,SOURCE,OTHER_SOURCE,"Other source class");addClass(s,CEDAR,SOURCE,EMPTY,"Empty source");
             addClass(s,CEDAR,SOURCE,LARGE,"Large source");
+            offering(s,CEDAR,BOUNDARY,"Starts on source end",today.minusDays(2),today.plusDays(100),
+                BOUNDARY_CLASS,"Boundary class");
             offering(s,CEDAR,NEXT,"Early next year",today.plusDays(10),today.plusDays(150),TARGET,"Target class");
             addClass(s,CEDAR,NEXT,OTHER_TARGET,"Target alternate");
             offering(s,CEDAR,TIED,"Tied next year",today.plusDays(10),today.plusDays(91),TIED_CLASS,"Tied class");
@@ -128,6 +130,11 @@ class SchoolAcademicRolloverPreviewTest {
             .andExpect(status().isUnprocessableEntity());
         act(target(get(preview(EMPTY)),NEXT,TARGET),PLANNER,null).andExpect(status().isOk()).andExpect(jsonPath("$.counts.total").value(0));
         var before=history();
+        act(target(get(base),BOUNDARY,BOUNDARY_CLASS),PLANNER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.targetIsNextYear").value(false));
+        exact(base,A,BOUNDARY,BOUNDARY_CLASS,null,"TARGET_NOT_NEXT_YEAR",false);
+        act(put(manual(A)),MANUAL,promotion(BOUNDARY,BOUNDARY_CLASS)).andExpect(status().isUnprocessableEntity());
+        assertThat(history()).isEqualTo(before);
         var result=parse(act(target(get(base),NEXT,TARGET),PLANNER,null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.source.classId").value(SOURCE_CLASS.toString())).andExpect(jsonPath("$.target.classId").value(TARGET.toString()))
             .andExpect(jsonPath("$.schoolToday").value(today.toString())).andExpect(jsonPath("$.targetIsNextYear").value(true))

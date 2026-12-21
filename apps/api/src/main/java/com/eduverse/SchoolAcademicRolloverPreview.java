@@ -110,12 +110,8 @@ class SchoolAcademicRolloverPreviewService {
         authorize(actor,path.school());
         var source=offering(path.school(),path.source(),path.sourceClass());
         var target=offering(path.school(),path.targetYear(),path.targetClass());
-        // Mirrors V24: every year tied at the earliest start strictly after
-        // source end is eligible. Check existing manual replay first per learner.
-        boolean isNext=db.sql("""
-            select coalesce(:target_start=min(starts_on),false) from academic_year where school_id=:school and starts_on>:source_end
-            """).param("school",path.school()).param("source_end",source.endsOn()).param("target_start",target.startsOn())
-            .query(Boolean.class).single();
+        // The calendar policy is shared with manual promotion. Per-learner replay still takes priority.
+        boolean isNext=AcademicNextYearPolicy.permits(db,path.school(),source.endsOn(),path.targetYear());
         var rows=db.sql("""
             with cohort as materialized (
                 select p.student_id from student_placement p
