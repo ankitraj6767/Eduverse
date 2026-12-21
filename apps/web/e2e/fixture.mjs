@@ -60,6 +60,9 @@ import { createTransportRouteServiceDayFixture } from './transport-route-service
 import { createStudentRecordSampleFixture } from './student-record-sample-fixture.mjs';
 import { guardianSchoolSwitchFixture, guardianSwitchCookie, guardianSwitchHealth } from './guardian-school-switch-fixture.mjs';
 
+import { createThreeSchoolWorkspacesFixture } from './three-school-workspaces-fixture.mjs';
+
+const profileWorkspaces = createThreeSchoolWorkspacesFixture();
 const guardianSchoolSwitch = guardianSchoolSwitchFixture();
 const studentRecordSampleFixture = createStudentRecordSampleFixture();
 const routeServiceDayFixture = createTransportRouteServiceDayFixture();
@@ -1048,7 +1051,7 @@ const read = async (request) => {
 };
 const requestHandler = async (request, response) => {
   const path = new URL(request.url, issuer);
-  function json(status, body) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(body)); }
+  function json(status, body, headers = {}) { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(JSON.stringify(body)); }
   function go(url) { response.writeHead(303, { Location: url }); response.end(); }
   if (staffCanteenArchive?.route(path, request, response, json)) return;
   learnerDayTimetable.observe(path, request);
@@ -1060,6 +1063,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/timetable-assignment') return timetablePrintFixture.assignmentHealth(request, read, json);
   timetablePrintFixture.observe(path, request);
   if (routeServiceDayFixture.api(path,request,response,json)) return;
+  if (profileWorkspaces.handle(path,request,json)) return;
   if (request.headers.authorization === 'Bearer ' + guardianSwitchToken)
     return guardianSchoolSwitch.route(path, request.method, json);
   if (path.pathname === guardianSwitchHealth)
@@ -2318,7 +2322,11 @@ const requestHandler = async (request, response) => {
     const canteenArchive = staffCanteenArchive?.selected(request);
     if (canteenArchive === null || (canteenArchive && (checklistHistory || wantsPlacement || routeServiceDay || guardianSwitch || programsAuthor ||
         platform || family || student || correctionReviewer || certificateActor))) return json(400, { error: 'invalid_request' });
-    codes.set(code, { nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay, admissionPlacement, checklistHistory, canteenArchive });
+    const tenantProfile = profileWorkspaces.selected(request);
+    if (tenantProfile === null || (tenantProfile && (platform || family || student || correctionReviewer ||
+        certificateActor || guardianSwitch || programsAuthor || routeServiceDay || admissionPlacement || checklistHistory || canteenArchive)))
+      return json(400, { error: 'invalid_request' });
+    codes.set(code, { tenantProfile, nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay, admissionPlacement, checklistHistory, canteenArchive });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -2343,10 +2351,11 @@ const requestHandler = async (request, response) => {
       return json(400, { error: 'invalid_grant' });
     const canteenArchiveMember = staffCanteenArchive?.identity(details.canteenArchive);
     if (details.canteenArchive && !canteenArchiveMember) return json(400, { error: 'invalid_grant' });
+    const profileMember = profileWorkspaces.identity(details.tenantProfile);
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(canteenArchiveMember ? canteenArchiveMember.subject : checklistHistoryMember ? checklistHistoryMember.subject : placementMember ? placementMember.subject : routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: canteenArchiveMember ? canteenArchiveMember.token : checklistHistoryMember ? checklistHistoryMember.token : placementMember ? placementMember.token : routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(profileMember ? profileMember.subject : canteenArchiveMember ? canteenArchiveMember.subject : checklistHistoryMember ? checklistHistoryMember.subject : placementMember ? placementMember.subject : routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: profileMember ? profileMember.token : canteenArchiveMember ? canteenArchiveMember.token : checklistHistoryMember ? checklistHistoryMember.token : placementMember ? placementMember.token : routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
   if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;

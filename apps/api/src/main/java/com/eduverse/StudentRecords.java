@@ -1,13 +1,21 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -23,20 +31,31 @@ class StudentRecords {
     StudentRecords(StudentRecordService students) { this.students=students; }
 
     @GetMapping
-    StudentRecord record(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
-        return students.record(SchoolDirectory.subject(jwt),school,student);
+    ResponseEntity<StudentRecord> record(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(students.record(SchoolDirectory.subject(jwt),school,student));
     }
 
     @PutMapping
-    StudentRecord revise(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
+    ResponseEntity<StudentRecord> revise(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student,
             @Valid @RequestBody StudentRevision body) {
-        return students.revise(SchoolDirectory.subject(jwt),school,student,body);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(students.revise(SchoolDirectory.subject(jwt),school,student,body));
     }
 }
 
 record StudentRecord(UUID id,String studentNumber,String displayName,long revision) {}
 record StudentRevision(@NotBlank @Size(max=160) String displayName,
+                       @JsonDeserialize(using=StudentRecordRevisionToken.class)
                        @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+final class StudentRecordRevisionToken extends JsonDeserializer<Long> {
+    @Override public Long deserialize(JsonParser parser,DeserializationContext context) throws IOException {
+        if(!parser.hasToken(JsonToken.VALUE_NUMBER_INT))
+            return context.reportInputMismatch(Long.class,"Expected an exact student record revision integer");
+        return parser.getLongValue();
+    }
+}
 
 @Service
 class StudentRecordService {

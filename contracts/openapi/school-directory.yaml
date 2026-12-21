@@ -461,6 +461,8 @@ paths:
       responses:
         '200':
           description: Minimal student profile and current revision
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/StudentRecord'}
@@ -469,7 +471,7 @@ paths:
         '404': {description: Student not found in this school}
     put:
       operationId: reviseStudentRecord
-      description: Requires students.read and students.update. Student number does not change.
+      description: Requires students.read and students.update. Student number does not change. Revisions must be exact JSON integers.
       security: [{bearerAuth: []}]
       requestBody:
         required: true
@@ -484,6 +486,8 @@ paths:
       responses:
         '200':
           description: Revised name and updated revision
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/StudentRecord'}
