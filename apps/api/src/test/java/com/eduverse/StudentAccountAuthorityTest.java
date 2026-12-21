@@ -2,15 +2,11 @@ package com.eduverse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doNothing;
-import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -25,25 +21,50 @@ final class StudentAccountAuthorityTest {
 
     @Test
     void revocationRechecksCurrentManagementGrantAfterTheExistingAccountLock() {
-        var db=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
-        var schools=mock(SchoolService.class);
-        when(db.sql(TARGET).param("school",SCHOOL).param("student",STUDENT).query(Boolean.class).single())
-            .thenReturn(true);
-        when(db.sql(LOCK).param("key","eduverse:student-account:"+SCHOOL+":"+STUDENT).query(Integer.class).single())
-            .thenReturn(1);
-        doNothing().doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN))
-            .when(schools).require(ACTOR,SCHOOL,"students.accounts.manage");
+        var steps=new ArrayList<String>();
+        JdbcClient db=sql->{
+            boolean locking=LOCK.equals(sql);
+            if(!locking&&!TARGET.equals(sql))throw new AssertionError("Unexpected account or audit write");
+            var bindings=new ArrayList<List<Object>>();
+            return fake(JdbcClient.StatementSpec.class,(statement,method,args)->switch(method.getName()){
+                case "param" -> {bindings.add(List.of(args));yield statement;}
+                case "query" -> {
+                    assertEquals(locking?Integer.class:Boolean.class,args[0]);
+                    assertEquals(locking?List.of(List.of("key","eduverse:student-account:"+SCHOOL+":"+STUDENT)):
+                        List.of(List.of("school",SCHOOL),List.of("student",STUDENT)),bindings);
+                    yield fake(JdbcClient.MappedQuerySpec.class,(query,operation,ignored)->{
+                        assertEquals("single",operation.getName());
+                        steps.add(locking?"lock":"learner");
+                        if(locking)return 1;
+                        return true;
+                    });
+                }
+                default -> throw new AssertionError("Unexpected JDBC operation: "+method.getName());
+            });
+        };
+        var schools=new SchoolService(db){
+            private int managementChecks;
+            @Override void require(String actor,UUID school,String permission){
+                assertEquals(ACTOR,actor);
+                assertEquals(SCHOOL,school);
+                steps.add(permission);
+                if("students.accounts.manage".equals(permission)&&++managementChecks==2)
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            }
+            @Override void scope(UUID school){
+                assertEquals(SCHOOL,school);
+                steps.add("scope");
+            }
+        };
 
         var service=new StudentAccountService(db,schools);
         var denied=assertThrows(ResponseStatusException.class,()->service.revoke(ACTOR,SCHOOL,STUDENT));
         assertEquals(HttpStatus.FORBIDDEN,denied.getStatusCode());
-        var order=inOrder(schools,db);
-        order.verify(schools).require(ACTOR,SCHOOL,"students.read");
-        order.verify(schools).require(ACTOR,SCHOOL,"students.accounts.manage");
-        order.verify(db).sql(LOCK);
-        order.verify(schools).require(ACTOR,SCHOOL,"students.read");
-        order.verify(schools).require(ACTOR,SCHOOL,"students.accounts.manage");
-        verify(db,never()).sql(argThat(sql->sql.stripLeading().startsWith("update student_account")));
-        verify(db,never()).sql(argThat(sql->sql.stripLeading().startsWith("insert into audit_event")));
+        assertEquals(List.of("students.read","students.accounts.manage","scope","learner","lock",
+            "students.read","students.accounts.manage"),steps);
+    }
+
+    private static <T>T fake(Class<T> type,InvocationHandler handler){
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},handler));
     }
 }
