@@ -8,7 +8,8 @@ import {HomeworkFrame} from '../../homework/frame';
 import {RetainedReportGuard} from '../../my-report-cards/print-controls';
 import {recordCategory} from './actions';
 
-export const metadata:Metadata={title:'Class activity log',robots:{index:false,follow:false},referrer:'no-referrer'};
+// Cross-origin referrers stay suppressed; native same-origin form POSTs retain their Origin.
+export const metadata:Metadata={title:'Class activity log',robots:{index:false,follow:false},referrer:'same-origin'};
 export const dynamic='force-dynamic';
 
 export default async function ClassActivityLog({params,searchParams}:{

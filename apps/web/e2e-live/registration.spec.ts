@@ -24,7 +24,7 @@ async function saveModuleBoundary(page: Page,label: string,enabled: 'true'|'fals
 }
 
 test('a synthetic registrar signs in through Keycloak and creates a tenant-scoped student', async ({ page, context, browser }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const password = process.env.EDUVERSE_SMOKE_PASSWORD;
   if (!password) throw new Error('Missing EDUVERSE_SMOKE_PASSWORD for the synthetic local registrar');
   await test.step('diag:public-schools', async () => {
@@ -159,6 +159,57 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       await page.getByRole('button', {name: 'Enroll student', exact: true}).click();
       await page.getByRole('link', {name: newNumber, exact: true}).click();
       await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
+    });
+  }
+  if (process.env.EDUVERSE_SMOKE_ACADEMICS === '1') {
+    await test.step('assigned class group activities', async () => {
+      const activityYear = 'ac240000-0000-4000-8000-000000000001';
+      const assigned = 'ac240000-0000-4000-8000-000000000002';
+      const sibling = 'ac240000-0000-4000-8000-000000000003';
+      const classPath = '/workspace/' + cedar + '/my-classes';
+      const query = (classId: string) => '?year=' + activityYear + '&class=' + classId;
+      const day = '2024-05-06';
+      const neighbor = '2024-05-07';
+      const empty = 'No group activity categories are recorded for this date.';
+      // Reuse the genuine signed session in memory, but force native form submission.
+      const coldContext = await browser.newContext({
+        baseURL: 'http://localhost:3000',
+        storageState: await context.storageState(),
+        javaScriptEnabled: false,
+      });
+      try {
+        const coldPage = await coldContext.newPage();
+        await coldPage.goto(classPath + query(assigned));
+        await coldPage.getByRole('link', {name: 'Class activity log', exact: true}).click();
+        const picker = classPath + '/activity-log' + query(assigned);
+        await expect(coldPage.locator('meta[name="referrer"]')).toHaveAttribute('content', 'same-origin');
+        await expect(coldPage).toHaveURL(picker);
+        await expect(coldPage.getByText(empty, {exact: true})).toHaveCount(0);
+        await coldPage.getByLabel('School activity date', {exact: true}).fill(day);
+        await coldPage.getByRole('button', {name: 'View activity log', exact: true}).click();
+        await expect(coldPage).toHaveURL(picker + '&date=' + day);
+        await expect(coldPage.getByText(empty, {exact: true})).toBeVisible();
+        await expect(coldPage.getByText('School timezone: Asia/Kolkata', {exact: true})).toBeVisible();
+        await coldPage.getByRole('link', {name: 'Review Art', exact: true}).click();
+        await expect(coldPage.getByText(/Record Art for Synthetic activity class/)).toBeVisible();
+        await expect(coldPage.getByText(empty, {exact: true})).toBeVisible();
+        await coldPage.getByRole('button', {name: 'Confirm group activity', exact: true}).click();
+        await expect(coldPage.getByRole('status').filter({hasText: 'Art is recorded for this date.'})).toBeVisible();
+        // A fresh navigation without the confirmation query must read the persisted row.
+        const recorded = coldPage.getByRole('list', {name: 'Recorded group activities'});
+        const readback = await coldPage.goto(picker + '&date=' + day);
+        expect(readback?.headers()['cache-control']).toContain('no-store');
+        await expect(recorded.getByRole('listitem')).toHaveText(['Art']);
+        await coldPage.goto(picker + '&date=' + neighbor);
+        await expect(coldPage.getByText(empty, {exact: true})).toBeVisible();
+        await expect(recorded).toHaveCount(0);
+        const unassigned = await coldPage.goto(classPath + '/activity-log' + query(sibling) + '&date=' + day);
+        expect(unassigned?.status()).toBe(404);
+        await expect(recorded).toHaveCount(0);
+        await expect(coldPage.getByRole('button', {name: 'Confirm group activity', exact: true})).toHaveCount(0);
+      } finally {
+        await coldContext.close();
+      }
     });
   }
   const invitePassword = process.env.EDUVERSE_SMOKE_INVITE_PASSWORD;

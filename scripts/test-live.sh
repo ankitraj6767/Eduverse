@@ -937,6 +937,8 @@ if [[ $mode == canonical ]]; then
     >>"$tmp/seed.log" 2>&1 || die 'could not load the synthetic academic and JWT fixtures.'
   seed < infra/postgres/live-admission-guardian-grant.sql >>"$tmp/seed.log" 2>&1 ||
     die 'could not load the synthetic registrar guardian-invitation grant.'
+  seed < infra/postgres/live-browser-class-activities.sql >>"$tmp/seed.log" 2>&1 ||
+    die 'could not load the synthetic browser class activities fixture.'
 fi
 if [[ $mode == admission-lifecycle ]]; then
   ready 'Public school fixture' "http://$probe_host:$api_port/api/v1/public/schools/cedar-school" "$api_pid"
