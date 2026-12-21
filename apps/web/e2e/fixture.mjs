@@ -73,6 +73,8 @@ const operationalChecklistDayFixture = createOperationalChecklistDayFixture();
 const ownStaffTimeFixture = createOwnStaffTimeFixture();
 const graduationFixture = createGraduationFixture();
 const datedLessonPlanFixture = createDatedLessonPlanFixture();
+import { createClassActivityFixture } from './class-activity-fixture.mjs';
+const classActivityFixture = createClassActivityFixture();
 const classAgendaFixture = createClassAgendaFixture();
 const placementProvenanceFixture = createPlacementProvenanceFixture();
 const workspaceQuickLinksFixture = createWorkspaceQuickLinksFixture();
@@ -1857,6 +1859,7 @@ const requestHandler = async (request, response) => {
   if (path.pathname === '/health/my-staff-time') return ownStaffTimeFixture.health(request,read,json);
   if (path.pathname === '/health/graduation') return graduationFixture.health(request,read,json);
   if (path.pathname === '/health/dated-lesson-plan') return datedLessonPlanFixture.health(request,read,json);
+  if (path.pathname === '/health/class-activity') return classActivityFixture.health(request,read,json);
   if (path.pathname === '/health/class-agenda') return classAgendaFixture.health(request,read,json);
   if (path.pathname === '/health/placement-provenance') return placementProvenanceFixture.health(request,read,json);
   if (path.pathname === '/health/workspace-quick-links') return workspaceQuickLinksFixture.health(request,read,json);
@@ -3266,6 +3269,7 @@ const requestHandler = async (request, response) => {
     ...staffTerminologyFixture.memberSchools,
     ...placementProvenanceFixture.memberSchools,
     ...invoiceIntegrityFixture.memberSchools,
+    ...classActivityFixture.memberSchools,
     ...classAgendaFixture.memberSchools,
     ...datedLessonPlanFixture.memberSchools,
     ...curriculumObjectiveFixture.memberSchools,
@@ -3851,6 +3855,7 @@ const requestHandler = async (request, response) => {
   if (await ownStaffTimeFixture.handle({path,request,read,json,accessToken})) return;
   if (await graduationFixture.handle({path,request,read,json,accessToken})) return;
   if (await datedLessonPlanFixture.handle({path,request,read,json,accessToken})) return;
+  if (await classActivityFixture.handle({path,request,read,json,accessToken})) return;
   if (await classAgendaFixture.handle({path,request,json,accessToken})) return;
   if (await placementProvenanceFixture.handle({path,request,json,accessToken})) return;
   if (await workspaceQuickLinksFixture.handle({path,request,read,json,accessToken})) return;

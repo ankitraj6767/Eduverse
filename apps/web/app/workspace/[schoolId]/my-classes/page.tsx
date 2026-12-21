@@ -15,6 +15,8 @@ import { attendanceBatchUrl } from '../../../../lib/attendance-batch-contracts';
 import { readAttendanceWriteCapabilities } from '../../../../lib/attendance-batch-api';
 import { ownRegularTimetablePath } from '../../../../lib/own-regular-timetable';
 import { EduverseMark } from '../../../mark';
+import { ACTIVITY_READ, activityPath } from '../../../../lib/class-activity-contracts';
+import { readActivityDay } from '../../../../lib/class-activity-api';
 import { AssignedMarkForm } from './mark-form';
 
 export const metadata: Metadata = { title: 'My classes', robots: { index: false, follow: false } };
@@ -77,6 +79,9 @@ export default async function MyClasses({ params, searchParams }: {
   const next = (marks ?? roster)?.at(DIRECTORY_LIMIT - 1)?.studentNumber;
   const more = (marks ?? roster ?? []).length > DIRECTORY_LIMIT;
   const base = '/workspace/' + school.id + '/my-classes';
+  const activityScope = group && school.permissions.includes(ACTIVITY_READ)
+    ? {schoolId:school.id,yearId:group.yearId,classId:group.classId} : null;
+  const showActivity = group && activityScope && await readActivityDay(token,activityScope,group.startsOn).then(()=>true,()=>false);
   const classUrl = (year: string, classId: string, day?: string, after?: string) =>
     base + '?' + new URLSearchParams({ year, class: classId, ...(day ? { date: day } : {}), ...(after ? { after } : {}) });
 
@@ -104,7 +109,9 @@ export default async function MyClasses({ params, searchParams }: {
       {group && <nav className="workspace-tools" aria-label="Assigned class tools"><Link className="button secondary"
         href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link>
         <Link className="button secondary" prefetch={false}
-          href={ownRegularTimetablePath({ schoolId: school.id, yearId: group.yearId, classId: group.classId })}>My regular periods</Link></nav>}
+          href={ownRegularTimetablePath({ schoolId: school.id, yearId: group.yearId, classId: group.classId })}>My regular periods</Link>
+        {showActivity&&activityScope&&<a className="button secondary" href={activityPath(activityScope)}>Class activity log</a>}
+      </nav>}
       {group?.attendanceAvailable && <form className="panel attendance-date" method="get" action={base} aria-label="Choose attendance date">
         <input type="hidden" name="year" value={group.yearId} /><input type="hidden" name="class" value={group.classId} />
         <div><label htmlFor="assigned-date">Attendance date</label><input id="assigned-date" name="date" type="date"
