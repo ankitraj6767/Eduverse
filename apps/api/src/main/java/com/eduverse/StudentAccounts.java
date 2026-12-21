@@ -87,6 +87,8 @@ class StudentAccountService {
     void revoke(String actor,UUID school,UUID student) {
         authority(actor,school,student);
         lock(db,school,student);
+        // A competing account transition can hold this lock across an authority change.
+        authority(actor,school,student);
         int changed=db.sql("""
             update student_account set revoked_at=now()
             where school_id=:school and student_id=:student and revoked_at is null
