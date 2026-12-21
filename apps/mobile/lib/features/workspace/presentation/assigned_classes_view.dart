@@ -31,6 +31,14 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         runtime: runtime,
       );
     }
+    if (_showClassActivity && school.canReadClassActivity) {
+      return _StaffClassActivityView(
+        key: ValueKey((school.id, assigned.yearId, assigned.classId)),
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+      );
+    }
     if (_showStaffAssignedLearning && school.canReviewAssignedLearning) {
       return _StaffAssignedLearningView(
         key: _staffAssignedLearning,
@@ -214,6 +222,9 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
             : null,
         openAnnouncements: school.canPublishClassNotices
             ? _openStaffClassAnnouncements
+            : null,
+        openClassActivity: school.canReadClassActivity
+            ? _openClassActivity
             : null,
         openStaffCourses: school.canReviewAssignedLearning
             ? _openStaffAssignedLearning

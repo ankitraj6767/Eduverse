@@ -17,6 +17,7 @@ class _ClassTools extends StatelessWidget {
     this.openClosureDraft,
     this.openCorrectionReview,
     this.openConferenceSchedule,
+    this.openClassActivity,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -34,6 +35,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
   final VoidCallback? openConferenceSchedule;
+  final VoidCallback? openClassActivity;
   final String sectionLabel;
 
   int get _announcementPosition =>
@@ -56,7 +58,10 @@ class _ClassTools extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _List(
-    count: _conferencePosition + (openConferenceSchedule == null ? 0 : 1),
+    count:
+        _conferencePosition +
+        (openConferenceSchedule == null ? 0 : 1) +
+        (openClassActivity == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -147,6 +152,22 @@ class _ClassTools extends StatelessWidget {
           onTap: openConferenceSchedule,
         ),
       ),
+      _
+          when openClassActivity != null &&
+              i ==
+                  _conferencePosition +
+                      (openConferenceSchedule == null ? 0 : 1) =>
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.interests_outlined),
+            title: const Text('Group activities'),
+            subtitle: const Text(
+              'Read categories recorded for this assigned class.',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: openClassActivity,
+          ),
+        ),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),

@@ -39,6 +39,7 @@ part 'assigned_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
+part 'staff_class_activity_view.dart';
 part 'staff_class_closure_draft_view.dart';
 part 'staff_terminology_view.dart';
 part 'staff_terminology_settings_view.dart';
@@ -296,6 +297,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   final _classAnnouncements = GlobalKey<_StaffClassAnnouncementsViewState>();
   bool _showStaffHomeworkDraftRelease = false;
   bool _showStaffAssignedLearning = false;
+  bool _showClassActivity = false;
   final _staffAssignedLearning = GlobalKey<_StaffAssignedLearningViewState>();
   bool _showCorrectionReview = false;
   final _correctionReview = GlobalKey<_AttendanceCorrectionReviewViewState>();
@@ -448,6 +450,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openStaffClassAnnouncements() =>
       setState(() => _showClassAnnouncements = true);
+
+  void _openClassActivity() => setState(() => _showClassActivity = true);
 
   void _openStaffAssignedLearning() =>
       setState(() => _showStaffAssignedLearning = true);
@@ -676,6 +680,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showClassAnnouncements) {
         if (_classAnnouncements.currentState?._back() ?? false) return;
         _showClassAnnouncements = false;
+      } else if (_showClassActivity) {
+        _showClassActivity = false;
       } else if (_showStaffAssignedLearning) {
         if (_staffAssignedLearning.currentState?._back() ?? false) return;
         _showStaffAssignedLearning = false;

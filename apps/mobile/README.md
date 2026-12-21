@@ -32,6 +32,10 @@ Choose **Academic years and classes**, then a year and section. Class rosters ne
 `academics.read` and `students.read`. The class attendance tool additionally
 requires `attendance.read` and shows recorded and not-yet-marked students for
 a selected date.
+Under **My classes**, assigned staff with `class_activities.read` can open
+**Group activities**, choose one school-local date, and see fixed group categories
+only when the school has enabled the activity log. The view records nothing and
+does not show individual learner information, attendance or pickup status.
 It sends only access tokens to the configured HTTPS API for those requests. The API must
 enforce tenant and permission checks; the app's controls are not authorization.
 Only the refresh token is persisted, in the Android protected store or

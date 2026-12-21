@@ -62,6 +62,7 @@ part 'staff_cover_assignment.dart';
 part 'learner_day_timetable.dart';
 part 'assigned_lesson_plan.dart';
 part 'staff_class_agenda.dart';
+part 'staff_class_activity.dart';
 part 'staff_class_closure_draft.dart';
 part 'staff_terminology.dart';
 part 'staff_terminology_settings.dart';
