@@ -1,27 +1,16 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "444f381793e4ebb291b12f033aedd250d60ec7e3",
-  "candidate": "b79ed437349f2765ce80f9f013112818a851f532",
-  "tree": "a499aa631dac9ae406eb32eb51ed7fd700edba3e",
+  "lane": "flutter",
+  "base": "988be9307d4b90472aa2013a858d0e268e67ef93",
+  "candidate": "50b428b3c666b04fd7d7abffc74b179f51216d22",
+  "tree": "a62472034b32fb32225e0d2bac38594e894f2f1c",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AcademicRolloverApplyFingerprint.java",
-    "apps/api/src/main/java/com/eduverse/ClassStaff.java",
-    "apps/api/src/main/java/com/eduverse/EnrollmentCutoverLock.java",
-    "apps/api/src/main/java/com/eduverse/SchoolAcademicRolloverReview.java",
-    "apps/api/src/main/java/com/eduverse/SchoolCampusAccess.java",
-    "apps/api/src/main/java/com/eduverse/SchoolDirectory.java",
-    "apps/api/src/main/java/com/eduverse/StudentRecords.java",
-    "apps/api/src/main/java/com/eduverse/TransportSupervisors.java",
-    "apps/api/src/test/java/com/eduverse/AcademicRolloverApplyFingerprintTest.java",
-    "apps/api/src/test/java/com/eduverse/CampusAccessTest.java",
-    "apps/api/src/test/java/com/eduverse/ClassStaffInspectionTest.java",
-    "apps/api/src/test/java/com/eduverse/EnrollmentCutoverLockPostgresTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolAcademicRolloverPreviewTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolDirectoryTest.java",
-    "apps/api/src/test/java/com/eduverse/TransportSupervisorGrantRaceTest.java",
-    "contracts/openapi/academic-rollover-preview.yaml",
-    "contracts/openapi/campus-access.yaml",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/schools/data/public_academic_programs.dart",
+    "apps/mobile/lib/features/schools/presentation/public_academic_programs.dart",
+    "apps/mobile/lib/features/schools/presentation/school_screens.dart",
+    "apps/mobile/lib/features/workspace/data/attendance_correction_review.dart",
+    "apps/mobile/lib/features/workspace/presentation/attendance_correction_review_view.dart",
+    "apps/mobile/test/attendance_correction_review_test.dart",
+    "apps/mobile/test/public_academic_programs_test.dart"
   ]
 }
