@@ -12,7 +12,7 @@ import 'package:material_ui/material_ui.dart' show Scrollable;
 
 import 'my_children_test.dart' show membershipPath, otherMember;
 import 'workspace_directory_test.dart' show allowedSchool, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _base = '/api/v1/schools/$schoolId/staff-leave';
 const _queue = '$_base/review';
@@ -44,6 +44,8 @@ class _LeaveReviewAdapter implements HttpClientAdapter {
   bool partial = false, ranged = false, uncached = false, duplicate = false;
   bool loseReply = false, wrongReceipt = false, revokeAtReceipt = false;
   bool revokeAtExactRead = false;
+  bool duplicateMember = false, duplicateCache = false, staleAge = false;
+  bool unsupportedEncoding = false, badLength = false, oversizedGzip = false;
   int revision = 0;
   String state = 'PENDING';
 
@@ -75,7 +77,14 @@ class _LeaveReviewAdapter implements HttpClientAdapter {
       controlRecord && partial ? 206 : status,
       headers: {
         'content-type': ['application/json'],
-        if (!controlRecord || !uncached) 'cache-control': ['no-store'],
+        if (!controlRecord || !uncached) 'cache-control': [
+          'no-store', if (controlRecord && duplicateCache) 'no-store',
+        ],
+        if (controlRecord && staleAge) 'age': ['10'],
+        if (controlRecord && (unsupportedEncoding || oversizedGzip))
+          'content-encoding': [oversizedGzip ? 'gzip' : 'br'],
+        if (controlRecord && (badLength || oversizedGzip))
+          'content-length': [oversizedGzip ? '3073' : '1'],
         if (controlRecord && ranged) 'content-range': ['bytes 0-80/120'],
       },
     );
@@ -96,6 +105,7 @@ class _LeaveReviewAdapter implements HttpClientAdapter {
           'permissions': [if (granted) _grant],
         },
         _otherDetails,
+        if (duplicateMember) _schoolDetails,
       ]);
     }
     if (path == '$_base/capabilities') {
@@ -150,6 +160,8 @@ void main() {
   late WorkspaceSession session;
   late SchoolDirectory directory;
   late _LeaveReviewAdapter adapter;
+  late DateTime clock;
+  late FakeAuth auth;
   final school = SchoolMembership.fromJson(_schoolDetails);
   final other = SchoolMembership.fromJson(_otherDetails);
   final requester = SchoolMembership.fromJson(_requesterDetails);
@@ -158,7 +170,9 @@ void main() {
     adapter = _LeaveReviewAdapter();
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
       ..httpClientAdapter = adapter;
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock = now;
+    auth = FakeAuth()..onRefresh = (_) => issued('access-replaced', expires: 600);
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
     directory = SchoolDirectory(dio, session);
     await session.restore();
     await session.signIn();
@@ -290,6 +304,50 @@ void main() {
       failure(DirectoryFailureKind.invalidResponse),
     );
     expect(adapter.writes, isEmpty);
+  });
+
+  test('duplicate membership and malformed exact wire never offer a review', () async {
+    adapter.duplicateMember = true;
+    await expectLater(entry(), throwsA(isA<DirectoryFailure>()));
+    expect(adapter.requests.where((r) => r.path == _queue), isEmpty);
+    adapter.duplicateMember = false;
+    final row = await entry();
+    for (final fault in ['cache', 'age', 'encoding', 'length', 'gzip']) {
+      adapter
+        ..duplicateCache = fault == 'cache'
+        ..staleAge = fault == 'age'
+        ..unsupportedEncoding = fault == 'encoding'
+        ..badLength = fault == 'length'
+        ..oversizedGzip = fault == 'gzip';
+      await expectLater(directory.reviewStaffLeaveDecision(school, row,
+        cancel: CancelToken()), failure(DirectoryFailureKind.invalidResponse));
+    }
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('review bound to old bearer cannot dispatch after same-session refresh', () async {
+    final item = await review();
+    clock = clock.add(const Duration(seconds: 280));
+    expect((await session.access()).token, 'access-replaced');
+    await expectLater(directory.decideReviewedStaffLeave(school, item,
+      StaffLeaveChoice.reject, cancel: CancelToken()),
+      failure(DirectoryFailureKind.signInRequired));
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('lost decision fences same request even if pending revision appears newer', () async {
+    final item = await review();
+    adapter.loseReply = true;
+    await expectLater(directory.decideReviewedStaffLeave(school, item,
+      StaffLeaveChoice.reject, cancel: CancelToken()),
+      _decisionIssue(StaffLeaveDecisionIssue.unconfirmed));
+    adapter.state = 'PENDING';
+    adapter.revision = 2;
+    final newer = await entry();
+    expect(directory.canOfferStaffLeaveDecision(school, newer), isFalse);
+    await expectLater(directory.reviewStaffLeaveDecision(school, newer,
+      cancel: CancelToken()), _decisionIssue(StaffLeaveDecisionIssue.alreadyAttempted));
+    expect(adapter.writes, hasLength(1));
   });
 
   test('module loss, grant revocation and foreground change invalidate the exact selection', () async {
