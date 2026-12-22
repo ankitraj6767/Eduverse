@@ -124,7 +124,7 @@ class ClassStaffService {
     // Listing subjects requires the same membership-discovery authority as
     // SchoolMembers, in addition to the class-manager and academic grants.
     // Stored marking intent is not effective attendance authority.
-    private static final String INSPECTION_SCOPE="""
+    static final String INSPECTION_SCOPE="""
         with permitted as materialized (
             select s.id from school s join school_membership m
                 on m.school_id=s.id and m.subject=:actor and m.active
@@ -198,6 +198,10 @@ class ClassStaffService {
 
     @Transactional
     void change(String actor,UUID school,UUID year,UUID classId,String subject,Boolean marking) {
+        // Fail before JDBC/advisory-key encoding can replace an unpaired
+        // UTF-16 surrogate with '?' and alias another valid exact member.
+        if(malformedExactText(actor))throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if(malformedExactText(subject))throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         requireManager(actor,school,marking);
         if (marking!=null) SchoolModuleService.lock(db,school,"attendance",true);
         scopedLock(db,school,year,classId,subject,false);
@@ -209,6 +213,64 @@ class ClassStaffService {
         if (!classExists || (marking!=null && !activeMember(subject,school))) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
+        var before=revision(school,year,classId,subject);
+        var after=mutate(actor,school,year,classId,subject,marking);
+        if(after.revision()!=before.revision()){
+            // A new transition may wait on its own class/member FKs even
+            // after the legacy live change succeeds. Do not commit stale
+            // authority, live row, ledger or audit after those waits.
+            requireCurrentLegacyChange(actor,school,year,classId,subject,marking);
+        }
+    }
+
+    private void requireCurrentLegacyChange(String actor,UUID school,UUID year,UUID classId,String subject,Boolean marking){
+        boolean assigning=marking!=null,mark=Boolean.TRUE.equals(marking);
+        var row=db.sql("""
+            select exists(
+                select 1 from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+                where s.id=:school and s.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                    and (rp.permission in ('academics.class-staff.manage','academics.manage')
+                        or (:assigning and rp.permission in ('academics.read','students.read','attendance.read'))
+                        or (:mark and rp.permission='attendance.manage'))
+                    and coalesce(pref.enabled,mod.default_enabled,true)
+                )=:needed
+            ) as permitted,
+            exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class) as class_exists,
+            (not :assigning or exists(select 1 from school_membership where school_id=:school and subject=:subject and active)) as target_allowed
+            """).param("actor",actor).param("school",school).param("year",year).param("class",classId)
+            .param("subject",subject).param("assigning",assigning).param("mark",mark).param("needed",assigning?(mark?6:5):2)
+            .query((rs,n)->new LegacyClassStaffAuthority(rs.getBoolean("permitted"),rs.getBoolean("class_exists"),rs.getBoolean("target_allowed"))).single();
+        if(!row.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!row.classExists()||!row.targetAllowed())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
+    // Both legacy and reviewed writers hold the exact exclusive advisory key.
+    // Never infer a revision from the live row alone (including after revoke).
+    ClassStaffRevision revision(UUID school,UUID year,UUID classId,String subject){
+        var row=db.sql("""
+            select case when a.subject is null then 'ABSENT' when a.can_mark_attendance then 'MARK' else 'VIEW' end as state,
+                coalesce(h.revision,0) as revision,h.after_state
+            from (select 1) anchor
+            left join class_staff a on a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:subject
+            left join lateral (select revision,after_state from class_staff_transition
+                where school_id=:school and year_id=:year and class_id=:class and subject=:subject
+                order by revision desc limit 1) h on true
+            """).param("school",school).param("year",year).param("class",classId).param("subject",subject)
+            .query((rs,n)->new ClassStaffRevisionRow(rs.getString("state"),rs.getLong("revision"),rs.getString("after_state"))).single();
+        if(row.revision()>0&&!row.state().equals(row.afterState()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return new ClassStaffRevision(row.revision(),row.state());
+    }
+
+    ClassStaffRevision mutate(String actor,UUID school,UUID year,UUID classId,String subject,Boolean marking){
+        var before=revision(school,year,classId,subject);
+        String next=marking==null?"ABSENT":marking?"MARK":"VIEW";
+        if(before.state().equals(next))return before;
+        if(before.revision()>=9_007_199_254_740_991L)throw new ResponseStatusException(HttpStatus.CONFLICT);
         var sql=marking==null ? """
             delete from class_staff where school_id=:school and year_id=:year and class_id=:class and subject=:subject
             """ : """
@@ -219,13 +281,25 @@ class ClassStaffService {
             """;
         var statement=db.sql(sql).param("school",school).param("year",year).param("class",classId).param("subject",subject);
         if (marking!=null) statement.param("marking",marking);
-        if (statement.update()==0) return;
+        if(statement.update()!=1)throw new ResponseStatusException(HttpStatus.CONFLICT);
+        long nextRevision=before.revision()+1;
+        db.sql("""
+            insert into class_staff_transition(school_id,year_id,class_id,subject,revision,predecessor_revision,before_state,after_state)
+            values(:school,:year,:class,:subject,:revision,:previous,:before,:after)
+            """).param("school",school).param("year",year).param("class",classId).param("subject",subject)
+            .param("revision",nextRevision).param("previous",before.revision()==0?null:before.revision(),java.sql.Types.BIGINT)
+            .param("before",before.state()).param("after",next).update();
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_subject)
             values(:id,:school,:actor,:action,:class,:subject)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor).param("class",classId)
             .param("subject",subject).param("action",marking==null?"academic.class-staff.revoked":
                 marking?"academic.class-staff.granted-marking":"academic.class-staff.granted-view").update();
+        return new ClassStaffRevision(nextRevision,next);
+    }
+
+    private static boolean malformedExactText(String value){
+        return value==null||value.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE);
     }
 
     private void requireManager(String actor,UUID school,Boolean marking) {
@@ -263,3 +337,8 @@ class ClassStaffService {
             .param("key","eduverse:class-staff:"+school+":"+year+":"+cls+":"+subject).query(Integer.class).single();
     }
 }
+
+record ClassStaffRevision(long revision,String state){}
+record ClassStaffRevisionRow(String state,long revision,String afterState){}
+
+record LegacyClassStaffAuthority(boolean permitted,boolean classExists,boolean targetAllowed){}
