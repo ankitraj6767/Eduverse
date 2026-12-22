@@ -1,0 +1,87 @@
+name: Exact reviewed student profile fixture candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/student-profile-fixture-candidate.json
+permissions:
+  contents: read
+jobs:
+  verified-student-profile-web:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main advance
+        id: review
+        run: /usr/bin/python3 -B -I control/scripts/qa/student_profile_fixture_candidate.py manifest --control "$GITHUB_WORKSPACE/control" >> "$GITHUB_OUTPUT"
+      - name: Check exact verifier against synthetic local Git objects
+        run: /usr/bin/python3 -B -I control/scripts/qa/test_student_profile_fixture_candidate.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ steps.review.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify separate exact candidate and literal fixture amendment
+        run: /usr/bin/python3 -B -I control/scripts/qa/student_profile_fixture_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Run unchanged full Web checks on exact reviewed candidate
+        env:
+          APPROVED_SHA: ${{ steps.review.outputs.candidate }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-student-profile.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/browser-cache" "$private/guardian"
+          # npm 11 requires distinct user and global config paths.
+          : > "$private/user.npmrc"
+          : > "$private/global.npmrc"
+          cd "$GITHUB_WORKSPACE/candidate/apps/web"
+          # Same dependency, type, test, build and browser commands as the
+          # ordinary Web candidate. Do not pass job credentials or secrets.
+          local_env=(env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 CI=true
+            NEXT_TELEMETRY_DISABLED=1 PLAYWRIGHT_BROWSERS_PATH="$private/browser-cache"
+            npm_config_userconfig="$private/user.npmrc" npm_config_globalconfig="$private/global.npmrc")
+          "${local_env[@]}" npm ci --userconfig "$private/user.npmrc" --globalconfig "$private/global.npmrc"
+          "${local_env[@]}" npm run typecheck
+          # Preserve ordinary unit-test file modes (including deliberate unsafe-mode fixtures).
+          # The private parent remains mode 0700 and the outer shell keeps umask 077.
+          (umask 022; "${local_env[@]}" npm test)
+          "${local_env[@]}" npm run build
+          "${local_env[@]}" npx playwright install --with-deps chromium
+          if ! "${local_env[@]}" EDUVERSE_GUARDIAN_OUTPUT_DIR="$private/guardian/test-results" \
+              EDUVERSE_GUARDIAN_STAGE_FILE="$private/guardian/stage" \
+              npx --no-install playwright test --config=playwright.guardian-transport-delivery.config.ts >"$private/guardian/test.log" 2>&1; then
+            stage=runner-bootstrap
+            if [ -f "$private/guardian/stage" ]; then
+              IFS= read -r stage < "$private/guardian/stage" || stage=runner-bootstrap
+            fi
+            case "$stage" in
+              loopback-listen|fixture-setup|guardian-sign-in|exact-child-selection|authorized-trip-control|pause-authorized-read|independent-revocation|withheld-document|same-guardian-session|fixture-verified) ;;
+              *) stage=runner-bootstrap ;;
+            esac
+            printf '%s\n' "Guarded guardian trip delivery did not verify (fixture stage: $stage)." >&2
+            exit 1
+          fi
+          printf '%s\n' 'Guarded guardian trip delivery verified in the isolated fixture.'
+          "${local_env[@]}" npm run test:e2e
+          printf '%s\n' "Exact student profile fixture candidate full Web suite passed for $APPROVED_SHA."
