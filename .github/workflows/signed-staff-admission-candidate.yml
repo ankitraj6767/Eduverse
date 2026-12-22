@@ -1,0 +1,97 @@
+name: Exact reviewed signed Flutter staff admission candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/signed-staff-admission-candidate.json
+permissions:
+  contents: read
+jobs:
+  verified-signed-staff-admission:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main advance
+        id: review
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_staff_admission_candidate.py manifest --control "$GITHUB_WORKSPACE/control" >> "$GITHUB_OUTPUT"
+      - name: Check isolated verifier against synthetic local Git objects
+        run: /usr/bin/python3 -B -I control/scripts/qa/test_signed_staff_admission_candidate.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ steps.review.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify separate exact candidate and three additions and nine retained inputs
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_staff_admission_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - name: Run exact reviewed synthetic signed Flutter host case
+        env:
+          APPROVED_SHA: ${{ steps.review.outputs.candidate }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && $(id -u) != 0 && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-signed-staff-admission.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/maven" "$private/pub" "$private/warm" "$private/xdg-config" "$private/xdg-cache"
+          local_env=(env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 CI=true
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+            XDG_CONFIG_HOME="$private/xdg-config" XDG_CACHE_HOME="$private/xdg-cache"
+            PUB_CACHE="$private/pub" FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
+            MAVEN_SKIP_RC=1 JAVA_HOME="$JAVA_HOME")
+          "${local_env[@]}" curl --disable --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$private/flutter.tar.xz"
+          echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $private/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$private/flutter.tar.xz" -C "$private"
+          rm -- "$private/flutter.tar.xz"
+          export PATH="$private/flutter/bin:$PATH"
+          local_env=(env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 CI=true
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+            XDG_CONFIG_HOME="$private/xdg-config" XDG_CACHE_HOME="$private/xdg-cache"
+            PUB_CACHE="$private/pub" FLUTTER_SUPPRESS_ANALYTICS=true DART_SUPPRESS_ANALYTICS=true
+            MAVEN_SKIP_RC=1 JAVA_HOME="$JAVA_HOME")
+          candidate="$GITHUB_WORKSPACE/candidate"
+          cd "$candidate"
+          # Dependency resolution happens only in an archived private warm copy
+          # of the reviewed exact source, before disposable identities exist.
+          "${local_env[@]}" /usr/bin/git archive "$APPROVED_SHA" apps/api apps/mobile | /usr/bin/tar -x -C "$private/warm"
+          printf '%s\n' '<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"/>' > "$private/maven-settings.xml"
+          if ! (cd "$private/warm/apps/api" && "${local_env[@]}" mvn -B \
+              -s "$private/maven-settings.xml" -gs "$private/maven-settings.xml" \
+              "-Dmaven.repo.local=$private/maven" -f pom.xml -DskipTests clean package) >"$private/warm-api.log" 2>&1; then
+            printf '%s\n' 'Exact dependency prewarm for API failed.' >&2
+            exit 1
+          fi
+          if ! (cd "$private/warm/apps/mobile" && "${local_env[@]}" flutter --no-version-check pub get --enforce-lockfile) >"$private/warm-flutter.log" 2>&1; then
+            printf '%s\n' 'Exact locked Flutter dependency prewarm failed.' >&2
+            exit 1
+          fi
+          rm -rf -- "$private/warm"
+          # The candidate checkout remains clean. Pins below are derived from
+          # the immutable tree independently checked by the control verifier.
+          api_tree=$("${local_env[@]}" /usr/bin/git rev-parse "$APPROVED_SHA:apps/api")
+          mobile_tree=$("${local_env[@]}" /usr/bin/git rev-parse "$APPROVED_SHA:apps/mobile")
+          [[ "$api_tree" =~ ^[a-f0-9]{40}$ && "$mobile_tree" =~ ^[a-f0-9]{40}$ ]]
+          "${local_env[@]}" EDUVERSE_RUN_SIGNED_STAFF_ADMISSION=1 \
+            EDUVERSE_SYNTHETIC_MAVEN_CACHE="$private/maven" \
+            /usr/bin/bash scripts/test-live-signed-staff-admission.sh "$APPROVED_SHA" "$api_tree" "$mobile_tree"

@@ -63,7 +63,9 @@ jobs:
             npm_config_userconfig="$private/user.npmrc" npm_config_globalconfig="$private/global.npmrc")
           "${local_env[@]}" npm ci --userconfig "$private/user.npmrc" --globalconfig "$private/global.npmrc"
           "${local_env[@]}" npm run typecheck
-          "${local_env[@]}" npm test
+          # Preserve ordinary unit-test file modes (including deliberate unsafe-mode fixtures).
+          # The private parent remains mode 0700 and the outer shell keeps umask 077.
+          (umask 022; "${local_env[@]}" npm test)
           "${local_env[@]}" npm run build
           "${local_env[@]}" npx playwright install --with-deps chromium
           if ! "${local_env[@]}" EDUVERSE_GUARDIAN_OUTPUT_DIR="$private/guardian/test-results" \
