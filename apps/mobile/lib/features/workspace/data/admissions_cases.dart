@@ -453,3 +453,320 @@ extension AdmissionDocumentStatusDirectory on SchoolDirectory {
     return page;
   });
 }
+
+extension AdmissionMoveGrant on SchoolMembership {
+  bool get canReviewAdmissionMove => canReadAdmissions && permissions.contains('admissions.transition');
+  bool get canReviewAdmissionDecision => canReviewAdmissionMove && permissions.contains('admissions.decide');
+}
+
+enum AdmissionMoveOutcome { notSent, uncertain, recorded, observed }
+
+final class AdmissionMoveOptions {
+  const AdmissionMoveOptions._(this._basis, this._pipeline, this.targets, this._epoch);
+  final AdmissionCase _basis;
+  final StaffAdmissionPipeline _pipeline;
+  final List<StaffAdmissionStage> targets;
+  final Object _epoch;
+  String get sourceLabel => _basis.stageLabel;
+  int get sourceRevision => _basis.link._revision;
+  String get reference => _basis.reference;
+  String labelFor(StaffAdmissionStage stage) => _pipeline.stageLabel(stage);
+}
+
+final class ReviewedAdmissionMove {
+  ReviewedAdmissionMove._(this._options, this.target);
+  AdmissionMoveOptions? _options;
+  final StaffAdmissionStage target;
+  bool _used = false;
+  Object? _owner;
+  void forget() { _options = null; }
+}
+
+final class _AdmissionMoveActions {
+  _AdmissionMoveActions(this.generation);
+  final int generation;
+  final salt = (Random.secure().nextInt(1 << 30), Random.secure().nextInt(1 << 30));
+  final epochs = <int, Object>{};
+  final pending = <int, Object>{};
+  int key(AdmissionCaseLink link) => Object.hash(salt, link._scope.$2, link._id);
+  Object? epoch(int key) {
+    if (epochs.containsKey(key)) return epochs[key];
+    if (epochs.length >= 2048) return null;
+    return epochs[key] = Object();
+  }
+  Object? claim(int key, Object prior) {
+    if (!identical(epochs[key], prior) || pending.containsKey(key)) return null;
+    final owner = Object();
+    pending[key] = owner;
+    epochs[key] = Object();
+    return owner;
+  }
+  void finish(int key, Object owner) {
+    if (identical(pending[key], owner)) pending.remove(key);
+  }
+}
+final _admissionMoveActions = Expando<_AdmissionMoveActions>();
+
+AdmissionCase _readAdmissionMoveCase(String raw, AdmissionCaseLink selection) {
+  final wire = _StaffCategoryWire(raw);
+  final row = wire._object(8, (key) => switch (key) {
+    'id' || 'pipelineId' || 'reference' || 'applicantName' || 'stageKey' || 'stageLabel' || 'outcome' => wire._string(),
+    'revision' => wire._revision(),
+    _ => throw _invalid,
+  });
+  wire._end();
+  final result = AdmissionCase._parse(selection._scope, row);
+  if (result.link._id != selection._id || result.link._pipelineId != selection._pipelineId ||
+      result.link._revision < selection._revision) {
+    throw _invalid;
+  }
+  return result;
+}
+bool _sameAdmissionMoveIdentity(AdmissionCase a, AdmissionCase b) =>
+    a.link._scope == b.link._scope && a.link._id == b.link._id && a.link._pipelineId == b.link._pipelineId &&
+    a.reference == b.reference && a.applicantName == b.applicantName;
+bool _sameAdmissionMoveBasis(AdmissionCase a, AdmissionCase b) =>
+    _sameAdmissionMoveIdentity(a, b) && a.link._revision == b.link._revision &&
+    a._currentStage == b._currentStage && a.stageLabel == b.stageLabel && a.outcome == b.outcome;
+bool _sameAdmissionMovePipeline(StaffAdmissionPipeline a, StaffAdmissionPipeline b) {
+  if (a.label != b.label || a.stages.length != b.stages.length || a.transitions.length != b.transitions.length) {
+    return false;
+  }
+  for (var i = 0; i < a.stages.length; i++) {
+    final left = a.stages[i], right = b.stages[i];
+    if (left._key != right._key || left.label != right.label || left.entry != right.entry || left.outcome != right.outcome) {
+      return false;
+    }
+  }
+  for (var i = 0; i < a.transitions.length; i++) {
+    final left = a.transitions[i], right = b.transitions[i];
+    if (left.$1._key != right.$1._key || left.$2._key != right.$2._key) return false;
+  }
+  return true;
+}
+
+bool _admissionMovePrivateReceipt(Headers headers) {
+  if (!_staffFollowupPrivateReceipt(headers)) return false;
+  List<String> values(String name) => headers.map.entries
+      .where((entry) => entry.key.toLowerCase() == name)
+      .expand((entry) => entry.value).toList(growable: false);
+  final directives = values('cache-control').expand((value) => value.split(','))
+      .map((value) => value.trim().toLowerCase()).toList(growable: false);
+  final age = values('age'), encoding = values('content-encoding'), length = values('content-length');
+  return values('cache-control').length == 1 &&
+      directives.toSet().length == directives.length &&
+      (age.isEmpty || (age.length == 1 && age.single.trim() == '0')) &&
+      (encoding.isEmpty || (encoding.length == 1 &&
+          const {'identity', 'gzip'}.contains(encoding.single.trim().toLowerCase()))) &&
+      (length.isEmpty || (length.length == 1 &&
+          RegExp(r'^(0|[1-9][0-9]{0,15})$').hasMatch(length.single.trim())));
+}
+
+extension ReviewedAdmissionMoveDirectory on SchoolDirectory {
+  _AdmissionMoveActions _caseActions() {
+    var fence = _admissionMoveActions[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _AdmissionMoveActions(_session.generation);
+      _admissionMoveActions[this] = fence;
+    }
+    return fence;
+  }
+  void _requireAdmissionMoveScope(SchoolMembership school, AdmissionCaseLink link, CancelToken cancel, {required bool terminal}) {
+    if (cancel.isCancelled) throw _unavailable;
+    if (!school.canReviewAdmissionMove || (terminal && !school.canReviewAdmissionDecision) ||
+        _session.phase != SessionPhase.signedIn || _session.protectedReadsSuspended ||
+        link._scope != _admissionScope(school)) {
+      throw _forbidden;
+    }
+  }
+  Future<bool> _proveAdmissionMove(SchoolMembership school, AdmissionCaseLink link, CancelToken cancel,
+      {required bool terminal}) async {
+    _requireAdmissionMoveScope(school, link, cancel, terminal: terminal);
+    final rows = await _readMemberships(cancel: cancel, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true);
+    _requireAdmissionMoveScope(school, link, cancel, terminal: terminal);
+    final exact = rows.where((row) => row.id == school.id);
+    if (exact.length != 1 || !exact.single.canReviewAdmissionMove ||
+        (terminal && !exact.single.canReviewAdmissionDecision)) {
+      throw _forbidden;
+    }
+    return school.canReviewAdmissionDecision && exact.single.canReviewAdmissionDecision;
+  }
+  bool canPrepareAdmissionMove(SchoolMembership school, AdmissionCase basis) {
+    if (!school.canReviewAdmissionMove || _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended || basis.link._scope != _admissionScope(school) ||
+        basis.outcome != AdmissionOutcome.open || basis.link._revision >= _maxRevision) {
+      return false;
+    }
+    final fence = _caseActions();
+    return !fence.pending.containsKey(fence.key(basis.link));
+  }
+
+  Future<AdmissionCase> _exactAdmissionMoveRead(SchoolMembership school, AdmissionCaseLink link, CancelToken cancel) =>
+    _read<AdmissionCase>(_admissionCasePath(school, link), cancel: cancel, retryUnauthorized: false,
+      requireCompleteResponse: true, requirePrivateNoStore: true, requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 8192, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return _readAdmissionMoveCase(raw, link);
+      });
+  Future<StaffAdmissionPipeline> _exactAdmissionMovePipeline(SchoolMembership school, AdmissionCaseLink link, CancelToken cancel) =>
+    _read<StaffAdmissionPipeline>('/api/v1/schools/${school.id}/admission-pipelines/${link._pipelineId}',
+      cancel: cancel, retryUnauthorized: false, requireCompleteResponse: true, requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true, rawJsonByteLimit: _pipelineWireLimit,
+      parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return _PipelineWire(raw).detailForKnownCase(link._pipelineId);
+      });
+  Future<({AdmissionCase basis, StaffAdmissionPipeline pipeline, bool decide})> _readAdmissionMoveReview(
+      SchoolMembership school, AdmissionCase expected, CancelToken cancel, {required bool terminal}) async {
+    final link = expected.link;
+    final before = await _proveAdmissionMove(school, link, cancel, terminal: terminal);
+    final basis = await _exactAdmissionMoveRead(school, link, cancel);
+    if (!_sameAdmissionMoveBasis(expected, basis)) throw _forbidden;
+    final pipeline = await _exactAdmissionMovePipeline(school, link, cancel);
+    final origins = pipeline.stages.where((row) => row._key == basis._currentStage);
+    if (origins.length != 1 || origins.single.label != basis.stageLabel || origins.single.outcome != basis.outcome) {
+      throw _invalid;
+    }
+    if (!_sameAdmissionMoveBasis(basis, await _exactAdmissionMoveRead(school, link, cancel))) throw _forbidden;
+    final after = await _proveAdmissionMove(school, link, cancel, terminal: terminal);
+    _requireAdmissionMoveScope(school, link, cancel, terminal: terminal);
+    return (basis: basis, pipeline: pipeline, decide: before && after);
+  }
+  Future<AdmissionMoveOptions> openAdmissionMove(SchoolMembership school, AdmissionCase selected, {required CancelToken cancel}) async {
+    if (!canPrepareAdmissionMove(school, selected)) throw _forbidden;
+    final fence = _caseActions(), key = fence.key(selected.link), epoch = fence.epoch(key);
+    if (epoch == null) throw _forbidden;
+    final reviewed = await _readAdmissionMoveReview(school, selected, cancel, terminal: false);
+    _requireAdmissionMoveScope(school, selected.link, cancel, terminal: false);
+    if (!identical(fence.epoch(key), epoch) || fence.pending.containsKey(key)) throw _forbidden;
+    final origin = reviewed.pipeline.stages.singleWhere((row) => row._key == reviewed.basis._currentStage);
+    final targets = reviewed.pipeline.configuredNextStages(origin).where((target) =>
+        target.outcome == AdmissionOutcome.open || reviewed.decide).toList(growable: false);
+    return AdmissionMoveOptions._(reviewed.basis, reviewed.pipeline, List.unmodifiable(targets), epoch);
+  }
+  bool _sameAdmissionMoveTarget(StaffAdmissionStage a, StaffAdmissionStage b) =>
+      a._key == b._key && a.label == b.label && a.entry == b.entry && a.outcome == b.outcome;
+  Future<void> _reproveAdmissionMoveTarget(SchoolMembership school, AdmissionMoveOptions options,
+      StaffAdmissionStage target, CancelToken cancel) async {
+    if (!options.targets.contains(target)) throw _forbidden;
+    final terminal = target.outcome != AdmissionOutcome.open;
+    final current = await _readAdmissionMoveReview(school, options._basis, cancel, terminal: terminal);
+    _requireAdmissionMoveScope(school, options._basis.link, cancel, terminal: terminal);
+    if (!_sameAdmissionMovePipeline(options._pipeline, current.pipeline)) throw _forbidden;
+    final origin = current.pipeline.stages.singleWhere((row) => row._key == current.basis._currentStage);
+    if (!current.pipeline.configuredNextStages(origin).any((row) => _sameAdmissionMoveTarget(row, target))) throw _forbidden;
+  }
+  Future<ReviewedAdmissionMove> prepareAdmissionMove(SchoolMembership school, AdmissionMoveOptions options,
+      StaffAdmissionStage target, {required CancelToken cancel}) async {
+    final basis = options._basis, fence = _caseActions(), key = fence.key(options._basis.link);
+    if (!canPrepareAdmissionMove(school, basis) || !identical(fence.epoch(key), options._epoch)) throw _forbidden;
+    await _reproveAdmissionMoveTarget(school, options, target, cancel);
+    _requireAdmissionMoveScope(school, basis.link, cancel, terminal: target.outcome != AdmissionOutcome.open);
+    if (!identical(fence.epoch(key), options._epoch) || fence.pending.containsKey(key)) throw _forbidden;
+    return ReviewedAdmissionMove._(options, target);
+  }
+  bool _matchesAdmissionMove(AdmissionCase before, StaffAdmissionStage target, AdmissionCase result) =>
+      _sameAdmissionMoveIdentity(before, result) && result.link._revision == before.link._revision + 1 &&
+      result._currentStage == target._key && result.stageLabel == target.label && result.outcome == target.outcome;
+  Future<void> _readAdmissionMoveEvidence(SchoolMembership school, AdmissionMoveOptions options,
+      StaffAdmissionStage target, CancelToken cancel) async {
+    final basis = options._basis, link = basis.link, terminal = target.outcome != AdmissionOutcome.open;
+    await _proveAdmissionMove(school, link, cancel, terminal: terminal);
+    final current = await _exactAdmissionMoveRead(school, link, cancel);
+    if (!_sameAdmissionMoveIdentity(basis, current) || current.link._revision < link._revision + 1 ||
+        (current.link._revision == link._revision + 1 && !_matchesAdmissionMove(basis, target, current))) {
+      throw _invalid;
+    }
+    // Only the next immutable transition, never a paginated history search.
+    await _read<bool>('${_admissionCasePath(school, link)}/history', query: {'limit': 1, 'after': link._revision},
+      cancel: cancel, retryUnauthorized: false, requireCompleteResponse: true, requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true, rawJsonByteLimit: 2048, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        final wire = _StaffCategoryWire(raw);
+        wire._require(0x5b);
+        final event = wire._object(4, (key) => switch (key) {
+          'revision' => wire._revision(),
+          'previousStage' || 'nextStage' || 'occurredAt' => wire._string(),
+          _ => throw _invalid,
+        });
+        wire._require(0x5d);
+        wire._end();
+        final parsed = AdmissionHistoryRecord._parse(event);
+        if (parsed._revision != link._revision + 1 || parsed.previousStage != basis._currentStage ||
+            parsed.nextStage != target._key) {
+          throw _invalid;
+        }
+        return true;
+      });
+    await _proveAdmissionMove(school, link, cancel, terminal: terminal);
+    _requireAdmissionMoveScope(school, link, cancel, terminal: terminal);
+  }
+  Future<AdmissionMoveOutcome> confirmAdmissionMove(SchoolMembership school, ReviewedAdmissionMove review,
+      {required CancelToken cancel}) async {
+    final options = review._options, target = review.target;
+    if (options == null || review._used) return AdmissionMoveOutcome.notSent;
+    var sent = false;
+    try {
+      final basis = options._basis, link = basis.link;
+      if (!canPrepareAdmissionMove(school, basis)) return AdmissionMoveOutcome.notSent;
+      final fence = _caseActions(), key = fence.key(link), terminal = target.outcome != AdmissionOutcome.open;
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        await _reproveAdmissionMoveTarget(school, options, target, request);
+        final lease = await _session.access();
+        void live() {
+          _requireAdmissionMoveScope(school, link, request, terminal: terminal);
+          _requireAdmissionMoveScope(school, link, cancel, terminal: terminal);
+          if (!_session.isCurrent(lease) || !identical(review._options, options)) throw _signedOut;
+        }
+        live();
+        if (review._used) return AdmissionMoveOutcome.notSent;
+        final owner = fence.claim(key, options._epoch);
+        if (owner == null) return AdmissionMoveOutcome.notSent;
+        review._owner = owner;
+        review._used = true;
+        sent = true;
+        final response = await _dio.post<ResponseBody>('${_admissionCasePath(school, link)}/moves',
+          data: {'targetStage': target._key, 'expectedRevision': link._revision}, cancelToken: request,
+          options: Options(followRedirects: false, responseType: ResponseType.stream, receiveDataWhenStatusError: false,
+            validateStatus: (status) => status == 200, contentType: Headers.jsonContentType,
+            headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+        live();
+        final body = response.data;
+        if (response.statusCode != 200 || body == null || !_admissionMovePrivateReceipt(response.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: 8192, ensureCurrent: live, abort: request.cancel);
+        final length = response.headers.value('content-length');
+        if (length != null && response.headers.value('content-encoding') == null &&
+            int.tryParse(length) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        final receipt = _readAdmissionMoveCase(raw, link);
+        if (!_matchesAdmissionMove(basis, target, receipt)) throw _invalid;
+        await _readAdmissionMoveEvidence(school, options, target, request);
+        live();
+        fence.finish(key, owner);
+        return AdmissionMoveOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? AdmissionMoveOutcome.uncertain : AdmissionMoveOutcome.notSent;
+    }
+  }
+  Future<AdmissionMoveOutcome> checkAdmissionMove(SchoolMembership school, ReviewedAdmissionMove review,
+      {required CancelToken cancel}) async {
+    final options = review._options, owner = review._owner;
+    if (options == null || owner == null) return AdmissionMoveOutcome.uncertain;
+    try {
+      await _readAdmissionMoveEvidence(school, options, review.target, cancel);
+      _requireAdmissionMoveScope(school, options._basis.link, cancel, terminal: review.target.outcome != AdmissionOutcome.open);
+      if (!identical(review._options, options)) return AdmissionMoveOutcome.uncertain;
+      final fence = _caseActions();
+      fence.finish(fence.key(options._basis.link), owner);
+      return AdmissionMoveOutcome.observed;
+    } catch (_) {
+      return AdmissionMoveOutcome.uncertain;
+    }
+  }
+}

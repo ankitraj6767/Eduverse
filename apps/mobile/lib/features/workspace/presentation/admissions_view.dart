@@ -72,7 +72,7 @@ class _AdmissionCasesView extends StatelessWidget {
       );
 }
 
-class _AdmissionDetailView extends StatelessWidget {
+class _AdmissionDetailView extends StatefulWidget {
   const _AdmissionDetailView({
     required this.school,
     required this.selection,
@@ -84,7 +84,20 @@ class _AdmissionDetailView extends StatelessWidget {
   final WorkspaceRuntime runtime;
 
   @override
+  State<_AdmissionDetailView> createState() => _AdmissionDetailViewState();
+}
+
+class _AdmissionDetailViewState extends State<_AdmissionDetailView> {
+  AdmissionCase? _moving;
+
+  @override
   Widget build(BuildContext context) {
+    final school = widget.school, selection = widget.selection, runtime = widget.runtime;
+    final moving = _moving;
+    if (moving != null) {
+      return _AdmissionMovePane(key: ObjectKey(moving), school: school, runtime: runtime,
+          selected: moving, close: () => setState(() => _moving = null));
+    }
     return _WorkspacePager<AdmissionProgressPage, AdmissionHistoryCursor>(
       load: (after, cancel) => runtime.directory.admissionProgress(
         school,
@@ -118,6 +131,9 @@ class _AdmissionDetailView extends StatelessWidget {
                       const Text(
                         'An admission decision is not an enrollment confirmation.',
                       ),
+                      if (runtime.directory.canPrepareAdmissionMove(school, detail))
+                        OutlinedButton(onPressed: () => setState(() => _moving = detail),
+                            child: const Text('Review configured admission stage move')),
                       if (school.canReadAdmissionDocumentStatus)
                         _AdmissionDocumentStatusCheck(
                           key: ObjectKey(detail.link),
@@ -185,6 +201,164 @@ class _AdmissionDetailView extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+class _AdmissionMovePane extends StatefulWidget {
+  const _AdmissionMovePane({super.key, required this.school, required this.runtime, required this.selected, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AdmissionCase selected;
+  final VoidCallback close;
+  @override
+  State<_AdmissionMovePane> createState() => _AdmissionMovePaneState();
+}
+
+class _AdmissionMovePaneState extends State<_AdmissionMovePane> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  late final _selected = widget.selected;
+  AdmissionMoveOptions? _options;
+  ReviewedAdmissionMove? _review;
+  AdmissionMoveOutcome? _outcome;
+  CancelToken? _pending;
+  bool _failed = false;
+
+  bool get _current => mounted && identical(_school, widget.school) && identical(_runtime, widget.runtime) &&
+      identical(_selected, widget.selected) && _school.canReviewAdmissionMove &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+    unawaited(_load());
+  }
+  void _forget() {
+    _pending?.cancel();
+    _pending = null;
+    _options = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _failed = false;
+  }
+  void _privacyChanged() {
+    if (mounted && !_current) setState(_forget);
+  }
+  @override
+  void didUpdateWidget(covariant _AdmissionMovePane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _forget();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _forget();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!_current || _pending != null) return;
+    final request = CancelToken();
+    setState(() { _forget(); _pending = request; });
+    AdmissionMoveOptions? options;
+    try {
+      options = await _runtime.directory.openAdmissionMove(_school, _selected, cancel: request);
+    } catch (_) {
+      // A stale or unavailable exact configured graph offers no action.
+    }
+    if (!_current || !identical(_pending, request)) return;
+    setState(() { _pending = null; _options = options; _failed = options == null; });
+  }
+  Future<void> _prepare(StaffAdmissionStage target) async {
+    final options = _options;
+    if (!_current || _pending != null || options == null || _review != null) return;
+    final request = CancelToken();
+    setState(() => _pending = request);
+    ReviewedAdmissionMove? review;
+    try {
+      review = await _runtime.directory.prepareAdmissionMove(_school, options, target, cancel: request);
+    } catch (_) {
+      // Never retain an action after scope/revision/decision authority loss.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _review = review;
+      if (review == null) { _options = null; _failed = true; }
+    });
+  }
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != AdmissionMoveOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly
+        ? await _runtime.directory.checkAdmissionMove(_school, review, cancel: request)
+        : await _runtime.directory.confirmAdmissionMove(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _options = null;
+      _outcome = outcome;
+      if (outcome != AdmissionMoveOutcome.uncertain) {
+        review.forget();
+        _review = null;
+      }
+    });
+  }
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final options = _options, review = _review, outcome = _outcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Exact configured admission stage move'),
+      const Text('Only the selected case and its configured pipeline are reviewed. '
+          'A decision does not create an enrollment, issue an invoice or change fees.'),
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking exact admission stage')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          AdmissionMoveOutcome.recorded => 'The exact reviewed stage transition receipt and immutable history were verified.',
+          AdmissionMoveOutcome.observed => 'The exact immutable stage transition was observed. This does not prove which attempt recorded it.',
+          AdmissionMoveOutcome.notSent => 'The exact current case or required authority could not be verified. No transition was sent.',
+          AdmissionMoveOutcome.uncertain => 'The transition could not be confirmed. It may already be recorded. Check the exact history only; do not resend.',
+        })),
+        if (outcome == AdmissionMoveOutcome.uncertain)
+          OutlinedButton(onPressed: () => _confirm(checkOnly: true),
+              child: const Text('Check exact recorded stage transition only'))
+        else if (outcome != AdmissionMoveOutcome.notSent)
+          const Text('Recorded history does not prove the current case stage, enrollment or fee status.'),
+      ] else if (options != null && review != null) ...[
+        Text('Case reference: ${options.reference}'),
+        Text('Reviewed current stage: ${options.sourceLabel} · Revision ${options.sourceRevision}'),
+        Text('Requested stage: ${options.labelFor(review.target)}'),
+        Text('Configured outcome: ${review.target.outcome.label}'),
+        const Text('Confirm only this exact configured transition for this case revision.'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm exact admission stage move')),
+        OutlinedButton(onPressed: _load, child: const Text('Cancel and recheck exact case')),
+      ] else if (options != null) ...[
+        Text('Reviewed current stage: ${options.sourceLabel} · Revision ${options.sourceRevision}'),
+        if (options.targets.isEmpty)
+          const Text('No currently authorized configured destination is available.'),
+        for (final target in options.targets)
+          OutlinedButton(onPressed: () => _prepare(target),
+              child: Text('Review move to ${options.labelFor(target)} · ${target.outcome.label}')),
+      ] else if (_failed)
+        const Text('The exact current case and configured destinations could not be verified. No transition was sent.'),
+      OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed admission case')),
+    ]);
   }
 }
 

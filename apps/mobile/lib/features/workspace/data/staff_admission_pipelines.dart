@@ -347,7 +347,12 @@ final class _PipelineWire {
     return number;
   }
 
-  StaffAdmissionPipeline detail(StaffAdmissionPipelineLink link) {
+  StaffAdmissionPipeline detail(StaffAdmissionPipelineLink link) => _detail(link._id, link: link);
+
+  // A case already binds its exact immutable pipeline; no catalogue discovery.
+  StaffAdmissionPipeline detailForKnownCase(String id) => _detail(id);
+
+  StaffAdmissionPipeline _detail(String id, {StaffAdmissionPipelineLink? link}) {
     final seen = <String, StaffAdmissionStage>{};
     final edges = <(String, String)>{};
     final fields = _object({
@@ -385,12 +390,9 @@ final class _PipelineWire {
     });
     _end();
     final label = _field(fields, 'label', 100);
-    if (_id(fields) != link._id ||
-        label != link._label ||
-        !_directoryInstant(
-          fields,
-          'createdAt',
-        ).isAtSameMomentAs(link._createdAt)) {
+    final createdAt = _directoryInstant(fields, 'createdAt');
+    if (_id(fields) != id ||
+        (link != null && (label != link._label || !createdAt.isAtSameMomentAs(link._createdAt)))) {
       throw _invalid;
     }
     final entry = seen.values.where((stage) => stage.entry).toList();
