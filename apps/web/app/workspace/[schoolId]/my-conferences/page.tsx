@@ -12,6 +12,7 @@ import {
 } from '../../../../lib/member-conference-contracts';
 import { UnverifiedConferenceReservation } from '../../../../lib/member-conference-reservation-read';
 import { openMemberConference, sealMemberConference } from '../../../../lib/member-conference-ticket';
+import { conferenceMoveBlocked } from '../../../../lib/conference-reschedule-ticket';
 import { HomeworkFrame } from '../homework/frame';
 import { RevalidatePrivatePage } from '../my-report-cards/print-controls';
 import { ConferenceReviewForm } from './review-form';
@@ -156,12 +157,15 @@ export default async function MemberConferences({ params, searchParams }: {
       : { ...showingList, slotsAfter, ownAfter: after };
     const first = after ? await seal(pageScope()) : null;
     const next = last && items.length > visible.length ? await seal(pageScope(last.id)) : null;
-    const rows = await Promise.all(visible.map(async (item) => ({
-      item, href: operation === 'book' || ('canCancel' in item && item.canCancel === true)
-        ? await seal({ ...showingList, kind: 'review', slotsAfter, ownAfter, operation, item }) : null,
-      statusHref: operation === 'cancel'
-        ? await seal({ ...showingList, kind: 'reservation-status', slotsAfter, ownAfter, booking: item.id }) : null,
-    })));
+    const rows = await Promise.all(visible.map(async (item) => {
+      const blocked=conferenceMoveBlocked(token,school.id,showingList.child,operation,item.id);
+      return {
+        item,blocked,href: !blocked&&(operation === 'book' || ('canCancel' in item && item.canCancel === true))
+          ? await seal({ ...showingList, kind: 'review', slotsAfter, ownAfter, operation, item }) : null,
+        statusHref: operation === 'cancel'
+          ? await seal({ ...showingList, kind: 'reservation-status', slotsAfter, ownAfter, booking: item.id }) : null,
+      };
+    }));
     return { operation, label, rows, first, next };
   })) : [];
 
@@ -184,17 +188,18 @@ export default async function MemberConferences({ params, searchParams }: {
       <p className="hint">Cancellations must be confirmed before the conference starts.</p>
       {lists.map(({ operation, label, rows, first, next }) => <section className="panel" aria-labelledby={'conference-' + operation} key={operation}>
         <h3 id={'conference-' + operation}>{label}</h3>
-        {rows.length ? <ul className={styles.events} role="list">{rows.map(({ item, href, statusHref }, index) => <li key={href ?? statusHref ?? index}>
+        {rows.length ? <ul className={styles.events} role="list">{rows.map(({ item, href, statusHref, blocked }, index) => <li key={href ?? statusHref ?? index}>
           <h4>{item.label}</h4><Details item={item} />
           {statusHref && <p><a className="text-link" href={statusHref} aria-label={
             'Check active reservation for ' + item.label + ' starting ' + showConferenceTime(item.startsAt,item.timezone)}>
             Check active reservation
           </a></p>}
+          {operation==='cancel'&&href&&statusHref&&<p><a className="text-link" href={statusHref.replace('/my-conferences?','/my-conferences/reschedule?')} aria-label={'Review reschedule options for '+item.label+' starting '+showConferenceTime(item.startsAt,item.timezone)}>Review reschedule options</a></p>}
           {href ? <a className="button secondary" href={href} aria-label={
             (operation === 'book' ? 'Review reservation for ' : 'Review cancellation for ') + item.label + ' starting ' +
             showConferenceTime(item.startsAt, item.timezone)}>
             {operation === 'book' ? 'Review reservation' : 'Review cancellation'}
-          </a> : <p className="hint">This reservation can no longer be cancelled here.</p>}</li>)}</ul> : <p>{operation === 'book' ? 'No available conference times on this page.' : 'No active reservations on this page.'}</p>}
+          </a> : <p className="hint">{blocked?'An exact conference change is unresolved for this time. Check your reservations; do not resend.':'This reservation can no longer be cancelled here.'}</p>}</li>)}</ul> : <p>{operation === 'book' ? 'No available conference times on this page.' : 'No active reservations on this page.'}</p>}
         {(first || next) && <nav className="pagination" aria-label={label + ' pages'}>
           {first && <a className="button secondary" href={first}>First page</a>}
           {next && <a className="button secondary" href={next}>Next page</a>}
@@ -205,7 +210,9 @@ export default async function MemberConferences({ params, searchParams }: {
       <h2 id="conference-review">{opened.operation === 'book' ? 'Review conference reservation' : 'Review conference cancellation'}</h2>
       <p><strong>Linked child:</strong> {child.displayName}</p>
       <h3>{opened.item.label}</h3><Details item={opened.item} />
-      <ConferenceReviewForm school={school.id} selection={selection} operation={opened.operation} />
+      {conferenceMoveBlocked(token,school.id,child.studentId,opened.operation,opened.item.id)
+        ?<p role="status">An exact conference change is unresolved for this time. No new confirmation is offered.</p>
+        :<ConferenceReviewForm school={school.id} selection={selection} operation={opened.operation} />}
       <p><a href={childHome}>Back to conferences</a></p>
     </section>}
   </HomeworkFrame>;

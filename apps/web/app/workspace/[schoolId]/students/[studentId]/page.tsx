@@ -19,6 +19,8 @@ import { getStaffRecognitionCapability } from '../../../../../lib/staff-recognit
 import { RECOGNITION_GRANTS, recognitionGrants, staffRecognitionPath } from '../../../../../lib/staff-recognition-contracts';
 import { canReadRecordedPlacementHistory, recordedPlacementHistoryPath } from '../../../../../lib/recorded-placement-history';
 import { studentRecord } from '../../../../../lib/student-record-api';
+import {withdrawalAvailable} from '../../../../../lib/withdrawal-lifecycle-api';
+import {hasWithdrawalGrant,wholeSchoolWithdrawal,withdrawalPath} from '../../../../../lib/withdrawal-lifecycle-contracts';
 import { STUDENT_READ, STUDENT_UPDATE } from '../../../../../lib/student-record-contracts';
 import { EduverseMark } from '../../../../mark';
 import { StudentNameForm } from './form';
@@ -64,6 +66,12 @@ export default async function StudentProfile({ params, searchParams }: {
   const canOpenGraduation = GRADUATION_GRANTS.some((grant) => school.permissions.includes(grant)) &&
     await getGraduationCapabilities(token,school.id).then((cap) =>
       Object.values(graduationGrants(school.permissions,cap)).some(Boolean)).catch(() => false);
+  const withdrawalScope=wholeSchoolWithdrawal(school.id,record.id);
+  const withdrawalAccess=await Promise.all([
+    hasWithdrawalGrant(school.permissions,'author')?withdrawalAvailable(token,withdrawalScope,'author'):false,
+    hasWithdrawalGrant(school.permissions,'reviewer')?withdrawalAvailable(token,withdrawalScope,'reviewer'):false,
+  ]);
+  const canOpenWithdrawal=withdrawalAccess.some(Boolean);
   const canPlace = canOpenAcademicPlacement(school.permissions);
   const receivedSelection = typeof query.placement === 'string' ? query.placement : null;
   const entry = canPlace && receivedSelection && school.permissions.includes('admissions.read')
@@ -87,7 +95,8 @@ export default async function StudentProfile({ params, searchParams }: {
       <p className="eyebrow">{school.displayName} · Student record</p><h1>{record.displayName}</h1>
       {admissionReturn && <p><Link className="text-link" href={admissionPlacementReturnPath(school.id, admissionReturn)}
         prefetch={false}>Back to this admission case</Link></p>}
-      {(placementPath || historyPath || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+      {(placementPath || historyPath || canOpenWithdrawal || canOpenGraduation || canOpenRecognition || canOpenCertificates || canAllocateHostel || canAssignTransport || [GUARDIAN_MANAGE, STUDENT_ACCOUNT_MANAGE].some((key) => school.permissions.includes(key))) && <nav className="workspace-tools" aria-label="Student record tools">
+        {canOpenWithdrawal && <Link className="button secondary" href={withdrawalPath(withdrawalScope)} prefetch={false}>School-wide withdrawal review <span aria-hidden="true">→</span></Link>}
         {historyPath && <Link className="button secondary" href={historyPath} prefetch={false}>Recorded academic placements <span aria-hidden="true">→</span></Link>}
         {placementPath && <Link className="button secondary" href={placementPath} prefetch={false}>Place this student <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(GUARDIAN_MANAGE) && <Link className="button secondary" href={guardianPath}>Guardian access <span aria-hidden="true">→</span></Link>}

@@ -13,6 +13,9 @@ import {sealHistoryPlacementTransition} from '../../../../../../lib/placement-tr
 import {canPreviewPlacementReport,placementReportScope,placementReportUrl,sealPlacementReport}
   from '../../../../../../lib/placement-report-preview';
 import {studentRecord} from '../../../../../../lib/student-record-api';
+import {withdrawalAvailable} from '../../../../../../lib/withdrawal-lifecycle-api';
+import {hasWithdrawalGrant,wholeSchoolWithdrawal,withdrawalPath,withdrawalScope} from '../../../../../../lib/withdrawal-lifecycle-contracts';
+import {sealWithdrawalScope} from '../../../../../../lib/withdrawal-lifecycle-ticket';
 import {HomeworkFrame} from '../../../homework/frame';
 import {RevalidatePrivatePage} from '../../../my-report-cards/print-controls';
 
@@ -67,6 +70,20 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
   const reportChecks=new Map(await Promise.all(reportScopes.map(async scope=>[
     scope.year,placementReportUrl(school.id,await sealPlacementReport(key(),token,scope)),
   ] as const)));
+  // Check only the known learner's school-wide feature access for navigation;
+  // an individual placement must prove exact scope on its destination.
+  const whole=wholeSchoolWithdrawal(school.id,record.id);
+  const withdrawalAccess=view?await Promise.all([
+    hasWithdrawalGrant(school.permissions,'author')?withdrawalAvailable(token,whole,'author'):false,
+    hasWithdrawalGrant(school.permissions,'reviewer')?withdrawalAvailable(token,whole,'reviewer'):false,
+  ]):[];
+  const withdrawalScopes=view&&withdrawalAccess.some(Boolean)?view.items.flatMap(row=>{
+    const scope=withdrawalScope.safeParse({schoolId:school.id,studentId:record.id,scope:'PLACEMENT',yearId:row.yearId,classId:row.classId});
+    return scope.success?[scope.data]:[];
+  }):[];
+  const withdrawals=new Map(await Promise.all(withdrawalScopes.map(async scope=>[
+    scope.yearId,withdrawalPath(scope,await sealWithdrawalScope(key(),token,scope)),
+  ] as const)));
   const back='/workspace/'+school.id+'/students/'+record.id+(from.data?'?'+new URLSearchParams({from:from.data}):'');
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName}
     title="Recorded academic placements" caption="Private student record">
@@ -86,6 +103,8 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
           <div>
             <a className="text-link" href={recordedPlacementRosterPath(school.id,row.yearId,row.classId)}
               aria-label={'Open class roster for '+row.classLabel+' section '+row.section+', '+row.yearLabel}>Open class roster</a>
+            {withdrawals.has(row.yearId)&&<p><a className="text-link" href={withdrawals.get(row.yearId)}
+              referrerPolicy="no-referrer">Review withdrawal for this exact placement</a></p>}
             {transitions.has(row.yearId)&&<p><a className="text-link" href={transitions.get(row.yearId)}
               referrerPolicy="no-referrer" aria-label={'Review transition context for '+row.yearLabel}>
               Review transition context</a></p>}

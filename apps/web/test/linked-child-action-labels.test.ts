@@ -13,6 +13,7 @@ import { memberRecognitionUrl } from '../lib/member-recognition-contracts.ts';
 import { libraryReservationUrl } from '../lib/member-library-reservation-contracts.ts';
 import * as conferenceContracts from '../lib/member-conference-contracts.ts';
 import * as conferenceTickets from '../lib/member-conference-ticket.ts';
+import * as rescheduleTickets from '../lib/conference-reschedule-ticket.ts';
 import * as conferenceReservationReader from '../lib/member-conference-reservation-read.ts';
 
 const routeSource = new URL('../app/workspace/[schoolId]/my-children/page.tsx', import.meta.url);
@@ -293,6 +294,7 @@ async function renderConference(target:URL,{linked,enabled=true,calls}: {linked:
     },
     [conferenceLib+'member-conference-contracts']:conferenceContracts,
     [conferenceLib+'member-conference-ticket']:conferenceTickets,
+    [conferenceLib+'conference-reschedule-ticket']:rescheduleTickets,
     [conferenceLib+'member-conference-reservation-read']:conferenceReservationReader,
     '../homework/frame':{HomeworkFrame:({children}:{children:ReactNode})=>createElement('main',{},children)},
     '../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
