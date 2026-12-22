@@ -1,6 +1,8 @@
 name: Live acceptance
 on:
   push:
+    paths-ignore:
+      - .github/qa/candidate-validation.json
   pull_request:
   workflow_dispatch:
 permissions:

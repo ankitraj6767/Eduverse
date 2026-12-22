@@ -1,6 +1,8 @@
 name: Clients
 on:
   push:
+    paths-ignore:
+      - .github/qa/candidate-validation.json
   pull_request:
 permissions:
   contents: read
