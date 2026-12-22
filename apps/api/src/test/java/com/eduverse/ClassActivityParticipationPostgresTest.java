@@ -91,18 +91,22 @@ class ClassActivityParticipationPostgresTest {
         for(var date:List.of(today.minusDays(1),today.plusDays(1)))
             mvc.perform(put(route(date,learner,"ART")).with(jwt().jwt(j->j.subject(WRITER))).contentType("application/json").content("{}"))
                 .andExpect(status().isBadRequest());
-        assertThat(scalar("select count(*) from school_class_activity_participation")).isZero();
+        assertThat(participationRows()).isZero();
+        assertThat(participationAudits()).isZero();
         for(int i=0;i<2;i++)
             mvc.perform(put(exact).with(jwt().jwt(j->j.subject(WRITER))).contentType("application/json").content("{}"))
                 .andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"));
         mvc.perform(get(exact).with(jwt().jwt(j->j.subject(READER)))).andExpect(status().isOk())
             .andExpect(content().json("{\"recorded\":true}",true));
-        assertThat(scalar("select count(*) from school_class_activity_participation")).isOne();
+        assertThat(participationRows()).isOne();
+        assertThat(participationAudits()).isOne();
         assertThat(scalar("""
             select count(*) from school_class_activity_participation p join audit_event a
             on a.school_id=p.school_id and a.resource_id=p.id
-            where a.action='class.activity.participation.recorded' and a.target_resource_id is null
-            """)).isOne();
+            where p.school_id='%s' and p.year_id='%s' and p.class_id='%s'
+              and p.student_id='%s' and p.activity_on='%s' and p.category='ART'
+              and a.action='class.activity.participation.recorded' and a.target_resource_id is null and a.actor_subject='%s'
+            """.formatted(SCHOOL,YEAR,CLASS,learner,today,WRITER))).isOne();
         execute("update school_module_setting set enabled=false where school_id='%s' and module_key='class_activity_participation'".formatted(SCHOOL));
         mvc.perform(get(exact).with(jwt().jwt(j->j.subject(WRITER)))).andExpect(status().isForbidden());
     }
@@ -128,6 +132,20 @@ class ClassActivityParticipationPostgresTest {
         return DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
     }
     private static void execute(String sql)throws Exception {try(var c=db();var s=c.createStatement()){s.execute(sql);}}
+    private static long participationRows()throws Exception{
+        return scalar("""
+            select count(*) from school_class_activity_participation
+            where school_id='%s' and year_id='%s' and class_id in ('%s','%s')
+            """.formatted(SCHOOL,YEAR,CLASS,OTHER_CLASS));
+    }
+
+    private static long participationAudits()throws Exception{
+        return scalar("""
+            select count(*) from audit_event
+            where school_id='%s' and action='class.activity.participation.recorded'
+            """.formatted(SCHOOL));
+    }
+
     private static long scalar(String sql)throws Exception{
         try(var c=db();var s=c.createStatement();var r=s.executeQuery(sql)){r.next();return r.getLong(1);}
     }

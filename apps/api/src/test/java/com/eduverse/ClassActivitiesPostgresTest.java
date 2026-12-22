@@ -78,8 +78,8 @@ class ClassActivitiesPostgresTest {
         }
         mvc.perform(put(day+"/ART").contentType("application/json").content("{\"note\":\"synthetic forbidden text\"}")
             .with(jwt().jwt(j->j.subject(WRITER)))).andExpect(status().isBadRequest());
-        assertThat(scalar("select count(*) from school_class_activity")).isZero();
-        assertThat(scalar("select count(*) from audit_event where action='class.activity.recorded'")).isZero();
+        assertThat(activityRows()).isZero();
+        assertThat(activityAudits()).isZero();
 
         for (String category:List.of("STORY_TIME","ART","STORY_TIME"))
             mvc.perform(put(day+"/"+category).contentType("application/json").content("{}")
@@ -90,7 +90,8 @@ class ClassActivitiesPostgresTest {
         for (var empty:List.of(path(PEER,CLASS,DAY),path(SCHOOL,CLASS,"2025-01-05")))
             mvc.perform(get(empty).with(jwt().jwt(j->j.subject(WRITER)))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.categories").isEmpty());
-        assertThat(scalar("select count(*) from school_class_activity")).isEqualTo(2);
+        assertThat(activityRows()).isEqualTo(2);
+        assertThat(activityAudits()).isEqualTo(2);
         assertThat(scalar("""
             select count(*) from school_class_activity a join audit_event e on e.school_id=a.school_id and e.resource_id=a.id
             where a.school_id='%s' and a.year_id='%s' and a.class_id='%s' and a.activity_on='%s'
@@ -117,6 +118,22 @@ class ClassActivitiesPostgresTest {
         return DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
     }
     private static void execute(String sql)throws Exception {try(var c=db();var s=c.createStatement()){s.execute(sql);}}
+    // Include all fixture schools/classes so a denied operation sent to the wrong
+    // scope cannot leave an unobserved row. Other suites share this database.
+    private static long activityRows()throws Exception{
+        return scalar("""
+            select count(*) from school_class_activity
+            where school_id in ('%s','%s','%s') and year_id='%s' and class_id in ('%s','%s')
+            """.formatted(SCHOOL,PEER,OFF,YEAR,CLASS,OTHER_CLASS));
+    }
+
+    private static long activityAudits()throws Exception{
+        return scalar("""
+            select count(*) from audit_event
+            where school_id in ('%s','%s','%s') and action='class.activity.recorded'
+            """.formatted(SCHOOL,PEER,OFF));
+    }
+
     private static long scalar(String sql)throws Exception{
         try(var c=db();var s=c.createStatement();var r=s.executeQuery(sql)){r.next();return r.getLong(1);}
     }
