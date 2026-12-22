@@ -5,6 +5,9 @@ const fixture = 'http://127.0.0.1:8024/health/public-school-homepage?scope=catal
 const river = '/schools/catalogue-river';
 const sky = '/schools/catalogue-sky';
 const grove = '/schools/catalogue-grove';
+const englishApply = 'Sign in to apply';
+const hindiApply = 'आवेदन करने के लिए साइन इन करें';
+const signInAction=(root:string,form='new-intake')=>'/auth/login?'+new URLSearchParams({applySchool:root.split('/').pop()!,applyForm:form});
 
 test('three anonymous school catalogues keep branding and exact forms separate as one school changes', async ({page,request}) => {
   test.setTimeout(120_000);
@@ -38,13 +41,17 @@ test('three anonymous school catalogues keep branding and exact forms separate a
       await exact.click();
       await expect(page).toHaveURL(root+'/apply/new-intake');
       await expect(page.getByText(guidance,{exact:true})).toBeVisible();
-      await expect(page.getByRole('button',{name:'Sign in to apply',exact:true})).toBeEnabled();
+      await expect(page.locator('.page-shell')).toHaveAttribute('lang',hindi?'hi':'en');
+      const apply=page.getByRole('button',{name:hindi?hindiApply:englishApply,exact:true});
+      await expect(apply).toBeEnabled();
+      await expect(page.locator('form').filter({has:apply})).toHaveAttribute('action',signInAction(root));
+      await expect(page.getByRole('button',{name:hindi?englishApply:hindiApply,exact:true})).toHaveCount(0);
       for (const other of cases.filter(candidate=>candidate[0]!==root))
         await expect(page.getByText(other[5],{exact:true})).toHaveCount(0);
     }
     for (const root of [river,grove]) {
       await page.goto(root+'/apply/east-intake');
-      await expect(page.getByRole('button',{name:'Sign in to apply',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:new RegExp('^(?:'+englishApply+'|'+hindiApply+')$')})).toHaveCount(0);
       await expect(page.getByText('Sky East Campus intake guidance.',{exact:true})).toHaveCount(0);
     }
     const calls: {slug:string;resource:string;formKey:string|null;credential:boolean}[] = await (await request.get(fixture)).json();
@@ -68,7 +75,7 @@ test('three anonymous school catalogues keep branding and exact forms separate a
     expect((await set('closed')).ok()).toBe(true);
     await page.goto(stale!);
     await expect(page.getByText('This form is not currently accepting applications.',{exact:false})).toBeVisible();
-    await expect(page.getByRole('button',{name:'Sign in to apply',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:new RegExp('^(?:'+englishApply+'|'+hindiApply+')$')})).toHaveCount(0);
     await expect(page.getByText('Sky East Campus intake guidance.',{exact:true})).toHaveCount(0);
     await page.goto(sky);
     await expect(page.getByRole('list',{name:'Open applications'}).getByRole('link')).toHaveCount(1);
@@ -88,7 +95,7 @@ test('three anonymous school catalogues keep branding and exact forms separate a
     expect(deniedCalls).toEqual(expect.arrayContaining([{slug:'catalogue-sky',resource:'branding',formKey:null,credential:false}]));
     expect(deniedCalls.every((call:{resource:string})=>call.resource==='branding')).toBe(true);
     await page.goto(sky+'/apply/new-intake');
-    await expect(page.getByRole('button',{name:'Sign in to apply',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:new RegExp('^(?:'+englishApply+'|'+hindiApply+')$')})).toHaveCount(0);
     await expect(page.getByText('Sky West Campus intake guidance.',{exact:true})).toHaveCount(0);
     for (const [root,name,,,linkName] of [cases[0],cases[2]]) {
       await page.goto(root);
@@ -121,7 +128,21 @@ test('Hindi homepage visitors can switch locale without changing school routes o
     await expect(english).toHaveAttribute('aria-current','true');
     await expect(hindi).toHaveAttribute('lang','hi');
     await expect(canonical).toHaveAttribute('href',canonicalUrl);
-    await expect(page.getByRole('link',{name:'Primary intake',exact:true})).toHaveAttribute('href',river+'/apply/new-intake');
+    const detail=page.getByRole('link',{name:'Primary intake',exact:true});
+    const englishDetail=river+'/apply/new-intake?language=en';
+    await expect(detail).toHaveAttribute('href',englishDetail);
+    await detail.click();
+    await expect(page).toHaveURL(englishDetail);
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(page.getByText('River intake guidance for the blue school.',{exact:true})).toBeVisible();
+    const apply=page.getByRole('button',{name:englishApply,exact:true});
+    await expect(apply).toBeEnabled();
+    await expect(page.locator('form').filter({has:apply})).toHaveAttribute('action',signInAction(river));
+    await expect(page.getByRole('button',{name:hindiApply,exact:true})).toHaveCount(0);
+    const home=page.getByRole('link',{name:'School home',exact:true});
+    await expect(home).toHaveAttribute('href',river+'?language=en');
+    await home.click();
+    await expect(canonical).toHaveAttribute('href',canonicalUrl);
     await hindi.click();
     await expect(page).toHaveURL(river);
     await expect(shell).toHaveAttribute('lang','hi');
