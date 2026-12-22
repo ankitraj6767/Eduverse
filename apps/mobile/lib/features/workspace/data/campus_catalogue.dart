@@ -762,3 +762,92 @@ extension ExactAssignedCampusDirectory on SchoolDirectory {
     return campus;
   });
 }
+
+
+extension CampusGrantReceiptPermission on SchoolMembership {
+  bool get canReadCampusGrantReceipt =>
+      permissions.contains('campus_access.grants.manage');
+}
+
+final class CampusGrantReceiptReference {
+  const CampusGrantReceiptReference._(this._campus, this._grant);
+  final String _campus;
+  final String _grant;
+
+  static CampusGrantReceiptReference? tryParse(String campus, String grant) {
+    final first = AssignedCampusReference.tryParse(campus);
+    final second = AssignedCampusReference.tryParse(grant);
+    if (first == null || second == null) return null;
+    return CampusGrantReceiptReference._(first._value, second._value);
+  }
+}
+
+/// Stored revocation flag only; a non-revoked receipt is not an entitlement.
+enum RecordedCampusGrantRevocation { revoked, notRecorded }
+
+extension ExactCampusGrantReceiptDirectory on SchoolDirectory {
+  Future<RecordedCampusGrantRevocation> exactCampusGrantReceipt(
+    SchoolMembership school,
+    CampusGrantReceiptReference reference, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _campusCatalogueScope(school);
+    void ensureCurrent() {
+      if (request.isCancelled) throw _unavailable;
+      if (!school.canReadCampusGrantReceipt ||
+          scope != _campusCatalogueScope(school) ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> proveManager() async {
+      ensureCurrent();
+      final memberships = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      ensureCurrent();
+      final exact = memberships.where((row) => row.id == school.id);
+      if (exact.length != 1 || !exact.single.canReadCampusGrantReceipt) {
+        throw _forbidden;
+      }
+    }
+
+    await proveManager();
+    // The exact native route checks both school opt-ins and the manager in
+    // the same snapshot as the grant receipt. No discovery route is needed.
+    final result = await _read<RecordedCampusGrantRevocation>(
+      '/api/v1/schools/${school.id}/campuses/${reference._campus}'
+      '/access-grants/${reference._grant}',
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 1024,
+      parse: (wire) {
+        if (wire is! String) throw _invalid;
+        final decoder = _StaffCategoryWire(wire);
+        final row = decoder._object(
+          2,
+          (key) => switch (key) {
+            'id' => decoder._string(),
+            'revoked' => decoder._boolean(),
+            _ => throw _invalid,
+          },
+        );
+        decoder._end();
+        if (_id(row) != reference._grant) throw _forbidden;
+        return row['revoked'] == true
+            ? RecordedCampusGrantRevocation.revoked
+            : RecordedCampusGrantRevocation.notRecorded;
+      },
+    );
+    await proveManager();
+    return result;
+  });
+}

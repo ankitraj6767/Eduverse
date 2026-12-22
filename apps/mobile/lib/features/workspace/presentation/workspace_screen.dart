@@ -180,6 +180,7 @@ enum _WorkspaceArea {
   assignedTripClosure,
   campusCatalogue,
   exactAssignedCampus,
+  exactCampusGrantReceipt,
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
@@ -923,6 +924,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.exactCampusGrantReceipt =>
+                  _ExactCampusGrantReceiptView(
+                    key: ValueKey(('campus-grant-receipt', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
                   key: _campusCatalogue,
                   school: school,
@@ -1320,6 +1327,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.assignedTripClosure),
                   exactAssignedCampus: () =>
                       setState(() => _area = _WorkspaceArea.exactAssignedCampus),
+                  exactCampusGrantReceipt: () => setState(
+                    () => _area = _WorkspaceArea.exactCampusGrantReceipt,
+                  ),
                   campusCatalogue: () =>
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
                   learning: () =>

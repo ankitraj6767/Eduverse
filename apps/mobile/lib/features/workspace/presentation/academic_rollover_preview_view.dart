@@ -27,6 +27,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   RolloverClass? _targetClass;
   RolloverSelection? _selection;
   ReviewedLearnerRollover? _reviewedLearner;
+  RolloverSelection? _singleReadyReview;
 
   @override
   void initState() {
@@ -35,7 +36,9 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   }
 
   bool _back() {
-    if (_reviewedLearner != null) {
+    if (_singleReadyReview != null) {
+      setState(() => _singleReadyReview = null);
+    } else if (_reviewedLearner != null) {
       setState(() => _reviewedLearner = null);
     } else if (_selection != null) {
       setState(() => _selection = null);
@@ -60,10 +63,14 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
     _sourceClass = widget.knownSource;
     _sourceYear = null;
     _reviewedLearner = null;
+    _singleReadyReview = null;
   });
 
   @override
   Widget build(BuildContext context) {
+    if (_singleReadyReview case final selected?) {
+      return _readyLearnerReview(selected, widget.knownPlacement!);
+    }
     if (_reviewedLearner case final reviewed?) {
       return _learnerResult(reviewed);
     }
@@ -77,7 +84,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
       final source = _sourceClass!;
       final selection = RolloverSelection.review(source, target);
       return _List(
-        count: 5,
+        count: widget.knownPlacement == null ? 5 : 6,
         item: (context, index) => switch (index) {
           0 => _Heading('Review preview selection', widget.school.displayName),
           1 => _RolloverClassLabel(source, descriptor: 'Source class'),
@@ -88,7 +95,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
                 : 'Read only for this recorded placement and the selected target. '
                       'It will not move or enroll anyone.',
           ),
-          _ => FilledButton(
+          4 => FilledButton(
             onPressed: selection == null
                 ? null
                 : () => setState(() => _selection = selection),
@@ -97,6 +104,12 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
                   ? 'Run cohort preview'
                   : 'Review this rollover context',
             ),
+          ),
+          _ => OutlinedButton(
+            onPressed: selection == null
+                ? null
+                : () => setState(() => _singleReadyReview = selection),
+            child: const Text('Read exact single-learner review'),
           ),
         },
       );
@@ -178,6 +191,69 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
           ),
         ),
       );
+
+  Widget _readyLearnerReview(
+    RolloverSelection selection,
+    StudentPlacement placement,
+  ) => _WorkspacePager<
+    ({AcademicRolloverReadyReview? observation}),
+    Never
+  >(
+    key: ObjectKey(selection),
+    load: (_, cancel) async {
+      try {
+        return (
+          observation: await widget.runtime.directory
+              .exactLearnerReadyRolloverReview(
+                widget.school,
+                placement,
+                selection,
+                cancel: cancel,
+              ),
+        );
+      } on RolloverPreviewIssue {
+        return (observation: null);
+      } on DirectoryFailure catch (error) {
+        if (error.kind == DirectoryFailureKind.signInRequired) rethrow;
+        return (observation: null);
+      }
+    },
+    signOut: widget.runtime.session.signOut,
+    errorTitle: 'The exact ready review could not be verified',
+    content: (result, _, refresh, _) {
+      final observation = result.observation;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _Heading('Exact single-learner review', widget.school.displayName),
+          _RolloverClassLabel(selection.source, descriptor: 'Source class'),
+          _RolloverClassLabel(selection.target, descriptor: 'Target class'),
+          if (observation == null)
+            const Text(
+              'The exact ready review could not be verified. No reason is shown.',
+            )
+          else ...[
+            Text(
+              'School date: ${MaterialLocalizations.of(context).formatFullDate(observation.schoolDay)}',
+            ),
+            Text('School timezone: ${observation.schoolTimezone}'),
+            Semantics(liveRegion: true, child: Text(observation.reason.label)),
+          ],
+          const Text(
+            'This is a read-only observation, not approval, enrollment, or confirmation of any placement change.',
+          ),
+          OutlinedButton(
+            onPressed: refresh,
+            child: const Text('Check exact ready review again'),
+          ),
+          OutlinedButton(
+            onPressed: _back,
+            child: const Text('Back to review selection'),
+          ),
+        ],
+      );
+    },
+  );
 
   Widget _reviewLearner(
     RolloverSelection selection,

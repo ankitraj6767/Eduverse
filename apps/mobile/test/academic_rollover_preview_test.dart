@@ -94,6 +94,8 @@ Map<String, Object?> _summary({bool next = true}) => {
 class _PrivateRolloverAdapter extends DirectoryAdapter {
   _PrivateRolloverAdapter(super.reply);
 
+  String? rawCapability;
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -103,7 +105,9 @@ class _PrivateRolloverAdapter extends DirectoryAdapter {
     requests.add(options);
     final (code, body) = await reply(options);
     return ResponseBody.fromString(
-      jsonEncode(body),
+      options.path == _cap && rawCapability != null
+          ? rawCapability!
+          : jsonEncode(body),
       code,
       headers: {
         'content-type': ['application/json'],
@@ -578,6 +582,128 @@ void main() {
     );
     expect(adapter.requests.where((r) => r.path == students), hasLength(1));
   });
+
+  testWidgets(
+    'exact single-learner ready review avoids a cohort and fails closed',
+    (tester) async {
+      const students = '$_base/students';
+      final student = studentAt(1);
+      final placement = '$students/${student['id']}/placements';
+      final exact =
+          '${_classes(1)}/${_id(11)}/rollover-review/students/${student['id']}';
+      final fingerprint = List.filled(64, 'd').join();
+      final ready = {
+        'fingerprint': fingerprint,
+        'schoolDay': '2027-05-31',
+        'schoolTimezone': 'Asia/Kolkata',
+        'reason': 'READY_NEW_PLACEMENT',
+        'applyAvailable': false,
+      };
+      var enabled = true;
+      var wrongTarget = false;
+      var mode = 0;
+      final adapter = _PrivateRolloverAdapter((r) {
+        if (r.path == membershipPath && !enabled) {
+          return (
+            200,
+            [
+              {..._member, 'permissions': ['academics.read', 'students.read']},
+            ],
+          );
+        }
+        if (r.path == students) return (200, [student]);
+        if (r.path == placement) return (200, [_offering(1)]);
+        if (r.path == _classes(2) && wrongTarget) {
+          return (200, [{..._course(2), 'label': 'Changed target'}]);
+        }
+        if (r.path == _preview) return (422, null);
+        if (r.path == exact) {
+          if (mode == 7) enabled = false;
+          return switch (mode) {
+            1 => (200, {...ready, 'reason': 'READY_EXISTING_TARGET_PLACEMENT'}),
+            2 => (200, {...ready, 'fingerprint': 'invalid'}),
+            3 => (200, {...ready, 'schoolDay': '2027-02-30'}),
+            4 => (200, {...ready, 'schoolTimezone': 'not a timezone'}),
+            5 => (200, {...ready, 'applyAvailable': true}),
+            6 => (200, {...ready, 'learner': 'must-not-render'}),
+            8 => (409, null),
+            _ => (200, ready),
+          };
+        }
+        return _standard(r);
+      });
+      List<RequestOptions> reads() =>
+          adapter.requests.where((r) => r.path == exact).toList();
+      const openReady = 'Read exact single-learner review';
+      const refresh = 'Check exact ready review again';
+      const unavailable =
+          'The exact ready review could not be verified. No reason is shown.';
+      final newLabel = RecordedLearnerRolloverReason.sourcePlacementOnly.label;
+      final existingLabel = RecordedLearnerRolloverReason.exactTargetPlacement.label;
+
+      await open(tester, adapter, entry: 'Student directory');
+      await tap(tester, student['displayName']!);
+      await tap(tester, 'Review rollover for this placement');
+      await tap(tester, _labels.$2);
+      await tap(tester, 'Grade Eight · Section B');
+      expect(reads(), isEmpty);
+
+      wrongTarget = true;
+      await tap(tester, openReady);
+      expect(find.text(unavailable), findsOneWidget);
+      expect(reads(), isEmpty);
+      wrongTarget = false;
+      adapter.rawCapability = r'{"enabled":false,"enabl\u0065d":true}';
+      await tap(tester, refresh);
+      expect(find.text(unavailable), findsOneWidget);
+      expect(reads(), isEmpty);
+      adapter.rawCapability = null;
+      await tap(tester, refresh);
+      final readyText = find.text(newLabel);
+      if (readyText.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          readyText,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(readyText, findsOneWidget);
+      expect(find.text('School timezone: Asia/Kolkata'), findsOneWidget);
+      expect(reads(), hasLength(1));
+      expect(reads().single.queryParameters, {
+        'targetYearId': _id(2),
+        'targetClassId': _id(12),
+      });
+      expect(find.text(fingerprint), findsNothing);
+      expect(find.text(student['id']!), findsNothing);
+
+      mode = 1;
+      await tap(tester, refresh);
+      final existing = find.text(existingLabel);
+      if (existing.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          existing,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(existing, findsOneWidget);
+      for (final fault in [2, 3, 4, 5, 6, 8, 7]) {
+        mode = fault;
+        await tap(tester, refresh);
+        expect(find.text(unavailable), findsOneWidget);
+        expect(find.text(newLabel), findsNothing);
+        expect(find.text(existingLabel), findsNothing);
+        expect(find.text('School timezone: Asia/Kolkata'), findsNothing);
+        expect(find.text('must-not-render'), findsNothing);
+      }
+      expect(adapter.requests.where((r) => r.path == _preview), isEmpty);
+      expect(adapter.requests.where((r) => r.path == students), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(reads(), hasLength(9));
+      expect(find.text('Promote learner'), findsNothing);
+    },
+  );
 
   testWidgets('oversized cohort gives a safe explicit no-results receipt', (
     tester,

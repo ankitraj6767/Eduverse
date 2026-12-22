@@ -199,6 +199,19 @@ enum RecordedLearnerRolloverReason {
   final String label;
 }
 
+/// Exact ready-state observation only. The opaque fingerprint was checked but
+/// is not exposed or retained as an authority. This type cannot authorize apply.
+final class AcademicRolloverReadyReview {
+  const AcademicRolloverReadyReview._(
+    this.schoolDay,
+    this.schoolTimezone,
+    this.reason,
+  );
+  final DateTime schoolDay;
+  final String schoolTimezone;
+  final RecordedLearnerRolloverReason reason;
+}
+
 class ReviewedLearnerRollover {
   const ReviewedLearnerRollover._(
     this._placement,
@@ -235,6 +248,29 @@ Map<String, Object?> _privateRolloverObject(Object? raw) {
     previous = token;
   }
   return value;
+}
+
+List<Map<String, Object?>> _privateRolloverCatalogueRows(
+  Object? wire,
+  int limit,
+  Set<String> fields,
+) {
+  if (wire is! String) throw _invalid;
+  final reader = _StaffCategoryWire(wire);
+  final rows = <Map<String, Object?>>[];
+  reader._require(0x5b);
+  if (!reader._take(0x5d)) {
+    do {
+      if (rows.length >= limit) throw _invalid;
+      rows.add(reader._object(fields.length, (name) {
+        if (!fields.contains(name)) throw _invalid;
+        return reader._string();
+      }));
+    } while (reader._take(0x2c));
+    reader._require(0x5d);
+  }
+  reader._end();
+  return rows;
 }
 
 extension AcademicRolloverDirectory on SchoolDirectory {
@@ -441,6 +477,193 @@ extension AcademicRolloverDirectory on SchoolDirectory {
     if (!_sameRolloverSource(placement, source)) throw _forbidden;
     return source;
   }
+
+  Future<SchoolMembership> _proveReadyRolloverSchool(
+    SchoolMembership school,
+    _RolloverScope scope,
+    CancelToken cancel,
+  ) async {
+    void current() {
+      if (cancel.isCancelled ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          scope != _rolloverScope(school) ||
+          !school.canPreviewAcademicRollover) {
+        throw _forbidden;
+      }
+    }
+    current();
+    final memberships = await _readMemberships(
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      exactPrivateJson: true,
+    );
+    current();
+    final target = memberships.where((entry) => entry.id == school.id);
+    if (target.length != 1 || !target.single.canPreviewAcademicRollover) {
+      throw _forbidden;
+    }
+    await _read<void>(
+      '/api/v1/schools/${school.id}/academic-rollover/capabilities',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 1024,
+      parse: (wire) {
+        final row = _privateRolloverObject(wire);
+        if (row.length != 1 || row['enabled'] is! bool) throw _invalid;
+        if (row['enabled'] != true) throw _forbidden;
+      },
+    );
+    current();
+    return target.single;
+  }
+
+  Future<void> _proveExactReadyRolloverSelection(
+    SchoolMembership school,
+    StudentPlacement placement,
+    RolloverSelection selection,
+    _RolloverScope scope,
+    CancelToken cancel,
+  ) async {
+    _requireLearnerRollover(school, placement, scope, cancel);
+    if (selection.source.year._scope != scope ||
+        selection.target.year._scope != scope ||
+        !_sameRolloverSource(placement, selection.source)) {
+      throw _forbidden;
+    }
+    final current = await _proveReadyRolloverSchool(school, scope, cancel);
+    final years = await _read(
+      '/api/v1/schools/${current.id}/academic-years',
+      cancel: cancel,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 256 * 1024,
+      parse: (wire) => _privateRolloverCatalogueRows(
+        wire,
+        200,
+        const {'id', 'label', 'startsOn', 'endsOn'},
+      ).map((row) => AcademicYear._parse(
+        _academicDiscoveryScope(current),
+        current.id,
+        row,
+      )).toList(growable: false),
+    );
+    if (years.length > 200 ||
+        years.map((year) => year.id).toSet().length != years.length) {
+      throw _invalid;
+    }
+    for (final selected in [selection.source, selection.target]) {
+      _requireLearnerRollover(school, placement, scope, cancel);
+      final year = years
+          .where((row) => row.id == selected.year._year.id)
+          .firstOrNull;
+      if (year == null || !selected.year._matches(year)) {
+        throw RolloverPreviewIssue.changedSelection;
+      }
+      final classes = await _read(
+        '/api/v1/schools/${current.id}/academic-years/${year.id}/classes',
+        cancel: cancel,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 512 * 1024,
+        parse: (wire) => _privateRolloverCatalogueRows(
+          wire,
+          400,
+          const {'id', 'yearId', 'label', 'section'},
+        ).map((row) => AcademicClass._parse(year, row)).toList(growable: false),
+      );
+      if (classes.length > 400 ||
+          classes.map((course) => course.id).toSet().length != classes.length) {
+        throw _invalid;
+      }
+      final course = classes
+          .where((row) => row.id == selected._course.id)
+          .firstOrNull;
+      if (course == null || !selected._matches(course)) {
+        throw RolloverPreviewIssue.changedSelection;
+      }
+    }
+    _requireLearnerRollover(school, placement, scope, cancel);
+  }
+
+  /// Fresh advisory read of one already-known placement and selected target.
+  /// Unlike the aggregate preview, it never scans or requests a cohort.
+  Future<AcademicRolloverReadyReview> exactLearnerReadyRolloverReview(
+    SchoolMembership school,
+    StudentPlacement placement,
+    RolloverSelection selection, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _rolloverScope(school);
+    await _proveExactReadyRolloverSelection(
+      school,
+      placement,
+      selection,
+      scope,
+      request,
+    );
+    final source = selection.source;
+    final target = selection.target;
+    if (!target.year.startsOn.isAfter(source.year.endsOn)) {
+      throw RolloverPreviewIssue.changedSelection;
+    }
+    final result = await _read(
+      '/api/v1/schools/${school.id}/academic-years/${source.year._year.id}'
+      '/classes/${source._course.id}/rollover-review'
+      '/students/${placement._student._studentId}',
+      query: {
+        'targetYearId': target.year._year.id,
+        'targetClassId': target._course.id,
+      },
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 2048,
+      parse: (raw) {
+        final row = _privateRolloverObject(raw);
+        if (row.length != 5 ||
+            row['applyAvailable'] != false ||
+            _rolloverSnapshot.stringMatch(_field(row, 'fingerprint', 64)) !=
+                row['fingerprint']) {
+          throw _invalid;
+        }
+        final reason = switch (row['reason']) {
+          'READY_NEW_PLACEMENT' =>
+            RecordedLearnerRolloverReason.sourcePlacementOnly,
+          'READY_EXISTING_TARGET_PLACEMENT' =>
+            RecordedLearnerRolloverReason.exactTargetPlacement,
+          _ => throw _invalid,
+        };
+        return AcademicRolloverReadyReview._(
+          _date(row, 'schoolDay'),
+          _staffTimeZone({'timezone': row['schoolTimezone']}),
+          reason,
+        );
+      },
+    );
+    // Recheck both selected labels/dates and current grants before displaying
+    // the exact ready observation. The server rechecks exact placement itself.
+    await _proveExactReadyRolloverSelection(
+      school,
+      placement,
+      selection,
+      scope,
+      request,
+    );
+    await _proveReadyRolloverSchool(school, scope, request);
+    _requireLearnerRollover(school, placement, scope, request);
+    return result;
+  });
 
   Future<ReviewedLearnerRollover> reviewLearnerRollover(
     SchoolMembership school,

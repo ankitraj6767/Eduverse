@@ -35,6 +35,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assignedTripClosure,
     required this.campusCatalogue,
     required this.exactAssignedCampus,
+    required this.exactCampusGrantReceipt,
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
@@ -104,6 +105,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
   final VoidCallback exactAssignedCampus;
+  final VoidCallback exactCampusGrantReceipt;
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
@@ -659,6 +661,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check one campus reference provided by your school.',
           allowed: true,
           open: exactAssignedCampus,
+        ),
+      if (school.canReadCampusGrantReceipt)
+        _tool(
+          icon: Icons.receipt_long_outlined,
+          label: 'Check known campus grant receipt',
+          description: 'Check recorded revocation for one known grant and campus.',
+          allowed: true,
+          open: exactCampusGrantReceipt,
         ),
       if (school.canReadCampusCatalogue)
         _tool(
