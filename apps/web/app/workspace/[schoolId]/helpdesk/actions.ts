@@ -2,7 +2,8 @@
 import {revalidatePath} from 'next/cache';
 import {headers} from 'next/headers';
 import {ApiError} from '../../../../lib/api';
-import {appOrigin,key} from '../../../../lib/auth';
+import {appOrigin,key,sessionToken} from '../../../../lib/auth';
+import {claimLegacyHelpdeskAction,ownClaimBlocked,finishLegacyHelpdeskAction} from '../../../../lib/helpdesk-own-claim-release-ticket';
 import {helpdeskClaimPath,sealHelpdeskClaimCheck} from '../../../../lib/helpdesk-claim-review';
 import {helpdeskResolutionPath,sealHelpdeskResolutionCheck} from '../../../../lib/helpdesk-resolution-review';
 import {actOnStaffHelpdeskTicket,editStaffHelpdeskCategory,exactStaffHelpdeskTicket,listStaffHelpdeskCategories,openStaffHelpdeskCategory,readHelpdeskClaimTicket}
@@ -62,13 +63,19 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
   const {school:current,token,grants}=await staffHelpdeskAccess(school,'canManage');
   if(guided&&!grants.canRead)return denied;
   let writeStarted=false;
+  let claim:ReturnType<typeof claimLegacyHelpdeskAction>=null;
+  const scope={school:current.id,ticket:id.data};
   try{
+    if(ownClaimBlocked(token,scope))return {kind:'stale',message:'An exact claim release is unresolved. Check its recorded release before another action.'};
     if(guided){
       const row=action.data==='claim'?await readHelpdeskClaimTicket(token,current.id,id.data):
         await exactStaffHelpdeskTicket(token,current.id,id.data);
       if(row.revision!==revision.data||allowedHelpdeskOperation(row)!==action.data||
          action.data==='claim'&&(row.assignedToMe||row.closedAt!==null||row.resolution!==null))return stale;
     }
+    if(await sessionToken()!==token)return denied;
+    claim=claimLegacyHelpdeskAction(token,scope);
+    if(!claim)return {kind:'stale',message:'An exact ticket action is unresolved. Check its record before another action.'};
     writeStarted=true;
     const receipt=await actOnStaffHelpdeskTicket(token,current.id,id.data,action.data,revision.data,note?.data);
     if(guided){
@@ -95,5 +102,5 @@ export async function performReviewedHelpdeskAction(school:string,guided:{id:str
       }catch{/* The ordinary exact reload remains available when a check cannot be prepared. */}
     }
     return result;
-  }
+  }finally{if(claim)finishLegacyHelpdeskAction(claim);}
 }

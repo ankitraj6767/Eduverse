@@ -6,6 +6,8 @@ import {compileFunction} from 'node:vm';
 import ts from 'typescript';
 import * as contracts from '../lib/facility-contracts.ts';
 import * as owner from '../lib/facility-own-upcoming.ts';
+import * as moveTickets from '../lib/facility-reschedule-ticket.ts';
+import * as moveContracts from '../lib/facility-reschedule-contracts.ts';
 
 const id=(n:number)=>'836fe27e-a88d-4222-9ecf-'+String(n).padStart(12,'0');
 const selection='A'.repeat(30)+'..'+'A'.repeat(30)+'.'+'A'.repeat(30)+'.'+'A'.repeat(30);
@@ -38,7 +40,7 @@ function fixture({dropped=false,hasMember=true,validOrigin=true,wrongRoom=false,
     dropped?:boolean;hasMember?:boolean;validOrigin?:boolean;wrongRoom?:boolean;unverified?:boolean;
     sessionChanged?:boolean;managerOnly?:boolean;manual?:boolean;
   }={}){
-  const trace:Operation[]=[], seals:unknown[]=[],sent:unknown[]=[];
+  const trace:Operation[]=[], seals:unknown[]=[],sent:unknown[]=[],moveSeals:unknown[]=[];
   let calls=0,reads=0;
   const change={kind:'cancel',category:query.category,facility:query.facility,reservation:booked.id,expectedRevision:0} as const;
   const mocks={
@@ -61,6 +63,10 @@ function fixture({dropped=false,hasMember=true,validOrigin=true,wrongRoom=false,
       },
     },
     '../../../../lib/facility-contracts':contracts,'../../../../lib/facility-own-upcoming':owner,
+    '../../../../lib/facility-reschedule-contracts':moveContracts,
+    '../../../../lib/facility-reschedule-ticket':{...moveTickets,sealFacilityMove:async(_key:unknown,token:string,value:unknown)=>{
+      assert.equal(token,'fictional-booker');moveSeals.push(value);return selection;
+    }},
     '../../../../lib/facility-time':{},
     '../../../../lib/facility-api':{
       getFacilityCapabilities:async()=>managerOnly?{...initialCaps,canBook:false,canManageReservations:true}:initialCaps,
@@ -84,7 +90,7 @@ function fixture({dropped=false,hasMember=true,validOrigin=true,wrongRoom=false,
     '../app/workspace/[schoolId]/facilities/own-upcoming-action.ts',mocks);
   const actions=moduleFor<typeof import('../app/workspace/[schoolId]/facilities/actions.ts')>(
     '../app/workspace/[schoolId]/facilities/actions.ts',mocks);
-  return {trace,seals,sent,change,prepare:preparation.prepareOwnUpcomingCancellation,check:preparation.checkOwnUpcomingReservations,
+  return {trace,seals,sent,moveSeals,change,prepare:preparation.prepareOwnUpcomingCancellation,prepareMove:preparation.prepareOwnUpcomingReschedule,check:preparation.checkOwnUpcomingReservations,
     confirm:async(confirmed:boolean)=>{currentReview=true;return actions.confirmFacilityChange({school:query.school,selection,confirmed});}};
 }
 
@@ -132,4 +138,20 @@ test('explicit own confirmation keeps book grant, exact revision and receipt; no
   const existing=fixture({managerOnly:true,manual:true});
   assert.equal((await existing.confirm(true)).kind,'saved');
   assert.deepEqual(existing.sent,[existing.change]);
+});
+
+test('reschedule source selection is sealed only after exact owned upcoming row and all existing current scope checks',async()=>{
+  const f=fixture(),ready=await f.prepareMove(request);
+  assert.equal(ready.kind,'ready');
+  if(ready.kind!=='ready')assert.fail('Expected exact own move selection');
+  assert.equal(ready.href,moveContracts.facilityMovePath(query.school,selection));
+  assert.deepEqual(f.moveSeals,[{kind:'source',scope:{school:query.school,category:query.category,facility:query.facility,reservation:booked.id},
+    source:{startsAt:booked.startsAt,endsAt:booked.endsAt,timezone:booked.timezone}}]);
+  assert.deepEqual(f.sent,[]);
+  const absent=fixture();
+  assert.deepEqual(await absent.prepareMove({...request,reservation:id(9)}),{kind:'unavailable'});
+  assert.deepEqual(absent.moveSeals,[]);
+  const revoked=fixture({dropped:true});
+  assert.deepEqual(await revoked.prepareMove(request),{kind:'unavailable'});
+  assert.deepEqual(revoked.moveSeals,[]);
 });

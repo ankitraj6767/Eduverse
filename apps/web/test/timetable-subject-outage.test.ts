@@ -109,7 +109,7 @@ function fixture({ mode='manage', subjectResult, periodStatus=200, periodResult,
         PeriodForm:()=>createElement('form',{'aria-label':'Synthetic period editor'}),
       };
       if(path===resolve(web,'app/workspace/[schoolId]/timetable/actions'))return {schedulePeriod:unexpected};
-      if(path===resolve(web,'app/workspace/[schoolId]/curriculum/actions'))return {saveCurriculum:unexpected};
+      if(path===resolve(web,'app/workspace/[schoolId]/curriculum/actions'))return {saveCurriculum:unexpected,prepareCurriculum:unexpected};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
     };
     compileFunction(compiled.outputText,['require','module','exports','fetch','process'],{filename:file})(

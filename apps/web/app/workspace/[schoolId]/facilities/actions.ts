@@ -7,6 +7,7 @@ import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { getFacilityCapabilities, getFacilityReservations, readFacilityOverlap, submitFacilityChange, type FacilityOverlapPreview } from '../../../../lib/facility-api';
 import { FACILITY_PAGE, canFacilityWrite, facilityConfirm, facilityDateForm, facilityOffsetForm, facilityPrepare,
   facilityUrl, type FacilityDraft } from '../../../../lib/facility-contracts';
+import { claimLegacyFacilityAction, finishLegacyFacilityAction } from '../../../../lib/facility-reschedule-ticket';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
 import { validFacilityOffsets, validFacilitySchedule, verifyFacilityBooking } from '../../../../lib/facility-time';
 
@@ -99,6 +100,7 @@ export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutco
   if (!input.success) return deny('Review and confirm the exact change first.');
   const { school, selection } = input.data;
   let booking = false;
+  let claim:ReturnType<typeof claimLegacyFacilityAction>=null;
   try {
     const actor = await access(school);
     if (!actor) return unavailable();
@@ -109,6 +111,11 @@ export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutco
     if (review.kind === 'own-cancellation-review' ? !actor.caps.canBook : !canFacilityWrite(actor.caps, change.kind))
       return unavailable();
     booking = change.kind === 'book';
+    if(await sessionToken()!==actor.token)return unavailable();
+    if(change.kind==='book'||change.kind==='cancel'){
+      claim=claimLegacyFacilityAction(actor.token,school,change);
+      if(!claim)return deny('An exact reservation change is unresolved. Check its recorded result before another action.');
+    }
     const receipt = await submitFacilityChange(actor.token, school, change);
     const message = booking ? receipt.replay ? 'Original booking receipt confirmed. This does not confirm its current status.' : 'Facility booked.'
       : change.kind === 'cancel' ? 'Reservation cancelled.'
@@ -130,5 +137,5 @@ export async function confirmFacilityChange(raw: unknown): Promise<FacilityOutco
       return deny('The school did not accept these values. Check the current school date, offsets, and exact references.');
     return booking ? fail('We could not verify the booking. Retry this same review, not a duplicate.')
       : deny('We could not verify the change. Verify the current record before attempting another.');
-  }
+  }finally{if(claim)finishLegacyFacilityAction(claim);}
 }

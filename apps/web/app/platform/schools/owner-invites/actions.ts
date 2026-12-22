@@ -3,6 +3,7 @@
 import { headers } from 'next/headers';
 import { ApiError } from '../../../../lib/api';
 import { appOrigin, sessionToken } from '../../../../lib/auth';
+import { claimLegacyOwnerRotation,ownerRotationBlocked,finishLegacyOwnerRotation } from '../../../../lib/reviewed-owner-rotation-ticket';
 import { platformAccess } from '../../../../lib/platform-api';
 import { rotateOwnerCode } from '../../../../lib/platform-invitation-api';
 import { rotateInputSchema, type RotatedInvitation } from '../../../../lib/platform-invitation-contracts';
@@ -18,8 +19,12 @@ export async function replacePendingOwnerCode(form: FormData): Promise<RotateRes
   const fields = rotateInputSchema.safeParse({ schoolId: form.get('schoolId'), email: form.get('email') });
   if (!fields.success) return failure('Enter a valid school ID and verified owner email.');
   if (form.get('confirm') !== 'on') return failure('Confirm that any earlier unused owner code will be invalidated.');
+  let claim:ReturnType<typeof claimLegacyOwnerRotation>=null;
   try {
-    await platformAccess(token);
+    if(ownerRotationBlocked(token,fields.data.schoolId))return failure('An exact owner rotation is unresolved. Check the recorded operation before another rotation.');
+    if(!(await platformAccess(token)).canProvision||await sessionToken()!==token)return failure('You do not have permission to replace an owner code.');
+    claim=claimLegacyOwnerRotation(token,fields.data.schoolId);
+    if(!claim)return failure('An exact owner rotation is unresolved. Check the recorded operation before another rotation.');
     return { kind: 'success', invitation: await rotateOwnerCode(token, fields.data), schoolId:fields.data.schoolId.toLowerCase() };
   } catch (cause) {
     if (cause instanceof ApiError) {
@@ -30,5 +35,5 @@ export async function replacePendingOwnerCode(form: FormData): Promise<RotateRes
       if (cause.status === 409) return failure('This school’s initial owner invitation has already been claimed. No owner was replaced.');
     }
     return failure('We could not confirm whether the code was replaced. Check with the platform team before retrying.');
-  }
+  }finally{if(claim)finishLegacyOwnerRotation(claim);}
 }

@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import {curriculumCreateDraft,curriculumCreateEpoch,sealCurriculumCreate,openCurriculumCreate,claimCurriculumCreate,finishCurriculumCreate} from '../lib/curriculum-create-review.ts';
 import type { CurriculumState } from '../app/workspace/[schoolId]/curriculum/actions.ts';
 
 const web = fileURLToPath(new URL('../', import.meta.url)), external = createRequire(import.meta.url);
 const route = 'app/workspace/[schoolId]/curriculum';
 const id = (n: number) => '6df86578-1765-4d01-89fd-' + String(n).padStart(12, '0');
-const origin = 'https://eduverse.example', token = 'synthetic-curriculum-manager';
+const origin = 'https://eduverse.example';
+let fixtureNumber=0;
 const schoolId = id(1);
 const year = { id: id(2), label: 'Synthetic year', startsOn: '2027-01-01', endsOn: '2027-12-31' };
 const body = { label: 'Synthetic term', startsOn: '2027-02-01', endsOn: '2027-04-30' };
@@ -25,10 +27,11 @@ const subjectReceipt = { id: id(5), label: 'Synthetic subject', code: 'SCI_01' }
 type Submit = (state: CurriculumState, form: FormData) => Promise<CurriculumState>;
 
 function fixture(reply: Response, permissions = ['academics.read', 'academics.manage'], visibleYear = true,
-  kind: 'term' | 'subject' = 'term', subjectFields = subjectInput) {
+  kind: 'term' | 'subject' = 'term', subjectFields = subjectInput, observed?:()=>Response) {
   const calls: string[] = [], revalidated: string[] = [];
   const loaded = new Map<string, Record<string, unknown>>();
-  let state: CurriculumState = { kind: 'idle' }, submit: Submit | undefined, resets = 0;
+  let state: CurriculumState = { kind: 'idle' }, submit: Submit | undefined, writes=0;
+  const token='synthetic-curriculum-manager-'+(++fixtureNumber),key=new Uint8Array(32).fill(77);
   const request: typeof fetch = async (url, options) => {
     assert.ok(url instanceof URL);
     assert.equal(url.origin, 'http://127.0.0.1:8080');
@@ -41,9 +44,10 @@ function fixture(reply: Response, permissions = ['academics.read', 'academics.ma
     if (url.pathname === years && options?.method === 'GET')
       return Response.json(visibleYear ? [year] : [{ ...year, id: id(4) }]);
     assert.equal(url.pathname, kind === 'term' ? term : subject);
+    if(options?.method==='GET')return writes?(observed?.()??Response.json([kind==='term'?exact:subjectReceipt])):Response.json([]);
     assert.equal(options?.method, 'POST');
     assert.deepEqual(JSON.parse(String(options?.body)), kind === 'term' ? body : subjectFields);
-    return reply;
+    writes++;return reply;
   };
   function load(file: string): Record<string, unknown> {
     const cached = loaded.get(file);
@@ -61,12 +65,11 @@ function fixture(reply: Response, permissions = ['academics.read', 'academics.ma
       if (name === 'next/headers') return { headers: async () => new Headers({ origin }) };
       if (name === 'react') return {
         useSyncExternalStore: () => true,
-        useState: () => [resets, (update: (current: number) => number) => { resets = update(resets); }],
         useActionState: (callback: Submit) => { submit = callback; return [state, () => {}, false]; },
       };
       if (!name.startsWith('.')) return external(name);
       const target = resolve(dirname(file), name);
-      if (target === resolve(web, 'lib/auth')) return { appOrigin: () => origin, sessionToken: async () => token };
+      if (target === resolve(web, 'lib/auth')) return { appOrigin: () => origin, sessionToken: async () => token,key:()=>key };
       return load([target, target + '.ts', target + '.tsx'].find(existsSync) ?? target);
     }, mod, mod.exports, request, { env: { EDUVERSE_API_ORIGIN: 'http://127.0.0.1:8080' } });
     return mod.exports;
@@ -80,92 +83,113 @@ function fixture(reply: Response, permissions = ['academics.read', 'academics.ma
   } else {
     fields.set('code', subjectFields.code);
   }
-  return { calls, revalidated, get resets() { return resets; },
-    render: () => renderToStaticMarkup(CurriculumForm({ kind, schoolId, year })),
-    async save() { assert.ok(submit); state = await submit(state, fields); return state; },
+  let confirmation:FormData|undefined;
+  return {calls,revalidated,get writes(){return writes;},
+    render:()=>renderToStaticMarkup(CurriculumForm({kind,schoolId,year})),
+    async review(){assert.ok(submit);fields.set('step','review');state=await submit(state,fields);return state;},
+    async confirm(consent=true){assert.ok(submit);
+      if(state.kind==='review'){confirmation=new FormData();confirmation.set('step','confirm');confirmation.set('review',state.selection);if(consent)confirmation.set('confirmed','yes');}
+      assert.ok(confirmation);state=await submit(state,confirmation);return state;},
   };
 }
-const submissions = ['GET ' + membership, 'GET ' + years, 'POST ' + term];
 
-for (const [name, changed] of [
-  ['different label', { label: 'Other synthetic term' }],
-  ['different starting date', { startsOn: '2027-02-02' }],
-  ['different ending date', { endsOn: '2027-04-29' }],
-] as const) {
-  test('staff term setup does not confirm or reset for a valid receipt with a ' + name, async () => {
-    const f = fixture(Response.json({ ...exact, ...changed }, { status: 201 }));
-    assert.match(f.render(), /<input[^>]*min="2027-01-01" max="2027-12-31"[^>]*name="startsOn"/);
-    assert.deepEqual(await f.save(), { kind: 'error', message: 'We could not confirm the save. Reload the list before trying again.' });
-    assert.match(f.render(), /role="alert"/);
-    assert.doesNotMatch(f.render(), /Academic term created/);
-    assert.equal(f.resets, 0);
-    assert.deepEqual(f.revalidated, []);
-    assert.deepEqual(f.calls, submissions);
+const reviewCalls=['GET '+membership,'GET '+years,'GET '+term,'GET '+membership,'GET '+years];
+const confirmCalls=['GET '+membership,'GET '+years,'POST '+term,'GET '+term,'GET '+membership,'GET '+years];
+for(const changed of [{label:'Other term'},{startsOn:'2027-02-02'},{endsOn:'2027-04-29'}]){
+  test('mismatched exact 201 never confirms or automatically resubmits a term',async()=>{
+    const f=fixture(Response.json({...exact,...changed},{status:201}));f.render();
+    assert.equal((await f.review()).kind,'review');assert.deepEqual(f.calls,reviewCalls);assert.equal(f.writes,0);
+    assert.match(f.render(),/Confirm create term/);
+    assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal((await f.confirm()).kind,'unconfirmed');
+    assert.equal(f.writes,1);assert.deepEqual(f.revalidated,[]);assert.doesNotMatch(f.render(),/Academic term created/);
   });
 }
-
-test('exact scoped native 201 confirms the normalized term, invalidates both readers and resets once', async () => {
-  const f = fixture(Response.json(exact, { status: 201 }));
-  f.render();
-  assert.deepEqual(await f.save(), { kind: 'success', message: 'Academic term created.' });
-  assert.match(f.render(), /role="status"[^>]*>Academic term created/);
-  assert.equal(f.resets, 1);
-  assert.deepEqual(f.revalidated, [workspace + '/curriculum', workspace + '/timetable']);
-  assert.deepEqual(f.calls, submissions);
+test('explicit reviewed term creation requires strict 201 and fresh exact current list before success, queued confirmations no resend',async()=>{
+  const f=fixture(Response.json(exact,{status:201}));f.render();
+  assert.match(f.render(),/<input[^>]*min="2027-01-01" max="2027-12-31"[^>]*name="startsOn"/);
+  assert.equal((await f.review()).kind,'review');assert.match(f.render(),/Synthetic term/);
+  assert.equal(f.writes,0);
+  assert.deepEqual(await f.confirm(),{kind:'success',message:'Academic term created.'});
+  assert.deepEqual(f.calls,[...reviewCalls,...confirmCalls]);assert.equal(f.writes,1);
+  assert.deepEqual(await f.confirm(),{kind:'success',message:'Academic term created.'});assert.equal(f.writes,1);
+  assert.deepEqual(f.revalidated,[workspace+'/curriculum',workspace+'/timetable']);
+  assert.match(f.render(),/Add another term/);
 });
-
-test('term duplicate, write denial and stale year do not reset or invalidate', async () => {
-  const duplicate = fixture(new Response(null, { status: 409 }));
-  duplicate.render();
-  assert.match((await duplicate.save()).message ?? '', /already exists for this year/);
-  assert.deepEqual(duplicate.calls, submissions);
-  const denied = fixture(Response.json(exact, { status: 201 }), ['academics.read']);
-  denied.render();
-  assert.match((await denied.save()).message ?? '', /do not have permission/);
-  assert.deepEqual(denied.calls, submissions.slice(0, 1));
-  const stale = fixture(Response.json(exact, { status: 201 }), undefined, false);
-  stale.render();
-  assert.match((await stale.save()).message ?? '', /Academic year not available/);
-  assert.deepEqual(stale.calls, submissions.slice(0, 2));
-  for (const f of [duplicate, denied, stale]) {
-    assert.equal(f.resets, 0);
-    assert.deepEqual(f.revalidated, []);
+test('no current authority, missing year or explicit confirmation produce zero writes',async()=>{
+  const denied=fixture(Response.json(exact,{status:201}),['academics.read']);denied.render();
+  assert.equal((await denied.review()).kind,'error');assert.equal(denied.writes,0);
+  const stale=fixture(Response.json(exact,{status:201}),undefined,false);stale.render();
+  assert.equal((await stale.review()).kind,'error');assert.equal(stale.writes,0);
+  const noConsent=fixture(Response.json(exact,{status:201}));noConsent.render();assert.equal((await noConsent.review()).kind,'review');
+  assert.equal((await noConsent.confirm(false)).kind,'error');assert.equal(noConsent.writes,0);
+});
+test('native conflict and missing/malformed/partial fresh record never confirm success',async()=>{
+  const conflict=fixture(new Response(null,{status:409}));conflict.render();await conflict.review();assert.equal((await conflict.confirm()).kind,'error');assert.equal(conflict.writes,1);
+  for(const observed of [()=>Response.json([]),()=>Response.json([exact,exact]),()=>Response.json([{...exact,label:'Wrong'}]),()=>Response.json([exact],{status:206}),()=>new Response(null,{status:503})]){
+    const f=fixture(Response.json(exact,{status:201}),undefined,true,'term',subjectInput,observed);f.render();
+    await f.review();assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal(f.writes,1);
+    assert.deepEqual(f.revalidated,[]);assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal(f.writes,1);
   }
 });
+test('strict success envelope rejects partial, wrong MIME, length, cache, repeated JSON fields and wrong id',async()=>{
+  for(const reply of [
+    Response.json(exact,{status:202}),Response.json(exact,{status:206}),
+    Response.json(exact,{status:201,headers:{'Content-Range':'bytes 0-10/20'}}),
+    Response.json(exact,{status:201,headers:{'Cache-Control':'public, max-age=3600'}}),
+    Response.json(exact,{status:201,headers:{'Content-Length':'1'}}),
+    new Response(JSON.stringify(exact),{status:201,headers:{'Content-Type':'text/plain'}}),
+    new Response(JSON.stringify(exact).replace('{','{"label":"duplicate",'),{status:201,headers:{'Content-Type':'application/json'}}),
+    Response.json({...exact,id:'00000000-0000-0000-0000-000000000000'},{status:201}),
+  ]){
+    const f=fixture(reply);f.render();await f.review();assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal(f.writes,1);
+  }
+});
+test('reviewed subject preserves native uppercase and Java-strip label, including literal inner no-break space, with fresh exact record',async()=>{
+  for(const [fields,receipt] of [[subjectInput,subjectReceipt],
+    [{...subjectInput,label:'\u001C\u00A0Synthetic subject\u001F'},{...subjectReceipt,label:'\u00A0Synthetic subject'}]]){
+    const f=fixture(Response.json(receipt,{status:201}),undefined,true,'subject',fields,()=>Response.json([receipt]));
+    f.render();const review=await f.review();assert.equal(review.kind,'review');
+    if(review.kind==='review')assert.deepEqual(review.fields,{kind:'subject',label:receipt.label,code:'SCI_01'});
+    assert.deepEqual(await f.confirm(),{kind:'success',message:'Subject created.'});assert.equal(f.writes,1);
+  }
+});
+test('wrong subject receipt or different exact fresh row cannot confirm creation',async()=>{
+  for(const changed of [{code:'MATH_01'},{label:'Other subject'},{label:'Synthetic subject\u00A0'}]){
+    const f=fixture(Response.json({...subjectReceipt,...changed},{status:201}),undefined,true,'subject');f.render();await f.review();
+    assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal(f.writes,1);
+  }
+  const f=fixture(Response.json(subjectReceipt,{status:201}),undefined,true,'subject',subjectInput,()=>Response.json([{...subjectReceipt,id:id(9)}]));
+  f.render();await f.review();assert.equal((await f.confirm()).kind,'unconfirmed');assert.equal(f.writes,1);
+});
 
-const subjectSubmissions = ['GET ' + membership, 'GET ' + years, 'POST ' + subject];
+test('same logical reviewed record has one local pending owner and a stale held selection never dispatches after proof',async()=>{
+  const key=new Uint8Array(32).fill(72),token='synthetic-curriculum-epoch',scope={school:schoolId,year:year.id};
+  const draft=curriculumCreateDraft.parse({kind:'subject',fields:{label:'Synthetic science',code:'sci'}});
+  const value={scope,year,draft},epoch=curriculumCreateEpoch(token,value);assert.ok(epoch);
+  const older=await openCurriculumCreate(key,token,scope,await sealCurriculumCreate(key,token,value,epoch));
+  const other=await openCurriculumCreate(key,token,scope,await sealCurriculumCreate(key,token,{...value,draft:curriculumCreateDraft.parse({kind:'subject',fields:{label:'Other label',code:'SCI'}})},epoch));
+  assert.ok(older&&other);
+  assert.equal(claimCurriculumCreate(token,older),true);assert.equal(claimCurriculumCreate(token,other),false);
+  assert.equal(curriculumCreateEpoch(token,value),null);
+  assert.equal(finishCurriculumCreate(token,other),false);assert.equal(finishCurriculumCreate(token,older),true);
+  assert.equal(claimCurriculumCreate(token,other),false);
+  assert.ok(curriculumCreateEpoch('different-session',value));
+  assert.equal(await openCurriculumCreate(key,token,{...scope,year:id(99)},await sealCurriculumCreate(key,token,value,curriculumCreateEpoch(token,value)!)),null);
+});
 
-for (const [name, changed] of [
-  ['a different subject code', { code: 'MATH_01' }],
-  ['a different subject label', { label: 'Other synthetic subject' }],
-  ['literal padding not returned by the native create', { label: 'Synthetic subject\u00A0' }],
-] as const) {
-  test('staff subject setup does not confirm or reset for ' + name, async () => {
-    const f = fixture(Response.json({ ...subjectReceipt, ...changed }, { status: 201 }), undefined, true, 'subject');
-    f.render();
-    assert.deepEqual(await f.save(), { kind: 'error', message: 'We could not confirm the save. Reload the list before trying again.' });
-    assert.match(f.render(), /role="alert"/);
-    assert.doesNotMatch(f.render(), /Subject created/);
-    assert.equal(f.resets, 0);
-    assert.deepEqual(f.revalidated, []);
-    assert.deepEqual(f.calls, subjectSubmissions);
-  });
-}
-
-test('staff subject setup confirms the exact native uppercase and Java-stripped label without another request', async () => {
-  // Java removes the control-character edge in the request, but retains a no-break space
-  // immediately inside it; CSS/JS trimming is not a substitute for exact receipt comparison.
-  for (const [fields, receipt] of [
-    [subjectInput, subjectReceipt],
-    [{ ...subjectInput, label: '\u001C\u00A0Synthetic subject\u001F' },
-      { ...subjectReceipt, label: '\u00A0Synthetic subject' }],
-  ]) {
-    const f = fixture(Response.json(receipt, { status: 201 }), undefined, true, 'subject', fields);
-    f.render();
-    assert.deepEqual(await f.save(), { kind: 'success', message: 'Subject created.' });
-    assert.match(f.render(), /role="status"[^>]*>Subject created/);
-    assert.equal(f.resets, 1);
-    assert.deepEqual(f.revalidated, [workspace + '/curriculum', workspace + '/timetable']);
-    assert.deepEqual(f.calls, subjectSubmissions);
+import {EncryptJWT,jwtDecrypt} from 'jose';
+test('exact encrypted review admits only canonical registered metadata and strict application claims',async()=>{
+  const key=new Uint8Array(32).fill(63),token='synthetic-curriculum-claims',scope={school:schoolId,year:year.id};
+  const draft=curriculumCreateDraft.parse({kind:'term',fields:body}),value={scope,year,draft};
+  const epoch=curriculumCreateEpoch(token,value);assert.ok(epoch);
+  const sealed=await sealCurriculumCreate(key,token,value,epoch);
+  const open=(v:string)=>openCurriculumCreate(key,token,scope,v);
+  assert.ok(await open(sealed));
+  const {payload}=await jwtDecrypt(sealed,key);
+  const reseal=(value:typeof payload)=>new EncryptJWT(value).setProtectedHeader({alg:'dir',enc:'A256GCM'}).encrypt(key);
+  for(const malformed of [{...payload,sub:'unapproved'},{...payload,unexpected:true},{...payload,aud:[payload.aud as string]},
+    {...payload,iat:(payload.iat as number)+0.25},{...payload,exp:(payload.exp as number)+0.25},
+    {...payload,iss:'unexpected-issuer'},{...payload,exp:1}]){
+    assert.equal(await open(await reseal(malformed)),null);
   }
 });

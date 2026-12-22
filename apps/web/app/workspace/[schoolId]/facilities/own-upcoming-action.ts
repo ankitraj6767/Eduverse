@@ -6,6 +6,8 @@ import { ApiError, memberships, response } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { facilityCaps, facilityDay, facilityId } from '../../../../lib/facility-contracts';
 import { openFacility, sealFacility } from '../../../../lib/facility-ticket';
+import { facilityMovePath } from '../../../../lib/facility-reschedule-contracts';
+import { sealFacilityMove,facilityMoveSourceBlocked } from '../../../../lib/facility-reschedule-ticket';
 import { ownUpcomingPath, readOwnUpcomingPrivateJson, validOwnUpcomingWindow, verifiedOwnUpcoming,
   type OwnUpcomingResult } from '../../../../lib/facility-own-upcoming';
 
@@ -71,4 +73,23 @@ export async function prepareOwnUpcomingCancellation(raw: unknown): Promise<OwnU
     });
     return token === await sessionToken() ? {kind:'ready', selection, row} : unavailable;
   } catch { return unavailable; }
+}
+
+export type OwnUpcomingMove = typeof unavailable | {kind:'ready';href:string};
+export async function prepareOwnUpcomingReschedule(raw:unknown):Promise<OwnUpcomingMove>{
+  const input=cancelInput.safeParse(raw);
+  if(!input.success||(await headers()).get('origin')!==appOrigin())return unavailable;
+  const {reservation,...target}=input.data;
+  try{
+    const observation=await observeOwnUpcoming(target);
+    if(!observation||observation.result.kind!=='verified')return unavailable;
+    const row=observation.result.reservations.find(item=>item.id===reservation);
+    if(!row||Date.parse(row.startsAt)<=Date.now())return unavailable;
+    const {token}=observation;
+    if(facilityMoveSourceBlocked(token,{school:target.school,category:target.category,facility:target.facility,reservation:row.id}))return unavailable;
+    const selection=await sealFacilityMove(key(),token,{kind:'source',
+      scope:{school:target.school,category:target.category,facility:target.facility,reservation:row.id},
+      source:{startsAt:row.startsAt,endsAt:row.endsAt,timezone:row.timezone}});
+    return token===await sessionToken()?{kind:'ready',href:facilityMovePath(target.school,selection)}:unavailable;
+  }catch{return unavailable;}
 }

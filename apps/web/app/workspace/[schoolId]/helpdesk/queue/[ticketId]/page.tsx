@@ -59,6 +59,7 @@ export default async function StaffHelpdeskTicket({params,searchParams}:{
     </section>
     <p><a className="button secondary" href={staffNotePath({school:school.id,ticket:ticket.id})}>View follow-up notes</a></p>
     {recoveryLink&&<p><a className="button secondary" href={recoveryLink}>Review return to open queue</a></p>}
+    {operation==='resolution'&&<p><a className="button secondary" href={staffHelpdeskPath(school.id,'queue',ticket.id)+'/release-own-claim?'+new URLSearchParams({revision:String(ticket.revision)})}>Review release of my claim</a></p>}
     {operation&&<section className={'panel '+styles.panel} aria-label="Review next ticket action">
       <h2>Review and confirm</h2>
       <HelpdeskActionForm school={school.id} key={ticket.id+':'+ticket.revision} guided={{id:ticket.id,operation,revision:ticket.revision}}/>

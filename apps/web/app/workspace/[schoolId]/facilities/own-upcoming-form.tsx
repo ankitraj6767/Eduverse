@@ -6,7 +6,7 @@ import { type OwnUpcomingResult } from '../../../../lib/facility-own-upcoming';
 import { ownCancellationStep, type OwnCancellationFence, type OwnCancellationStep } from '../../../../lib/facility-own-cancellation-fence';
 import { confirmFacilityChange } from './actions';
 import { checkOwnFacilityCancellation } from './own-cancellation-action';
-import { checkOwnUpcomingReservations, prepareOwnUpcomingCancellation, type OwnUpcomingInput } from './own-upcoming-action';
+import { checkOwnUpcomingReservations, prepareOwnUpcomingCancellation, prepareOwnUpcomingReschedule, type OwnUpcomingInput } from './own-upcoming-action';
 
 const subscribe = () => () => {};
 const client = () => true;
@@ -24,7 +24,7 @@ export function OwnUpcomingReservations({ school, selection, exact, schoolToday,
   // The list can disappear; this parent-owned synchronous fence cannot disappear with a result row.
   const active = useRef<OwnCancellationFence | undefined>(undefined);
   const [flight,setFlight] = useState<OwnCancellationFence>();
-  const [notice,setNotice] = useState<'review-unavailable'|'cancelled'>();
+  const [notice,setNotice] = useState<'review-unavailable'|'cancelled'|'move-unavailable'>();
   const [confirmed,setConfirmed] = useState(false);
   const hydrated = useSyncExternalStore(subscribe, client, server);
   const advance=useCallback((step:OwnCancellationStep)=>{
@@ -83,6 +83,21 @@ export function OwnUpcomingReservations({ school, selection, exact, schoolToday,
     }catch{}
     if(advance({type:'review-failed',attempt}))setNotice('review-unavailable');
   }
+  function openReschedule(input:OwnUpcomingInput,reservation:string){
+    if(!hydrated||busy.current||active.current)return;
+    busy.current=true;
+    const selectedEpoch=++epoch.current;
+    setNotice(undefined);
+    start(async()=>{
+      try{
+        const result=await prepareOwnUpcomingReschedule({...input,reservation});
+        if(epoch.current!==selectedEpoch||active.current)return;
+        if(result.kind==='ready')window.location.assign(result.href);
+        else setNotice('move-unavailable');
+      }catch{if(epoch.current===selectedEpoch&&!active.current)setNotice('move-unavailable');}
+      finally{busy.current=false;}
+    });
+  }
   async function cancel() {
     const selected=active.current;
     if (!confirmed || selected?.kind!=='ready' || !advance({type:'submit',attempt:selected.attempt})) return;
@@ -133,11 +148,14 @@ export function OwnUpcomingReservations({ school, selection, exact, schoolToday,
           <dt>Reservation ID</dt><dd><code>{row.id}</code></dd>
           <dt>Starts</dt><dd><time dateTime={row.startsAt}>{facilityTimeText(row.startsAt, row.timezone)}</time></dd>
           <dt>Ends</dt><dd><time dateTime={row.endsAt}>{facilityTimeText(row.endsAt, row.timezone)}</time></dd>
-        </dl>{checked && <button type="button" className="button secondary" disabled={!!flight||pending}
-          onClick={()=>void review(checked.input,row.id)}>Review cancellation</button>}</li>)}</ol>}
+        </dl>{checked && <><button type="button" className="button secondary" disabled={!!flight||pending}
+          onClick={()=>void review(checked.input,row.id)}>Review cancellation</button>
+          <button type="button" className="button secondary" disabled={!!flight||pending}
+            onClick={()=>openReschedule(checked.input,row.id)}>Review reschedule options</button></>}</li>)}</ol>}
     </div>}
     {notice==='cancelled'&&<p role="status">This reservation was cancelled in Eduverse.</p>}
     {notice==='review-unavailable'&&<p role="alert">This exact upcoming reservation could not be verified. No cancellation was sent.</p>}
+    {notice==='move-unavailable'&&<p role="alert">This exact own reservation could not be verified for rescheduling. No change was sent.</p>}
     {flight&&<section aria-label="Exact own cancellation">
       {flight.kind==='reviewing'&&<p role="status">Checking this exact upcoming reservation…</p>}
       {flight.kind==='ready'&&<>

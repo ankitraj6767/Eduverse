@@ -25,6 +25,7 @@ export default async function OwnerInvitations() {
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/platform/schools">Private school setup</Link></nav>
       <p className="eyebrow">Platform operations</p><h1>Replace a pending owner code</h1>
       <p className="lead">Issue a new code for a school that has not claimed its initial owner invitation. This does not transfer ownership or send an email.</p>
+      <p><Link className="button secondary" href="/platform/schools/owner-invites/reviewed">Review an exact pending owner invitation before replacing</Link></p>
       <RotateOwnerForm />
     </main>
   </div>;
