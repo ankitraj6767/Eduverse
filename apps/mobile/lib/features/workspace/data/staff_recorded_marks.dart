@@ -28,7 +28,8 @@ final class StaffMarkExam {
 }
 
 final class StaffMarkStudent {
-  const StaffMarkStudent._(this._exam, this._id, this._after, this.name);
+  const StaffMarkStudent._(this._exam, this._id, this._after, this.name, this._mode);
+  final String _mode;
   final StaffMarkExam _exam;
   final String _id;
   final String? _after;
@@ -36,14 +37,16 @@ final class StaffMarkStudent {
 }
 
 final class StaffRecordedMarkCursor {
-  const StaffRecordedMarkCursor._(this._scope, this._exam, this._last);
+  const StaffRecordedMarkCursor._(this._scope, this._exam, this._last, [this._mode]);
+  final String? _mode;
   final _RecordedMarkScope _scope;
   final String? _exam;
   final String _last;
 }
 
 final class StaffRecordedMarkPage<T> {
-  const StaffRecordedMarkPage._(this.rows, this.next);
+  const StaffRecordedMarkPage._(this.rows, this.next, [this.recordedOnly = false]);
+  final bool recordedOnly;
   final List<T> rows;
   final StaffRecordedMarkCursor? next;
 }
@@ -219,34 +222,73 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
     throw _forbidden;
   }
 
-  Future<StaffRecordedMarkPage<StaffMarkStudent>> _recordedMarkRoster(
+  // An unavailable mode is never interpreted as a legacy roster.
+  Future<String> _markRosterMode(
     SchoolMembership school,
     StaffMarkExam exam,
-    String? after,
     CancelToken cancel,
   ) => _loadRecordedMark(
     school,
     exam._scope,
-    'exam-sessions/${exam._id}/mark-roster',
+    'exam-sessions/${exam._id}/mark-roster-mode',
     cancel,
-    (wire) =>
-        _readRecordedMarkPage(wire, exam._scope, exam._id, after, (reader) {
-          final row = reader._object(
-            2,
-            (key) => switch (key) {
-              'studentId' || 'studentName' => reader._string(),
-              _ => throw _invalid,
-            },
-          );
-          return StaffMarkStudent._(
-            exam,
-            _id(row, 'studentId'),
-            after,
-            _field(row, 'studentName', 160),
-          );
-        }, (row) => row._id),
-    query: {'limit': _recordedMarkPageSize + 1, 'after': ?after},
+    (wire) {
+      final row = wire._object(5, (key) => switch (key) {
+        'schoolId' || 'examId' || 'mode' => wire._string(),
+        'firstAvailable' || 'recordedAvailable' => wire._boolean(),
+        _ => throw _invalid,
+      });
+      if (_id(row, 'schoolId') != school.id || _id(row, 'examId') != exam._id) {
+        throw _invalid;
+      }
+      return switch (row['mode']) {
+        'LEGACY' when row['firstAvailable'] == false &&
+            row['recordedAvailable'] == false => 'LEGACY',
+        'SPLIT' when row['recordedAvailable'] == true => 'SPLIT',
+        _ => throw _invalid,
+      };
+    },
+    max: 1024,
+    exactDetail: true,
   );
+
+  Future<StaffRecordedMarkPage<StaffMarkStudent>> _recordedMarkRoster(
+    SchoolMembership school,
+    StaffMarkExam exam,
+    String? after,
+    CancelToken cancel, {
+    String? expectedMode,
+  }) async {
+    final mode = await _markRosterMode(school, exam, cancel);
+    if (expectedMode != null && mode != expectedMode) {
+      throw _forbidden;
+    }
+    final route = mode == 'LEGACY' ? 'mark-roster' : 'recorded-mark-roster';
+    final page = await _loadRecordedMark(
+      school,
+      exam._scope,
+      'exam-sessions/${exam._id}/$route',
+      cancel,
+      (wire) => _readRecordedMarkPage(wire, exam._scope, exam._id, after, (reader) {
+        final row = reader._object(2, (key) => switch (key) {
+          'studentId' || 'studentName' => reader._string(),
+          _ => throw _invalid,
+        });
+        return StaffMarkStudent._(
+          exam,
+          _id(row, 'studentId'),
+          after,
+          _field(row, 'studentName', 160),
+          mode,
+        );
+      }, (row) => row._id, mode: mode),
+      query: {'limit': _recordedMarkPageSize + 1, 'after': ?after},
+    );
+    if (await _markRosterMode(school, exam, cancel) != mode) {
+      throw _forbidden;
+    }
+    return page;
+  }
 
   Future<StaffRecordedMarkPage<StaffMarkStudent>> staffMarkRoster(
     SchoolMembership school,
@@ -266,6 +308,7 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       currentExam,
       after?._last,
       cancel,
+      expectedMode: after?._mode,
     );
     await _proveRecordedMarkMembership(school, scope, cancel);
     return page;
@@ -282,6 +325,7 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       exam,
       selected._after,
       cancel,
+      expectedMode: selected._mode,
     );
     for (final row in page.rows) {
       if (row._id == selected._id) return row;
@@ -339,8 +383,9 @@ StaffRecordedMarkPage<T> _readRecordedMarkPage<T>(
   String? exam,
   String? after,
   T Function(_StaffCategoryWire) row,
-  String Function(T) key,
-) {
+  String Function(T) key, {
+  String? mode,
+}) {
   wire._require(0x5b);
   final rows = <T>[];
   var last = after;
@@ -359,8 +404,9 @@ StaffRecordedMarkPage<T> _readRecordedMarkPage<T>(
   return StaffRecordedMarkPage._(
     List.unmodifiable(visible),
     rows.length > _recordedMarkPageSize
-        ? StaffRecordedMarkCursor._(scope, exam, key(visible.last))
+        ? StaffRecordedMarkCursor._(scope, exam, key(visible.last), mode)
         : null,
+    mode == 'SPLIT',
   );
 }
 

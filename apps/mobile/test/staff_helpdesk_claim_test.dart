@@ -23,6 +23,7 @@ const _otherTicket = '1a0a1000-1200-4000-8000-000000000002';
 const _category = '1a0a1000-1200-4000-8000-000000000004';
 const _request = '$_queue/$_ticket';
 const _recovery = '$_request/recovery';
+const _release = '$_request/own-claim-release';
 const _recover = 'helpdesk.queue.recover';
 const _notes = '$_request/messages';
 const _title = 'Synthetic printer request';
@@ -51,6 +52,9 @@ class _HelpdeskWire implements HttpClientAdapter {
   bool uncertainRecoveryWithoutChange = false;
   int recoveryRevision = 3;
   bool claimed = false, loseReply = false, partial = false;
+  bool loseReleaseReply=false,wrongReleaseReceipt=false,revokeAfterRelease=false;
+  int? releasedRevision;
+  List<RequestOptions> get releaseWrites=>requests.where((r)=>r.path==_release&&r.method=='POST').toList();
   bool duplicate = false, noCacheProof = false, foreign = false;
   bool wrongReceipt = false, disagreeAtReadback = false, capRange = false;
   int revision = 3;
@@ -149,6 +153,33 @@ class _HelpdeskWire implements HttpClientAdapter {
         duplicate: duplicate,
       );
     }
+
+    if(path==_release){
+      if(!manager)return _respond(null,status:403);
+      if(request.method=='GET'){
+        if(!claimed||disagreeAtReadback||resolvedNote!=null)return _respond(null,status:404);
+        return _respond({'ticketId':_ticket,'reviewedRevision':revision+1});
+      }
+      if(request.method=='POST'){
+        final body=request.data as Map<String,Object?>;
+        if(!claimed||resolvedNote!=null||body['expectedRevision']!=revision+1)return _respond(null,status:409);
+        expect(body.keys.toSet(),{'expectedRevision'});
+        releasedRevision=revision+1;
+        claimed=false;revision=releasedRevision!+1;
+        if(revokeAfterRelease)manager=false;
+        if(loseReleaseReply){
+          throw DioException.connectionError(requestOptions:request,reason:'Synthetic interrupted own release');
+        }
+        return _respond({'ticketId':wrongReleaseReceipt?_otherTicket:_ticket,
+          'reviewedRevision':releasedRevision,'recordedOpenRevision':releasedRevision!+1},status:201);
+      }
+    }
+    if(path=='$_release/receipt/$releasedRevision'&&request.method=='GET'){
+      if(!manager||releasedRevision==null)return _respond(null,status:404);
+      return _respond({'ticketId':_ticket,'reviewedRevision':releasedRevision,
+        'recordedOpenRevision':releasedRevision!+1});
+    }
+    if(path.endsWith('/own-claim-release'))return _respond(null,status:404);
     if (path == _recovery) {
       if (!recoverer) return _respond(null, status: 403);
       if (recoveryMissing) return _respond(null, status: 404);
@@ -511,6 +542,195 @@ void main() {
       issue,
     ),
   );
+
+
+
+  test('known prior own claim reviews exact native revision and releases without ticket detail or new claim',()async{
+    adapter.claimed=true; // already owned in an earlier session, not a new claim
+    await signIn();
+    final review=await directory.reviewKnownOwnStaffHelpdeskRelease(school,_ticket,cancel:CancelToken());
+    expect(review?.revision,4);
+    expect(adapter.requests.where((r)=>r.path==_request||r.path==_queue),isEmpty);
+    expect(adapter.writes,isEmpty);
+    expect(adapter.releaseWrites,isEmpty);
+    expect(await directory.confirmReviewedStaffOwnRelease(school,review!,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.recorded);
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(adapter.requests.where((r)=>r.path=='$_release/receipt/4'),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path==_request||r.path==_queue),isEmpty);
+    expect(adapter.writes,isEmpty);
+  });
+
+  test('known foreign or other actor, invalid UUID and revoked manager never reveal own revision or dispatch',()async{
+    adapter.claimed=true;
+    await signIn();
+    expect(await directory.reviewKnownOwnStaffHelpdeskRelease(school,'not-a-uuid',cancel:CancelToken()),isNull);
+    expect(adapter.requests,isEmpty);
+    await expectLater(directory.reviewKnownOwnStaffHelpdeskRelease(school,_otherTicket,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    adapter.disagreeAtReadback=true;
+    await expectLater(directory.reviewKnownOwnStaffHelpdeskRelease(school,_ticket,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    final reads=adapter.requests.where((r)=>r.path==_release).length;
+    adapter.manager=false;
+    await expectLater(directory.reviewKnownOwnStaffHelpdeskRelease(school,_ticket,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    expect(adapter.requests.where((r)=>r.path==_release),hasLength(reads));
+    expect(adapter.releaseWrites,isEmpty);
+    expect(adapter.writes,isEmpty);
+    expect(adapter.requests.where((r)=>r.path==_request||r.path==_queue),isEmpty);
+  });
+
+  testWidgets('reopened known own claim clears UUID, explicit confirm then lost response permits only GET recovery',(tester)async{
+    adapter.claimed=true;
+    adapter.loseReleaseReply=true;
+    await signIn();
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label)async{
+      final target=find.text(label).hitTestable();
+      await tester.scrollUntilVisible(target,120,scrollable:find.byType(Scrollable).first);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tap('Oak Grove');
+    await tap('Staff helpdesk queue');
+    await tap('Review release of a known own claim');
+    await tester.enterText(find.byType(TextField),_ticket);
+    await tap('Inspect known own claim');
+    expect(adapter.releaseWrites,isEmpty);
+    expect(find.text(_ticket),findsNothing);
+    expect(find.text(_title),findsNothing);
+    expect(find.text(_neverDraw),findsNothing);
+    expect(find.textContaining('Exact current own claim reviewed'),findsOneWidget);
+    await tap('Confirm exact voluntary release');
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(find.text('Confirm exact voluntary release'),findsNothing);
+    await tap('Check recorded own release only');
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(adapter.requests.where((r)=>r.path=='$_release/receipt/4'),hasLength(1));
+    expect(find.textContaining('Matching historical own release evidence observed'),findsOneWidget);
+    expect(find.textContaining('not proof that this ticket is currently open'),findsOneWidget);
+    expect(adapter.writes,isEmpty);
+  });
+
+  testWidgets('own claimed ticket release requires explicit review and exact historical receipt',(tester)async{
+    await signIn();
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label)async{
+      final target=find.text(label).hitTestable();
+      await tester.scrollUntilVisible(target,120,scrollable:find.byType(Scrollable).first);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tap('Oak Grove');
+    await tap('Staff helpdesk queue');
+    await tap('Review claim');
+    await tap('Confirm exact claim');
+    await tap('Review voluntary release of my claim');
+    expect(adapter.releaseWrites,isEmpty);
+    await tap('Confirm exact voluntary release');
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(adapter.releaseWrites.single.data,{'expectedRevision':4});
+    expect(find.text('Exact voluntary claim release recorded and independently verified.'),findsOneWidget);
+    expect(find.textContaining('not proof that this ticket is currently open'),findsOneWidget);
+    expect(find.text(_neverDraw),findsNothing);
+    expect(adapter.requests.where((r)=>r.path=='$_release/receipt/4'),hasLength(1));
+    expect(adapter.writes,hasLength(1)); // original claim only; no resolution or reassignment
+  });
+
+  test('lost own release fences competing claim and held resolution until exact GET-only evidence',()async{
+    await signIn();
+    final target=await claimTarget();
+    final held=await reviewResolution(target,'Synthetic held resolution');
+    final reviewed=await directory.reviewOwnStaffHelpdeskRelease(school,target,cancel:CancelToken());
+    adapter.loseReleaseReply=true;
+    expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.uncertain);
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(directory.staffOwnReleaseBlocksTarget(school,target),isTrue);
+    await expectLater(directory.resolveReviewedOwnStaffHelpdeskTicket(school,held,cancel:CancelToken()),
+      throwsA(isA<StaffHelpdeskResolutionFailure>()));
+    final openRow=await open();
+    expect(directory.canOfferStaffHelpdeskClaim(school,openRow),isFalse);
+    await expectLater(directory.reviewStaffHelpdeskClaim(school,openRow,cancel:CancelToken()),
+      _claimIssue(StaffHelpdeskClaimIssue.notSent));
+    final historical=await directory.checkReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken());
+    expect(historical,StaffOwnReleaseOutcome.observed);
+    expect(adapter.releaseWrites,hasLength(1));
+    expect(adapter.resolutions,isEmpty);
+    expect(directory.canOfferStaffHelpdeskClaim(school,openRow),isTrue);
+    expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.notSent);
+    expect(adapter.releaseWrites,hasLength(1));
+  });
+
+  test('stale own revision or current authority loss prevents release',()async{
+    await signIn();
+    final target=await claimTarget();
+    final reviewed=await directory.reviewOwnStaffHelpdeskRelease(school,target,cancel:CancelToken());
+    adapter.revision++;
+    expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.notSent);
+    adapter.revision--;
+    adapter.manager=false;
+    expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.notSent);
+    expect(adapter.releaseWrites,isEmpty);
+  });
+
+  for(final revoke in [true,false]){
+    test('foreign receipt or late grant loss remains uncertain without another release: $revoke',()async{
+      await signIn();
+      final target=await claimTarget();
+      final reviewed=await directory.reviewOwnStaffHelpdeskRelease(school,target,cancel:CancelToken());
+      adapter.wrongReleaseReceipt=!revoke;adapter.revokeAfterRelease=revoke;
+      expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+        StaffOwnReleaseOutcome.uncertain);
+      expect(adapter.releaseWrites,hasLength(1));
+      if(revoke){
+        expect(await directory.checkReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+          StaffOwnReleaseOutcome.uncertain);
+      }
+      expect(adapter.releaseWrites,hasLength(1));
+    });
+  }
+
+  test('foreground relock clears exact release recovery token but keeps opaque same-account ticket fence',()async{
+    await signIn();
+    final target=await claimTarget();
+    final reviewed=await directory.reviewOwnStaffHelpdeskRelease(school,target,cancel:CancelToken());
+    adapter.loseReleaseReply=true;
+    expect(await directory.confirmReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.uncertain);
+    final epoch=session.suspendProtectedReads();
+    reviewed.forget();
+    await session.resumeProtectedReads(epoch,revalidate:false);
+    final row=await open();
+    expect(directory.canOfferStaffHelpdeskClaim(school,row),isFalse);
+    expect(await directory.checkReviewedStaffOwnRelease(school,reviewed,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.uncertain);
+    expect(adapter.releaseWrites,hasLength(1));
+  });
+
+  test('held release epoch cannot dispatch after a separate legacy resolution of same ticket',()async{
+    await signIn();
+    final target=await claimTarget();
+    final release=await directory.reviewOwnStaffHelpdeskRelease(school,target,cancel:CancelToken());
+    final held=await reviewResolution(target,'Synthetic resolution');
+    await directory.resolveReviewedOwnStaffHelpdeskTicket(school,held,cancel:CancelToken());
+    // Deliberately stale native own review fixture; local dispatch epoch
+    // still prevents the earlier release from reaching transport.
+    adapter.resolvedNote=null;
+    expect(await directory.confirmReviewedStaffOwnRelease(school,release,cancel:CancelToken()),
+      StaffOwnReleaseOutcome.notSent);
+    expect(adapter.releaseWrites,isEmpty);
+  });
 
   test(
     'exact own assignment resolution sends only one reviewed revision and note',

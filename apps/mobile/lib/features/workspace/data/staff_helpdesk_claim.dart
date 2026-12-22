@@ -66,8 +66,9 @@ final class StaffHelpdeskQueuePage {
 }
 
 final class StaffHelpdeskClaimReview {
-  const StaffHelpdeskClaimReview._(this.item);
+  const StaffHelpdeskClaimReview._(this.item,this._actionEpoch);
   final StaffHelpdeskQueueItem item;
+  final Object _actionEpoch;
 }
 
 enum StaffHelpdeskClaimRecord { assigned, unchanged, different }
@@ -80,9 +81,10 @@ final class StaffHelpdeskResolutionTarget {
 }
 
 final class StaffHelpdeskResolutionReview {
-  const StaffHelpdeskResolutionReview._(this._target, this.note);
+  const StaffHelpdeskResolutionReview._(this._target, this.note,this._actionEpoch);
   final StaffHelpdeskResolutionTarget _target;
   final String note;
+  final Object _actionEpoch;
   String get title => _target._item.title;
   int get revision => _target._item.revision;
 }
@@ -465,7 +467,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         _session.protectedReadsSuspended ||
         !school.canClaimStaffHelpdeskTicket ||
         !item._open ||
-        item.revision >= _staffHelpdeskHighestRevision) {
+        item.revision >= _staffHelpdeskHighestRevision ||
+        _staffOwnActionBlocked(school,item._id)) {
       return false;
     }
     final history = _staffClaims[this];
@@ -479,6 +482,11 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
     StaffHelpdeskQueueItem item, {
     required CancelToken cancel,
   }) async {
+    _requireStaffClaimScope(school,item._scope,cancel,manage:true);
+    final fence=_staffOwnActionFence(),key=fence.key(school,item._id),epoch=fence.epoch(key);
+    if(epoch==null||fence.pending.containsKey(key)){
+      throw const StaffHelpdeskClaimFailure(StaffHelpdeskClaimIssue.notSent);
+    }
     final row = await _readStaffClaimItem(school, item, cancel);
     if (!row._sameTicket(item) ||
         row.revision != item.revision ||
@@ -486,7 +494,10 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         row.revision >= _staffHelpdeskHighestRevision) {
       throw const StaffHelpdeskClaimFailure(StaffHelpdeskClaimIssue.notSent);
     }
-    return StaffHelpdeskClaimReview._(row);
+    if(!identical(fence.epoch(key),epoch)||fence.pending.containsKey(key)){
+      throw const StaffHelpdeskClaimFailure(StaffHelpdeskClaimIssue.notSent);
+    }
+    return StaffHelpdeskClaimReview._(row,epoch);
   }
 
   Future<StaffHelpdeskClaimRecord> checkStaffHelpdeskClaim(
@@ -527,6 +538,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
     }
     await reviewStaffHelpdeskClaim(school, item, cancel: cancel);
     var submitted = false;
+    final actionFence=_staffOwnActionFence(),actionKey=actionFence.key(school,item._id);
+    Object? actionOwner;
     try {
       final receipt = await _staffClaimWire(
         school,
@@ -536,6 +549,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         bound: 1024,
         expectedRevision: item.revision,
         reserve: () {
+          actionOwner=actionFence.claim(actionKey,review._actionEpoch);
+          if(actionOwner==null)throw repeated;
           var history = _staffClaims[this];
           if (history == null || history.generation != _session.generation) {
             history = _StaffClaimAttemptLedger(_session.generation);
@@ -567,6 +582,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         );
       }
       rethrow;
+    } finally {
+      actionFence.finish(actionKey,actionOwner);
     }
   }
 
@@ -586,6 +603,9 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
       );
     }
     final item = target._item;
+    _requireStaffClaimScope(school,item._scope,cancel,manage:true);
+    final fence=_staffOwnActionFence(),key=fence.key(school,item._id),epoch=fence.epoch(key);
+    if(epoch==null||fence.pending.containsKey(key))throw notSent;
     final current = await _readStaffClaimItem(school, item, cancel);
     if (!current._sameTicket(item) ||
         !current._assignedToMe ||
@@ -594,7 +614,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         current.revision >= _staffHelpdeskHighestRevision) {
       throw notSent;
     }
-    return StaffHelpdeskResolutionReview._(target, note);
+    if(!identical(fence.epoch(key),epoch)||fence.pending.containsKey(key))throw notSent;
+    return StaffHelpdeskResolutionReview._(target, note,epoch);
   }
 
   Future<StaffHelpdeskResolutionRecord> checkOwnStaffHelpdeskResolution(
@@ -649,6 +670,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
       cancel: cancel,
     );
     var submitted = false;
+    final actionFence=_staffOwnActionFence(),actionKey=actionFence.key(school,item._id);
+    Object? actionOwner;
     try {
       final receipt = await _staffClaimWire(
         school,
@@ -659,6 +682,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         expectedRevision: item.revision,
         resolution: review.note,
         reserve: () {
+          actionOwner=actionFence.claim(actionKey,review._actionEpoch);
+          if(actionOwner==null)throw repeated;
           var history = _staffResolutions[this];
           if (history == null || history.generation != _session.generation) {
             history = _StaffClaimAttemptLedger(_session.generation);
@@ -688,6 +713,8 @@ extension StaffHelpdeskClaimDirectory on SchoolDirectory {
         );
       }
       rethrow;
+    } finally {
+      actionFence.finish(actionKey,actionOwner);
     }
   }
 }
@@ -879,5 +906,207 @@ extension _StaffClaimDecoder on _StaffCategoryWire {
       revision: fields['revision']! as int,
       assigned: fields['assignedToMe'] == true,
     );
+  }
+}
+
+/// One account-session opaque ticket fence, shared with existing claim and
+/// resolution dispatches. It retains no raw ticket or requester identifiers.
+/// Legacy exchanges retain their existing terminal semantics; an unresolved
+/// voluntary release keeps its owner lock until exact historical evidence.
+final class _StaffOwnActionFence {
+  _StaffOwnActionFence(this.generation):salt=(Random.secure().nextInt(1<<30),Random.secure().nextInt(1<<30));
+  final int generation;
+  final (int,int) salt;
+  final epochs=<int,Object>{};
+  final pending=<int,Object>{};
+  int key(SchoolMembership school,String ticket)=>Object.hash(salt,school.id,ticket);
+  Object? epoch(int key){
+    final current=epochs[key];
+    if(current!=null)return current;
+    if(epochs.length>=2048)return null;
+    return epochs[key]=Object();
+  }
+  Object? claim(int key,Object? prior){
+    if(prior==null||!identical(epochs[key],prior)||pending.containsKey(key))return null;
+    final owner=Object();
+    pending[key]=owner;epochs[key]=Object();return owner;
+  }
+  void finish(int key,Object? owner){
+    if(owner!=null&&identical(pending[key],owner))pending.remove(key);
+  }
+}
+final _staffOwnActions=Expando<_StaffOwnActionFence>();
+enum StaffOwnReleaseOutcome { notSent, uncertain, recorded, observed }
+
+final class ReviewedStaffOwnRelease {
+  ReviewedStaffOwnRelease._(this._scope,this._ticket,this.revision,this._epoch);
+  final _StaffClaimScope _scope;
+  String? _ticket;
+  final int revision;
+  final Object _epoch;
+  Object? _owner;
+  bool _used=false;
+  void forget(){_ticket=null;}
+}
+
+extension ReviewedStaffOwnReleaseDirectory on SchoolDirectory {
+  _StaffOwnActionFence _staffOwnActionFence(){
+    var fence=_staffOwnActions[this];
+    if(fence==null||fence.generation!=_session.generation){
+      fence=_StaffOwnActionFence(_session.generation);_staffOwnActions[this]=fence;
+    }
+    return fence;
+  }
+  bool _staffOwnActionBlocked(SchoolMembership school,String id){
+    final fence=_staffOwnActionFence();
+    return fence.pending.containsKey(fence.key(school,id));
+  }
+  bool staffOwnReleaseBlocksTarget(SchoolMembership school,StaffHelpdeskResolutionTarget target)=>
+      target._item._scope!=_staffClaimScope(school)||_staffOwnActionBlocked(school,target._item._id);
+  bool canOfferReviewedStaffOwnRelease(SchoolMembership school,StaffHelpdeskResolutionTarget target){
+    final item=target._item;
+    return item._scope==_staffClaimScope(school)&&school.canClaimStaffHelpdeskTicket&&
+      _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended&&item._assignedToMe&&
+      item._state=='IN_PROGRESS'&&item.revision<_staffHelpdeskHighestRevision&&_validStaffReleaseId(item._id)&&
+      !_staffOwnActionBlocked(school,item._id);
+  }
+  bool _validStaffReleaseId(String id)=>id.length==36&&_uuid.stringMatch(id)==id&&
+      id!='00000000-0000-0000-0000-000000000000';
+  Future<void> _proveStaffOwnRelease(SchoolMembership school,_StaffClaimScope scope,CancelToken request)async{
+    _requireStaffClaimScope(school,scope,request,manage:true);
+    final rows=(await _readMemberships(cancel:request,retryUnauthorized:false,
+        requireCompleteResponse:true,exactPrivateJson:true)).where((member)=>member.id==school.id);
+    _requireStaffClaimScope(school,scope,request,manage:true);
+    if(rows.length!=1||!rows.single.canClaimStaffHelpdeskTicket)throw _forbidden;
+    final flags=await _read<({bool read,bool manage})>('${_staffClaimRoot(school)}/capabilities',
+      cancel:request,retryUnauthorized:false,requireCompleteResponse:true,requirePrivateNoStore:true,
+      requireExactUtf8JsonMediaType:true,rawJsonByteLimit:1024,parse:(raw){
+        if(raw is! String)throw _invalid;
+        return _StaffCategoryWire(raw)._staffQueueFlags();
+      });
+    _requireStaffClaimScope(school,scope,request,manage:true);
+    if(!flags.read||!flags.manage)throw _forbidden;
+  }
+  String _staffOwnReleasePath(SchoolMembership school,String ticket)=>'${_staffClaimRoot(school)}/queue/$ticket/own-claim-release';
+  Future<int> _readOwnReleaseReview(SchoolMembership school,_StaffClaimScope scope,String ticket,
+      CancelToken request,{int? expectedRevision})async{
+    if(!_validStaffReleaseId(ticket)||(expectedRevision!=null&&
+        (expectedRevision<0||expectedRevision>=_staffHelpdeskHighestRevision))){
+      throw _invalid;
+    }
+    await _proveStaffOwnRelease(school,scope,request);
+    final revision=await _read<int>(_staffOwnReleasePath(school,ticket),
+      cancel:request,retryUnauthorized:false,requireCompleteResponse:true,requirePrivateNoStore:true,
+      requireExactUtf8JsonMediaType:true,rawJsonByteLimit:1024,parse:(raw){
+        if(raw is! String)throw _invalid;
+        final wire=_StaffCategoryWire(raw),row=wire._object(2,(key)=>switch(key){
+          'ticketId'=>wire._string(),'reviewedRevision'=>wire._revision(),_=>throw _invalid,
+        });wire._end();
+        final revision=row['reviewedRevision']! as int;
+        if(_id(row,'ticketId')!=ticket||revision<0||revision>=_staffHelpdeskHighestRevision||
+            (expectedRevision!=null&&revision!=expectedRevision)){
+          throw _invalid;
+        }
+        return revision;
+      });
+    await _proveStaffOwnRelease(school,scope,request);
+    return revision;
+  }
+  void _exactOwnReleaseReceipt(String raw,String ticket,int revision){
+    final wire=_StaffCategoryWire(raw),row=wire._object(3,(key)=>switch(key){
+      'ticketId'=>wire._string(),'reviewedRevision'||'recordedOpenRevision'=>wire._revision(),_=>throw _invalid,
+    });wire._end();
+    if(_id(row,'ticketId')!=ticket||row['reviewedRevision']!=revision||
+        row['recordedOpenRevision']!=revision+1){
+      throw _invalid;
+    }
+  }
+  Future<void> _readOwnReleaseReceipt(SchoolMembership school,_StaffClaimScope scope,String ticket,int revision,
+      CancelToken request)async{
+    await _proveStaffOwnRelease(school,scope,request);
+    await _read<bool>('${_staffOwnReleasePath(school,ticket)}/receipt/$revision',
+      cancel:request,retryUnauthorized:false,requireCompleteResponse:true,requirePrivateNoStore:true,
+      requireExactUtf8JsonMediaType:true,rawJsonByteLimit:1024,parse:(raw){
+        if(raw is! String)throw _invalid;
+        _exactOwnReleaseReceipt(raw,ticket,revision);return true;
+      });
+    await _proveStaffOwnRelease(school,scope,request);
+  }
+  Future<ReviewedStaffOwnRelease> reviewOwnStaffHelpdeskRelease(SchoolMembership school,
+      StaffHelpdeskResolutionTarget target,{required CancelToken cancel})async{
+    if(!canOfferReviewedStaffOwnRelease(school,target))throw _forbidden;
+    final item=target._item,fence=_staffOwnActionFence(),key=fence.key(school,target._item._id);
+    final epoch=fence.epoch(key);
+    if(epoch==null)throw _forbidden;
+    await _readOwnReleaseReview(school,item._scope,item._id,cancel,expectedRevision:item.revision);
+    if(!identical(fence.epoch(key),epoch)||fence.pending.containsKey(key))throw _forbidden;
+    return ReviewedStaffOwnRelease._(item._scope,item._id,item.revision,epoch);
+  }
+
+  /// Explicit known reference only. The server returns no owner identity,
+  /// request body, title or assignee list, just this actor's exact own revision.
+  Future<ReviewedStaffOwnRelease?> reviewKnownOwnStaffHelpdeskRelease(SchoolMembership school,
+      String ticket,{required CancelToken cancel})async{
+    if(!_validStaffReleaseId(ticket))return null;
+    final scope=_staffClaimScope(school);
+    _requireStaffClaimScope(school,scope,cancel,manage:true);
+    final fence=_staffOwnActionFence(),key=fence.key(school,ticket),epoch=fence.epoch(key);
+    if(epoch==null||fence.pending.containsKey(key))throw _forbidden;
+    final revision=await _readOwnReleaseReview(school,scope,ticket,cancel);
+    if(!identical(fence.epoch(key),epoch)||fence.pending.containsKey(key))throw _forbidden;
+    return ReviewedStaffOwnRelease._(scope,ticket,revision,epoch);
+  }
+  Future<StaffOwnReleaseOutcome> confirmReviewedStaffOwnRelease(SchoolMembership school,
+      ReviewedStaffOwnRelease review,{required CancelToken cancel})async{
+    final ticket=review._ticket;
+    if(ticket==null||review._used)return StaffOwnReleaseOutcome.notSent;
+    var sent=false;
+    try{
+      final scope=review._scope,fence=_staffOwnActionFence(),key=fence.key(school,ticket);
+      if(fence.pending.containsKey(key))return StaffOwnReleaseOutcome.notSent;
+      await _readOwnReleaseReview(school,scope,ticket,cancel,expectedRevision:review.revision);
+      return await _withStaffFollowupTransport(cancel,(request)async{
+        final lease=await _session.access();
+        void current(){
+          _requireStaffClaimScope(school,scope,request,manage:true);
+          if(cancel.isCancelled||!_session.isCurrent(lease)||review._ticket!=ticket)throw _signedOut;
+        }
+        current();
+        if(review._used)return StaffOwnReleaseOutcome.notSent;
+        final owner=fence.claim(key,review._epoch);
+        if(owner==null)return StaffOwnReleaseOutcome.notSent;
+        review._owner=owner;review._used=true;sent=true;
+        final reply=await _dio.post<ResponseBody>(_staffOwnReleasePath(school,ticket),
+          data:{'expectedRevision':review.revision},cancelToken:request,
+          options:Options(followRedirects:false,responseType:ResponseType.stream,
+            receiveDataWhenStatusError:false,validateStatus:(code)=>code==201||code==200,
+            contentType:Headers.jsonContentType,
+            headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+        current();final body=reply.data;
+        if((reply.statusCode!=201&&reply.statusCode!=200)||body==null||!_staffFollowupPrivateReceipt(reply.headers)){
+          request.cancel();throw _invalid;
+        }
+        final raw=await readBoundedUtf8Body(body.stream,maxBytes:1024,ensureCurrent:current,abort:request.cancel);
+        final length=reply.headers.value('content-length');
+        if(length!=null&&reply.headers.value('content-encoding')==null&&int.tryParse(length)!=utf8.encode(raw).length){
+          throw _invalid;
+        }
+        _exactOwnReleaseReceipt(raw,ticket,review.revision);
+        await _readOwnReleaseReceipt(school,scope,ticket,review.revision,request);
+        current();fence.finish(key,owner);
+        return reply.statusCode==201?StaffOwnReleaseOutcome.recorded:StaffOwnReleaseOutcome.observed;
+      });
+    }catch(_){return sent?StaffOwnReleaseOutcome.uncertain:StaffOwnReleaseOutcome.notSent;}
+  }
+  Future<StaffOwnReleaseOutcome> checkReviewedStaffOwnRelease(SchoolMembership school,
+      ReviewedStaffOwnRelease review,{required CancelToken cancel})async{
+    final ticket=review._ticket,owner=review._owner;
+    if(ticket==null||owner==null)return StaffOwnReleaseOutcome.uncertain;
+    try{
+      await _readOwnReleaseReceipt(school,review._scope,ticket,review.revision,cancel);
+      if(review._ticket!=ticket)return StaffOwnReleaseOutcome.uncertain;
+      final fence=_staffOwnActionFence();fence.finish(fence.key(school,ticket),owner);
+      return StaffOwnReleaseOutcome.observed;
+    }catch(_){return StaffOwnReleaseOutcome.uncertain;}
   }
 }

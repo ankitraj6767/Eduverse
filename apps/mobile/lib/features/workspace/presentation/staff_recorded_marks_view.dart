@@ -103,9 +103,11 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
             count: data.rows.length + 3,
             item: (_, index) {
               if (index == 0) {
-                return const _Heading(
-                  'Exam roster',
-                  'Choose one student to read their recorded mark.',
+                return _Heading(
+                  data.recordedOnly ? 'Recorded-mark roster' : 'Exam roster',
+                  data.recordedOnly
+                      ? 'Choose one existing mark. This is not attendance or a sitting record.'
+                      : 'Choose one student to check for a recorded mark. Roster presence does not prove a mark or sitting.',
                 );
               }
               if (index == 1) {

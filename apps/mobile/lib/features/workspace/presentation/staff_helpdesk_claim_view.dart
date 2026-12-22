@@ -26,8 +26,11 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   final _resolutionDraft = TextEditingController();
   StaffHelpdeskResolutionTarget? _resolutionTarget;
   StaffHelpdeskResolutionReview? _resolutionReview, _resolutionCheck;
+  ReviewedStaffOwnRelease? _releaseReview;
+  StaffOwnReleaseOutcome? _releaseOutcome;
   bool _notesOpen = false;
   bool _recoveryOpen = false;
+  bool _knownReleaseOpen = false;
   StaffClaimNotesPage? _notesPage;
   StaffClaimNoteCursor? _notesCursor;
   CancelToken? _operation;
@@ -65,6 +68,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     _resolutionTarget = null;
     _resolutionReview = null;
     _resolutionCheck = null;
+    _releaseReview?.forget();
+    _releaseReview = null;
+    _releaseOutcome = null;
     _resolutionDraft.clear();
   }
 
@@ -78,6 +84,7 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     _readback = null;
     _forgetResolution();
     _recoveryOpen = false;
+    _knownReleaseOpen = false;
     _status = null;
   }
 
@@ -103,6 +110,10 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
 
   bool _back() {
     if (!_current) return false;
+    if (_knownReleaseOpen) {
+      _closeKnownRelease();
+      return true;
+    }
     if (_recoveryOpen) {
       _closeRecovery();
       return true;
@@ -119,6 +130,12 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     if (_operation != null) return true;
     _load(_cursor);
     return true;
+  }
+
+  void _closeKnownRelease() {
+    if (!_current || !_knownReleaseOpen) return;
+    setState(() => _knownReleaseOpen = false);
+    _load(null);
   }
 
   void _closeRecovery() {
@@ -387,6 +404,68 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     });
   }
 
+
+  Future<void> _prepareRelease(StaffHelpdeskResolutionTarget target) async {
+    if (!_current || _operation != null || !identical(_resolutionTarget,target) ||
+        !_runtime.directory.canOfferReviewedStaffOwnRelease(_school,target)) {
+      return;
+    }
+    final request=CancelToken();
+    setState(() {
+      _operation=request;
+      _status=null;
+      _clearNotes();
+      _resolutionDraft.clear();
+    });
+    ReviewedStaffOwnRelease? review;
+    try {
+      review=await _runtime.directory.reviewOwnStaffHelpdeskRelease(_school,target,cancel:request);
+    } catch (_) {
+      // Missing own authority or exact native revision never enables release.
+    }
+    if (!_accept(request)) {review?.forget();return;}
+    setState(() {
+      _operation=null;
+      _releaseReview=review;
+      if(review==null)_status='Your exact own claim could not be verified. No release was sent.';
+    });
+  }
+
+  Future<void> _confirmRelease(ReviewedStaffOwnRelease review,{bool checkOnly=false}) async {
+    if(!_current||_operation!=null||!identical(_releaseReview,review)||
+        (checkOnly?_releaseOutcome!=StaffOwnReleaseOutcome.uncertain:_releaseOutcome!=null)){
+      return;
+    }
+    final request=CancelToken();
+    setState(() {
+      _operation=request;
+      _status=null;
+      _clearNotes();
+      _resolutionTarget=null;
+      _resolutionReview=null;
+      _resolutionCheck=null;
+      _resolutionDraft.clear();
+    });
+    final outcome=checkOnly
+        ? await _runtime.directory.checkReviewedStaffOwnRelease(_school,review,cancel:request)
+        : await _runtime.directory.confirmReviewedStaffOwnRelease(_school,review,cancel:request);
+    if(!_accept(request))return;
+    setState(() {
+      _operation=null;
+      _releaseOutcome=outcome;
+      _status=switch(outcome){
+        StaffOwnReleaseOutcome.recorded=>'Exact voluntary claim release recorded and independently verified.',
+        StaffOwnReleaseOutcome.observed=>'Matching historical own release evidence observed. This does not establish which submission created it.',
+        StaffOwnReleaseOutcome.notSent=>'The exact current claim changed or is unavailable. No release was sent.',
+        StaffOwnReleaseOutcome.uncertain=>'The release could not be confirmed. It may have committed. Check recorded evidence only; do not resend.',
+      };
+      if(outcome!=StaffOwnReleaseOutcome.uncertain){
+        review.forget();
+        _releaseReview=null;
+      }
+    });
+  }
+
   Future<void> _loadNotes(
     StaffHelpdeskResolutionTarget target,
     StaffClaimNoteCursor? cursor,
@@ -472,6 +551,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
+    if (_knownReleaseOpen && _school.canClaimStaffHelpdeskTicket) {
+      return _KnownOwnHelpdeskReleasePane(school:_school,runtime:_runtime,close:_closeKnownRelease);
+    }
     if (_recoveryOpen && _school.canReviewStaffHelpdeskRecovery) {
       return _StaffHelpdeskRecoveryPane(
         school: _school,
@@ -485,6 +567,9 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
     final target = _resolutionTarget;
     final resolutionReview = _resolutionReview;
     final resolutionCheck = _resolutionCheck;
+    final releaseReview = _releaseReview;
+    final releaseOutcome = _releaseOutcome;
+    final blocked = target!=null&&_runtime.directory.staffOwnReleaseBlocksTarget(_school,target);
     if (_notesOpen && target != null) return _viewNotes(target);
 
     return ListView(
@@ -503,6 +588,15 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
             onPressed: () => _load(null),
             child: const Text('Refresh open requests'),
           ),
+          if (page?.canReviewClaims == true && _school.canClaimStaffHelpdeskTicket)
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _page = null;
+                _status = null;
+                _knownReleaseOpen = true;
+              }),
+              child: const Text('Review release of a known own claim'),
+            ),
           if (page != null && _school.canReviewStaffHelpdeskRecovery)
             OutlinedButton(
               onPressed: () => setState(() {
@@ -545,10 +639,11 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
           Text(review.item.category),
           Text('Open · Revision ${review.item.revision}'),
           const Text('Claim only this request and assign it to your account.'),
-          FilledButton(
-            onPressed: () => _claim(review),
-            child: const Text('Confirm exact claim'),
-          ),
+          if(_runtime.directory.canOfferStaffHelpdeskClaim(_school,review.item))
+            FilledButton(
+              onPressed: () => _claim(review),
+              child: const Text('Confirm exact claim'),
+            )else const Text('An exact helpdesk change is unresolved; no new claim is offered.'),
         ],
         if (readback != null) ...[
           const Text(
@@ -560,8 +655,11 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
           ),
         ],
         if (target != null &&
-            resolutionReview == null &&
+            resolutionReview == null && releaseReview==null &&
             _operation == null) ...[
+          if(blocked)
+            const Text('An earlier exact helpdesk change is unresolved for this ticket. Check recorded evidence only.')
+          else ...[
           OutlinedButton(
             onPressed: () => _loadNotes(target, null),
             child: const Text('Read private follow-up notes'),
@@ -579,21 +677,41 @@ class _StaffHelpdeskClaimViewState extends State<_StaffHelpdeskClaimView> {
             onPressed: () => _reviewResolution(target),
             child: const Text('Review resolution'),
           ),
+          if(_runtime.directory.canOfferReviewedStaffOwnRelease(_school,target))
+            OutlinedButton(onPressed:()=>_prepareRelease(target),
+              child:const Text('Review voluntary release of my claim')),
+          ],
         ],
         if (resolutionReview != null && _operation == null) ...[
           Text(resolutionReview.title),
           Text('In progress · Revision ${resolutionReview.revision}'),
           const Text('Review the note before resolving this exact ticket.'),
           SelectableText(resolutionReview.note),
-          FilledButton(
+          if(!blocked)FilledButton(
             onPressed: () => _confirmResolution(resolutionReview),
             child: const Text('Confirm exact resolution'),
-          ),
+          )else const Text('An exact helpdesk change is unresolved; no new resolution is offered.'),
           OutlinedButton(
             onPressed: () => setState(() => _resolutionReview = null),
             child: const Text('Edit resolution note'),
           ),
         ],
+
+        if(releaseReview!=null&&_operation==null)...[
+          Text('Exact reviewed own claim · Revision ${releaseReview.revision}'),
+          const Text('Return only your reviewed claim to the queue. No new assignee, resolution or message change is submitted.'),
+          if(releaseOutcome==null)...[
+            FilledButton(onPressed:()=>_confirmRelease(releaseReview),
+              child:const Text('Confirm exact voluntary release')),
+            OutlinedButton(onPressed:()=>setState(() {
+              releaseReview.forget();_releaseReview=null;
+            }),child:const Text('Keep my claim')),
+          ]else if(releaseOutcome==StaffOwnReleaseOutcome.uncertain)
+            OutlinedButton(onPressed:()=>_confirmRelease(releaseReview,checkOnly:true),
+              child:const Text('Check recorded own release only')),
+        ],
+        if(releaseOutcome==StaffOwnReleaseOutcome.recorded||releaseOutcome==StaffOwnReleaseOutcome.observed)
+          const Text('Historical release evidence is not proof that this ticket is currently open or assigned to anyone.'),
         if (resolutionCheck != null)
           OutlinedButton(
             onPressed: _operation == null
@@ -777,5 +895,125 @@ class _StaffHelpdeskRecoveryPaneState extends State<_StaffHelpdeskRecoveryPane> 
         ),
       ],
     );
+  }
+}
+
+class _KnownOwnHelpdeskReleasePane extends StatefulWidget {
+  const _KnownOwnHelpdeskReleasePane({required this.school,required this.runtime,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback close;
+  @override
+  State<_KnownOwnHelpdeskReleasePane> createState()=>_KnownOwnHelpdeskReleasePaneState();
+}
+
+class _KnownOwnHelpdeskReleasePaneState extends State<_KnownOwnHelpdeskReleasePane> {
+  final _reference=TextEditingController();
+  late final _school=widget.school;
+  late final _runtime=widget.runtime;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation;
+  late final _epoch=_session.protectedReadEpoch;
+  ReviewedStaffOwnRelease? _review;
+  StaffOwnReleaseOutcome? _outcome;
+  CancelToken? _pending;
+  bool _unavailable=false;
+
+  bool get _current=>mounted&&identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+      _school.canClaimStaffHelpdeskTicket&&_session.phase==SessionPhase.signedIn&&
+      !_session.protectedReadsSuspended&&_session.generation==_generation&&_session.protectedReadEpoch==_epoch;
+
+  @override
+  void initState(){
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+  void _clear(){
+    _pending?.cancel();_pending=null;_review?.forget();_review=null;_outcome=null;
+    _reference.clear();_unavailable=false;
+  }
+  void _privacyChanged(){if(mounted&&!_current)setState(_clear);}
+  @override
+  void didUpdateWidget(covariant _KnownOwnHelpdeskReleasePane oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_current)_clear();
+  }
+  @override
+  void dispose(){
+    _session.removeListener(_privacyChanged);_clear();_reference.dispose();super.dispose();
+  }
+  bool _accept(CancelToken request)=>_current&&identical(_pending,request)&&!request.isCancelled;
+
+  Future<void> _prepare()async{
+    if(!_current||_pending!=null||_review!=null||_outcome!=null)return;
+    final reference=_reference.text;
+    _reference.clear();
+    FocusScope.of(context).unfocus();
+    final request=CancelToken();
+    setState((){_pending=request;_unavailable=false;});
+    ReviewedStaffOwnRelease? review;
+    try {
+      review=await _runtime.directory.reviewKnownOwnStaffHelpdeskRelease(_school,reference,cancel:request);
+    } catch (_) {
+      // Unavailable exact own evidence never establishes another actor or ticket existence.
+    }
+    if(!_accept(request)){review?.forget();return;}
+    setState((){_pending=null;_review=review;_unavailable=review==null;});
+  }
+
+  Future<void> _confirm({bool checkOnly=false})async{
+    final review=_review;
+    if(!_current||_pending!=null||review==null||
+        (checkOnly?_outcome!=StaffOwnReleaseOutcome.uncertain:_outcome!=null)){
+      return;
+    }
+    final request=CancelToken();
+    setState(()=>_pending=request);
+    final outcome=checkOnly
+        ? await _runtime.directory.checkReviewedStaffOwnRelease(_school,review,cancel:request)
+        : await _runtime.directory.confirmReviewedStaffOwnRelease(_school,review,cancel:request);
+    if(!_accept(request))return;
+    setState((){
+      _pending=null;_outcome=outcome;
+      if(outcome!=StaffOwnReleaseOutcome.uncertain){review.forget();_review=null;}
+    });
+  }
+
+  @override
+  Widget build(BuildContext context){
+    if(!_current)return const SizedBox.shrink();
+    final review=_review,outcome=_outcome;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      _Heading('Known own helpdesk claim',_school.displayName),
+      const Text('Enter one already known exact ticket reference. Only a current own claim can be reviewed. '
+          'No ticket text, assignee identity, list or search is available.'),
+      if(_pending!=null)
+        const LinearProgressIndicator(semanticsLabel:'Checking exact own release')
+      else if(outcome!=null)...[
+        Semantics(liveRegion:true,child:Text(switch(outcome){
+          StaffOwnReleaseOutcome.recorded=>'Exact voluntary claim release recorded and independently verified.',
+          StaffOwnReleaseOutcome.observed=>'Matching historical own release evidence observed. This does not establish which submission created it.',
+          StaffOwnReleaseOutcome.notSent=>'The exact own claim could not be verified. No release was sent.',
+          StaffOwnReleaseOutcome.uncertain=>'The release could not be confirmed. It may have committed. Check recorded evidence only; do not resend.',
+        })),
+        if(outcome==StaffOwnReleaseOutcome.uncertain)
+          OutlinedButton(onPressed:()=>_confirm(checkOnly:true),child:const Text('Check recorded own release only'))
+        else if(outcome==StaffOwnReleaseOutcome.recorded||outcome==StaffOwnReleaseOutcome.observed)
+          const Text('Historical release evidence is not proof that this ticket is currently open or assigned to anyone.'),
+      ]else if(review!=null)...[
+        Text('Exact current own claim reviewed · Revision ${review.revision}'),
+        const Text('Confirm only this voluntary return of your own reviewed claim to the queue. '
+            'No new assignee, resolution or message change is submitted.'),
+        FilledButton(onPressed:_confirm,child:const Text('Confirm exact voluntary release')),
+        OutlinedButton(onPressed:()=>setState(_clear),child:const Text('Keep my claim')),
+      ]else ...[
+        if(_unavailable)
+          const Text('The exact current own claim could not be verified. No release was sent.'),
+        TextField(controller:_reference,maxLength:36,autocorrect:false,enableSuggestions:false,
+            decoration:const InputDecoration(labelText:'Known exact own ticket UUID')),
+        OutlinedButton(onPressed:_prepare,child:const Text('Inspect known own claim')),
+      ],
+      OutlinedButton(onPressed:widget.close,child:const Text('Back to open requests')),
+    ]);
   }
 }

@@ -21,6 +21,9 @@ const _exams = '$_school/exam-mark-sessions';
 const _exam = 'af72a4ad-2d28-415f-8d2a-000000000002';
 const _secondExam = 'af72a4ad-2d28-415f-8d2a-000000000003';
 const _pupil = 'bf72a4ad-2d28-415f-8d2a-000000000048';
+const _mode = '$_school/exam-sessions/$_exam/mark-roster-mode';
+const _secondMode = '$_school/exam-sessions/$_secondExam/mark-roster-mode';
+const _splitRoster = '$_school/exam-sessions/$_exam/recorded-mark-roster';
 const _roster = '$_school/exam-sessions/$_exam/mark-roster';
 const _mark = '$_school/exam-sessions/$_exam/students/$_pupil/mark';
 const _secondRoster = '$_school/exam-sessions/$_secondExam/mark-roster';
@@ -83,6 +86,9 @@ class _MarksFake implements HttpClientAdapter {
   List<String> grants;
   final calls = <RequestOptions>[];
   int exactCount = 0;
+  String mode = 'LEGACY';
+  String? lateMode;
+  ResponseBody Function()? modeReply;
   bool hiddenBefore = false;
   bool hiddenAfter = false;
   Object? maximum = 80;
@@ -114,6 +120,17 @@ class _MarksFake implements HttpClientAdapter {
         ]);
       case _exams:
         return _wire(examPage ?? [_sessionRow(max: maximum)]);
+      case _mode:
+      case _secondMode:
+        final currentMode = exactCount > 0 && lateMode != null ? lateMode : mode;
+        return modeReply?.call() ?? _wire({
+          'schoolId': schoolId,
+          'examId': request.path == _mode ? _exam : _secondExam,
+          'mode': currentMode,
+          'firstAvailable': false,
+          'recordedAvailable': currentMode == 'SPLIT',
+        });
+      case _splitRoster:
       case _roster:
       case _secondRoster:
         if (exactCount > 0 && lateRosterStatus != 200) {
@@ -199,6 +216,14 @@ void main() {
   Future<void> selectExam(WidgetTester t) async {
     await tap(t, _entry);
     await tap(t, _title);
+    if (find.text(_name).evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        find.text(_name),
+        100,
+        scrollable: find.byType(Scrollable).first,
+        maxScrolls: 20,
+      );
+    }
     expect(find.text(_name), findsOneWidget);
     if (find.text(_sibling).evaluate().isEmpty) {
       await t.scrollUntilVisible(
@@ -216,6 +241,64 @@ void main() {
       );
     }
   }
+
+  testWidgets('explicit SPLIT uses only the recorded roster and preserves read-only mark', (t) async {
+    final api = _MarksFake()..mode = 'SPLIT';
+    await mount(t, api);
+    await selectExam(t);
+    expect(find.text('Recorded-mark roster'), findsOneWidget);
+    await tap(t, _name);
+    expect(find.text(_score), findsOneWidget);
+    expect(api.calls.where((r) => r.path == _splitRoster), hasLength(3));
+    expect(api.calls.where((r) => r.path == _roster || r.path.contains('first-mark-candidates')), isEmpty);
+    expect(api.calls.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('unknown or denied mode cannot fall back to a mixed legacy roster', (t) async {
+    final api = _MarksFake()..modeReply = () => _wire(null, code: 404);
+    await mount(t, api);
+    await tap(t, _entry);
+    await tap(t, _title);
+    expect(find.text(_name), findsNothing);
+    expect(api.calls.where((r) => r.path == _roster || r.path == _splitRoster), isEmpty);
+    api.modeReply = () => _wire({
+      'schoolId': schoolId, 'examId': _exam, 'mode': 'LEGACY',
+      'firstAvailable': false, 'recordedAvailable': true,
+    });
+    await tap(t, 'Try again');
+    expect(find.text(_name), findsNothing);
+    expect(api.calls.where((r) => r.path == _roster || r.path == _splitRoster), isEmpty);
+    api.modeReply = () => _wire({
+      'schoolId': schoolId, 'examId': _secondExam, 'mode': 'SPLIT',
+      'firstAvailable': false, 'recordedAvailable': true,
+    });
+    await tap(t, 'Try again');
+    expect(find.text(_name), findsNothing);
+    expect(api.calls.where((r) => r.path == _roster || r.path == _splitRoster), isEmpty);
+  });
+
+  testWidgets('held split learner cannot enter legacy roster after mode change', (t) async {
+    final api = _MarksFake()..mode = 'SPLIT';
+    await mount(t, api);
+    await selectExam(t);
+    api.mode = 'LEGACY';
+    await tap(t, _name);
+    expect(find.text('Access no longer available'), findsOneWidget);
+    expect(find.text(_name), findsNothing);
+    expect(api.exactCount, 0);
+    expect(api.calls.where((r) => r.path == _roster), isEmpty);
+  });
+
+  testWidgets('changed mode after exact saved mark suppresses details with no fallback', (t) async {
+    final api = _MarksFake()..mode = 'SPLIT'..lateMode = 'LEGACY';
+    await mount(t, api);
+    await selectExam(t);
+    await tap(t, _name);
+    expect(api.exactCount, 1);
+    expect(find.text(_score), findsNothing);
+    expect(find.text(_name), findsNothing);
+    expect(api.calls.where((r) => r.path == _roster), isEmpty);
+  });
 
   testWidgets('ordinary staff exact mark is read only at phone width', (
     t,
@@ -248,10 +331,14 @@ void main() {
     expect(api.calls.map((r) => r.path), [
       membershipPath,
       _exams,
+      _mode,
       _roster,
+      _mode,
       _mark,
       _exams,
+      _mode,
       _roster,
+      _mode,
       membershipPath,
     ]);
     expect(
@@ -297,7 +384,9 @@ void main() {
       expect(api.calls.map((r) => r.path), [
         membershipPath,
         _exams,
+        _secondMode,
         _secondRoster,
+        _secondMode,
         _secondMark,
       ]);
 
@@ -313,10 +402,14 @@ void main() {
       expect(api.calls.map((r) => r.path), [
         membershipPath,
         _exams,
+        _secondMode,
         _secondRoster,
+        _secondMode,
         _secondMark,
         _exams,
+        _secondMode,
         _secondRoster,
+        _secondMode,
         membershipPath,
       ]);
       expect(api.calls.every((r) => r.method == 'GET'), isTrue);
