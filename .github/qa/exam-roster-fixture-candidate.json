@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "base": "a79ca4cba369686a71fbac33a2bf86064cb1d095",
-  "candidate": "274189aa7d995efa05bff3ab3dce614b1208cb09",
-  "tree": "6f43cd1cac4c504ce1f73ef07afb8a47a747576c",
+  "base": "1f1d3ba67c2a251e749c0a9ab67576c14209571b",
+  "candidate": "5552eb1795db4a5846a3754d4d940214eb9c3d15",
+  "tree": "2a98e4fdd15416dbc731f70fd9b0fd02d2d2c769",
   "paths": [
     "apps/web/app/workspace/[schoolId]/exam-marks/actions.ts",
     "apps/web/app/workspace/[schoolId]/exam-marks/forms.tsx",
