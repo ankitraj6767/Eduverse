@@ -1,7 +1,6 @@
 part of 'school_directory.dart';
 
 typedef _ClassNoticeScope = (SchoolMembership, AssignedClass);
-typedef _ClassNoticeAttempt = (String, String, String, String, int);
 typedef StaffClassNoticePage = ({
   List<StaffClassNoticeChoice> drafts,
   StaffClassNoticeCursor? next,
@@ -16,7 +15,8 @@ extension StaffClassNoticeGrant on SchoolMembership {
 }
 
 final class StaffClassNoticeCursor {
-  const StaffClassNoticeCursor._(this._scope, this._id);
+  const StaffClassNoticeCursor._(this._scope, this._id, this._published);
+  final bool _published;
   final _ClassNoticeScope _scope;
   final String _id;
 }
@@ -31,7 +31,7 @@ final class StaffClassNoticeChoice {
 enum StaffClassNoticeState { draft, published, withdrawn }
 
 final class StaffClassNotice {
-  const StaffClassNotice._(
+  StaffClassNotice._(
     this._choice,
     this.title,
     this.body,
@@ -46,6 +46,13 @@ final class StaffClassNotice {
   final StaffClassNoticeState state;
   final int _revision;
   final DateTime? firstPublishedAt;
+  Object? _epoch;
+
+  bool _samePublished(StaffClassNotice current) =>
+      state == StaffClassNoticeState.published && current.state == state &&
+      _choice._scope == current._choice._scope && _choice._id == current._choice._id &&
+      _revision == current._revision && title == current.title && body == current.body &&
+      firstPublishedAt == current.firstPublishedAt;
 
   bool _sameDraft(StaffClassNotice current) =>
       state == StaffClassNoticeState.draft &&
@@ -64,7 +71,84 @@ final class ClassNoticePublicationFailure implements Exception {
   final ClassNoticePublicationIssue issue;
 }
 
+enum ClassNoticeWithdrawalOutcome { notSent, uncertain, recorded, observed }
+
+final class _ClassNoticeActionFence {
+  _ClassNoticeActionFence(this.generation);
+  final int generation;
+  final salt = (Random.secure().nextInt(1 << 30), Random.secure().nextInt(1 << 30));
+  final epochs = <int, Object>{};
+  final pending = <int, Object>{};
+  int key(StaffClassNoticeChoice choice) {
+    final (school, assigned) = choice._scope;
+    return Object.hash(salt, school.id, assigned.yearId, assigned.classId, choice._id);
+  }
+  Object? epoch(int key) {
+    if (epochs.containsKey(key)) return epochs[key];
+    if (epochs.length >= 2048) return null;
+    return epochs[key] = Object();
+  }
+  Object? claim(int key, Object? epoch) {
+    if (epoch == null || !identical(epochs[key], epoch) || pending.containsKey(key)) return null;
+    final owner = Object();
+    pending[key] = owner;
+    epochs[key] = Object();
+    return owner;
+  }
+  void finish(int key, Object owner) {
+    if (identical(pending[key], owner)) pending.remove(key);
+  }
+}
+final _classNoticeFences = Expando<_ClassNoticeActionFence>();
+final _classNoticeOwners = Expando<Object>();
+
+Map<String, Object?> _strictClassNoticeWire(_StaffCategoryWire wire) {
+  final nil = Object();
+  final row = wire._object(8, (key) => switch (key) {
+    'id' || 'yearId' || 'classId' || 'title' || 'body' || 'state' => wire._string(),
+    'revision' => wire._revision(),
+    'publishedAt' => _nullableNoticeInstant(wire, nil),
+    _ => throw _invalid,
+  });
+  return {...row, if (identical(row['publishedAt'], nil)) 'publishedAt': null};
+}
+Object _nullableNoticeInstant(_StaffCategoryWire wire, Object nil) {
+  wire._space();
+  if (wire._wire.startsWith('null', wire._at)) {
+    wire._at += 4;
+    return nil;
+  }
+  return wire._string();
+}
+Object _readClassNoticeStrictly(String raw, {required bool list}) {
+  final wire = _StaffCategoryWire(raw);
+  if (!list) {
+    final row = _strictClassNoticeWire(wire);
+    wire._end();
+    return row;
+  }
+  final rows = <Object?>[];
+  wire._require(0x5b);
+  if (!wire._take(0x5d)) {
+    do {
+      if (rows.length >= _classNoticePageSize) throw _invalid;
+      rows.add(_strictClassNoticeWire(wire));
+    } while (wire._take(0x2c));
+    wire._require(0x5d);
+  }
+  wire._end();
+  return rows;
+}
+
 extension StaffClassAnnouncementsDirectory on SchoolDirectory {
+  _ClassNoticeActionFence _classNoticeFence() {
+    var fence = _classNoticeFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _ClassNoticeActionFence(_session.generation);
+      _classNoticeFences[this] = fence;
+    }
+    return fence;
+  }
   String _staffClassNotices(SchoolMembership school) =>
       '/api/v1/schools/${school.id}/announcements';
 
@@ -92,6 +176,8 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
     CancelToken cancel, {
     Map<String, Object>? query,
     required int byteLimit,
+    bool strict = false,
+    bool list = false,
   }) => _read(
     path,
     query: query,
@@ -100,10 +186,11 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
     requireCompleteResponse: true,
     requirePrivateNoStore: true,
     requireJsonMediaType: true,
+    requireExactUtf8JsonMediaType: strict,
     rawJsonByteLimit: byteLimit,
     parse: (body) {
       if (body is! String) throw _invalid;
-      return jsonDecode(body);
+      return strict ? _readClassNoticeStrictly(body, list: list) : jsonDecode(body);
     },
   );
 
@@ -162,10 +249,11 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
     SchoolMembership school,
     AssignedClass assigned, {
     StaffClassNoticeCursor? after,
+    bool published = false,
     required CancelToken cancel,
   }) async {
     final scope = (school, assigned);
-    if (after != null && after._scope != scope) throw _forbidden;
+    if (after != null && (after._scope != scope || after._published != published)) throw _forbidden;
     await _proveClassNoticeAuthor(school, assigned, cancel);
     final raw = await _readStaffClassNotice(
       _staffClassNotices(school),
@@ -176,6 +264,8 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
         'after': ?after?._id,
       },
       byteLimit: 640 * 1024,
+      strict: true,
+      list: true,
     );
     if (raw is! List<Object?> || raw.length > _classNoticePageSize) {
       throw _invalid;
@@ -187,7 +277,7 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
       final id = notice._choice._id;
       if (last != null && id.compareTo(last) <= 0) throw _invalid;
       last = id;
-      if (notice.state == StaffClassNoticeState.draft) {
+      if (notice.state == (published ? StaffClassNoticeState.published : StaffClassNoticeState.draft)) {
         drafts.add(notice._choice);
       }
     }
@@ -195,7 +285,7 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
     return (
       drafts: List<StaffClassNoticeChoice>.unmodifiable(drafts),
       next: raw.length == _classNoticePageSize
-          ? StaffClassNoticeCursor._(scope, last!)
+          ? StaffClassNoticeCursor._(scope, last!, published)
           : null,
     );
   }
@@ -208,42 +298,58 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
   }) async {
     final scope = (school, assigned);
     if (choice._scope != scope) throw _forbidden;
+    final fence = _classNoticeFence(), key = fence.key(choice), epoch = fence.epoch(key);
     await _proveClassNoticeAuthor(school, assigned, cancel);
     final raw = await _readStaffClassNotice(
       '${_staffClassNotices(school)}/${choice._id}',
       cancel,
       query: _classNoticeQuery(assigned),
       byteLimit: 48 * 1024 + 2048,
+      strict: true,
     );
     final notice = _parseStaffClassNotice(raw, scope, exact: choice._id);
     await _proveClassNoticeAuthor(school, assigned, cancel);
+    if (identical(fence.epoch(key), epoch) && !fence.pending.containsKey(key)) notice._epoch = epoch;
     return notice;
   }
 
-  _ClassNoticeAttempt _classNoticeAttempt(
-    SchoolMembership school,
-    AssignedClass assigned,
-    StaffClassNotice notice,
-  ) => (
-    school.id,
-    assigned.yearId,
-    assigned.classId,
-    notice._choice._id,
-    notice._revision,
-  );
+  bool _canOfferNoticeAction(SchoolMembership school, AssignedClass assigned, StaffClassNotice notice,
+      StaffClassNoticeState state) {
+    if (notice._choice._scope != (school, assigned) || notice.state != state ||
+        notice._revision >= _classNoticeMaxRevision || notice._epoch == null) {
+      return false;
+    }
+    try {
+      _assertClassNoticeScope(school, assigned, CancelToken());
+    } on DirectoryFailure {
+      return false;
+    }
+    final fence = _classNoticeFence(), key = fence.key(notice._choice);
+    return identical(fence.epochs[key], notice._epoch) && !fence.pending.containsKey(key);
+  }
+  bool canOfferStaffClassPublication(SchoolMembership school, AssignedClass assigned, StaffClassNotice notice) =>
+      _canOfferNoticeAction(school, assigned, notice, StaffClassNoticeState.draft);
+  bool canOfferStaffClassWithdrawal(SchoolMembership school, AssignedClass assigned, StaffClassNotice notice) =>
+      _canOfferNoticeAction(school, assigned, notice, StaffClassNoticeState.published);
 
-  bool canOfferStaffClassPublication(
-    SchoolMembership school,
-    AssignedClass assigned,
-    StaffClassNotice notice,
-  ) =>
-      notice._choice._scope == (school, assigned) &&
-      notice.state == StaffClassNoticeState.draft &&
-      notice._revision < _classNoticeMaxRevision &&
-      (_classNoticeAttemptGeneration != _session.generation ||
-          !_classNoticeAttempts.contains(
-            _classNoticeAttempt(school, assigned, notice),
-          ));
+  bool _matchesNoticeAction(StaffClassNotice reviewed, StaffClassNotice current, {required bool withdraw}) =>
+      current._choice._scope == reviewed._choice._scope && current._choice._id == reviewed._choice._id &&
+      current._revision == reviewed._revision + 1 && current.title == reviewed.title && current.body == reviewed.body &&
+      current.state == (withdraw ? StaffClassNoticeState.withdrawn : StaffClassNoticeState.published) &&
+      current.firstPublishedAt != null && (!withdraw || current.firstPublishedAt == reviewed.firstPublishedAt);
+
+  /// Explicit matching current observation; never attribution to a lost request.
+  Future<StaffClassNotice> checkClassNoticeAfterPublication(SchoolMembership school, AssignedClass assigned,
+      StaffClassNotice reviewed, {required CancelToken cancel}) async {
+    final current = await checkStaffClassNotice(school, assigned, reviewed._choice, cancel: cancel);
+    final owner = _classNoticeOwners[reviewed];
+    if (owner != null && _matchesNoticeAction(reviewed, current, withdraw: false)) {
+      final fence = _classNoticeFence(), key = fence.key(reviewed._choice);
+      fence.finish(key, owner);
+      if (!fence.pending.containsKey(key)) current._epoch = fence.epoch(key);
+    }
+    return current;
+  }
 
   Future<void> publishReviewedStaffClassNotice(
     SchoolMembership school,
@@ -281,14 +387,10 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
     _assertClassNoticeScope(school, assigned, cancel);
     if (!_session.isCurrent(lease)) throw _signedOut;
 
-    // Reserve before the first actual send. Navigation, lost responses and
-    // duplicate taps cannot resend this revision in this account session.
-    if (_classNoticeAttemptGeneration != _session.generation) {
-      _classNoticeAttempts.clear();
-      _classNoticeAttemptGeneration = _session.generation;
-    }
-    final attempt = _classNoticeAttempt(school, assigned, reviewed);
-    if (!_classNoticeAttempts.add(attempt)) throw alreadyAttempted;
+    final fence = _classNoticeFence(), key = fence.key(reviewed._choice);
+    final owner = fence.claim(key, reviewed._epoch);
+    if (owner == null) throw alreadyAttempted;
+    _classNoticeOwners[reviewed] = owner;
     try {
       final reply = await _dio.put<Object?>(
         '${_staffClassNotices(school)}/${reviewed._choice._id}/publication',
@@ -322,7 +424,12 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
           confirmed.body != reviewed.body) {
         throw unconfirmed;
       }
-      await _proveClassNoticeAuthor(school, assigned, cancel);
+      final current = await checkStaffClassNotice(school, assigned, reviewed._choice, cancel: cancel);
+      if (!_matchesNoticeAction(reviewed, current, withdraw: false) ||
+          current.firstPublishedAt != confirmed.firstPublishedAt) {
+        throw unconfirmed;
+      }
+      fence.finish(key, owner);
     } on DioException catch (error) {
       if (cancel.isCancelled || !_session.isCurrent(lease)) throw unconfirmed;
       throw switch (error.response?.statusCode) {
@@ -337,6 +444,81 @@ extension StaffClassAnnouncementsDirectory on SchoolDirectory {
       throw unconfirmed;
     }
   }
+
+  Future<ClassNoticeWithdrawalOutcome> withdrawReviewedStaffClassNotice(
+    SchoolMembership school, AssignedClass assigned, StaffClassNotice reviewed,
+    {required CancelToken cancel}
+  ) async {
+    if (!canOfferStaffClassWithdrawal(school, assigned, reviewed)) return ClassNoticeWithdrawalOutcome.notSent;
+    var sent = false;
+    try {
+      final before = await checkStaffClassNotice(school, assigned, reviewed._choice, cancel: cancel);
+      if (!reviewed._samePublished(before)) return ClassNoticeWithdrawalOutcome.notSent;
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final lease = await _session.access();
+        void live() {
+          _assertClassNoticeScope(school, assigned, cancel);
+          _assertClassNoticeScope(school, assigned, request);
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }
+        live();
+        final fence = _classNoticeFence(), key = fence.key(reviewed._choice);
+        final owner = fence.claim(key, reviewed._epoch);
+        if (owner == null) return ClassNoticeWithdrawalOutcome.notSent;
+        _classNoticeOwners[reviewed] = owner;
+        sent = true;
+        final response = await _dio.put<ResponseBody>(
+          '${_staffClassNotices(school)}/${reviewed._choice._id}/publication',
+          queryParameters: _classNoticeQuery(assigned),
+          data: {'state': 'WITHDRAWN', 'expectedRevision': reviewed._revision},
+          cancelToken: request, options: Options(followRedirects: false,
+            responseType: ResponseType.stream, receiveDataWhenStatusError: false,
+            validateStatus: (status) => status == 200, contentType: Headers.jsonContentType,
+            headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}),
+        );
+        live();
+        final body = response.data;
+        if (response.statusCode != 200 || body == null || !_staffFollowupPrivateReceipt(response.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: 48 * 1024 + 2048, ensureCurrent: live, abort: request.cancel);
+        final length = response.headers.value('content-length');
+        if (length != null && response.headers.value('content-encoding') == null &&
+            int.tryParse(length) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        final receipt = _parseStaffClassNotice(_readClassNoticeStrictly(raw, list: false),
+            (school, assigned), exact: reviewed._choice._id);
+        if (!_matchesNoticeAction(reviewed, receipt, withdraw: true)) throw _invalid;
+        final current = await checkStaffClassNotice(school, assigned, reviewed._choice, cancel: request);
+        if (!_matchesNoticeAction(reviewed, current, withdraw: true)) throw _invalid;
+        live();
+        fence.finish(key, owner);
+        return ClassNoticeWithdrawalOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? ClassNoticeWithdrawalOutcome.uncertain : ClassNoticeWithdrawalOutcome.notSent;
+    }
+  }
+
+  Future<ClassNoticeWithdrawalOutcome> checkReviewedStaffClassWithdrawal(
+    SchoolMembership school, AssignedClass assigned, StaffClassNotice reviewed,
+    {required CancelToken cancel}
+  ) async {
+    final owner = _classNoticeOwners[reviewed];
+    if (owner == null || reviewed.state != StaffClassNoticeState.published) return ClassNoticeWithdrawalOutcome.uncertain;
+    try {
+      final current = await checkStaffClassNotice(school, assigned, reviewed._choice, cancel: cancel);
+      if (!_matchesNoticeAction(reviewed, current, withdraw: true)) return ClassNoticeWithdrawalOutcome.uncertain;
+      final fence = _classNoticeFence();
+      fence.finish(fence.key(reviewed._choice), owner);
+      return ClassNoticeWithdrawalOutcome.observed;
+    } catch (_) {
+      return ClassNoticeWithdrawalOutcome.uncertain;
+    }
+  }
+
 }
 
 bool _wholeClassNoticePublication(Response<Object?> reply) {

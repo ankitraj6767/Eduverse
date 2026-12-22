@@ -109,7 +109,13 @@ class _NoticeAdapter implements HttpClientAdapter {
         break;
       case _publication:
         expect(options.method, 'PUT');
-        if (commitPublication) row = _notice(state: 'PUBLISHED', revision: 4);
+        final data = options.data as Map<String, Object?>;
+        if (commitPublication) {
+          final next = (data['expectedRevision']! as int) + 1;
+          row = data['state'] == 'WITHDRAWN'
+              ? {...row, 'state': 'WITHDRAWN', 'revision': next}
+              : _notice(state: 'PUBLISHED', revision: next);
+        }
         if (dropResponse) throw StateError('synthetic response lost');
         body = row;
         final writeSignal = writeEntered;
@@ -473,6 +479,90 @@ void main() {
       expect(adapter.writes, isEmpty);
     },
   );
+
+  Future<StaffClassNotice> selectedPublished(AssignedClass assigned) async {
+    final page = await directory.staffClassNoticeDrafts(school, assigned, published: true, cancel: CancelToken());
+    return directory.checkStaffClassNotice(school, assigned, page.drafts.single, cancel: CancelToken());
+  }
+
+  test('exact published withdrawal confirms once and retains original publication time', () async {
+    adapter.row = _notice(state: 'PUBLISHED', revision: 4);
+    final assigned = (await directory.myClasses(school)).first;
+    expect((await directory.staffClassNoticeDrafts(school, assigned, cancel: CancelToken())).drafts, isEmpty);
+    final current = await selectedPublished(assigned);
+    final held = await selectedPublished(assigned);
+    expect(directory.canOfferStaffClassWithdrawal(school, assigned, current), isTrue);
+    expect(adapter.writes, isEmpty);
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.recorded);
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, held, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.notSent);
+    expect(adapter.writes.single.data, {'state': 'WITHDRAWN', 'expectedRevision': 4});
+    expect(adapter.row['publishedAt'], '2028-02-29T12:34:56Z');
+    expect(adapter.writes.single.queryParameters, {'year': firstId, 'schoolClass': firstClassId});
+  });
+
+  test('uncertain publication blocks opposite action until exact own reviewed observation', () async {
+    final assigned = (await directory.myClasses(school)).first;
+    final draft = await directory.checkStaffClassNotice(school, assigned, await select(assigned), cancel: CancelToken());
+    adapter.dropResponse = true;
+    await expectLater(directory.publishReviewedStaffClassNotice(school, assigned, draft, cancel: CancelToken()),
+        _publicationFailure(ClassNoticePublicationIssue.unconfirmed));
+    final current = await selectedPublished(assigned);
+    expect(directory.canOfferStaffClassWithdrawal(school, assigned, current), isFalse);
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.notSent);
+    final observed = await directory.checkClassNoticeAfterPublication(school, assigned, draft, cancel: CancelToken());
+    expect(directory.canOfferStaffClassWithdrawal(school, assigned, observed), isTrue);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('lost withdrawal does not permit competing mutation or false receipt; exact recovery only', () async {
+    adapter.row = _notice(state: 'PUBLISHED', revision: 4);
+    final assigned = (await directory.myClasses(school)).first;
+    final current = await selectedPublished(assigned);
+    adapter.dropResponse = true;
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.uncertain);
+    final saved = adapter.row;
+    adapter.row = {...saved, 'publishedAt': '2028-02-28T12:34:56Z'};
+    expect(await directory.checkReviewedStaffClassWithdrawal(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.uncertain);
+    adapter.row = saved;
+    adapter.assigned = false;
+    expect(await directory.checkReviewedStaffClassWithdrawal(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.uncertain);
+    adapter.assigned = true;
+    expect(await directory.checkReviewedStaffClassWithdrawal(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.observed);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('stale or revoked exact published review cannot withdraw', () async {
+    adapter.row = _notice(state: 'PUBLISHED', revision: 4);
+    final classes = await directory.myClasses(school), assigned = classes.first;
+    final current = await selectedPublished(assigned);
+    expect(await directory.withdrawReviewedStaffClassNotice(school, classes.last, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.notSent);
+    adapter.row = _notice(state: 'PUBLISHED', revision: 5);
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.notSent);
+    adapter.row = _notice(state: 'PUBLISHED', revision: 4);
+    adapter.permissions.clear();
+    expect(await directory.withdrawReviewedStaffClassNotice(school, assigned, current, cancel: CancelToken()), ClassNoticeWithdrawalOutcome.notSent);
+    expect(adapter.writes, isEmpty);
+  });
+
+  testWidgets('published-only class mode requires explicit withdrawal and lost send gives GET-only recovery', (tester) async {
+    adapter.row = _notice(state: 'PUBLISHED', revision: 4);
+    await openDrafts(tester);
+    expect(find.text(_title), findsNothing);
+    await tap(tester, 'View published class notices');
+    await tap(tester, _title);
+    expect(find.text(_body), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+    final withdraw = find.widgetWithText(FilledButton, 'Withdraw exact class announcement');
+    expect(tester.widget<FilledButton>(withdraw).onPressed, isNull);
+    await tap(tester, 'I reviewed this exact published notice and class.');
+    adapter.dropResponse = true;
+    await tap(tester, 'Withdraw exact class announcement');
+    expect(find.textContaining('Withdrawal could not be confirmed'), findsOneWidget);
+    expect(find.text(_body), findsNothing);
+    await tap(tester, 'Check exact recorded withdrawal only');
+    expect(find.textContaining('does not prove which attempt'), findsOneWidget);
+    expect(adapter.writes.single.data, {'state': 'WITHDRAWN', 'expectedRevision': 4});
+  });
 
   testWidgets('incomplete exact draft exposes no body, confirmation or write', (tester) async {
     await openDrafts(tester);

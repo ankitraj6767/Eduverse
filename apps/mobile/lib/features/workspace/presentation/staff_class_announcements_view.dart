@@ -20,6 +20,9 @@ class _StaffClassAnnouncementsView extends StatefulWidget {
 class _StaffClassAnnouncementsViewState
     extends State<_StaffClassAnnouncementsView> {
   late final int _epoch = widget.runtime.session.protectedReadEpoch;
+  late final int _generation = widget.runtime.session.generation;
+  StaffClassNotice? _pendingPublication, _pendingWithdrawal;
+  bool _publishedMode = false;
   StaffClassNoticeChoice? _choice;
   StaffClassNotice? _exact;
   CancelToken? _request;
@@ -31,14 +34,42 @@ class _StaffClassAnnouncementsViewState
       mounted &&
       widget.runtime.session.phase == SessionPhase.signedIn &&
       !widget.runtime.session.protectedReadsSuspended &&
-      widget.runtime.session.protectedReadEpoch == _epoch;
+      widget.runtime.session.protectedReadEpoch == _epoch &&
+      widget.runtime.session.generation == _generation &&
+      widget.school.canPublishClassNotices;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.runtime.session.addListener(_privacyChanged);
+  }
+  void _privacyChanged() {
+    if (mounted && !_current) {
+      _request?.cancel();
+      setState(() {
+        _choice = null;
+        _exact = null;
+        _pendingPublication = null;
+        _pendingWithdrawal = null;
+        _result = null;
+        _busy = false;
+        _confirm = false;
+      });
+    }
+  }
 
   bool _back() {
-    if (_choice == null) return false;
+    if (_choice == null) {
+      if (!_publishedMode) return false;
+      setState(() => _publishedMode = false);
+      return true;
+    }
     _request?.cancel();
     setState(() {
       _choice = null;
       _exact = null;
+      _pendingPublication = null;
+      _pendingWithdrawal = null;
       _busy = false;
       _confirm = false;
       _result = null;
@@ -48,7 +79,11 @@ class _StaffClassAnnouncementsViewState
 
   @override
   void dispose() {
+    widget.runtime.session.removeListener(_privacyChanged);
     _request?.cancel();
+    _exact = null;
+    _pendingPublication = null;
+    _pendingWithdrawal = null;
     super.dispose();
   }
 
@@ -65,12 +100,10 @@ class _StaffClassAnnouncementsViewState
     });
     StaffClassNotice? exact;
     try {
-      exact = await widget.runtime.directory.checkStaffClassNotice(
-        widget.school,
-        widget.assigned,
-        choice,
-        cancel: cancel,
-      );
+      final pending = _pendingPublication;
+      exact = pending == null
+          ? await widget.runtime.directory.checkStaffClassNotice(widget.school, widget.assigned, choice, cancel: cancel)
+          : await widget.runtime.directory.checkClassNoticeAfterPublication(widget.school, widget.assigned, pending, cancel: cancel);
     } catch (_) {
       // Do not retain an older copy of the notice when this check fails.
     }
@@ -79,8 +112,11 @@ class _StaffClassAnnouncementsViewState
       _exact = exact;
       _busy = false;
       _result = exact == null ? 'This announcement could not be verified.' : null;
+      if (exact != null && directoryCanAct(exact)) _pendingPublication = null;
     });
   }
+
+  bool directoryCanAct(StaffClassNotice exact) => widget.runtime.directory.canOfferStaffClassWithdrawal(widget.school, widget.assigned, exact);
 
   Future<void> _publish(StaffClassNotice reviewed) async {
     if (!_current || _busy || !_confirm || !identical(_exact, reviewed)) return;
@@ -89,6 +125,7 @@ class _StaffClassAnnouncementsViewState
       _busy = true;
       _confirm = false;
       _exact = null;
+      _pendingPublication = reviewed;
     });
     String result;
     try {
@@ -99,6 +136,7 @@ class _StaffClassAnnouncementsViewState
         cancel: cancel,
       );
       result = 'Published in Eduverse. No external notification was sent.';
+      _pendingPublication = null;
     } on ClassNoticePublicationFailure catch (failure) {
       result = switch (failure.issue) {
         ClassNoticePublicationIssue.stale =>
@@ -115,6 +153,35 @@ class _StaffClassAnnouncementsViewState
     setState(() {
       _busy = false;
       _result = result;
+    });
+  }
+
+  Future<void> _withdraw(StaffClassNotice reviewed, {bool checkOnly = false}) async {
+    if (!_current || _busy || (checkOnly ? !identical(_pendingWithdrawal, reviewed) :
+        (!_confirm || !identical(_exact, reviewed)))) {
+      return;
+    }
+    final cancel = _request = CancelToken();
+    setState(() {
+      _busy = true;
+      _confirm = false;
+      _exact = null;
+      _pendingWithdrawal = reviewed;
+    });
+    final directory = widget.runtime.directory;
+    final outcome = checkOnly
+        ? await directory.checkReviewedStaffClassWithdrawal(widget.school, widget.assigned, reviewed, cancel: cancel)
+        : await directory.withdrawReviewedStaffClassNotice(widget.school, widget.assigned, reviewed, cancel: cancel);
+    if (!_current || !identical(_request, cancel)) return;
+    setState(() {
+      _busy = false;
+      _result = switch (outcome) {
+        ClassNoticeWithdrawalOutcome.recorded => 'The exact class notice withdrawal was recorded and verified.',
+        ClassNoticeWithdrawalOutcome.observed => 'The exact withdrawn notice was observed. This does not prove which attempt recorded it.',
+        ClassNoticeWithdrawalOutcome.notSent => 'The exact published notice could not be verified. No withdrawal was sent.',
+        ClassNoticeWithdrawalOutcome.uncertain => 'Withdrawal could not be confirmed. It may already be recorded. Check the exact withdrawal only; do not resend.',
+      };
+      if (outcome != ClassNoticeWithdrawalOutcome.uncertain) _pendingWithdrawal = null;
     });
   }
 
@@ -141,34 +208,37 @@ class _StaffClassAnnouncementsViewState
       final directory = widget.runtime.directory;
       if (choice == null) {
         return _WorkspacePager<StaffClassNoticePage, StaffClassNoticeCursor>(
+          key: ValueKey(_publishedMode),
           load: (after, cancel) => directory.staffClassNoticeDrafts(
             school,
             assigned,
             after: after,
+            published: _publishedMode,
             cancel: cancel,
           ),
           signOut: widget.runtime.session.signOut,
-          errorTitle: 'Class drafts could not be verified',
+          errorTitle: _publishedMode ? 'Published class notices could not be verified' : 'Class drafts could not be verified',
           content: (page, number, first, next) => _page([
-            _Heading('Class announcement drafts', _audience),
-            const Text(
-              'Review an existing draft. Use the web workspace to create or edit drafts.',
-            ),
+            _Heading(_publishedMode ? 'Published class announcements' : 'Class announcement drafts', _audience),
+            Text(_publishedMode ? 'Review one currently recorded published class notice. This does not indicate delivery.' :
+              'Review an existing draft. Use the web workspace to create or edit drafts.'),
+            OutlinedButton(onPressed: () => setState(() => _publishedMode = !_publishedMode),
+                child: Text(_publishedMode ? 'View class drafts' : 'View published class notices')),
             for (final row in page.drafts)
               ListTile(
                 title: Text(row.title),
-                subtitle: const Text('Review class draft'),
+                subtitle: Text(_publishedMode ? 'Review published class notice' : 'Review class draft'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _check(row),
               ),
             _WorkspacePageStart(
               page: number,
               first: first,
-              label: 'Refresh drafts',
+              label: _publishedMode ? 'Refresh published notices' : 'Refresh drafts',
             ),
             _WorkspacePageEnd(
               page: number,
-              empty: page.drafts.isEmpty ? 'No drafts on this page.' : null,
+              empty: page.drafts.isEmpty ? (_publishedMode ? 'No published notices on this page.' : 'No drafts on this page.') : null,
               onNext: page.next == null ? null : () => next(page.next!),
             ),
           ]),
@@ -185,6 +255,8 @@ class _StaffClassAnnouncementsViewState
           .replaceFirst('Z', ' UTC');
       final canPublish = exact != null &&
           directory.canOfferStaffClassPublication(school, assigned, exact);
+      final canWithdraw = exact != null && directory.canOfferStaffClassWithdrawal(school, assigned, exact);
+      final pendingWithdrawal = _pendingWithdrawal;
       return _page([
         _Heading('Review class announcement', _audience),
         if (result != null)
@@ -212,13 +284,23 @@ class _StaffClassAnnouncementsViewState
               onPressed: _confirm ? () => _publish(exact) : null,
               child: const Text('Publish class announcement'),
             ),
+          ] else if (canWithdraw) ...[
+            const Text('Withdraw only this exact notice from the class. Recorded publication history is preserved; this does not recall delivery or send messages.'),
+            FilterChip(label: const Text('I reviewed this exact published notice and class.'),
+                selected: _confirm, onSelected: (checked) => setState(() => _confirm = checked)),
+            FilledButton(onPressed: _confirm ? () => _withdraw(exact) : null,
+                child: const Text('Withdraw exact class announcement')),
           ] else if (exact.state == StaffClassNoticeState.draft)
             const Text('This draft revision cannot be sent again in this session.'),
         ],
-        OutlinedButton(
-          onPressed: () => _check(choice),
-          child: const Text('Check this announcement'),
-        ),
+        if (pendingWithdrawal != null)
+          OutlinedButton(onPressed: () => _withdraw(pendingWithdrawal, checkOnly: true),
+              child: const Text('Check exact recorded withdrawal only'))
+        else
+          OutlinedButton(
+            onPressed: () => _check(choice),
+            child: const Text('Check this announcement'),
+          ),
       ]);
     },
   );

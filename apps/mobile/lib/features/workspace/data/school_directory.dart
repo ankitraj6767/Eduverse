@@ -544,8 +544,6 @@ class SchoolDirectory {
   final Object _staffTransportAssignmentAuthority = Object();
   final Object _campusCatalogueAuthority = Object();
   final Object _announcementsAuthority = Object();
-  final _classNoticeAttempts = <_ClassNoticeAttempt>{};
-  int? _classNoticeAttemptGeneration;
   final Object _hostelAuthority = Object();
   final Object _conferenceAuthority = Object();
   final Object _operationsAuthority = Object();
