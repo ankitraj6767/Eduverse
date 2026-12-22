@@ -1,15 +1,24 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "c5d4c4a55139c364766176d52a2dd87febcbc57e",
-  "candidate": "b5c9c4981bdc30cba037c3d3efd91477fd0d7483",
-  "tree": "633f44c5a8080eaab9787a8b4f0cbd6d5fc66c52",
+  "lane": "web",
+  "base": "a4d58bb2ec962d71eead7a0721ce0e5fd26a5798",
+  "candidate": "dc00efadeeadb2354b8d50725bcf7171e4d336d6",
+  "tree": "54f89e3533e7161f7fc160be365cef1d3db501e4",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/attendance_correction_review.dart",
-    "apps/mobile/lib/features/workspace/data/attendance_corrections.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/attendance_correction_review_view.dart",
-    "apps/mobile/test/attendance_correction_review_test.dart",
-    "apps/mobile/test/attendance_corrections_test.dart"
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/page.tsx",
+    "apps/web/app/workspace/[schoolId]/academics/class-staff/actions.ts",
+    "apps/web/app/workspace/[schoolId]/academics/class-staff/form.tsx",
+    "apps/web/app/workspace/[schoolId]/academics/class-staff/page.tsx",
+    "apps/web/app/workspace/[schoolId]/academics/page.tsx",
+    "apps/web/lib/academic-configuration-comparison-api.ts",
+    "apps/web/lib/academic-configuration-comparison-contracts.ts",
+    "apps/web/lib/class-staff-inspection-api.ts",
+    "apps/web/lib/class-staff-inspection-contracts.ts",
+    "apps/web/lib/class-staff-inspection-ticket.ts",
+    "apps/web/lib/report-card-release-check.ts",
+    "apps/web/lib/report-card-review-api.ts",
+    "apps/web/test/academic-configuration-comparison.test.ts",
+    "apps/web/test/class-staff-inspection.test.ts",
+    "apps/web/test/report-card-release-check.test.ts"
   ]
 }
