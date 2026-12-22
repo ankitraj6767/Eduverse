@@ -18,6 +18,9 @@ import 'workspace_directory_test.dart' show DirectoryAdapter, schoolId;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
 
 const _a = '/api/v1/schools/$schoolId/modules';
+const _operation = '00000000-0000-4000-8000-000000000123';
+const _review = '$_a/attendance/reviewed-change';
+const _receipt = '$_review/receipt/$_operation/0/true/false';
 const _b = '/api/v1/schools/$anotherSchoolId/modules';
 const _entry = 'Check school module settings';
 const _refresh = 'Refresh school module settings';
@@ -43,6 +46,9 @@ class _ModuleWire extends DirectoryAdapter {
   String media = 'application/json';
   String? raw;
   Completer<void>? holdA;
+  bool committed = false, loseReply = false, wrongReceipt = false, staleReview = false;
+  bool revokeAfterPost = false;
+  final posts = <RequestOptions>[];
   Object? schoolA = [
     _setting('attendance', true, 0),
     _setting('future_room_tool', false, 7),
@@ -56,9 +62,37 @@ class _ModuleWire extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     requests.add(request);
+    expect(request.queryParameters, isEmpty);
+    if (request.path == _review || request.path == _receipt) {
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.followRedirects, isFalse);
+      final receipt = {
+        'module': 'attendance', 'operationId': _operation, 'beforeEnabled': true,
+        'beforeRevision': 0, 'recordedEnabled': false, 'recordedRevision': wrongReceipt ? 2 : 1,
+      };
+      ResponseBody respond(Object? value, int status) => ResponseBody.fromString(
+        jsonEncode(value), status,
+        headers: {'content-type': ['application/json'], 'cache-control': [_spring]},
+      );
+      if (request.method == 'POST') {
+        expect(request.path, _review);
+        expect(request.data, {'operationId': _operation, 'beforeEnabled': true,
+          'beforeRevision': 0, 'enabled': false});
+        posts.add(request);
+        committed = true;
+        if (revokeAfterPost) allowA = false;
+        if (loseReply) throw DioException(requestOptions: request);
+        return respond(receipt, 201);
+      }
+      expect(request.method, 'GET');
+      if (request.path == _receipt) return respond(committed ? receipt : null, committed ? 200 : 404);
+      return respond({
+        'module': 'attendance', 'operationId': _operation, 'beforeEnabled': true,
+        'beforeRevision': staleReview ? 1 : 0, 'targetEnabled': false,
+      }, 200);
+    }
     expect(request.method, 'GET');
     expect(data, isNull);
-    expect(request.queryParameters, isEmpty);
     expect(request.followRedirects, isFalse);
     expect(request.headers['Cache-Control'], 'no-store');
     if (request.path == membershipPath) {
@@ -148,6 +182,90 @@ void main() {
     await tester.tap(target);
     if (settle) await tester.pumpAndSettle();
   }
+
+  const selected = (key: 'attendance', enabled: true, revision: 0);
+  Future<ReviewedSchoolModuleChange> reviewed() => directory.reviewModuleChange(a, selected, cancel: CancelToken());
+
+  test('exact reviewed module sends once and verifies independently, stale second review cannot dispatch', () async {
+    await login();
+    final first = await reviewed(), held = await reviewed();
+    expect(wire.posts, isEmpty);
+    expect(await directory.confirmModuleChange(a, first, cancel: CancelToken()), ReviewedModuleChangeOutcome.recorded);
+    expect(wire.posts, hasLength(1));
+    expect(wire.requests.where((r) => r.path == _receipt && r.method == 'GET'), hasLength(1));
+    expect(await directory.confirmModuleChange(a, held, cancel: CancelToken()), ReviewedModuleChangeOutcome.notSent);
+    expect(await directory.confirmModuleChange(a, first, cancel: CancelToken()), ReviewedModuleChangeOutcome.notSent);
+    expect(wire.posts, hasLength(1));
+  });
+
+  test('lost receipt fences same module and only GET-only evidence can release it', () async {
+    await login();
+    wire.loseReply = true;
+    final first = await reviewed();
+    expect(await directory.confirmModuleChange(a, first, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+    expect(wire.posts, hasLength(1));
+    expect(directory.canReviewModuleChange(a, selected), isFalse);
+    expect(directory.canReviewModuleChange(a, (key: 'attendance', enabled: false, revision: 1)), isFalse);
+    await expectLater(reviewed(), throwsA(isA<DirectoryFailure>()));
+    wire.wrongReceipt = true;
+    expect(await directory.checkModuleChange(a, first, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+    expect(directory.canReviewModuleChange(a, selected), isFalse);
+    wire.wrongReceipt = false;
+    expect(await directory.checkModuleChange(a, first, cancel: CancelToken()), ReviewedModuleChangeOutcome.observed);
+    expect(directory.canReviewModuleChange(a, selected), isTrue);
+    expect(wire.posts, hasLength(1));
+    expect(wire.requests.where((r) => r.path == _receipt && r.method == 'GET'), hasLength(2));
+  });
+
+  test('stale revision or foreign school/revoked membership cannot submit, late revocation suppresses receipt', () async {
+    await login();
+    final review = await reviewed();
+    expect(await directory.confirmModuleChange(b, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.notSent);
+    wire.staleReview = true;
+    expect(await directory.confirmModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.notSent);
+    wire.staleReview = false;
+    wire.allowA = false;
+    expect(await directory.confirmModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.notSent);
+    expect(wire.posts, isEmpty);
+    wire.allowA = true;
+    wire.revokeAfterPost = true;
+    expect(await directory.confirmModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+    expect(wire.posts, hasLength(1));
+    expect(wire.requests.where((r) => r.path == _receipt), isEmpty);
+    expect(await directory.checkModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+  });
+
+  test('foreground relock forgets the operation but preserves the same-account unresolved module fence', () async {
+    await login();
+    wire.loseReply = true;
+    final review = await reviewed();
+    expect(await directory.confirmModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+    final epoch = session.suspendProtectedReads();
+    review.forget();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(directory.canReviewModuleChange(a, selected), isFalse);
+    expect(await directory.checkModuleChange(a, review, cancel: CancelToken()), ReviewedModuleChangeOutcome.uncertain);
+    expect(wire.posts, hasLength(1));
+  });
+
+  testWidgets('module change requires visible explicit confirmation; lost response offers only historical GET check', (tester) async {
+    await mount(tester);
+    await tester.tap(find.text(activeMember['displayName']! as String));
+    await tester.pumpAndSettle();
+    await press(tester, _entry);
+    await press(tester, 'Review Attendance change');
+    expect(find.text('Current reviewed state: Enabled'), findsOneWidget);
+    expect(find.text('Requested state: Disabled'), findsOneWidget);
+    expect(wire.posts, isEmpty);
+    wire.loseReply = true;
+    await press(tester, 'Confirm exact module change');
+    expect(wire.posts, hasLength(1));
+    expect(find.text('Confirm exact module change'), findsNothing);
+    await press(tester, 'Check recorded setting evidence only');
+    expect(find.textContaining('Matching historical setting receipt observed.'), findsOneWidget);
+    expect(wire.posts, hasLength(1));
+    expect(find.textContaining('not proof of a currently enabled module'), findsOneWidget);
+  });
 
   test(
     'exact authorized school returns default and changed settings in order',

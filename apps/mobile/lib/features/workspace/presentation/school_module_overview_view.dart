@@ -24,6 +24,9 @@ class _SchoolModuleOverviewViewState extends State<_SchoolModuleOverviewView> {
   CancelToken? _pending;
   List<SchoolModuleSetting>? _settings;
   bool _failed = false;
+  ReviewedSchoolModuleChange? _review;
+  ReviewedModuleChangeOutcome? _outcome;
+  bool _reviewFailed = false;
 
   bool get _current =>
       mounted &&
@@ -64,6 +67,10 @@ class _SchoolModuleOverviewViewState extends State<_SchoolModuleOverviewView> {
     _pending = null;
     _settings = null;
     _failed = false;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _reviewFailed = false;
   }
 
   Future<void> _refresh() async {
@@ -96,6 +103,56 @@ class _SchoolModuleOverviewViewState extends State<_SchoolModuleOverviewView> {
     }
   }
 
+  Future<void> _prepare(SchoolModuleSetting setting) async {
+    if (!_current || _pending != null || _review != null || _outcome != null ||
+        !_runtime.directory.canReviewModuleChange(_school, setting)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() {
+      _settings = null;
+      _pending = request;
+      _reviewFailed = false;
+    });
+    ReviewedSchoolModuleChange? review;
+    try {
+      review = await _runtime.directory.reviewModuleChange(_school, setting, cancel: request);
+    } catch (_) {
+      // A stale or unavailable exact review never creates a confirmation.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _review = review;
+      _reviewFailed = review == null;
+    });
+  }
+
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != ReviewedModuleChangeOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly
+        ? await _runtime.directory.checkModuleChange(_school, review, cancel: request)
+        : await _runtime.directory.confirmModuleChange(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _outcome = outcome;
+      if (outcome != ReviewedModuleChangeOutcome.uncertain) {
+        review.forget();
+        _review = null;
+      }
+    });
+  }
+
   String _label(String key) => key
       .split(RegExp(r'[-_]+'))
       .where((part) => part.isNotEmpty)
@@ -111,17 +168,43 @@ class _SchoolModuleOverviewViewState extends State<_SchoolModuleOverviewView> {
       );
     }
     final settings = _settings;
+    final review = _review;
+    final outcome = _outcome;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         _Heading('School module settings', _school.displayName),
         const Text(
           'Read saved settings for this school. A module being enabled does '
-          'not grant anyone access. This view cannot change settings.',
+          'not grant anyone access. Review and explicitly confirm one existing setting change.',
         ),
         if (_pending != null)
           const LinearProgressIndicator(semanticsLabel: 'Checking settings')
-        else ...[
+        else if (outcome != null) ...[
+          Semantics(liveRegion: true, child: Text(switch (outcome) {
+            ReviewedModuleChangeOutcome.recorded => 'Exact setting change recorded and historical receipt verified.',
+            ReviewedModuleChangeOutcome.observed => 'Matching historical setting receipt observed. This does not establish which submission created it.',
+            ReviewedModuleChangeOutcome.notSent => 'The exact review changed or became unavailable. No change was sent.',
+            ReviewedModuleChangeOutcome.uncertain => 'The reviewed setting change could not be confirmed. It may have committed. Check recorded evidence only; do not resend.',
+          })),
+          if (outcome == ReviewedModuleChangeOutcome.uncertain)
+            OutlinedButton(onPressed: () => _confirm(checkOnly: true),
+                child: const Text('Check recorded setting evidence only'))
+          else ...[
+            if (outcome != ReviewedModuleChangeOutcome.notSent)
+              const Text('Historical evidence is not proof of a currently enabled module or anyone’s access.'),
+            OutlinedButton(onPressed: _refresh, child: const Text('Refresh school module settings')),
+          ],
+        ] else if (review != null) ...[
+          Text('Review ${_label(review.setting.key)} · Revision ${review.setting.revision}'),
+          Text('Current reviewed state: ${review.setting.enabled ? 'Enabled' : 'Disabled'}'),
+          Text('Requested state: ${review.desired ? 'Enabled' : 'Disabled'}'),
+          const Text('Confirm only this exact setting change. Availability may change; no roles or access grants are assigned and no records are deleted.'),
+          FilledButton(onPressed: _confirm, child: const Text('Confirm exact module change')),
+          OutlinedButton(onPressed: _refresh, child: const Text('Cancel review and refresh')),
+        ] else ...[
+          if (_reviewFailed)
+            const Text('The exact setting review could not be verified. No change was sent.'),
           if (_failed)
             Semantics(
               liveRegion: true,
@@ -158,6 +241,9 @@ class _SchoolModuleOverviewViewState extends State<_SchoolModuleOverviewView> {
                         ),
                         if (setting.revision > 0)
                           Text('Setting revision ${setting.revision}'),
+                        if (_runtime.directory.canReviewModuleChange(_school, setting))
+                          OutlinedButton(onPressed: () => _prepare(setting),
+                              child: Text('Review ${_label(setting.key)} change')),
                       ],
                     ),
                   ),
