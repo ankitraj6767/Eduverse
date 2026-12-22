@@ -1,12 +1,11 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "ae323a792989848c8d62ca44deaed60f17e98f2b",
-  "candidate": "9b84580f44718651db48aea0158eb66484f3ff71",
-  "tree": "f39bc863240b9bab50e3f6d3f376b00cda1ea0be",
+  "lane": "flutter",
+  "base": "fd86aa99e9d5dc9bd6eaafe549fd2bf16c622124",
+  "candidate": "374f99dac312dbd0a54ee03ed8db6f4cadfbb8c2",
+  "tree": "2c9973ce7765c6d34351566eee859a51f2435f9c",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Homework.java",
-    "apps/api/src/test/java/com/eduverse/HomeworkExactPublicationTest.java",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/workspace/data/staff_homework_draft_release.dart",
+    "apps/mobile/test/staff_homework_draft_release_test.dart"
   ]
 }
