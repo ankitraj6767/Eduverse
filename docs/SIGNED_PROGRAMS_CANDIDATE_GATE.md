@@ -76,5 +76,14 @@ if it cannot be retrieved.
 
 The six reviewed files are pinned from source proposal
 `734aa7a50fa4e085f7ae76ef1011252aa57eab41`, corrected owner comparison from
-`f08598b736e9ef159e0864cea31f2c44464c3289`. This control proposal has not
-been executed or published, and cannot establish signed browser proof.
+`f08598b736e9ef159e0864cea31f2c44464c3289`. The first hosted qualification (run 51135357767, job 157916676854)
+passed the manifest, 11 synthetic guard tests, exact reviewed checkout
+and Java/Node setup, and reached the archived build stage. It failed at
+the combined web dependency/Chromium installation phase before any signed
+browser proof. Local npm 11.21.3 in a scrubbed temporary environment
+reproduced double-loading the same user/global config path; distinct
+private empty config files succeeded. The revised runner blob comes
+from `6011f37daac4db240bc03b854bfb5e4651fdf8a5`: it uses distinct
+private npm config files and separates safe dependency/Chromium phase
+failures, with no raw logs, credentials or weaker sandbox/engine checks.
+The corrected hosted result is still unverified.
