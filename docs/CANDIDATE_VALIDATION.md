@@ -23,14 +23,19 @@ candidate commit C with exactly one parent B. Record C's full commit and tree
 SHA and exact sorted additions/modifications. Only ordinary API Java source
 and tests, new migration SQL, OpenAPI and selected implementation documents
 are eligible in the API lane; only Flutter Dart library and tests and selected
-implementation documents are eligible in Flutter. No dependency, build,
+implementation documents are eligible in Flutter. The web lane allows ordinary
+TypeScript/TSX source in `apps/web/app` and `apps/web/lib`, simple Next
+`[parameter]` directories, collected top-level `test/*.test.ts` and
+`e2e/**/*.spec.ts` or `.spec.tsx`, and the same selected documents. It does
+not allow catch-all route segments, native fixtures, runner/config sources,
+scripts, styles or dependency files. No dependency, build,
 SDK/download, credential, runner, workflow, native packaging, historical
 migration, file deletion, mode change, submodule or symlink may be included.
 A later candidate needing one of these exclusions requires separate review.
 
 Commit only `.github/qa/candidate-validation.json` to main as a new child M of B.
 The manifest is read from the exact committed blob of M and must contain six
-unique fields: `version` (integer 1), `lane` (api or flutter), `base` (B's
+unique fields: `version` (integer 1), `lane` (api, flutter or web), `base` (B's
 full 40 lowercase hex SHA), `candidate` (C's full SHA), `tree` (C's full tree
 SHA), and `paths` (exact sorted unique changed relative paths). Put no values
 other than these source identities in the manifest. No secrets, user records,
@@ -54,7 +59,12 @@ existing API lane's PostgreSQL 17.12, Java 21 and local-role/font preparation.
 It does not run the additional specialized finance, case-lock or historical
 guardian witness lanes. A Flutter pass proves only the existing native
 packaging source check, pinned Flutter SDK checksum, locked dependencies,
-analysis and host tests; not a signed app build or device. Record exact M, B,
+analysis and host tests; not a signed app build or device. A web pass uses
+the existing Clients lane's Node 24.22.3, locked npm install, TypeScript,
+unit tests, optimized build, Chromium, unchanged guarded guardian transport
+fixture and full ordinary browser suite. It is synthetic browser evidence,
+not the separate signed live acceptance workflow or a live deployment.
+Node dependency caching is disabled for this pre-publication lane. Record exact M, B,
 C, C tree and run IDs, and the actual selected lane's successful checkouts,
 guard and test result. A skipped lane, checkout failure, cancelled run or
 ordinary M checks passing is not candidate evidence.

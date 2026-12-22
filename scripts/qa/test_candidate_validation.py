@@ -15,6 +15,11 @@ API = "apps/api/src/main/java/com/eduverse/Example.java"
 MIGRATION = "apps/api/src/main/resources/db/migration/V1__synthetic.sql"
 DART = "apps/mobile/lib/example.dart"
 TEST = "apps/mobile/test/example_test.dart"
+WEB_PAGE = "apps/web/app/workspace/[schoolId]/transport-routes/[routeId]/supervisors/issue/page.tsx"
+WEB_ACTION = "apps/web/app/workspace/[schoolId]/transport-routes/[routeId]/supervisors/issue/actions.ts"
+WEB_LIB = "apps/web/lib/example-review.ts"
+WEB_UNIT = "apps/web/test/example-review.test.ts"
+WEB_E2E = "apps/web/e2e/example-review.spec.ts"
 
 
 def run(root, *args):
@@ -53,9 +58,30 @@ class ManifestTest(unittest.TestCase):
         flutter = {**self.manifest, "lane": "flutter", "paths": [DART, TEST]}
         self.assertEqual(parse_manifest(json.dumps(flutter).encode()), flutter)
 
+    def test_exact_web_manifest_and_protected_scope(self):
+        paths = sorted([WEB_PAGE, WEB_ACTION, WEB_LIB, WEB_UNIT, WEB_E2E, "docs/NEXT_MILESTONE.md"])
+        web = {**self.manifest, "lane": "web", "paths": paths}
+        self.assertEqual(parse_manifest(json.dumps(web).encode()), web)
+        for path in (
+            API, DART, "contracts/openapi/example.yaml",
+            ".github/workflows/clients.yml", ".github/qa/candidate-validation.json",
+            "apps/web/package.json", "apps/web/package-lock.json", "apps/web/tsconfig.json",
+            "apps/web/next.config.ts", "apps/web/playwright.config.ts", "apps/web/.env.local",
+            "apps/web/scripts/example.ts", "apps/web/lib/example.config.ts",
+            "apps/web/lib/config.ts", "apps/web/lib/runner.ts", "apps/web/lib/build.ts",
+            "apps/web/e2e/fixture.mjs", "apps/web/e2e/runner.ts",
+            "apps/web/qa-guardian-transport-delivery/race.spec.ts", "apps/web/e2e-live/live.spec.ts",
+            "apps/web/test/nested/not-collected.test.ts", "apps/web/test/not-collected.test.tsx",
+            "apps/web/app/workspace/[...slug]/page.tsx", "apps/web/app/workspace/[[id]]/page.tsx",
+            "apps/web/app/workspace/[id/../../page.tsx", "apps/web/app/workspace/../page.tsx",
+            "apps/web/app/workspace/(group)/page.tsx", "apps/web/app/layout.module.css",
+        ):
+            with self.subTest(path=path), self.assertRaises(CandidateError):
+                parse_manifest(json.dumps({**web, "paths": sorted([WEB_LIB, path])}).encode())
+
     def test_reject_malformed_or_unapproved_manifest(self):
         for change in (
-            {"version": True}, {"lane": "web"}, {"base": "main"},
+            {"version": True}, {"lane": "unknown"}, {"lane": "web"}, {"base": "main"},
             {"candidate": "a"*40}, {"tree": "x"*40}, {"paths": []},
             {"paths": [API, API]}, {"paths": [API, ".github/workflows/api.yml"]},
             {"paths": ["apps/api/pom.xml"]}, {"paths": ["docs/NEXT_MILESTONE.md"]},
@@ -161,6 +187,30 @@ class LocalGitCandidateTest(unittest.TestCase):
         write(self.candidate, DART, "dirty")
         with self.assertRaises(CandidateError):
             check_candidate(self.candidate, expected)
+
+    def test_exact_web_sibling_checks_out_and_protected_changes_refuse(self):
+        for name in (WEB_PAGE, WEB_ACTION, WEB_LIB, WEB_UNIT, WEB_E2E):
+            write(self.candidate, name, "export {};\n")
+        commit(self.candidate, "synthetic reviewed web candidate")
+        paths = sorted([WEB_PAGE, WEB_ACTION, WEB_LIB, WEB_UNIT, WEB_E2E])
+        expected = self.manifest(paths, "web")
+        actual = check_control(self.control, self.control_commit(expected))
+        check_candidate(self.candidate, actual)
+        with self.assertRaises(CandidateError):
+            check_candidate(self.candidate, {**actual, "lane": "api"})
+        (self.candidate / WEB_PAGE).chmod(0o755)
+        commit(self.candidate, "synthetic executable web change")
+        # The executable change must not be accepted even against its own
+        # immediate parent; the original full candidate path check is unchanged.
+        with self.assertRaises(CandidateError):
+            check_candidate(self.candidate, {**self.manifest([WEB_PAGE], "web"),
+                            "base": run(self.candidate, "rev-parse", "HEAD^")})
+        run(self.candidate, "checkout", "--quiet", "--detach", self.base)
+        write(self.candidate, WEB_LIB, "export {};\n")
+        write(self.candidate, "apps/web/playwright.config.ts", "export {};\n")
+        commit(self.candidate, "synthetic protected runner change")
+        with self.assertRaises(CandidateError):
+            check_candidate(self.candidate, self.manifest(sorted([WEB_LIB, "apps/web/playwright.config.ts"]), "web"))
 
     def test_manifest_push_with_unapproved_change_is_refused(self):
         write(self.candidate, API, "class Example { int synthetic; }\n")

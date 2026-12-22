@@ -22,6 +22,17 @@ API_JAVA = re.compile(r"apps/api/src/(?:main|test)/java/com/eduverse/(?:[A-Za-z0
 API_MIGRATION = re.compile(r"apps/api/src/main/resources/db/migration/V[1-9][0-9]*__[A-Za-z0-9_]+\.sql\Z")
 API_CONTRACT = re.compile(r"contracts/openapi/[A-Za-z0-9_-]+\.yaml\Z")
 FLUTTER_DART = re.compile(r"apps/mobile/(?:lib|test)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.dart\Z")
+# Keep ordinary source and actually collected tests separate from runner/config
+# files. Only simple Next dynamic segments are eligible; not catch-all routes.
+WEB_SEGMENT = r"(?:[A-Za-z0-9_-]+|\[[A-Za-z][A-Za-z0-9_]*\])"
+WEB_APP = re.compile(r"apps/web/app/(?:" + WEB_SEGMENT + r"/)*[A-Za-z0-9_-]+\.tsx?\Z")
+WEB_LIB = re.compile(r"apps/web/lib/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.tsx?\Z")
+WEB_UNIT = re.compile(r"apps/web/test/[A-Za-z0-9_-]+\.test\.ts\Z")
+WEB_E2E = re.compile(r"apps/web/e2e/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.spec\.tsx?\Z")
+WEB_PROTECTED_SOURCE = frozenset(
+    name + extension for name in ("config", "runner", "build", "setup", "package", "lock")
+    for extension in (".ts", ".tsx")
+)
 DOCS = frozenset(("docs/IMPLEMENTATION_TRACKER.md", "docs/ACCEPTANCE_MATRIX.md", "docs/NEXT_MILESTONE.md"))
 
 
@@ -57,6 +68,10 @@ def app_path(lane, path):
         return bool(API_JAVA.fullmatch(path) or API_MIGRATION.fullmatch(path))
     if lane == "flutter":
         return bool(FLUTTER_DART.fullmatch(path))
+    if lane == "web":
+        return (path.rsplit("/", 1)[-1].lower() not in WEB_PROTECTED_SOURCE and
+                bool(WEB_APP.fullmatch(path) or WEB_LIB.fullmatch(path)
+                     or WEB_UNIT.fullmatch(path) or WEB_E2E.fullmatch(path)))
     return False
 
 
@@ -76,7 +91,7 @@ def parse_manifest(raw):
     }, "unexpected manifest fields")
     require(type(value["version"]) is int and value["version"] == 1,
             "unsupported manifest version")
-    require(type(value["lane"]) is str and value["lane"] in ("api", "flutter"),
+    require(type(value["lane"]) is str and value["lane"] in ("api", "flutter", "web"),
             "unsupported candidate lane")
     require(all(is_sha(value[key]) for key in ("base", "candidate", "tree"))
             and value["base"] != value["candidate"], "invalid candidate identities")
