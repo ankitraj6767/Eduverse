@@ -1,0 +1,70 @@
+openapi: 3.1.0
+info:
+  title: Recorded historical class attendance summary
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/attendance-summary:
+    get:
+      operationId: getRecordedHistoricalClassAttendanceSummary
+      description: >
+        Exact single-school, academic-year and class observation of current stored
+        historical attendance marks. Requires existing effective attendance.read
+        or current exact active class assignment and enabled attendance module.
+        Both inclusive date bounds must be within the academic year and strictly
+        before the current school-local day; at most 31 dates. Only days with
+        stored marks are returned, in ascending order. Empty means no stored
+        observations, not absence, eligibility or zero enrolled students.
+        Counts reflect latest stored mark state, not operation history. No roster,
+        student identity, participation eligibility or denominator is exposed.
+        No percentage, missing mark, absence or closure is inferred. No writes,
+        read audit, notifications, provider access or withdrawal activation.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Exact recorded counts, no inferred missing dates
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Summary'}
+        '400': {description: Malformed, duplicate, unknown or out-of-window dates}
+        '403': {description: Current exact attendance/class authority unavailable}
+        '404': {description: Exact class/academic year not found}
+        '409': {description: Exact historic date basis changed while reading}
+        '422': {description: Stored aggregate cannot be represented safely}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Summary:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, from, to, days]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        days:
+          type: array
+          maxItems: 31
+          items: {$ref: '#/components/schemas/Day'}
+    Day:
+      type: object
+      additionalProperties: false
+      required: [day, recordedCount, presentCount, absentCount, lateCount, excusedCount]
+      properties:
+        day: {type: string, format: date}
+        recordedCount: {type: integer, minimum: 1, maximum: 9007199254740991}
+        presentCount: {$ref: '#/components/schemas/Count'}
+        absentCount: {$ref: '#/components/schemas/Count'}
+        lateCount: {$ref: '#/components/schemas/Count'}
+        excusedCount: {$ref: '#/components/schemas/Count'}
+    Count: {type: integer, minimum: 0, maximum: 9007199254740991}
