@@ -1,0 +1,80 @@
+# One-case hosted signed Programs candidate validation (proposal)
+
+This is a new, independent **source-only** validation proposal. It does not
+modify or broaden the ordinary candidate guard, historical signed acceptance
+runners, their pins, fixture identities, report expectations or existing
+workflow permissions. Its sole purpose is to exercise the separately
+reviewed six new signed Programs guardian test files before publishing them
+on main. No production credentials, real records, deployment or provider.
+
+## Publication and request sequence
+
+1. Independently review this control workflow and verifier (including
+   synthetic local Git tests), the six exact candidate blobs and corrected
+   owner SQL. Publish the reviewed control as a standalone main commit only
+   after that review. No manifest is submitted at this step.
+2. Create an **unreferenced one-parent** candidate from current trusted
+   main with exactly the six new mode 100644 blobs pinned in
+   `scripts/qa/signed_programs_candidate.py`. No existing source changes,
+   no branches, no tags, no PRs, no workflow changes in that candidate.
+3. Create a separate one-parent manifest-only sibling on main. Its only
+   change is `.github/qa/signed-programs-candidate.json`. Set the following
+   fields (full lowercase 40-digit Git object IDs; no workflow inputs):
+
+   ```json
+   {
+     "version": 1,
+     "base": "<trusted current main parent>",
+     "candidate": "<independently reviewed sibling commit>",
+     "tree": "<exact candidate tree>",
+     "paths": [
+       "apps/web/playwright.programs-guardian-live.config.ts",
+       "apps/web/qa-programs-guardian-browser-live/README.md",
+       "apps/web/qa-programs-guardian-browser-live/guardian-programs.spec.ts",
+       "infra/postgres/live-programs-guardian-browser-owner.sql",
+       "infra/postgres/live-programs-guardian-browser.sql",
+       "scripts/qa/run-signed-programs-browser.sh"
+     ]
+   }
+   ```
+
+   The full SHA, tree and six exact pinned new blobs must be rechecked
+   against the intended review before advancing main. The workflow rejects
+   mixed pushes, branch/PR/manual dispatch, alternate repositories,
+   force-pushes, reruns, unknown fields, changed pins/modes or other paths.
+   It accepts no caller-supplied code or input other than this committed
+   trusted manifest. The unchanged ordinary CI may run for this metadata;
+   this proposal does not modify its trigger exclusions.
+4. The hosted job checks trusted control context and event payload, runs
+   the local synthetic verifier tests, separately checks out the exact
+   unreferenced SHA with credentials not persisted, verifies the candidate
+   tree, parent and six literal reviewed blobs, then invokes the reviewed
+   harness with scrubbed environment and no injected secrets. Standard
+   actions use full commit pins (checkout and Java from existing reviewed
+   repo workflow; Node v6 pin resolved from the official action repository).
+   No Git ref/permission changes are needed in the job. No credentials,
+   logs with private values, or test artifacts are uploaded.
+5. Success requires the existing candidate harness's real Keycloak signed
+   browser, one exact non-skipped/non-flaky Chromium case, owner audit
+   and teardown success. Only then independently review exact actual
+   evidence for source publication on main; a green verifier by itself is
+   not acceptance.
+
+## Actual runner gates and limits
+
+The existing signed lane uses Ubuntu 22.04 because Chromium sandboxing
+is unavailable in its previously tested Ubuntu 26.04 image. The candidate
+harness additionally requires a local Unix Docker daemon version >=28,
+exact loopback service bindings, non-root, Java 21, Node 24, Maven, pinned
+service images and actual Chromium sandbox. Whether that hosted image
+currently meets all requirements is not yet verified. No remote daemon,
+weakened sandbox, older engine, external network services or production
+fallback is permitted. If prerequisite checks fail, report the exact
+blocked lane rather than claiming a signed result. Hosted checkout of an
+unreferenced same-repository commit is also an explicit gate; fail closed
+if it cannot be retrieved.
+
+The six reviewed files are pinned from source proposal
+`734aa7a50fa4e085f7ae76ef1011252aa57eab41`, corrected owner comparison from
+`f08598b736e9ef159e0864cea31f2c44464c3289`. This control proposal has not
+been executed or published, and cannot establish signed browser proof.
