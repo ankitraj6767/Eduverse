@@ -44,6 +44,8 @@ export default async function ExamStaffPage({ params, searchParams }: {
             <dt>Date</dt><dd><time dateTime={row.examOn}>{row.examOn}</time></dd>
             <dt>Local time</dt><dd><time dateTime={row.startsAt}>{row.startsAt}</time> to <time dateTime={row.endsAt}>{row.endsAt}</time></dd>
             <dt>Room</dt><dd>{row.room ?? 'Not set'}</dd></dl>
+          {mayManage && ((row.state==='DRAFT' && row.revision===0)||(row.state==='CANCELLED' && row.revision===1)) && process.env.EDUVERSE_REVIEWED_EXAM_DRAFT_REPLACEMENT_ENABLED==='true' &&
+            <Link className="button secondary" href={base+'/'+row.id+'/replace'}>{row.state==='DRAFT'?'Review draft replacement':'Check recorded draft replacement'}</Link>}
           {mayManage && <ExamStateForm schoolId={school.id} row={{ id: row.id, title: row.title, state: row.state, revision: row.revision }} />}
         </li>)}
       </ul> : <p className="hint">No exam sessions are available on this page.</p>}

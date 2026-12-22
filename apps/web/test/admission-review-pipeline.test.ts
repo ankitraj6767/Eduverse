@@ -113,6 +113,9 @@ function fixture({permissions=['admissions.read'],caseError=0,wrongPipeline=fals
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
       if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>token,key:()=>placementKey};
+      if(path===resolve(web,'app/workspace/[schoolId]/admissions/reviewed-intake-form'))return {
+        ReviewedStaffIntakeForm:()=>assert.fail('Reviewer must not see reviewed intake'),
+      };
       if(path===resolve(web,'app/workspace/[schoolId]/admissions/forms'))return {
         AdmissionIntakeForm:()=>assert.fail('Reviewer must not see intake'),
         AdmissionUpdateForm:({operation,stages}:{operation:string;stages?:{key:string;outcome:string}[]})=>{

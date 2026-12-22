@@ -7,14 +7,19 @@ import { schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { onAdmissionError, schoolForAdmissions } from './access';
 import { AdmissionIntakeForm } from './forms';
+import {sessionToken} from '../../../../lib/auth';
+import {canReviewStaffIntake,staffIntakePipeline,staffIntakeScope,type StaffIntakeScope}
+  from '../../../../lib/reviewed-staff-intake-contracts';
+import {currentStaffIntakeAuthority,readStaffIntakeAvailability} from '../../../../lib/reviewed-staff-intake-api';
+import {ReviewedStaffIntakeForm} from './reviewed-intake-form';
 
-export const metadata: Metadata = {title: 'Admissions', robots: {index: false, follow: false}};
+export const metadata: Metadata = {title: 'Admissions', robots: {index: false, follow: false},referrer:'same-origin'};
 
 export default async function AdmissionsPage({params, searchParams}: {
-  params: Promise<{schoolId: string}>; searchParams: Promise<{after?: string}>;
+  params: Promise<{schoolId: string}>; searchParams: Promise<{after?: string; reviewedPipeline?:string|string[]}>;
 }) {
   const {school, token, url} = await schoolForAdmissions((await params).schoolId, true);
-  const raw = (await searchParams).after;
+  const query=await searchParams,raw=query.after;
   const cursor = raw === undefined ? null : schoolIdSchema.safeParse(raw);
   if (cursor && !cursor.success) notFound();
   const canRead = school.permissions.includes('admissions.read');
@@ -29,6 +34,22 @@ export default async function AdmissionsPage({params, searchParams}: {
   const retryPage = cursor ? url + '?' + new URLSearchParams({after: cursor.data}) : url;
   const caseListReturn = canRead && cursor ? '?' + new URLSearchParams({caseListAfter: cursor.data}) : '';
   const pipelineNames = new Map(workflows.map(({id, label}) => [id, label]));
+  let reviewedScope:StaffIntakeScope|null=null;
+  const selected=query.reviewedPipeline,reviewedMode=query.reviewedPipeline!==undefined;
+  if(canIntake&&typeof selected==='string'&&canReviewStaffIntake(school.permissions)){
+    const matches=workflows.filter(row=>row.id===selected);
+    const known=matches.length===1?staffIntakePipeline.safeParse({id:matches[0].id,label:matches[0].label}):null;
+    if(known?.success){
+      try{
+        if(await currentStaffIntakeAuthority(token,school.id)&&await sessionToken()===token){
+          const available=await readStaffIntakeAvailability(token,school.id,known.data.id);
+          const scope=staffIntakeScope.safeParse({school:school.id,pipelineId:known.data.id,pipelineLabel:known.data.label,
+            entryStage:available.entryStage,entryStageLabel:available.entryStageLabel});
+          if(scope.success&&await currentStaffIntakeAuthority(token,school.id)&&await sessionToken()===token)reviewedScope=scope.data;
+        }
+      }catch{/* A disabled or denied exact capability must not collect applicant values. */}
+    }
+  }
 
   return <div className="page-shell">
     <header className="masthead">
@@ -66,7 +87,22 @@ export default async function AdmissionsPage({params, searchParams}: {
             {rows.length > CASE_PAGE && <Link className="button secondary" href={url + '?' + new URLSearchParams({after: page.at(-1)!.id})}>Next case page</Link>}
           </nav>}
         </section>}
-        {canIntake && workflows.length > 0 && <AdmissionIntakeForm school={school.id} pipelines={workflows} />}
+        {canIntake && workflows.length > 0 && !reviewedMode && <AdmissionIntakeForm school={school.id} pipelines={workflows} />}
+        {reviewedScope&&<ReviewedStaffIntakeForm key={JSON.stringify(reviewedScope)} scope={reviewedScope}/>}
+        {canIntake&&workflows.length>0&&!reviewedScope&&<section className="panel" aria-labelledby="reviewed-intake-select">
+          <h2 id="reviewed-intake-select">Check reviewed intake availability</h2>
+          <p>Choose one saved pipeline to check whether its separate reviewed intake workflow is available. No applicant data will be requested for this check.</p>
+          <form method="get" action={url} className="academic-form" aria-label="Check one known admission pipeline">
+            {cursor?.success&&<input type="hidden" name="after" value={cursor.data}/>}
+            <label>Known admission pipeline<select name="reviewedPipeline" required defaultValue={typeof selected==='string'?selected:''}>
+              <option value="">Choose a saved pipeline</option>
+              {workflows.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
+            </select></label>
+            <button type="submit" className="button secondary">Check reviewed intake</button>
+          </form>
+          {selected!==undefined&&<p role="status">A currently authorized exact reviewed intake could not be verified for the selected pipeline.</p>}
+        </section>}
+        {reviewedMode&&<p><Link href={retryPage}>Return explicitly to ordinary admissions</Link> (do not repeat an unconfirmed intake). No ordinary create action is available in this reviewed selection.</p>}
       </div>
       <section className="panel" aria-labelledby="workflow-list">
         <h2 id="workflow-list">Admission pipelines</h2>
