@@ -51,6 +51,10 @@ const receiptExam = '266ec2d9-d684-49d8-8c9b-ab8410aff409';
 const receiptLearner = '266ec2d9-d684-49d8-8c9b-ab8410aff410';
 const receiptBase = '/api/v1/schools/' + receiptSchool + '/exam-sessions/' + receiptExam + '/students/' + receiptLearner + '/mark';
 const syntheticToken = 'synthetic-mark-review';
+const modePath='/api/v1/schools/'+receiptSchool+'/exam-sessions/'+receiptExam+'/mark-roster-mode';
+const sessionsPath='/api/v1/schools/'+receiptSchool+'/exam-mark-sessions';
+const firstPath='/api/v1/schools/'+receiptSchool+'/exam-sessions/'+receiptExam+'/first-mark-candidates';
+const recordedPath='/api/v1/schools/'+receiptSchool+'/exam-sessions/'+receiptExam+'/recorded-mark-roster';
 const policyPath = '/api/v1/schools/' + receiptSchool + '/exam-sessions/' + receiptExam + '/mark-policy';
 const workflowScale = {id:'266ec2d9-d684-49d8-8c9b-ab8410aff412',label:'Synthetic reviewed scale',version:1};
 
@@ -145,9 +149,12 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
   before?:markContracts.StaffMark; after?:markContracts.StaffMark; recordStatus?:number; recordEnvelope?:Response; permissions?:readonly string[]; transitionEnvelope?:Response;
   approvalReadEnvelope?:Response; policyEnvelope?:Response; policyStatus?:number; policyScopeFailure?:boolean;
   decisionChecks?:Partial<Record<'APPROVE'|'RELEASE',string>>;
+  splitMode?:'first'|'recorded'; splitFiltered?:boolean; staleGrant?:boolean; splitLateReadFailure?:boolean;
+  splitPostState?:markContracts.MarkSession['state'];
 }={}){
   const requests:unknown[][]=[], invalidations:string[]=[];
-  let clientCalls=0,widgetHook=0,acceptedPolicy=false;
+  let clientCalls=0,widgetHook=0,acceptedPolicy=false,membershipReads=0;
+  const proofReads:string[]=[];let splitSaved:markContracts.StaffMark|undefined;
   const widgetState:unknown[]=[];
   let viewReply=rendered;
   let dispatch:((previous:Reply, form:FormData)=>Promise<Reply>)|undefined;
@@ -156,11 +163,29 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     memberships:async (token:string)=>{
       assert.equal(token,syntheticToken);
       if(mode==='read-failure')throw new Error('Synthetic membership unavailable');
+      membershipReads++;
+      if(fixture.staleGrant&&membershipReads>1)return [{id:receiptSchool,permissions:[]}];
       return [{id:receiptSchool,permissions:fixture.permissions??[markContracts.MARKS_ENTER,markContracts.MARKS_APPROVE,markContracts.MARKS_PUBLISH]}];
     },
     response:async (...args:unknown[])=>{
+      if(args[0]===modePath){proofReads.push(modePath);return Response.json({schoolId:receiptSchool,examId:receiptExam,
+        mode:fixture.splitMode?'SPLIT':'LEGACY',firstAvailable:!!fixture.splitMode,recordedAvailable:!!fixture.splitMode},
+        {headers:{'Cache-Control':'no-store'}});}
+      const requestPath=args[0];
+      if(typeof requestPath==='string'&&[sessionsPath,firstPath,recordedPath].some(path=>requestPath.startsWith(path+'?'))){
+        proofReads.push(requestPath);
+        if(requestPath.startsWith(sessionsPath))return Response.json([splitSaved&&fixture.splitPostState?{...workflowExam,state:fixture.splitPostState}:workflowExam],{headers:{'Cache-Control':'no-store'}});
+        return Response.json(fixture.splitFiltered?[]:[{studentId:receiptLearner,studentName:'Synthetic selected learner'}],{headers:{'Cache-Control':'no-store'}});
+      }
       requests.push(args);
       if(args[0]===receiptBase&&args.length===2){
+        if(fixture.splitMode){
+          if(splitSaved){
+            if(fixture.splitLateReadFailure)throw new WorkflowApiError(403);
+            return Response.json(splitSaved);
+          }
+          if(fixture.splitMode==='first')throw new WorkflowApiError(404);
+        }
         if(mode==='approval-read-denied')throw new WorkflowApiError(404);
         if(mode==='approval-read-failed')throw new Error('Synthetic current mark unavailable');
         return fixture.approvalReadEnvelope??Response.json(fixture.before??workflowMark);
@@ -175,11 +200,18 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
       if(mode==='denial')throw new WorkflowApiError(403);
       if(args[0]===receiptBase && args[3]==='PUT'){
         if(fixture.recordStatus)throw new WorkflowApiError(fixture.recordStatus);
+        if(fixture.splitMode){
+          splitSaved=fixture.splitMode==='first'?{status:'SCORED',points:6.25,maximumPoints:10,revision:1,version:1,approvedVersion:null,releasedVersion:null}:
+            {...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null};
+          return Response.json(splitSaved);
+        }
         return fixture.recordEnvelope??Response.json(fixture.after??{...workflowMark,points:6.25,revision:5,version:3,approvedVersion:null});
       }
       assert.equal(args[0],receiptBase+'/state');
       if(fixture.transitionEnvelope)return fixture.transitionEnvelope;
-      return Response.json(fixture.after??{...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2});
+      const decision=fixture.after??{...workflowMark,revision:5,releasedVersion:mode==='receipt-mismatch'?1:2};
+      if(fixture.splitMode)splitSaved=decision;
+      return Response.json(decision);
     },
   };
   const shared=(name:string):unknown=>{
@@ -226,18 +258,19 @@ function workflow(mode:WorkflowKind, rendered:Reply={kind:'idle'}, fixture:{
     }};
     return shared(name);
   });
-  const html=(value=workflowMark,state=rendered,
-    permissions:string[]=[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],studentId=receiptLearner)=>{
+  const html=(value:markContracts.StaffMark|null=workflowMark,state=rendered,
+    permissions:string[]=[markContracts.MARKS_ENTER,markContracts.MARKS_PUBLISH],studentId=receiptLearner,selection?:markContracts.MarkRosterSelection)=>{
     widgetHook=0;
     viewReply=state;
-    return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions,decisionChecks:fixture.decisionChecks}));
+    return renderToStaticMarkup(createElement(form.MarkEditor,{schoolId:receiptSchool,exam:workflowExam,studentId,value,permissions,decisionChecks:fixture.decisionChecks,selection,
+      recordedReturn:selection?.mode==='first'?'/workspace/'+receiptSchool+'/exam-marks?exam='+receiptExam+'&rosterMode=recorded':undefined}));
   };
   const policyHtml=(state=rendered,maximumPoints:number|null=null)=>{
     viewReply=state;
     return renderToStaticMarkup(createElement(form.PermanentMarkPolicy,{schoolId:receiptSchool,
       exam:{...workflowExam,maximumPoints},scale:workflowScale}));
   };
-  return {actions,requests,invalidations,clientCalls:()=>clientCalls,html,policyHtml,dispatch:(state:Reply, form:FormData)=>{
+  return {actions,requests,proofReads,invalidations,clientCalls:()=>clientCalls,html,policyHtml,dispatch:(state:Reply, form:FormData)=>{
     assert.ok(dispatch);
     return dispatch(state,form);
   }};
@@ -955,4 +988,69 @@ test('same-page roster links protect an exact selected decision as well as mark 
   f.transition(refreshed);
   assert.equal(f.activate(),false);
   assert.equal(f.prompts.length,1);
+});
+
+function firstSplitForm(){
+  const form=new FormData();form.set('intent','record');form.set('status','SCORED');
+  form.set('points','6.25');form.set('expectedRevision','0');return form;
+}
+const splitFirst:markContracts.MarkRosterSelection={mode:'first'};
+const splitRecorded:markContracts.MarkRosterSelection={mode:'recorded'};
+
+test('split action preflight excludes legacy fallback, filtered candidate and late action grant loss',async()=>{
+  for(const [options,selection] of [
+    [{splitMode:'first' as const},undefined],
+    [{splitMode:'first' as const,splitFiltered:true},splitFirst],
+    [{splitMode:'first' as const,staleGrant:true},splitFirst],
+    [{splitMode:'recorded' as const},splitRecorded],
+  ] as const){
+    const f=workflow('success',{kind:'idle'},options);
+    const result=await f.actions.recordMark(receiptSchool,receiptExam,receiptLearner,firstSplitForm(),selection);
+    assert.notEqual(result.kind,'success');assert.ok(f.proofReads.includes(modePath));
+    assert.ok(f.requests.every(args=>args[3]!=='PUT'));
+    assert.ok(f.proofReads.every(path=>!path.includes('/mark-roster?')));
+  }
+});
+test('first split mark confirms one receipt with fresh recorded scope and never retries after lost readback',async()=>{
+  for(const splitLateReadFailure of [false,true]){
+    const f=workflow('success',{kind:'idle'},{splitMode:'first',splitLateReadFailure});
+    const result=await f.actions.recordMark(receiptSchool,receiptExam,receiptLearner,firstSplitForm(),splitFirst);
+    assert.equal(result.kind,splitLateReadFailure?'unconfirmed':'success');
+    assert.equal(f.requests.filter(args=>args[3]==='PUT').length,1);
+    assert.equal(f.requests.filter(args=>args[0]===receiptBase&&args.length===2).length,2);
+    assert.ok(f.proofReads.some(path=>path.startsWith(firstPath+'?')));
+    assert.ok(f.proofReads.every(path=>!path.includes('/mark-roster?')));
+    assert.deepEqual(f.invalidations,[]);
+  }
+});
+test('recorded split approval/release keeps exact native revision and fresh receipt proof',async()=>{
+  const f=workflow('success',{kind:'idle'},{splitMode:'recorded'});
+  const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm(),splitRecorded);
+  assert.equal(result.kind,'success');
+  assert.ok(f.proofReads.some(path=>path.startsWith(recordedPath+'?')));
+  assert.equal(f.requests.filter(args=>args[3]==='PUT').length,1);
+  assert.equal(f.requests.filter(args=>args[0]===receiptBase&&args.length===2).length,2);
+});
+
+test('mounted first mark form locks after success and offers the recorded workflow without resending',async()=>{
+  const f=workflow('success',{kind:'idle'},{splitMode:'first'});
+  f.html(null,{kind:'idle'},[markContracts.MARKS_ENTER],receiptLearner,splitFirst);
+  const result=await f.dispatch({kind:'idle'},firstSplitForm());
+  assert.equal(result.kind,'success');
+  const html=f.html(null,result,[markContracts.MARKS_ENTER],receiptLearner,splitFirst);
+  assert.match(html,/Open recorded marks to check current versions/);
+  assert.match(html,/<button[^>]*type="submit"[^>]*disabled=""/);
+  assert.deepEqual(await f.dispatch(result,firstSplitForm()),result);
+  assert.equal(f.requests.filter(args=>args[3]==='PUT').length,1);
+});
+
+test('recorded split release retains the confirmed receipt without claiming portal visibility after the exam is unpublished',async()=>{
+  const f=workflow('success',{kind:'idle'},{splitMode:'recorded',splitPostState:'DRAFT'});
+  const result=await f.actions.changeMark(receiptSchool,receiptExam,receiptLearner,releaseForm(),splitRecorded);
+  assert.equal(result.kind,'success');
+  assert.match(result.message??'',/recorded as released/);
+  assert.match(result.message??'',/unpublished or cancelled/);
+  assert.match(result.message??'',/does not confirm portal visibility/);
+  assert.doesNotMatch(result.message??'',/released to authorized linked viewers/);
+  assert.equal(f.requests.filter(args=>args[3]==='PUT').length,1);
 });

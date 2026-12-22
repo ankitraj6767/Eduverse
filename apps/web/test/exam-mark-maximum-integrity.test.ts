@@ -20,6 +20,8 @@ const validMark={revision:4,version:2,approvedVersion:2,releasedVersion:1,status
 type MarkFixture=Omit<typeof validMark,'approvedVersion'|'releasedVersion'>&{approvedVersion:number|null;releasedVersion:number|null};
 const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id;
 const sessions=base+'/exam-mark-sessions',roster=base+'/exam-sessions/'+session.id+'/mark-roster';
+const modePath=base+'/exam-sessions/'+session.id+'/mark-roster-mode';
+const firstRoster=base+'/exam-sessions/'+session.id+'/first-mark-candidates',recordedRoster=base+'/exam-sessions/'+session.id+'/recorded-mark-roster';
 const exact=base+'/exam-sessions/'+session.id+'/students/'+learner.studentId+'/mark';
 const app='/workspace/'+school.id+'/exam-marks',token='synthetic-exam-staff',origin='http://127.0.0.1:8080';
 const query={exam:session.id,sessionAfter:id(21),student:learner.studentId,after:id(40)};
@@ -27,12 +29,12 @@ const unavailable=new Error('Synthetic not found');
 const alert=/This mark could not be verified against the exam’s permanent maximum/;
 
 function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approve','exams.marks.publish'],onRoster=true,confirmedRoster=200,rosterRows,
-  sessionReply,rosterReply,reprovedRows,reprovedReply,markReply,exactPath=exact}:{
-  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];reprovedReply?:()=>Response;markReply?:()=>Response;exactPath?:string;
+  sessionReply,rosterReply,reprovedRows,reprovedReply,markReply,exactPath=exact,modeReply}:{
+  mark?:MarkFixture;markStatus?:number|Error;permissions?:string[];onRoster?:boolean;confirmedRoster?:number|'empty';rosterRows?:typeof learner[];sessionReply?:()=>Response;rosterReply?:()=>Response;reprovedRows?:typeof learner[];reprovedReply?:()=>Response;markReply?:()=>Response;exactPath?:string;modeReply?:()=>Response;
 }={}){
   const calls:{path:string;query:Record<string,string>}[]=[];
   const cache=new Map<string,Record<string,unknown>>();
-  let readRoster=0,selectedStatus=markStatus,selectedMark=mark;
+  let readRoster=0,selectedStatus=markStatus,selectedMark=mark,modeReads=0;
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
     assert.equal(url.origin,origin);
@@ -41,16 +43,17 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
     assert.equal(options?.body,undefined);
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+token);
     const path=url.pathname;
+    if(path===modePath){modeReads++;assert.equal(url.search,'');return modeReply?.()??Response.json({schoolId:school.id,examId:session.id,mode:'LEGACY',firstAvailable:false,recordedAvailable:false},{headers:{'Cache-Control':'no-store'}});}
     calls.push({path,query:Object.fromEntries(url.searchParams)});
     if(path===member)return Response.json([{...school,permissions}]);
     if(path===sessions)return sessionReply?.()??Response.json([session]);
-    if(path===roster){
+    if(path===roster||path===firstRoster||path===recordedRoster){
       if(++readRoster>1){
-        if(confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([]):new Response(null,{status:confirmedRoster});
+        if(confirmedRoster!==200)return confirmedRoster==='empty'?Response.json([],{headers:{'Cache-Control':'no-store'}}):new Response(null,{status:confirmedRoster});
         if(reprovedReply)return reprovedReply();
-        if(reprovedRows)return Response.json(reprovedRows);
+        if(reprovedRows)return Response.json(reprovedRows,{headers:{'Cache-Control':'no-store'}});
       }
-      return rosterReply?.()??Response.json(rosterRows??(onRoster?[learner]:[]));
+      return rosterReply?.()??Response.json(rosterRows??(onRoster?[learner]:[]),{headers:{'Cache-Control':'no-store'}});
     }
     assert.equal(path,exactPath);
     if(selectedStatus instanceof Error)throw selectedStatus;
@@ -90,7 +93,7 @@ function fixture({mark=validMark,markStatus=200,permissions=['exams.marks.approv
   const entry=load(resolve(web,'app/workspace/[schoolId]/exam-marks/page.tsx')) as {
     default:(request:{params:Promise<{schoolId:string}>;searchParams:Promise<Query>})=>Promise<ReactNode>;
   };
-  return {calls,setMark:(value:MarkFixture)=>{selectedMark=value;},setMarkStatus:(status:number)=>{selectedStatus=status;},paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
+  return {calls,modeReads:()=>modeReads,setMark:(value:MarkFixture)=>{selectedMark=value;},setMarkStatus:(status:number)=>{selectedStatus=status;},paths:()=>calls.map(({path})=>path),async render(searchParams:Query=query){
     return renderToStaticMarkup(await entry.default({params:Promise.resolve({schoolId:school.id}),searchParams:Promise.resolve(searchParams)}));
   }};
 }
@@ -444,4 +447,67 @@ test('a bug before the exact response decode is not converted to an unavailable 
   const f=fixture({markStatus:new SyntaxError('Synthetic fetch implementation error')});
   await assert.rejects(f.render(),/Synthetic fetch implementation error/);
   assert.deepEqual(f.calls,normalCalls);
+});
+
+const splitSignal=(overrides:Record<string,unknown>={})=>Response.json({schoolId:school.id,examId:session.id,mode:'SPLIT',
+  firstAvailable:true,recordedAvailable:true,...overrides},{headers:{'Cache-Control':'no-store'}});
+
+test('split mode chooser never falls back to the mixed roster, and first/recorded navigation is explicit',async()=>{
+  const chooser=fixture({modeReply:()=>splitSignal(),permissions:['exams.marks.enter']});
+  const html=await chooser.render({exam:session.id,sessionAfter:query.sessionAfter});
+  assert.match(html,/First mark candidates/);assert.match(html,/Recorded marks/);
+  assert.doesNotMatch(html,/Synthetic learner|Existing mark editor/);
+  assert.deepEqual(chooser.paths(),[member,sessions]);assert.equal(chooser.modeReads(),1);
+  const first=fixture({modeReply:()=>splitSignal(),permissions:['exams.marks.enter'],markStatus:404});
+  const firstHtml=await first.render({...query,rosterMode:'first'});
+  assert.match(firstHtml,/First-mark candidates for this scheduled exam/);
+  assert.match(firstHtml,/No mark recorded for this student/);assert.match(firstHtml,/Existing mark editor/);
+  assert.deepEqual(first.paths(),[member,sessions,firstRoster,exact,firstRoster]);
+  assert.ok(first.modeReads()>=5);
+  const recorded=fixture({modeReply:()=>splitSignal()});
+  assert.match(await recorded.render({...query,rosterMode:'recorded'}),/Students with recorded marks/);
+  assert.deepEqual(recorded.paths(),[member,sessions,recordedRoster,exact,recordedRoster]);
+});
+test('a denied or absent split capability, stale mode and filtered candidate never open a mixed/individual mark',async()=>{
+  for(const modeReply of [
+    ()=>splitSignal({firstAvailable:false}),()=>new Response(null,{status:404}),
+    ()=>splitSignal({schoolId:id(999)}),()=>splitSignal({mode:'LEGACY',firstAvailable:false,recordedAvailable:false}),
+    ()=>new Response(JSON.stringify({schoolId:school.id,examId:session.id,mode:'SPLIT',firstAvailable:true,recordedAvailable:true}),{headers:{'Content-Type':'application/json'}}),
+    ()=>new Response('{"schoolId":"'+school.id+'","examId":"'+session.id+'","mode":"LEGACY","mode":"SPLIT","firstAvailable":true,"recordedAvailable":true}',{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}})
+  ]){
+    const f=fixture({modeReply,permissions:['exams.marks.enter']});
+    try {const html=await f.render({...query,rosterMode:'first'});assert.doesNotMatch(html,/Synthetic learner|Existing mark editor/);}
+    catch(error){assert.equal(error,unavailable);}
+    assert.deepEqual(f.paths(),[member,sessions]);
+  }
+  const filtered=fixture({modeReply:()=>splitSignal(),permissions:['exams.marks.enter'],rosterRows:[]});
+  await assert.rejects(filtered.render({...query,rosterMode:'first'}),unavailable);
+  assert.deepEqual(filtered.paths(),[member,sessions,firstRoster]);
+  const stale=fixture({modeReply:()=>splitSignal(),permissions:['exams.marks.enter'],markStatus:404,confirmedRoster:'empty'});
+  await assert.rejects(stale.render({...query,rosterMode:'first'}),unavailable);
+  assert.deepEqual(stale.paths(),[member,sessions,firstRoster,exact,firstRoster]);
+});
+
+test('split private roster signal and rows reject ambiguous cache and invalid lengths without falling back',async()=>{
+  const valid={schoolId:school.id,examId:session.id,mode:'SPLIT',firstAvailable:true,recordedAvailable:true};
+  const faults:Record<string,string>[]=[{'Cache-Control':'no-store, no-store'},{'Cache-Control':'no-store, public'},
+    {'Cache-Control':'no-store','Age':'1'},{'Cache-Control':'no-store','Content-Length':'1'},
+    {'Cache-Control':'no-store','Content-Length':'not-a-length'},{'Cache-Control':'no-store','Content-Encoding':'unsupported'}];
+  for(const headers of faults){
+    const f=fixture({modeReply:()=>Response.json(valid,{headers}),permissions:['exams.marks.enter']});
+    const html=await f.render({...query,rosterMode:'first'});
+    assert.doesNotMatch(html,/Synthetic learner|Existing mark editor|No first-mark candidates/);
+    assert.deepEqual(f.paths(),[member,sessions]);
+    const page=fixture({modeReply:()=>splitSignal(),rosterReply:()=>Response.json([learner],{headers}),permissions:['exams.marks.enter']});
+    const privatePage=await page.render({...query,rosterMode:'first'});
+    assert.doesNotMatch(privatePage,/Synthetic learner|Existing mark editor|No first-mark candidates/);
+    assert.deepEqual(page.paths(),[member,sessions,firstRoster]);
+  }
+  // A supported content encoding can have a different wire length from the
+  // body decoded by Fetch. Never confuse it with an incomplete identity body.
+  const supported=fixture({modeReply:()=>Response.json(valid,{headers:{'Cache-Control':'private, no-store','Age':'0','Content-Encoding':'gzip','Content-Length':'42'}}),
+    permissions:['exams.marks.enter']});
+  const confirmed=await supported.render({exam:session.id,sessionAfter:query.sessionAfter});
+  assert.match(confirmed,/First mark candidates/);
+  assert.deepEqual(supported.paths(),[member,sessions]);
 });

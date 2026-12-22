@@ -3,7 +3,7 @@
 import { createContext, useActionState, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type MouseEvent, type ReactNode } from 'react';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkSession, type StaffMark, type MarkRosterSelection,
 } from '../../../../lib/exam-mark-contracts';
 import type { MarkDecisionLinks } from '../../../../lib/exam-mark-decision-check';
 import { changeMark, defineMarkPolicy, recordMark, type MarkActionReply } from './actions';
@@ -102,9 +102,10 @@ function RecordMarkForm({ value, maximumPoints, action, blocked, pending, onEdit
   </form>;
 }
 
-export function MarkEditor({ schoolId, exam, studentId, permissions, value, decisionChecks, adjacent }: {
+export function MarkEditor({ schoolId, exam, studentId, permissions, value, decisionChecks, adjacent, selection, recordedReturn }: {
   schoolId: string; exam: MarkSession; studentId: string; permissions: string[]; value: StaffMark | null; decisionChecks?:MarkDecisionLinks;
   adjacent?: { previous?: string; next?: string };
+  selection?:MarkRosterSelection; recordedReturn?:string;
 }) {
   const ready = useSyncExternalStore(subscribe, client, server);
   const [transition, selectTransition] = useState<TransitionChoice | null>(null);
@@ -115,14 +116,14 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
     receipt?.schoolId === schoolId && receipt.examId === exam.id && receipt.studentId === studentId ? receipt.version : undefined;
   const withdrawnVersion = exactWithdrawal(withdrawal);
   const [state, action, pending] = useActionState<MarkActionReply, FormData>(async (previous, data) => {
-    if (needsReload(previous.kind)) return previous;
+    if (needsReload(previous.kind)||(selection?.mode==='first'&&previous.kind==='success')) return previous;
     const known = (previous.kind === 'success' ? exactWithdrawal(previous.withdrawal) : undefined) ?? withdrawnVersion;
     const request = data.get('action');
     if (known !== undefined && data.get('intent') === 'transition' && data.get('version') === String(known) &&
         (request === 'WITHDRAW' || request === 'RELEASE')) return previous;
     const reply = await (data.get('intent') === 'record' ?
-      recordMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkRecording) :
-      changeMark(schoolId, exam.id, studentId, data).catch(unconfirmedMarkTransition));
+      recordMark(schoolId, exam.id, studentId, data, selection).catch(unconfirmedMarkRecording) :
+      changeMark(schoolId, exam.id, studentId, data, selection).catch(unconfirmedMarkTransition));
     if (reply.kind === 'success') {
       selectTransition(null);
       setEditedScope(null);
@@ -134,10 +135,12 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
     return exactCheck?{...reply,decisionCheck:exactCheck}:reply;
   }, { kind: 'idle' });
   const maxed = value?.revision === Number.MAX_SAFE_INTEGER || value?.version === Number.MAX_SAFE_INTEGER;
-  const blocked = !ready || pending || needsReload(state.kind) || maxed;
-  const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER);
+  const terminalFirst=selection?.mode==='first'&&state.kind==='success';
+  const blocked = !ready || pending || needsReload(state.kind) || maxed || terminalFirst;
+  const mayRecord = exam.state !== 'CANCELLED' && permissions.includes(MARKS_ENTER)&&
+    (selection?.mode==='first'?value===null:selection?.mode==='recorded'?value!==null:true);
   const controls: Transition[] = [];
-  if (value) {
+  if (value&&selection?.mode!=='first') {
     if (exam.state !== 'CANCELLED' && permissions.includes(MARKS_APPROVE) && value.approvedVersion === null) {
       controls.push({ action: 'APPROVE', version: value.version, label: 'Approve current version',
         note: 'I confirm that this version has been reviewed. Approval does not release it.' });
@@ -154,7 +157,7 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
   }
   // A refresh can replace this editor's record without remounting it.
   // Never apply an earlier selection to a different mark/version.
-  const transitionScope = [schoolId, exam.id, studentId, exam.state, value?.revision ?? 0].join(':');
+  const transitionScope = [schoolId, exam.id, studentId, exam.state, value?.revision ?? 0,...(selection?[selection.mode,selection.after??'',selection.sessionAfter??'']:[])].join(':');
   const chosen = transition?.scope === transitionScope
     ? controls.find(({ action, version }) => action === transition.action && version === transition.version)
     : undefined;
@@ -208,5 +211,6 @@ export function MarkEditor({ schoolId, exam, studentId, permissions, value, deci
     {maxed && <p className="hint">This record reached its version or revision limit and cannot be changed.</p>}
     {!mayRecord && controls.length === 0 && <p className="hint">No mark changes are available with your permissions and this exam’s state.</p>}
     <Feedback state={state} />
+    {recordedReturn&&(terminalFirst||needsReload(state.kind))&&<p><a className="button secondary" href={recordedReturn}>Open recorded marks to check current versions</a></p>}
   </div>;
 }

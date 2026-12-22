@@ -7,9 +7,10 @@ import { appOrigin, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { EXAMS_MANAGE } from '../../../../lib/exam-contracts';
 import { gradingScale } from '../../../../lib/grading-scale-api';
-import { createMarkPolicy, currentExamMark, saveExamMark, transitionExamMark } from '../../../../lib/exam-mark-api';
+import { createMarkPolicy, currentExamMark, saveExamMark, transitionExamMark, markRosterMode, rosterModeAvailable, qualifiedMarkRoster, markSessions } from '../../../../lib/exam-mark-api';
 import {
-  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, markInputSchema, markPolicyInput, markTransitionInput, unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition,
+  MARKS_APPROVE, MARKS_ENTER, MARKS_PUBLISH, MARK_PAGE, markInputSchema, markPolicyInput, markTransitionInput, markRosterSelectionSchema,
+  unconfirmedMarkPolicy, unconfirmedMarkRecording, unconfirmedMarkTransition, type MarkRosterSelection, type StaffMark,
 } from '../../../../lib/exam-mark-contracts';
 
 export type MarkActionReply =
@@ -65,7 +66,58 @@ export async function defineMarkPolicy(schoolId: string, examId: string, chosenS
   } catch (cause) { return errors(cause, attempted ? unconfirmedMarkPolicy : undefined); }
 }
 
-export async function recordMark(schoolId: string, examId: string, rawStudent: string, form: FormData): Promise<MarkActionReply> {
+type AuthorizedMark={token:string;school:string;exam:string};
+const sameMark=(a:StaffMark,b:StaffMark)=>a.revision===b.revision&&a.version===b.version&&a.status===b.status&&a.points===b.points&&
+  a.maximumPoints===b.maximumPoints&&a.approvedVersion===b.approvedVersion&&a.releasedVersion===b.releasedVersion;
+async function proveSelection(auth:AuthorizedMark,student:string,raw:MarkRosterSelection|undefined,expected:number,required:string,transition=false){
+  // No implicit fallback: a legacy call is still allowed only with a fresh
+  // affirmative LEGACY signal. A split caller must carry an exact visible
+  // session and UUID page and reprove it under the current existing grant.
+  const mode=await markRosterMode(auth.token,auth.school,auth.exam);
+  if(raw===undefined){
+    if(!rosterModeAvailable(mode))throw new ApiError(409);
+    return {split:false as const};
+  }
+  const parsed=markRosterSelectionSchema.safeParse(raw);
+  if(!parsed.success||!rosterModeAvailable(mode,parsed.data.mode)||
+      (parsed.data.mode==='first'?(transition||expected!==0):expected===0))throw new ApiError(409);
+  const selection=parsed.data;
+  const session=(await markSessions(auth.token,auth.school,selection.sessionAfter)).slice(0,MARK_PAGE).find(value=>value.id===auth.exam);
+  if(!session||session.maximumPoints===null)throw new ApiError(404);
+  const inRoster=async()=> (await qualifiedMarkRoster(auth.token,auth.school,auth.exam,selection.after,selection.mode))
+      .slice(0,MARK_PAGE).some(value=>value.studentId===student);
+  if(!await inRoster())throw new ApiError(404);
+  const current=await currentExamMark(auth.token,auth.school,auth.exam,student);
+  if(selection.mode==='first'?current!==null:(!current||current.revision!==expected||current.maximumPoints!==session.maximumPoints))
+    throw new ApiError(409);
+  if(!await inRoster())throw new ApiError(404);
+  const latest=(await markSessions(auth.token,auth.school,selection.sessionAfter)).slice(0,MARK_PAGE).find(value=>value.id===auth.exam);
+  if(!latest||latest.examOn!==session.examOn||latest.state!==session.state||latest.maximumPoints!==session.maximumPoints)throw new ApiError(409);
+  const member=(await memberships(auth.token)).find(({id})=>id===auth.school);
+  if(!member?.permissions.includes(required))throw new ApiError(403);
+  return {split:true as const,selection,current,session};
+}
+async function verifySplitReceipt(auth:AuthorizedMark,student:string,required:string,receipt:StaffMark,selection:MarkRosterSelection){
+  // The first-mark candidate can disappear after a successful write, so
+  // recovery never re-enters the first roster or implicitly retries. Read
+  // the same known exact private mark under current recorded-scope mode.
+  const member=(await memberships(auth.token)).find(({id})=>id===auth.school);
+  if(!member?.permissions.includes(required))throw Error('Current mark authority unavailable');
+  const cap=await markRosterMode(auth.token,auth.school,auth.exam);
+  if(!rosterModeAvailable(cap,'recorded'))throw Error('Current recorded mark scope unavailable');
+  const exam=(await markSessions(auth.token,auth.school,selection.sessionAfter)).slice(0,MARK_PAGE).find(row=>row.id===auth.exam);
+  if(!exam||exam.maximumPoints!==receipt.maximumPoints)throw Error('Current exam scope unavailable');
+  const current=await currentExamMark(auth.token,auth.school,auth.exam,student);
+  if(!current||!sameMark(current,receipt))throw Error('Current mark does not confirm the recorded receipt');
+  const finalExam=(await markSessions(auth.token,auth.school,selection.sessionAfter)).slice(0,MARK_PAGE).find(row=>row.id===auth.exam);
+  if(!finalExam||finalExam.examOn!==exam.examOn||finalExam.maximumPoints!==receipt.maximumPoints)throw Error('Current exam scope unavailable');
+  const final=await markRosterMode(auth.token,auth.school,auth.exam);
+  if(!rosterModeAvailable(final,'recorded')||!(await memberships(auth.token)).find(({id})=>id===auth.school)?.permissions.includes(required))
+    throw Error('Current mark scope unavailable');
+  return finalExam.state;
+}
+
+export async function recordMark(schoolId: string, examId: string, rawStudent: string, form: FormData, selection?:MarkRosterSelection): Promise<MarkActionReply> {
   let attempted = false;
   try {
     const auth = await access(schoolId, examId, MARKS_ENTER);
@@ -73,14 +125,21 @@ export async function recordMark(schoolId: string, examId: string, rawStudent: s
     const student = schoolIdSchema.safeParse(rawStudent);
     const body = markInputSchema.safeParse({ status: form.get('status'), points: form.get('points'), expectedRevision: form.get('expectedRevision') });
     if (!student.success || !body.success) return fail('Choose a status and enter points only for a scored mark, with at most two decimal places.');
+    const proof=await proveSelection(auth,student.data,selection,body.data.expectedRevision,MARKS_ENTER);
+    if(proof.split&&proof.session.state==='CANCELLED')return markConflict();
     attempted = true;
-    await saveExamMark(auth.token, auth.school, auth.exam, student.data, body.data);
-    refresh(auth.school);
+    const receipt=await saveExamMark(auth.token, auth.school, auth.exam, student.data, body.data);
+    if(proof.split){
+      await verifySplitReceipt(auth,student.data,MARKS_ENTER,receipt,proof.selection).catch(()=>{throw Error('Unconfirmed current mark receipt');});
+      // Do not refresh into the now-absent first candidate. Keep the
+      // terminal outcome on this mounted form and offer recorded roster.
+      if(proof.selection.mode==='recorded')refresh(auth.school);
+    }else refresh(auth.school);
     return { kind: 'success', message: 'A new private mark version was saved. Nothing was published.' };
   } catch (cause) { return errors(cause, attempted ? unconfirmedMarkRecording : undefined, accessUnavailable); }
 }
 
-export async function changeMark(schoolId: string, examId: string, rawStudent: string, form: FormData): Promise<MarkActionReply> {
+export async function changeMark(schoolId: string, examId: string, rawStudent: string, form: FormData, selection?:MarkRosterSelection): Promise<MarkActionReply> {
   let attempted = false;
   try {
     const student = schoolIdSchema.safeParse(rawStudent);
@@ -88,17 +147,24 @@ export async function changeMark(schoolId: string, examId: string, rawStudent: s
     if (!student.success || !body.success || form.get('confirm') !== 'on') return fail('Review and confirm the exact mark version before changing it.');
     const auth = await access(schoolId, examId, body.data.action === 'APPROVE' ? MARKS_APPROVE : MARKS_PUBLISH);
     if (auth.error) return auth.error;
+    const proof=await proveSelection(auth,student.data,selection,body.data.expectedRevision,body.data.action==='APPROVE'?MARKS_APPROVE:MARKS_PUBLISH,true);
+    if(proof.split&&body.data.action==='WITHDRAW'&&proof.current?.releasedVersion!==body.data.version)return markConflict();
     const previous = body.data.action !== 'WITHDRAW'
-      ? await currentExamMark(auth.token, auth.school, auth.exam, student.data) : undefined;
+      ? proof.split?proof.current:await currentExamMark(auth.token, auth.school, auth.exam, student.data) : undefined;
     if (previous === null) return accessUnavailable('This exam, policy or student is not available in your assigned scope.');
     if (previous && (previous.revision !== body.data.expectedRevision || previous.version !== body.data.version ||
         (body.data.action === 'APPROVE' ? previous.approvedVersion !== null :
           previous.approvedVersion !== body.data.version || previous.releasedVersion === body.data.version))) return markConflict();
     attempted = true;
-    await transitionExamMark(auth.token, auth.school, auth.exam, student.data, body.data, previous);
+    const receipt=await transitionExamMark(auth.token, auth.school, auth.exam, student.data, body.data, previous??undefined);
+    const currentState=proof.split?await verifySplitReceipt(auth,student.data,body.data.action==='APPROVE'?MARKS_APPROVE:MARKS_PUBLISH,receipt,proof.selection)
+      .catch(()=>{throw Error('Unconfirmed current mark decision');}):undefined;
     refresh(auth.school);
     return { kind: 'success', message: body.data.action === 'APPROVE' ? 'This version was approved. It was not released.' :
-      body.data.action === 'RELEASE' ? 'This version was released to authorized linked viewers. No notification was sent.' :
+      body.data.action === 'RELEASE' ? (proof.split?(currentState==='PUBLISHED'?
+        'The reviewed version is recorded as released. The exam was published at the latest check; linked portal access still requires current authorization. No notification was sent.':
+        'The reviewed version is recorded as released, but the exam is now unpublished or cancelled. This does not confirm portal visibility. No notification was sent.'):
+        'This version was released to authorized linked viewers. No notification was sent.') :
       'The previously released version was withdrawn.',
       ...(body.data.action === 'WITHDRAW'
         ? { withdrawal: { schoolId: auth.school, examId: auth.exam, studentId: student.data, version: body.data.version } }

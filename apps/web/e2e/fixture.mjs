@@ -3927,7 +3927,7 @@ const requestHandler = async (request, response) => {
       .sort((a,b) => a.id.localeCompare(b.id)).slice(0, limit);
     return json(200, page.map(({ tenant: _tenant, withinScope: _scope, ...row }) => row));
   }
-  const markRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions\/([0-9a-f-]+)\/(mark-roster|mark-policy|students\/([0-9a-f-]+)\/mark)(\/state)?$/);
+  const markRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/exam-sessions\/([0-9a-f-]+)\/(mark-roster-mode|mark-roster|mark-policy|students\/([0-9a-f-]+)\/mark)(\/state)?$/);
   if (markRoute) {
     const [, tenant, exam, kind, student, stateRoute] = markRoute;
     const spec = fixtureMarkExams.find((row) => row.tenant === tenant && row.id === exam && row.withinScope);
@@ -3942,6 +3942,10 @@ const requestHandler = async (request, response) => {
       return json(201, { maximumPoints, gradingScaleId });
     }
     if (![school, instructorSchool].includes(tenant)) return json(403, {});
+    if (kind === 'mark-roster-mode' && request.method === 'GET') {
+      response.setHeader('Cache-Control','no-store');
+      return json(200,{schoolId:tenant,examId:exam,mode:'LEGACY',firstAvailable:false,recordedAvailable:false});
+    }
     if (kind === 'mark-roster' && request.method === 'GET')
       return json(200, fixtureMarkStudent.studentId > (path.searchParams.get('after') || '') ? [fixtureMarkStudent] : []);
     if (student !== fixtureMarkStudent.studentId) return json(404, {});

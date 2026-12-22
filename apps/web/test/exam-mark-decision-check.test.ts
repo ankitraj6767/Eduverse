@@ -22,6 +22,7 @@ const released={...approve,revision:6,releasedVersion:2};
 const sessionAfter=id(6),after=id(10);
 const member='/api/v1/me/schools',base='/api/v1/schools/'+school.id, exams=base+'/exam-mark-sessions';
 const roster=base+'/exam-sessions/'+exam.id+'/mark-roster';
+const modePath=base+'/exam-sessions/'+exam.id+'/mark-roster-mode';
 const mark=base+'/exam-sessions/'+exam.id+'/students/'+learner.studentId+'/mark';
 const expected=[member,exams+'?limit=26&after='+sessionAfter,roster+'?limit=26&after='+after,mark];
 const verifiedSource=[...expected,roster+'?limit=26&after='+after];
@@ -44,6 +45,7 @@ function fixture(options:Partial<Options>={}){
     assert.equal(init?.cache,'no-store');
     assert.equal(init?.body,undefined);
     assert.equal(new Headers(init.headers).get('Authorization'),'Bearer '+settings.actor);
+    if(url.pathname===modePath){assert.equal(url.search,'');return Response.json({schoolId:school.id,examId:exam.id,mode:'LEGACY',firstAvailable:false,recordedAvailable:false},{headers:{'Cache-Control':'no-store'}});}
     calls.push(url.pathname+url.search);
     switch(url.pathname){
       case member:return Response.json([{...school,permissions:settings.roles}]);

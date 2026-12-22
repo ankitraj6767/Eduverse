@@ -51,13 +51,19 @@ export const markInputSchema = z.object({
 export const markTransitionInput = z.object({
   action: markStateSchema, expectedRevision: revisionWrite.pipe(version), version: revisionText.pipe(version),
 });
+export const markRosterModeSchema=z.enum(['first','recorded']);
+export type MarkRosterMode=z.output<typeof markRosterModeSchema>;
+export const markRosterSelectionSchema=z.strictObject({mode:markRosterModeSchema,sessionAfter:id.optional(),after:id.optional()});
+export type MarkRosterSelection=z.output<typeof markRosterSelectionSchema>;
+export const markRosterCapabilitySchema=z.strictObject({schoolId:id,examId:id,mode:z.enum(['LEGACY','SPLIT']),firstAvailable:z.boolean(),recordedAvailable:z.boolean()})
+  .refine(value=>value.mode==='LEGACY'? !value.firstAvailable&&!value.recordedAvailable:value.recordedAvailable);
 export const markQuery = z.object({
-  exam: id.optional(), sessionAfter: id.optional(), after: id.optional(), student: id.optional(),
+  exam: id.optional(), sessionAfter: id.optional(), after: id.optional(), student: id.optional(), rosterMode:markRosterModeSchema.optional(),
   pickScale: z.literal('1').optional(), scaleAfter: id.optional(), scale: id.optional(),
 }).refine((query) => {
   const scaleIntent = Boolean(query.pickScale || query.scaleAfter || query.scale);
-  return (!(query.after || query.student || scaleIntent) || !!query.exam) &&
-    (!scaleIntent || (!query.student && !query.after)) &&
+  return (!(query.after || query.student || query.rosterMode || scaleIntent) || !!query.exam) &&
+    (!scaleIntent || (!query.student && !query.after && !query.rosterMode)) &&
     (!query.scaleAfter || !!query.pickScale) &&
     (!query.pickScale || !query.scale);
 });
