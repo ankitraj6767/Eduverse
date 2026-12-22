@@ -347,6 +347,32 @@ test('verified applicant submits a configured private application without school
           expect(attendancePosts).toBe(1);
         } finally { staff.off('request',observeAttendance); }
 
+        // Use a new page with the same signed staff session, not the retained
+        // placement navigation or any replay of its supporting form.
+        const ordinaryAttendance=new URL(handoff.pathname,baseURL);
+        ordinaryAttendance.search=new URLSearchParams({year:yearId,class:classId,date:schoolDay}).toString();
+        const ordinary=await staff.context().newPage();
+        let ordinaryWrites=0;
+        ordinary.on('request',req=>{
+          if(new URL(req.url()).origin===baseURL&&!['GET','HEAD'].includes(req.method())) ordinaryWrites++;
+        });
+        try {
+          const ordinaryResponse=await ordinary.goto(ordinaryAttendance.href);
+          expect(ordinaryResponse?.status()).toBe(200);
+          expect(ordinary.url()===ordinaryAttendance.href).toBe(true);
+          expect(ordinaryResponse?.headers()['cache-control']).toContain('no-store');
+          const historical=ordinary.getByRole('region',{name:'Attendance for '+schoolDay,exact:true});
+          const row=historical.getByRole('listitem').filter({
+            has:ordinary.getByText('Student number: '+studentNumber,{exact:true}),
+          });
+          await expect(row).toHaveCount(1);
+          await expect(row.getByText(applicantName,{exact:true})).toBeVisible();
+          await expect(row.locator('.attendance-status')).toHaveText('Present');
+          await expect(ordinary.locator('#student-from-placement, input[name="fromPlacement"], a[href*="fromPlacement="]')).toHaveCount(0);
+          await expect(ordinary.getByRole('link',{name:'Jump to student from placement',exact:true})).toHaveCount(0);
+          expect(ordinaryWrites).toBe(0);
+        } finally { await ordinary.close(); }
+
         const back=staff.getByRole('navigation',{name:'Breadcrumb',exact:true})
           .getByRole('link',{name:className+' · A',exact:true});
         const returnedPlacement=await academicLinkTarget(back);
