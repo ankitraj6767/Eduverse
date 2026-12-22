@@ -314,18 +314,72 @@ extension CurriculumDraftPermission on SchoolMembership {
 }
 
 final class CurriculumDraftReview {
-  const CurriculumDraftReview._(this.objectives, this.matchesPublished);
+  CurriculumDraftReview._(this.objectives, this.matchesPublished,
+      this._selection, this._snapshot, this._revision, this._published,
+      this._publisherAuthorized, this.canPublish, this.publishAttempted, this._dispatchEpoch);
   final List<String> objectives;
   final bool matchesPublished;
+  final CurriculumSelection _selection;
+  final String _snapshot;
+  final int _revision;
+  final String? _published;
+  final bool _publisherAuthorized;
+  final bool canPublish;
+  final bool publishAttempted;
+  final Object? _dispatchEpoch;
+  bool _dispatched = false;
+}
+
+extension CurriculumPublishPermission on SchoolMembership {
+  bool get canAuthorCurriculumDraft => canReviewCurriculumDraft &&
+      permissions.contains('curriculum_objectives.draft');
+  bool get canPublishCurriculumDraft => canReviewCurriculumDraft &&
+      permissions.contains('curriculum_objectives.publish');
+}
+
+enum ReviewedCurriculumPublishOutcome { notSent, uncertain, recorded }
+
+final class _CurriculumPublishFence {
+  _CurriculumPublishFence(this.generation)
+      : salt = (Random.secure().nextInt(1 << 30), Random.secure().nextInt(1 << 30));
+  final int generation;
+  final (int, int) salt;
+  final attempted = <int>{};
+  final _epochs = <int, Object>{};
+
+  Object? epoch(int key) {
+    final prior = _epochs[key];
+    if (prior != null) return prior;
+    // Opaque bounded session state, never evict an old review's fence.
+    if (_epochs.length >= 1024) return null;
+    return _epochs[key] = Object();
+  }
+
+  bool claim(int key, Object? epoch) {
+    if (epoch == null || !identical(_epochs[key], epoch) || !attempted.add(key)) return false;
+    _epochs[key] = Object();
+    return true;
+  }
+}
+final _curriculumPublishFences = Expando<_CurriculumPublishFence>();
+
+bool _sameCurriculumObjectives(List<String> first, List<String> second) {
+  if (first.length != second.length) return false;
+  for (var i = 0; i < first.length; i++) {
+    if (first[i] != second[i]) return false;
+  }
+  return true;
 }
 
 extension StaffCurriculumDraftDirectory on SchoolDirectory {
   Future<T> _draftRead<T>(
     String path,
     CancelToken request,
-    T Function(_StaffCategoryWire) parse,
-  ) => _read(
+    T Function(_StaffCategoryWire) parse, {
+    T Function()? onNotFound,
+  }) => _read<T>(
     path,
+    onNotFound: onNotFound,
     cancel: request,
     retryUnauthorized: false,
     requireCompleteResponse: true,
@@ -358,9 +412,11 @@ extension StaffCurriculumDraftDirectory on SchoolDirectory {
     }
 
     assertCurrent();
+    final key = _publishKey(school, selection);
+    final dispatchEpoch = school.canPublishCurriculumDraft ? _publishFence().epoch(key) : null;
     return _withStaffFollowupTransport(cancel, (request) async {
       final root = _curriculumSchool(school);
-      Future<void> proveAuthoring() async {
+      Future<bool> proveAuthoring() async {
         assertCurrent();
         final matching = (await _readMemberships(
           cancel: request,
@@ -387,9 +443,10 @@ extension StaffCurriculumDraftDirectory on SchoolDirectory {
             (flags['canDraft'] != true && flags['canPublish'] != true)) {
           throw _forbidden;
         }
+        return matching.single.canPublishCurriculumDraft && flags['canPublish'] == true;
       }
 
-      await proveAuthoring();
+      final publisherBefore = await proveAuthoring();
       final course = selection.course;
       final term = selection.term;
       final subject = selection.subject;
@@ -421,38 +478,136 @@ extension StaffCurriculumDraftDirectory on SchoolDirectory {
           context['subjectLabel'] != subject.label) {
         throw _forbidden;
       }
-      final draft = await _draftRead('$path/draft', request, (wire) {
-        final raw = wire._object(
-          6,
-          (key) => switch (key) {
-            'snapshotId' => wire._string(),
-            'publishedId' => _curriculumDraftPublishedId(wire),
-            'revision' => wire._revision(),
-            'objectives' => _curriculumDraftText(wire),
-            'canPublish' || 'canWithdraw' => wire._boolean(),
-            _ => throw _invalid,
-          },
-        );
-        final id = _id(raw, 'snapshotId');
-        final published = raw['publishedId'] == false
-            ? null
-            : _id(raw, 'publishedId');
-        if ((raw['revision']! as int) < 1 ||
-            (raw['canWithdraw'] == true && published == null) ||
-            (raw['canPublish'] == true && published == id)) {
-          throw _invalid;
-        }
-        final objectives = PublishedCurriculumObjectives._parse({
-          'snapshotId': id,
-          'objectives': raw['objectives'],
-        }).text;
-        return CurriculumDraftReview._(objectives, published == id);
-      });
-      await proveAuthoring();
+      final draft = await _draftRead('$path/draft', request, _parseObjectiveDraft);
+      final publisherAfter = await proveAuthoring();
       assertCurrent();
-      return draft;
+      final publisher = school.canPublishCurriculumDraft && publisherBefore && publisherAfter;
+      final attempted = publisher && _publishFence().attempted.contains(key);
+      final unchangedEpoch = dispatchEpoch != null && identical(_publishFence().epoch(key), dispatchEpoch);
+      final published = draft.published;
+      return CurriculumDraftReview._(draft.objectives, draft.published == draft.id,
+          selection, draft.id, draft.revision, draft.published, publisher,
+          publisher && draft.canPublish && draft.revision < 9007199254740991 &&
+              !attempted && unchangedEpoch && _validObjectiveSnapshot(draft.id) &&
+              (published == null || _validObjectiveSnapshot(published)) &&
+              reviewedCurriculumAuthorText(draft.objectives) != null,
+          attempted, unchangedEpoch ? dispatchEpoch : null);
     });
   }
+  _CurriculumPublishFence _publishFence() {
+    var fence = _curriculumPublishFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _CurriculumPublishFence(_session.generation);
+      _curriculumPublishFences[this] = fence;
+    }
+    return fence;
+  }
+
+  int _publishKey(SchoolMembership school, CurriculumSelection selection) =>
+      Object.hash(_publishFence().salt, school.id, selection.year._year.id,
+          selection.term._key, selection.course._course.id, selection.subject._key);
+
+  Future<ReviewedCurriculumPublishOutcome> publishReviewedCurriculumDraft(
+    SchoolMembership school, CurriculumSelection selection, CurriculumDraftReview review, {
+    required CancelToken cancel,
+  }) async {
+    var sent = false;
+    void assertCurrent() {
+      if (cancel.isCancelled || _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended || !school.canPublishCurriculumDraft ||
+          selection.year._scope != _curriculumScope(school) ||
+          !identical(selection, review._selection)) {
+        throw _forbidden;
+      }
+    }
+
+    try {
+      assertCurrent();
+      if (!review.canPublish || review._dispatched || review.matchesPublished ||
+          _publishFence().attempted.contains(_publishKey(school, selection))) {
+        return ReviewedCurriculumPublishOutcome.notSent;
+      }
+      // This fresh, bounded review includes membership, module and exact
+      // context on both sides. It also asks the native separate-author flag.
+      final fresh = await reviewCurriculumDraft(school, selection, cancel: cancel);
+      assertCurrent();
+      if (!fresh.canPublish || !identical(fresh._dispatchEpoch, review._dispatchEpoch) ||
+          fresh._snapshot != review._snapshot ||
+          fresh._revision != review._revision || fresh._published != review._published ||
+          !_sameCurriculumObjectives(fresh.objectives, review.objectives)) {
+        return ReviewedCurriculumPublishOutcome.notSent;
+      }
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final lease = await _session.access();
+        void current() {
+          assertCurrent();
+          if (request.isCancelled || !_session.isCurrent(lease)) throw _signedOut;
+        }
+
+        current();
+        if (review._dispatched || !_publishFence().claim(_publishKey(school, selection), review._dispatchEpoch)) {
+          return ReviewedCurriculumPublishOutcome.notSent;
+        }
+        review._dispatched = true;
+        sent = true;
+        final path = '${_curriculumYear(school, selection.year)}/terms/${selection.term._key}'
+            '/classes/${selection.course._course.id}/subjects/${selection.subject._key}/curriculum-objectives';
+        final reply = await _dio.post<ResponseBody>(
+          '$path/publish',
+          data: {'expectedRevision': review._revision, 'snapshotId': review._snapshot},
+          cancelToken: request,
+          options: Options(
+            followRedirects: false, responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false, validateStatus: (code) => code == 200,
+            contentType: Headers.jsonContentType,
+            headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json',
+                'Cache-Control': 'no-store'},
+          ),
+        );
+        current();
+        final body = reply.data;
+        if (reply.statusCode != 200 || body == null ||
+            !_staffFollowupPrivateReceipt(reply.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(
+          body.stream, maxBytes: 2048, ensureCurrent: current, abort: request.cancel,
+        );
+        final length = reply.headers.value('content-length');
+        if (length != null && reply.headers.value('content-encoding') == null &&
+            int.tryParse(length) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        final wire = _StaffCategoryWire(raw);
+        final receipt = wire._object(2, (key) => switch (key) {
+          'snapshotId' => wire._string(),
+          'revision' => wire._revision(),
+          _ => throw _invalid,
+        });
+        wire._end();
+        if (receipt['snapshotId'] != review._snapshot ||
+            receipt['revision'] != review._revision + 1) {
+          throw _invalid;
+        }
+        final after = await reviewCurriculumDraft(school, selection, cancel: request);
+        current();
+        if (!after._publisherAuthorized || !after.matchesPublished ||
+            after._snapshot != review._snapshot ||
+            after._published != review._snapshot ||
+            after._revision != review._revision + 1 ||
+            !_sameCurriculumObjectives(after.objectives, review.objectives)) {
+          throw _invalid;
+        }
+        _publishFence().attempted.remove(_publishKey(school, selection));
+        return ReviewedCurriculumPublishOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? ReviewedCurriculumPublishOutcome.uncertain :
+          ReviewedCurriculumPublishOutcome.notSent;
+    }
+  }
+
 }
 
 // The existing exact-object reader does not return nullable values. This
@@ -475,4 +630,245 @@ List<String> _curriculumDraftText(_StaffCategoryWire wire) {
   } while (wire._take(0x2c));
   wire._require(0x5d);
   return objectives;
+}
+
+typedef _ObjectiveDraftWire = ({
+  List<String> objectives, String id, String? published, int revision, bool canPublish,
+});
+
+_ObjectiveDraftWire _parseObjectiveDraft(_StaffCategoryWire wire) {
+  final raw = wire._object(
+    6,
+    (key) => switch (key) {
+      'snapshotId' => wire._string(),
+      'publishedId' => _curriculumDraftPublishedId(wire),
+      'revision' => wire._revision(),
+      'objectives' => _curriculumDraftText(wire),
+      'canPublish' || 'canWithdraw' => wire._boolean(),
+      _ => throw _invalid,
+    },
+  );
+  final id = _id(raw, 'snapshotId');
+  final published = raw['publishedId'] == false
+      ? null
+      : _id(raw, 'publishedId');
+  if ((raw['revision']! as int) < 1 ||
+      (raw['canWithdraw'] == true && published == null) ||
+      (raw['canPublish'] == true && published == id)) {
+    throw _invalid;
+  }
+  final objectives = PublishedCurriculumObjectives._parse({
+    'snapshotId': id,
+    'objectives': raw['objectives'],
+  }).text;
+  return (objectives: objectives, id: id, published: published,
+      revision: raw['revision']! as int, canPublish: raw['canPublish'] == true);
+
+}
+
+final class ReviewedCurriculumAuthorDraft {
+  ReviewedCurriculumAuthorDraft._(this._selection, this._state, this.attempted, this._dispatchEpoch);
+  final CurriculumSelection _selection;
+  final _ObjectiveDraftWire? _state;
+  final bool attempted;
+  final Object? _dispatchEpoch;
+  bool _dispatched = false;
+  List<String> get objectives => _state?.objectives ?? const [];
+  bool get firstDraft => _state == null;
+  bool get canRevise => !attempted && _dispatchEpoch != null && !_dispatched &&
+      (_state?.revision ?? 0) < 9007199254740991;
+}
+
+enum ReviewedCurriculumAuthorOutcome { notSent, uncertain, recorded }
+
+bool _validObjectiveSnapshot(String id) => id.length == 36 && _uuid.stringMatch(id) == id &&
+    id != '00000000-0000-0000-0000-000000000000';
+
+final _invalidAuthorText = RegExp(r'[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]', unicode: true);
+
+// The server performs NFC normalization. No equivalence or success is
+// inferred if a returned objective differs from the exact confirmed text.
+bool _wellFormedCurriculumAuthorUnicode(String text) {
+  final units = text.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final value = units[i];
+    if (value >= 0xd800 && value <= 0xdbff) {
+      if (++i == units.length || units[i] < 0xdc00 || units[i] > 0xdfff) return false;
+    } else if (value >= 0xdc00 && value <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+List<String>? reviewedCurriculumAuthorText(List<String> input) {
+  if (input.isEmpty || input.length > 12) return null;
+  final seen = <String>{};
+  for (final text in input) {
+    if (text.isEmpty || text != text.trim() || text.length > 480 ||
+        text.runes.length > 240 || !_wellFormedCurriculumAuthorUnicode(text) ||
+        _invalidAuthorText.hasMatch(text) ||
+        _unrenderableObjective.hasMatch(text) || !seen.add(text.toLowerCase())) {
+      return null;
+    }
+  }
+  return List.unmodifiable(input);
+}
+
+bool _sameAuthorDraft(_ObjectiveDraftWire? first, _ObjectiveDraftWire? second) {
+  if (first == null || second == null) return first == second;
+  return first.id == second.id && first.revision == second.revision &&
+      first.published == second.published &&
+      _sameCurriculumObjectives(first.objectives, second.objectives);
+}
+
+extension ReviewedCurriculumAuthorDirectory on SchoolDirectory {
+  void _assertCurriculumAuthor(SchoolMembership school, CurriculumSelection selection,
+      CancelToken request) {
+    if (request.isCancelled || _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended || !school.canAuthorCurriculumDraft ||
+        selection.year._scope != _curriculumScope(school)) {
+      throw _forbidden;
+    }
+  }
+
+  String _authorPath(SchoolMembership school, CurriculumSelection selection) =>
+    '${_curriculumYear(school, selection.year)}/terms/${selection.term._key}'
+    '/classes/${selection.course._course.id}/subjects/${selection.subject._key}/curriculum-objectives';
+
+  Future<void> _proveCurriculumAuthor(SchoolMembership school, CurriculumSelection selection,
+      CancelToken request) async {
+    _assertCurriculumAuthor(school, selection, request);
+    final rows = (await _readMemberships(cancel: request, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true)).where((r) => r.id == school.id);
+    if (rows.length != 1 || !rows.single.canAuthorCurriculumDraft) throw _forbidden;
+    final flags = await _draftRead('${_curriculumSchool(school)}/curriculum-objectives/capabilities',
+        request, (wire) => wire._object(3, (key) => switch (key) {
+          'canRead' || 'canDraft' || 'canPublish' => wire._boolean(),
+          _ => throw _invalid,
+        }));
+    _assertCurriculumAuthor(school, selection, request);
+    if (flags['canRead'] != true || flags['canDraft'] != true) throw _forbidden;
+  }
+
+  Future<ReviewedCurriculumAuthorDraft> reviewCurriculumAuthorDraft(
+    SchoolMembership school, CurriculumSelection selection, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    _assertCurriculumAuthor(school, selection, request);
+    final key = _publishKey(school, selection);
+    final dispatchEpoch = _publishFence().epoch(key);
+    await _proveCurriculumAuthor(school, selection, request);
+    final path = _authorPath(school, selection);
+    final context = await _draftRead('$path/context', request,
+        (wire) => wire._object(6, (key) => switch (key) {
+          'academicYearLabel' || 'termLabel' || 'classLabel' || 'section' ||
+          'subjectCode' || 'subjectLabel' => wire._string(),
+          _ => throw _invalid,
+        }));
+    final year = selection.year, term = selection.term,
+        course = selection.course, subject = selection.subject;
+    if (context['academicYearLabel'] != year.label || context['termLabel'] != term.label ||
+        context['classLabel'] != course.label || context['section'] != course.section ||
+        context['subjectCode'] != subject.code || context['subjectLabel'] != subject.label) {
+      throw _forbidden;
+    }
+    // Exact native missing draft only after current author and tuple proof;
+    // revision zero is still server-authoritative CAS, not inferred creation.
+    final draft = await _draftRead<_ObjectiveDraftWire?>('$path/draft', request,
+        _parseObjectiveDraft, onNotFound: () => null);
+    await _proveCurriculumAuthor(school, selection, request);
+    if (draft != null) {
+      final published = draft.published;
+      if (!_validObjectiveSnapshot(draft.id) ||
+          (published != null && !_validObjectiveSnapshot(published)) ||
+          reviewedCurriculumAuthorText(draft.objectives) == null) {
+        throw _invalid;
+      }
+    }
+    return ReviewedCurriculumAuthorDraft._(selection, draft, _publishFence().attempted.contains(key),
+        identical(_publishFence().epoch(key), dispatchEpoch) ? dispatchEpoch : null);
+  });
+
+  Future<ReviewedCurriculumAuthorOutcome> saveReviewedCurriculumAuthorDraft(
+    SchoolMembership school, CurriculumSelection selection, ReviewedCurriculumAuthorDraft review,
+    List<String> confirmed, {required CancelToken cancel}
+  ) async {
+    final text = reviewedCurriculumAuthorText(confirmed);
+    if (text == null || !review.canRevise || !identical(review._selection, selection)) {
+      return ReviewedCurriculumAuthorOutcome.notSent;
+    }
+    var sent = false;
+    try {
+      _assertCurriculumAuthor(school, selection, cancel);
+      final key = _publishKey(school, selection);
+      if (_publishFence().attempted.contains(key)) return ReviewedCurriculumAuthorOutcome.notSent;
+      final fresh = await reviewCurriculumAuthorDraft(school, selection, cancel: cancel);
+      if (!fresh.canRevise || !identical(fresh._dispatchEpoch, review._dispatchEpoch) ||
+          !_sameAuthorDraft(fresh._state, review._state)) {
+        return ReviewedCurriculumAuthorOutcome.notSent;
+      }
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        final lease = await _session.access();
+        void current() {
+          _assertCurriculumAuthor(school, selection, request);
+          if (!_session.isCurrent(lease) || cancel.isCancelled) throw _signedOut;
+        }
+        current();
+        if (review._dispatched || !_publishFence().claim(key, review._dispatchEpoch)) {
+          return ReviewedCurriculumAuthorOutcome.notSent;
+        }
+        review._dispatched = true;
+        sent = true;
+        final revision = review._state?.revision ?? 0;
+        final reply = await _dio.put<ResponseBody>(
+          '${_authorPath(school, selection)}/draft',
+          data: {'expectedRevision': revision, 'objectives': text},
+          cancelToken: request,
+          options: Options(followRedirects: false, responseType: ResponseType.stream,
+              receiveDataWhenStatusError: false, validateStatus: (code) => code == 200,
+              contentType: Headers.jsonContentType,
+              headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json',
+                'Cache-Control': 'no-store'}),
+        );
+        current();
+        final body = reply.data;
+        if (reply.statusCode != 200 || body == null || !_staffFollowupPrivateReceipt(reply.headers)) {
+          request.cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: 2048,
+            ensureCurrent: current, abort: request.cancel);
+        final length = reply.headers.value('content-length');
+        if (length != null && reply.headers.value('content-encoding') == null &&
+            int.tryParse(length) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        final wire = _StaffCategoryWire(raw);
+        final receipt = wire._object(2, (key) => switch (key) {
+          'snapshotId' => wire._string(),
+          'revision' => wire._revision(),
+          _ => throw _invalid,
+        });
+        wire._end();
+        final snapshot = _id(receipt, 'snapshotId');
+        if (!_validObjectiveSnapshot(snapshot) || snapshot == review._state?.id || snapshot == review._state?.published ||
+            receipt['revision'] != revision + 1) {
+          throw _invalid;
+        }
+        final after = await reviewCurriculumAuthorDraft(school, selection, cancel: request);
+        current();
+        final state = after._state;
+        if (state == null || state.id != snapshot || state.revision != revision + 1 ||
+            state.published != review._state?.published || state.canPublish ||
+            !_sameCurriculumObjectives(state.objectives, text)) {
+          throw _invalid;
+        }
+        _publishFence().attempted.remove(key);
+        return ReviewedCurriculumAuthorOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? ReviewedCurriculumAuthorOutcome.uncertain : ReviewedCurriculumAuthorOutcome.notSent;
+    }
+  }
 }

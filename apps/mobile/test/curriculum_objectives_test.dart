@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -149,6 +149,105 @@ class _DraftAdapter extends DirectoryAdapter {
   }
 }
 
+
+final _publisherMember = {..._member, 'permissions': [..._grants, 'curriculum_objectives.publish']};
+final _publish = '$_exact/publish';
+
+class _PublishAdapter extends DirectoryAdapter {
+  _PublishAdapter() : super(_standard);
+  bool selfReview = false, published = false, revoked = false;
+  bool rejectAfterCommit = false, foreignReceipt = false, wrongReadback = false;
+  int revision = 2;
+  String snapshot = _id(41);
+  List<String> objectives = [_draftText];
+  int sent = 0;
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    requests.add(options);
+    final path = options.path;
+    (int, Object?) response;
+    if (path == membershipPath) {
+      response = (200, [revoked ? _draftMember : _publisherMember]);
+    } else if (path == _draft) {
+      response = (200, {
+        'snapshotId': snapshot,
+        'revision': revision,
+        'objectives': objectives,
+        'publishedId': published && !wrongReadback ? snapshot : _id(40),
+        'canPublish': !selfReview && !published && !revoked,
+        'canWithdraw': !revoked,
+      });
+    } else if (path == _publish) {
+      sent++;
+      published = true;
+      revision++;
+      if (rejectAfterCommit) {
+        throw DioException.connectionError(requestOptions: options, reason: 'Synthetic lost response');
+      }
+      response = (200, {'snapshotId': foreignReceipt ? _id(42) : snapshot, 'revision': revision});
+    } else {
+      response = _standard(options);
+    }
+    return ResponseBody.fromString(jsonEncode(response.$2), response.$1, headers: {
+      Headers.contentTypeHeader: ['application/json'],
+      'cache-control': ['no-store'],
+    });
+  }
+}
+
+
+class _AuthorAdapter extends DirectoryAdapter {
+  _AuthorAdapter({this.present = true}) : super(_standard) {
+    if (!present) revision = 0;
+  }
+  bool present, revoked = false, lost = false, normalized = false;
+  bool both = false, publishEligible = false;
+  int revision = 2, puts = 0, posts = 0;
+  String snapshot = _id(41);
+  String? published = _id(40);
+  List<String> objectives = [_draftText];
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    requests.add(options);
+    final path = options.path;
+    (int, Object?) response;
+    if (path == membershipPath) {
+      response = (200, [revoked ? _member : both
+          ? {..._draftMember, 'permissions': [..._grants, _draftGrant, 'curriculum_objectives.publish']}
+          : _draftMember]);
+    } else if (path == _draft && options.method == 'PUT') {
+      puts++;
+      final input = options.data is String ? jsonDecode(options.data as String) : options.data;
+      final row = input as Map;
+      revision++;
+      snapshot = _id(50 + puts);
+      if (!present) published = null;
+      present = true;
+      objectives = List<String>.from(row['objectives'] as List);
+      if (normalized) objectives = ['Canonical changed text.'];
+      if (lost) {
+        throw DioException.connectionError(requestOptions: options, reason: 'Synthetic lost response');
+      }
+      response = (200, {'snapshotId': snapshot, 'revision': revision});
+    } else if (path == _draft) {
+      response = !present ? (404, null) : (200, {
+        'snapshotId': snapshot, 'revision': revision, 'objectives': objectives,
+        'publishedId': published, 'canPublish': publishEligible, 'canWithdraw': false,
+      });
+    } else if (path == _publish) {
+      posts++;
+      response = (403, null);
+    } else {
+      response = _standard(options);
+    }
+    return ResponseBody.fromString(jsonEncode(response.$2), response.$1, headers: {
+      Headers.contentTypeHeader: ['application/json'], 'cache-control': ['no-store'],
+    });
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -225,6 +324,239 @@ void main() {
     await tap(tester, 'Spring term 1');
     await tap(tester, 'Geometry 1');
   }
+
+
+  final publisher = SchoolMembership.fromJson(_publisherMember);
+  Future<CurriculumDraftReview> exactReview(CurriculumSelection selected) =>
+      directory.reviewCurriculumDraft(publisher, selected, cancel: CancelToken());
+  Future<ReviewedCurriculumPublishOutcome> confirm(CurriculumSelection selected,
+      CurriculumDraftReview review) => directory.publishReviewedCurriculumDraft(
+          publisher, selected, review, cancel: CancelToken());
+
+  testWidgets('publisher explicitly confirms exact immutable draft, observes receipt and pointer', (tester) async {
+    final adapter = _PublishAdapter();
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Review exact staff draft');
+    await tap(tester, 'Review exact curriculum publication');
+    expect(adapter.sent, 0);
+    await tap(tester, 'Confirm publish this exact draft');
+    expect(adapter.sent, 1);
+    expect(find.textContaining('matching published pointer observed'), findsOneWidget);
+    final request = adapter.requests.singleWhere((request) => request.path == _publish);
+    expect(request.method, 'POST');
+    final body = request.data is String ? jsonDecode(request.data as String) : request.data;
+    expect(body, {'expectedRevision': 2, 'snapshotId': _id(41)});
+    expect(adapter.requests.where((r) => r.path == _draft), hasLength(3));
+  });
+
+  test('server self-author flag forbids sends, despite publisher grant', () async {
+    final adapter = _PublishAdapter()..selfReview = true;
+    await signIn(adapter);
+    final selected = await selection();
+    final review = await exactReview(selected);
+    expect(review.canPublish, isFalse);
+    expect(await confirm(selected, review), ReviewedCurriculumPublishOutcome.notSent);
+    expect(adapter.sent, 0);
+  });
+
+  test('stale reviewed revision and revoked grant each withhold dispatch', () async {
+    final adapter = _PublishAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    final review = await exactReview(selected);
+    expect(review.canPublish, isTrue);
+    adapter.revision = 3;
+    expect(await confirm(selected, review), ReviewedCurriculumPublishOutcome.notSent);
+    final current = await exactReview(selected);
+    adapter.revoked = true;
+    expect(await confirm(selected, current), ReviewedCurriculumPublishOutcome.notSent);
+    expect(adapter.sent, 0);
+  });
+
+  for (final issue in ['lost', 'foreign receipt', 'wrong pointer']) {
+    test('$issue does not infer success or dispatch again after fresh review', () async {
+      final adapter = _PublishAdapter();
+      await signIn(adapter);
+      final selected = await selection();
+      final review = await exactReview(selected);
+      adapter.rejectAfterCommit = issue == 'lost';
+      adapter.foreignReceipt = issue == 'foreign receipt';
+      adapter.wrongReadback = issue == 'wrong pointer';
+      expect(await confirm(selected, review), ReviewedCurriculumPublishOutcome.uncertain);
+      expect(adapter.sent, 1);
+      // Even if the native pointer still looks pending, the opaque account
+      // session fence prevents another mutation in this exact selection.
+      adapter.published = false;
+      final again = await exactReview(selected);
+      expect(again.publishAttempted, isTrue);
+      expect(again.canPublish, isFalse);
+      expect(await confirm(selected, again), ReviewedCurriculumPublishOutcome.notSent);
+      expect(adapter.sent, 1);
+    });
+  }
+
+
+  final author = SchoolMembership.fromJson(_draftMember);
+  Future<ReviewedCurriculumAuthorDraft> authorReview(CurriculumSelection selected) =>
+      directory.reviewCurriculumAuthorDraft(author, selected, cancel: CancelToken());
+  Future<ReviewedCurriculumAuthorOutcome> authorSave(CurriculumSelection selected,
+      ReviewedCurriculumAuthorDraft review, List<String> objectives) =>
+      directory.saveReviewedCurriculumAuthorDraft(author, selected, review, objectives,
+          cancel: CancelToken());
+
+  testWidgets('first exact author draft needs explicit ordered confirmation, no publication', (tester) async {
+    final adapter = _AuthorAdapter(present: false);
+    await open(tester, adapter);
+    await choose(tester);
+    await tap(tester, 'Author exact curriculum draft');
+    await tap(tester, 'Check current exact draft');
+    await tester.scrollUntilVisible(find.byType(TextField), 120,
+        scrollable: find.byType(Scrollable).first);
+    await tester.enterText(find.byType(TextField), 'Compare shapes.\nExplain symmetry.');
+    await tap(tester, 'Review exact author text');
+    expect(adapter.puts, 0);
+    await tap(tester, 'Confirm save exact private draft');
+    expect(adapter.puts, 1);
+    expect(adapter.posts, 0);
+    expect(find.textContaining('matching current private draft observed'), findsOneWidget);
+    final sent = adapter.requests.singleWhere((r) => r.method == 'PUT');
+    final input = sent.data is String ? jsonDecode(sent.data as String) : sent.data;
+    expect(input, {'expectedRevision': 0, 'objectives': ['Compare shapes.', 'Explain symmetry.']});
+  });
+
+  test('confirmed author may explicitly review next revision, published pointer remains unchanged', () async {
+    final adapter = _AuthorAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    final first = await authorReview(selected);
+    expect(first.firstDraft, isFalse);
+    expect(await authorSave(selected, first, ['Compare shapes.']), ReviewedCurriculumAuthorOutcome.recorded);
+    expect(await authorSave(selected, first, ['Stale review.']), ReviewedCurriculumAuthorOutcome.notSent);
+    final next = await authorReview(selected);
+    expect(next.canRevise, isTrue);
+    expect(await authorSave(selected, next, ['Explain symmetry.']), ReviewedCurriculumAuthorOutcome.recorded);
+    expect(adapter.puts, 2);
+    expect(adapter.posts, 0);
+    expect(adapter.published, _id(40));
+  });
+
+  test('invalid text and current revocation never dispatch an author draft', () async {
+    final adapter = _AuthorAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    final first = await authorReview(selected);
+    for (final input in [
+      <String>[], ['Compare shapes.', 'compare shapes.'], [' trailing '],
+      ['<b>test</b>'], [String.fromCharCode(0xd800)], ['a\u0000b'],
+    ]) {
+      expect(await authorSave(selected, first, input), ReviewedCurriculumAuthorOutcome.notSent);
+    }
+    adapter.revoked = true;
+    expect(await authorSave(selected, first, ['Compare shapes.']), ReviewedCurriculumAuthorOutcome.notSent);
+    expect(adapter.puts, 0);
+  });
+
+  for (final lost in [true, false]) {
+    test('author uncertain ${lost ? "lost receipt" : "changed canonical text"} fences same selection', () async {
+      final adapter = _AuthorAdapter()..lost = lost;
+      adapter.normalized = !lost;
+      await signIn(adapter);
+      final selected = await selection();
+      final initial = await authorReview(selected);
+      expect(await authorSave(selected, initial, ['Compare geometric forms.']),
+          ReviewedCurriculumAuthorOutcome.uncertain);
+      final fresh = await authorReview(selected);
+      expect(fresh.attempted, isTrue);
+      expect(fresh.canRevise, isFalse);
+      expect(await authorSave(selected, fresh, ['Another revision.']), ReviewedCurriculumAuthorOutcome.notSent);
+      expect(adapter.puts, 1);
+      expect(adapter.posts, 0);
+    });
+  }
+
+
+  test('uncertain author request also fences publication for the same account and exact scope', () async {
+    final adapter = _AuthorAdapter()..both = true;
+    await signIn(adapter);
+    final selected = await selection();
+    final actor = SchoolMembership.fromJson({
+      ..._draftMember, 'permissions': [..._grants, _draftGrant, 'curriculum_objectives.publish'],
+    });
+    final draft = await directory.reviewCurriculumAuthorDraft(actor, selected,
+        cancel: CancelToken());
+    adapter.lost = true;
+    expect(await directory.saveReviewedCurriculumAuthorDraft(actor, selected, draft,
+        ['Compare new shapes.'], cancel: CancelToken()), ReviewedCurriculumAuthorOutcome.uncertain);
+    // A stale-response simulation offers publication eligibility afterwards;
+    // the same local opaque tuple fence still blocks an opposing mutation.
+    adapter.publishEligible = true;
+    final publish = await directory.reviewCurriculumDraft(actor, selected, cancel: CancelToken());
+    expect(publish.publishAttempted, isTrue);
+    expect(publish.canPublish, isFalse);
+    expect(await directory.publishReviewedCurriculumDraft(actor, selected, publish,
+        cancel: CancelToken()), ReviewedCurriculumPublishOutcome.notSent);
+    expect(adapter.puts, 1);
+    expect(adapter.posts, 0);
+  });
+
+
+  test('confirmed publication invalidates every pre-confirmation review even if stale pointer reappears', () async {
+    final adapter = _PublishAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    final first = await exactReview(selected), held = await exactReview(selected);
+    expect(await confirm(selected, first), ReviewedCurriculumPublishOutcome.recorded);
+    // Deliberately stale synthetic wire; even a different held review object
+    // cannot dispatch after another operation advanced the local epoch.
+    adapter.published = false;
+    adapter.revision = 2;
+    expect(await confirm(selected, first), ReviewedCurriculumPublishOutcome.notSent);
+    expect(await confirm(selected, held), ReviewedCurriculumPublishOutcome.notSent);
+    expect(adapter.sent, 1);
+  });
+
+  test('confirmed author invalidates another held exact review before fresh revision review', () async {
+    final adapter = _AuthorAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    final first = await authorReview(selected), held = await authorReview(selected);
+    expect(await authorSave(selected, first, ['Compare shapes.']), ReviewedCurriculumAuthorOutcome.recorded);
+    final changedSnapshot = adapter.snapshot;
+    // Old pointer reappears only in the synthetic transport, never as an
+    // invitation to dispatch a held review.
+    adapter.snapshot = _id(41);
+    adapter.revision = 2;
+    adapter.objectives = [_draftText];
+    expect(await authorSave(selected, held, ['Old held review.']), ReviewedCurriculumAuthorOutcome.notSent);
+    expect(adapter.puts, 1);
+    adapter.snapshot = changedSnapshot;
+    adapter.revision = 3;
+    adapter.objectives = ['Compare shapes.'];
+    final next = await authorReview(selected);
+    expect(next.canRevise, isTrue);
+    expect(await authorSave(selected, next, ['Explain symmetry.']), ReviewedCurriculumAuthorOutcome.recorded);
+    expect(adapter.puts, 2);
+  });
+
+
+  test('nil draft identity or case-insensitive duplicate read-only text never permits publication', () async {
+    final adapter = _PublishAdapter();
+    await signIn(adapter);
+    final selected = await selection();
+    adapter.snapshot = '00000000-0000-0000-0000-000000000000';
+    final nil = await exactReview(selected);
+    expect(nil.objectives, [_draftText]);
+    expect(nil.canPublish, isFalse);
+    expect(await confirm(selected, nil), ReviewedCurriculumPublishOutcome.notSent);
+    adapter.snapshot = _id(41);
+    adapter.objectives = ['Compare shapes.', 'compare shapes.'];
+    final duplicates = await exactReview(selected);
+    expect(duplicates.objectives, adapter.objectives);
+    expect(duplicates.canPublish, isFalse);
+    expect(await confirm(selected, duplicates), ReviewedCurriculumPublishOutcome.notSent);
+    expect(adapter.sent, 0);
+  });
 
   testWidgets('staff draft is explicit, exact and read only', (tester) async {
     final adapter = _DraftAdapter();

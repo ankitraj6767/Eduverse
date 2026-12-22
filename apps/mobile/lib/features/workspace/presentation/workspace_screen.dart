@@ -152,6 +152,7 @@ part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
+part 'reviewed_withdrawal_view.dart';
 part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
 part 'private_graduation_release_view.dart';

@@ -20,6 +20,7 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
   ConferenceLane? _lane;
   ConferenceChoice? _review;
   ConferenceChoice? _checking;
+  ConferenceChoice? _rescheduleSource;
   ({ConferenceCursor after, int page})? _reservationReturn;
   String? _reviewChildName;
   String? _message;
@@ -43,6 +44,8 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
         _error = null;
         _lane = ConferenceLane.reservations;
         _message = null;
+      } else if (_rescheduleSource != null) {
+        _rescheduleSource = null;
       } else if (_checking != null) {
         _checking = null;
       } else if (_review != null) {
@@ -136,6 +139,11 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
     final review = _review;
     final lane = _lane;
     if (review != null && lane != null) return _reviewPage(review, lane);
+    final rescheduleSource = _rescheduleSource;
+    if (audience != null && rescheduleSource != null) {
+      return _GuardianConferenceRescheduleView(school: school, runtime: runtime,
+          access: audience.access, child: audience.child, source: rescheduleSource, close: _back);
+    }
     final checking = _checking;
     if (audience != null && checking != null) {
       return _reservationStatus(audience, checking);
@@ -213,7 +221,8 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
               );
             }
             final choice = data.choices[index - 3];
-            final reviewAction = slot || choice.canCancel
+            final blocked = runtime.directory.guardianConferenceMoveBlocksAction(school,audience.child,choice);
+            final reviewAction = !blocked && (slot || choice.canCancel)
                 ? OutlinedButton(
                     onPressed: () => setState(() {
                       _message = null;
@@ -228,7 +237,7 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
             return _ConferenceScheduleCard(
               choice.schedule,
               action: slot
-                  ? reviewAction
+                  ? (blocked ? const Text('An earlier reschedule is unresolved for this exact slot.') : reviewAction)
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -242,6 +251,14 @@ class _GuardianConferenceViewState extends State<_GuardianConferenceView> {
                                 : (after: after, page: page);
                           }),
                           child: const Text('Check reservation'),
+                        ),
+                        if (blocked) const Text('An earlier reschedule is unresolved for this exact reservation.'),
+                        if (!blocked && choice.canCancel) OutlinedButton(
+                          onPressed: () => setState(() {
+                            _message = null;
+                            _rescheduleSource = choice;
+                          }),
+                          child: const Text('Review reschedule'),
                         ),
                         ?reviewAction,
                       ],
@@ -508,5 +525,161 @@ class _ConferenceScheduleCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _GuardianConferenceRescheduleView extends StatefulWidget {
+  const _GuardianConferenceRescheduleView({required this.school,required this.runtime,
+      required this.access,required this.child,required this.source,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final GuardianConferenceAccess access;
+  final ConferenceChild child;
+  final ConferenceChoice source;
+  final VoidCallback close;
+  @override
+  State<_GuardianConferenceRescheduleView> createState()=>_GuardianConferenceRescheduleViewState();
+}
+
+class _GuardianConferenceRescheduleViewState extends State<_GuardianConferenceRescheduleView> {
+  late final _school=widget.school;
+  late final _runtime=widget.runtime;
+  late final _access=widget.access;
+  late final _child=widget.child;
+  late final _source=widget.source;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation,_epoch=_session.protectedReadEpoch;
+  ConferenceChoice? _target;
+  ReviewedConferenceMove? _review;
+  ReviewedConferenceMoveResult? _result;
+  CancelToken? _pending;
+  bool _failed=false;
+  bool get _current=>mounted&&identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+    identical(widget.access,_access)&&identical(widget.child,_child)&&identical(widget.source,_source)&&
+    _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended&&
+    _session.generation==_generation&&_session.protectedReadEpoch==_epoch;
+
+  @override
+  void initState(){
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+  void _clear(){
+    _pending?.cancel();_pending=null;_review?.forget();_review=null;_target=null;_result=null;_failed=false;
+  }
+  void _privacyChanged(){if(mounted&&!_current)setState(_clear);}
+  @override
+  void didUpdateWidget(covariant _GuardianConferenceRescheduleView oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_current)_clear();
+  }
+  @override
+  void dispose(){
+    _session.removeListener(_privacyChanged);_clear();super.dispose();
+  }
+  bool _accept(CancelToken request)=>_current&&identical(_pending,request)&&!request.isCancelled;
+
+  Future<void> _prepare(ConferenceChoice target)async{
+    if(!_current||_pending!=null||_review!=null||_result!=null)return;
+    final request=CancelToken();
+    setState((){_target=target;_pending=request;_failed=false;});
+    ReviewedConferenceMove? review;
+    try{
+      review=await _runtime.directory.prepareGuardianConferenceMove(_school,_access,_child,_source,target,cancel:request);
+    }catch(_){/* Unverified native review never exposes confirmation. */}
+    if(!_accept(request)){review?.forget();return;}
+    setState((){_pending=null;_review=review;_failed=review==null;});
+  }
+  Future<void> _confirm()async{
+    final review=_review;
+    if(!_current||_pending!=null||_result!=null||review==null||!review.canConfirm)return;
+    final request=CancelToken();
+    setState(()=>_pending=request);
+    final result=await _runtime.directory.applyReviewedGuardianConferenceMove(_school,review,cancel:request);
+    if(!_accept(request))return;
+    setState((){_pending=null;_result=result;});
+  }
+  Future<void> _recover()async{
+    final review=_review;
+    if(!_current||_pending!=null||review==null||_result?.outcome!=ReviewedConferenceMoveOutcome.uncertain)return;
+    final request=CancelToken();
+    setState(()=>_pending=request);
+    final result=await _runtime.directory.checkReviewedGuardianConferenceMove(_school,review,cancel:request);
+    if(!_accept(request))return;
+    setState((){_pending=null;_result=result;});
+  }
+
+  @override
+  Widget build(BuildContext context){
+    if(!_current)return const SizedBox.shrink();
+    if(_target==null){
+      return _WorkspacePager<ConferencePage,ConferenceCursor>(
+        load:(after,cancel)=>_runtime.directory.guardianConferencePage(_school,_access,_child,
+            ConferenceLane.slots,after:after,cancel:cancel),
+        signOut:_session.signOut,errorTitle:'Replacement conference slots could not be verified',
+        content:(data,page,first,next)=>_List(
+          count:data.choices.length+5,
+          item:(_,index){
+            if(index==0)return _Heading('Choose a replacement slot',_school.displayName);
+            if(index==1)return _ConferenceScheduleCard(_source.schedule);
+            if(index==2){
+              return const Text('Choose only a slot opened for this linked child. '
+                  'The school rechecks the same class, academic year and facilitator before any move.');
+            }
+            if(index==3)return _WorkspacePageStart(page:page,first:first,label:'Refresh replacement slots');
+            if(index==data.choices.length+4){
+              return _WorkspacePageEnd(page:page,
+                  empty:data.choices.isEmpty?'No available replacement slots were listed.':null,
+                  onNext:data.next==null?null:()=>next(data.next!));
+            }
+            final target=data.choices[index-4];
+            final blocked=_runtime.directory.guardianConferenceMoveBlocksAction(_school,_child,target);
+            return _ConferenceScheduleCard(target.schedule,action:blocked
+                ? const Text('An earlier reschedule is unresolved for this exact slot.')
+                : OutlinedButton(onPressed:()=>_prepare(target),child:const Text('Review this replacement slot')));
+          },
+        ),
+      );
+    }
+    final review=_review,result=_result;
+    final sourceSchedule=review?.sourceSchedule,targetSchedule=review?.targetSchedule;
+    final alreadyRecorded=review?.recorded==true;
+    final cancelled=result?.destinationCancelled??review?.destinationCancelled;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      _Heading('Exact conference reschedule review',_school.displayName),
+      if(_pending!=null)const LinearProgressIndicator(semanticsLabel:'Checking exact reschedule')
+      else if(result!=null) ...[
+        Semantics(liveRegion:true,child:Text(switch(result.outcome){
+          ReviewedConferenceMoveOutcome.recorded=>'Exact conference reschedule receipt recorded and matching historical marker observed.',
+          ReviewedConferenceMoveOutcome.observed=>'Matching historical reschedule marker found. This does not establish which submission created it.',
+          ReviewedConferenceMoveOutcome.notSent=>'No reschedule request was sent. Return to reservations and review current availability.',
+          ReviewedConferenceMoveOutcome.uncertain=>'The reschedule could not be confirmed. It may have committed. Do not resend; check only recorded evidence.',
+        })),
+        if(result.outcome==ReviewedConferenceMoveOutcome.uncertain)
+          OutlinedButton(onPressed:_recover,child:const Text('Check recorded reschedule only')),
+      ]else if(_failed) ...[
+        const Text('The exact source and replacement could not be verified. No confirmation is offered.'),
+        OutlinedButton(onPressed:()=>setState(_clear),child:const Text('Choose another replacement')),
+      ]else if(review!=null&&sourceSchedule!=null&&targetSchedule!=null) ...[
+        const Text('Original recorded schedule'),
+        _ConferenceScheduleCard(sourceSchedule),
+        const Text('Exact replacement schedule'),
+        _ConferenceScheduleCard(targetSchedule),
+        if(alreadyRecorded)
+          const Text('Matching historical reschedule marker already exists. No new request is offered.')
+        else if(review.canConfirm) ...[
+          const Text('Confirm only this exact replacement. The school atomically records the original cancellation and new reservation or neither. '
+              'No calendar or notification delivery is implied.'),
+          FilledButton(onPressed:_confirm,child:const Text('Confirm this exact conference reschedule')),
+          OutlinedButton(onPressed:()=>setState(_clear),child:const Text('Choose another replacement')),
+        ]else
+          const Text('No reschedule confirmation is offered. Check current reservations; do not resend.'),
+      ],
+      if(cancelled!=null)Text(cancelled?'The recorded destination has a cancellation marker.':
+          'No cancellation marker was reported for the recorded destination in this read.'),
+      if(alreadyRecorded||cancelled!=null)
+        const Text('Historical recorded evidence is not proof of a current or upcoming appointment.'),
+      OutlinedButton(onPressed:widget.close,child:const Text('Back to reservations')),
+    ]);
   }
 }

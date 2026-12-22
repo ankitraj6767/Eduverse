@@ -61,6 +61,13 @@ class _StudentPlacementsView extends StatelessWidget {
                   student: student,
                   runtime: runtime,
                 ),
+              if (school.canDraftReviewedWithdrawal || school.canApproveReviewedWithdrawal)
+                _WithdrawalReviewEntry(
+                  key: ObjectKey(student),
+                  school: school,
+                  student: student,
+                  runtime: runtime,
+                ),
               const Text(
                 'School academic years, newest first. Up to 100 recorded placements. The year dates are not enrollment periods.',
               ),
@@ -107,6 +114,14 @@ class _StudentPlacementsView extends StatelessWidget {
                   OutlinedButton(
                     onPressed: () => open(placement),
                     child: const Text('Review rollover for this placement'),
+                  ),
+                if (school.canDraftReviewedWithdrawal || school.canApproveReviewedWithdrawal)
+                  _WithdrawalReviewEntry(
+                    key: ValueKey(('withdrawal', placement)),
+                    school: school,
+                    student: student,
+                    placement: placement,
+                    runtime: runtime,
                   ),
                 if (school.canReviewPrivateGraduationDraft)
                   _PrivateGraduationDraftAction(

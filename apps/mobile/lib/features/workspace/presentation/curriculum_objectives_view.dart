@@ -22,12 +22,14 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
   CurriculumSubject? _subject;
   CurriculumSelection? _selection;
   bool _draft = false;
+  bool _author = false;
 
   bool _back() {
     if (_selection != null) {
       setState(() {
         _selection = null;
         _draft = false;
+        _author = false;
       });
     } else if (_subject != null) {
       setState(() => _subject = null);
@@ -56,6 +58,10 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     final runtime = widget.runtime;
     final directory = runtime.directory;
     if (_selection case final selection?) {
+      if (_author) {
+        return _CurriculumAuthorView(school: school, runtime: runtime,
+            selection: selection, close: _back);
+      }
       if (_draft) return _draftReview(selection);
       return _published(selection);
     }
@@ -66,7 +72,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     if (course != null && term != null && subject != null) {
       final selected = CurriculumSelection.review(course, term, subject);
       return _List(
-        count: school.canReviewCurriculumDraft ? 6 : 5,
+        count: school.canAuthorCurriculumDraft ? 7 : school.canReviewCurriculumDraft ? 6 : 5,
         item: (_, index) => switch (index) {
           0 => _Heading('Review curriculum selection', school.displayName),
           1 => _contextCard(course, term, subject),
@@ -85,6 +91,13 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
                     _selection = selected;
                   }),
             child: const Text('Review exact staff draft'),
+          ),
+          5 when school.canAuthorCurriculumDraft => OutlinedButton(
+            onPressed: selected == null ? null : () => setState(() {
+              _author = true;
+              _selection = selected;
+            }),
+            child: const Text('Author exact curriculum draft'),
           ),
           _ => OutlinedButton(
             onPressed: _back,
@@ -233,7 +246,7 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
         signOut: widget.runtime.session.signOut,
         errorTitle: 'A staff draft could not be verified',
         content: (draft, page, first, _) => _List(
-          count: 4 + draft.objectives.length,
+          count: 4 + draft.objectives.length + (draft.canPublish || draft.publishAttempted ? 1 : 0),
           item: (_, index) => switch (index) {
             0 => _Heading('Staff curriculum draft', widget.school.displayName),
             1 => _contextCard(
@@ -244,13 +257,20 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
             2 => Text(
               draft.matchesPublished
                   ? 'This draft matches the currently published snapshot.'
-                  : 'This draft is not the currently published snapshot.',
+                  : draft.canPublish
+                    ? 'At review, this draft was not the currently published snapshot.'
+                    : 'This draft is not the currently published snapshot.',
             ),
             3 => _WorkspacePageStart(
               page: page,
               first: first,
               label: 'Refresh staff draft',
             ),
+            _ when draft.publishAttempted && index == 4 + draft.objectives.length =>
+              const Text('A publication request was already attempted in this account session. Inspect the reviewed pointer; no resend is offered.'),
+            _ when draft.canPublish && index == 4 + draft.objectives.length =>
+              _CurriculumPublishControl(key: ObjectKey(draft), school: widget.school,
+                  runtime: widget.runtime, selection: selection, draft: draft),
             _ => Card(
               child: ListTile(
                 title: Text('${index - 3}. ${draft.objectives[index - 4]}'),
@@ -259,4 +279,267 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
           },
         ),
       );
+}
+
+class _CurriculumPublishControl extends StatefulWidget {
+  const _CurriculumPublishControl({super.key, required this.school,
+      required this.runtime, required this.selection, required this.draft});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final CurriculumSelection selection;
+  final CurriculumDraftReview draft;
+
+  @override
+  State<_CurriculumPublishControl> createState() => _CurriculumPublishControlState();
+}
+
+class _CurriculumPublishControlState extends State<_CurriculumPublishControl> {
+  late final _school = widget.school;
+  late final _selection = widget.selection;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _pending;
+  ReviewedCurriculumPublishOutcome? _outcome;
+  bool _confirmation = false;
+
+  bool get _current => mounted && identical(widget.school, _school) &&
+      identical(widget.selection, _selection) && identical(widget.runtime, _runtime) &&
+      _school.canPublishCurriculumDraft &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _generation == _session.generation && _epoch == _session.protectedReadEpoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _outcome = null;
+    _confirmation = false;
+  }
+
+  void _privacyChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CurriculumPublishControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _clear();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    if (!_current || !_confirmation || _pending != null || _outcome != null) return;
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final result = await widget.runtime.directory.publishReviewedCurriculumDraft(
+        widget.school, widget.selection, widget.draft, cancel: request);
+    if (!_current || !identical(request, _pending) || request.isCancelled) return;
+    setState(() {
+      _pending = null;
+      _outcome = result;
+      _confirmation = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final outcome = _outcome;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking exact publication')
+      else if (outcome != null)
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          ReviewedCurriculumPublishOutcome.recorded =>
+            'Exact curriculum snapshot publication recorded and matching published pointer observed.',
+          ReviewedCurriculumPublishOutcome.notSent =>
+            'No publish request was sent. Refresh the exact draft before further review.',
+          ReviewedCurriculumPublishOutcome.uncertain =>
+            'Publication could not be confirmed. The request may have committed. '
+            'Refresh the exact staff draft to inspect the recorded pointer. Do not resend.',
+        }))
+      else if (_confirmation) ...[
+        const Text('Confirm publication of the exact objectives shown above for this selected '
+            'school, academic year, term, class and subject. The server rechecks the reviewer '
+            'and the draft revision. This does not establish delivery or learner progress.'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm publish this exact draft')),
+        OutlinedButton(onPressed: () => setState(() => _confirmation = false),
+            child: const Text('Keep reviewing draft')),
+      ] else
+        OutlinedButton(onPressed: () => setState(() => _confirmation = true),
+            child: const Text('Review exact curriculum publication')),
+    ]);
+  }
+}
+
+class _CurriculumAuthorView extends StatefulWidget {
+  const _CurriculumAuthorView({required this.school, required this.runtime,
+      required this.selection, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final CurriculumSelection selection;
+  final VoidCallback close;
+  @override
+  State<_CurriculumAuthorView> createState() => _CurriculumAuthorViewState();
+}
+
+class _CurriculumAuthorViewState extends State<_CurriculumAuthorView> {
+  final _editor = TextEditingController();
+  late final _school = widget.school;
+  late final _selection = widget.selection;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _pending;
+  ReviewedCurriculumAuthorDraft? _review;
+  List<String>? _confirmed;
+  ReviewedCurriculumAuthorOutcome? _outcome;
+  bool _failed = false, _invalidText = false;
+
+  bool get _current => mounted && identical(widget.school, _school) &&
+      identical(widget.selection, _selection) && identical(widget.runtime, _runtime) &&
+      _school.canAuthorCurriculumDraft &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+  void _clear() {
+    _pending?.cancel();
+    _pending = null;
+    _review = null;
+    _confirmed = null;
+    _outcome = null;
+    _failed = false;
+    _invalidText = false;
+    _editor.clear();
+  }
+  void _privacyChanged() {
+    if (mounted && !_current) setState(_clear);
+  }
+  @override
+  void didUpdateWidget(covariant _CurriculumAuthorView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _clear();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _clear();
+    _editor.dispose();
+    super.dispose();
+  }
+  Future<void> _reviewDraft() async {
+    if (!_current || _pending != null) return;
+    final request = CancelToken();
+    setState(() {
+      _clear();
+      _pending = request;
+    });
+    ReviewedCurriculumAuthorDraft? review;
+    try {
+      review = await widget.runtime.directory.reviewCurriculumAuthorDraft(widget.school,
+          widget.selection, cancel: request);
+    } catch (_) {
+      // Missing or malformed evidence never authorizes an edit.
+    }
+    if (!_current || !identical(request, _pending) || request.isCancelled) return;
+    setState(() {
+      _pending = null;
+      _review = review;
+      _failed = review == null;
+      _editor.text = review?.objectives.join('\n') ?? '';
+    });
+  }
+  void _reviewText() {
+    if (!_current || _pending != null || _review?.canRevise != true) return;
+    final input = reviewedCurriculumAuthorText(_editor.text.split('\n'));
+    setState(() {
+      _confirmed = input;
+      _invalidText = input == null;
+    });
+  }
+  Future<void> _save() async {
+    final review = _review, confirmed = _confirmed;
+    if (!_current || _pending != null || review == null || confirmed == null) return;
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final result = await widget.runtime.directory.saveReviewedCurriculumAuthorDraft(
+        widget.school, widget.selection, review, confirmed, cancel: request);
+    if (!_current || !identical(request, _pending) || request.isCancelled) return;
+    setState(() {
+      _clear();
+      _outcome = result;
+    });
+  }
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final review = _review, confirmed = _confirmed, outcome = _outcome;
+    final selection = widget.selection;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      _Heading('Author exact curriculum draft', widget.school.displayName),
+      Text('${selection.year.label} · ${selection.term.label}'),
+      Text('${selection.course.label} · ${selection.course.section} · ${selection.subject.label} · ${selection.subject.code}'),
+      const Text('Neutral planning objectives only. Never include names or personal details. '
+          'This writes a new immutable private draft, does not publish it, and does not establish allocation or progress. '
+          'Publication requires a different authorized reviewer. The server applies NFC text normalization.'),
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking exact curriculum draft')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          ReviewedCurriculumAuthorOutcome.recorded =>
+            'Exact draft revision recorded and matching current private draft observed. Published pointer unchanged.',
+          ReviewedCurriculumAuthorOutcome.notSent => 'No draft request sent. Review the current exact draft again.',
+          ReviewedCurriculumAuthorOutcome.uncertain =>
+            'Draft save could not be confirmed. It may have committed. Inspect the exact private draft; do not resend.',
+        })),
+        OutlinedButton(onPressed: _reviewDraft, child: const Text('Check current exact draft')),
+      ] else if (review == null) ...[
+        if (_failed)
+          const Text('The current exact draft could not be verified. No author action is offered.'),
+        OutlinedButton(onPressed: _reviewDraft, child: const Text('Check current exact draft')),
+      ] else if (!review.canRevise) ...[
+        Text(review.attempted
+            ? 'A draft or publication request was already attempted for this exact selection. Inspect the recorded draft; no resend is offered.'
+            : 'This draft revision cannot be advanced.'),
+        for (final objective in review.objectives) Text(objective),
+      ] else if (confirmed != null) ...[
+        Text(review.firstDraft ? 'Confirm first draft for this exact selection.' :
+            'Confirm replacement draft snapshot. Existing published pointer remains unchanged.'),
+        for (final objective in confirmed) Text(objective),
+        const Text('Only the exact confirmed ordered objectives are submitted. If canonical server readback differs, save will not be claimed as verified.'),
+        FilledButton(onPressed: _save, child: const Text('Confirm save exact private draft')),
+        OutlinedButton(onPressed: () => setState(() => _confirmed = null),
+            child: const Text('Keep editing')),
+      ] else ...[
+        Text(review.firstDraft ? 'No draft returned for this exact authorized selection. The server checks revision zero before creation.' :
+            'Existing exact draft reviewed. A new immutable draft revision replaces the draft pointer only.'),
+        TextField(controller: _editor, minLines: 4, maxLines: 12, maxLength: 5771,
+            decoration: const InputDecoration(labelText: 'One objective per line (1–12)')),
+        if (_invalidText)
+          const Text('Use 1–12 distinct plain objectives, up to 240 characters each, with no links, markup, controls or surrounding whitespace.'),
+        OutlinedButton(onPressed: _reviewText, child: const Text('Review exact author text')),
+      ],
+      OutlinedButton(onPressed: widget.close, child: const Text('Back to review selection')),
+    ]);
+  }
 }

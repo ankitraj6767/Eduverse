@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
@@ -74,6 +76,45 @@ Matcher issue(ConferenceActionIssue value) => throwsA(
   isA<ConferenceActionFailure>().having((row) => row.issue, 'issue', value),
 );
 
+
+final _movePath='${_reservations(1)}/${_reservationId(1)}/reschedule/${_slotId(2)}';
+Map<String,Object?> _moveTarget()=>{..._slot(2),'startsAt':'2028-02-29T04:00:00Z',
+  'endsAt':'2028-02-29T04:20:00Z','localStart':'09:30','localEnd':'09:50'};
+class _MoveAdapter extends DirectoryAdapter {
+  _MoveAdapter():super(_standard);
+  bool moved=false,lost=false,revoked=false,revokeAfterSend=false,foreignReceipt=false,cancelled=false;
+  int posts=0;
+  String fingerprint='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  Map<String,Object?> receipt({bool foreign=false})=>{
+    'originalBookingId':_reservationId(1),'destinationBookingId':_reservationId(2),
+    'source':_slot(1),'target':foreign?_slot(3):_moveTarget(),'destinationCancelled':cancelled,
+  };
+  @override
+  Future<ResponseBody> fetch(RequestOptions options,Stream<Uint8List>? data,Future<void>? cancel)async{
+    requests.add(options);
+    final path=options.path;
+    (int,Object?) result;
+    if(path==_movePath&&options.method=='POST'){
+      posts++;moved=true;
+      if(revokeAfterSend)revoked=true;
+      if(lost)throw DioException(requestOptions:options,type:DioExceptionType.connectionError);
+      result=(201,receipt(foreign:foreignReceipt));
+    }else if(path==_movePath){
+      result=(200,{'originalBookingId':_reservationId(1),'source':_slot(1),'target':_moveTarget(),
+        'fingerprint':fingerprint,'recordedReceipt':moved?receipt():null});
+    }else if(path==childrenPath&&revoked){
+      result=(200,[child(2)]);
+    }else if(path==_slots(1)){
+      result=(200,[_moveTarget()]);
+    }else{
+      result=_standard(options);
+    }
+    return ResponseBody.fromString(jsonEncode(result.$2),result.$1,headers:{
+      'content-type':['application/json'],'cache-control':['no-store'],
+    });
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -146,6 +187,136 @@ void main() {
     await tapList(tester, 'Linked child 1');
     await tapList(tester, lane);
   }
+
+
+  Future<(GuardianConferenceAccess,ConferenceChild,ConferenceChoice,ConferenceChoice)> exactMove(_MoveAdapter adapter)async{
+    final(access,chosen)=await authorized(adapter);
+    final source=(await directory.guardianConferencePage(school,access,chosen,ConferenceLane.reservations)).choices.single;
+    final target=(await directory.guardianConferencePage(school,access,chosen,ConferenceLane.slots)).choices.single;
+    return(access,chosen,source,target);
+  }
+
+  testWidgets('exact replacement selected, reviewed and confirmed once with historical marker', (tester)async{
+    final adapter=_MoveAdapter();
+    await open(tester,adapter);
+    await choose(tester,'My reservations');
+    await tapList(tester,'Review reschedule');
+    await tapList(tester,'Review this replacement slot');
+    expect(adapter.posts,0);
+    await tapList(tester,'Confirm this exact conference reschedule');
+    expect(adapter.posts,1);
+    expect(find.textContaining('matching historical marker observed'),findsOneWidget);
+    expect(find.textContaining('not proof of a current or upcoming appointment'),findsOneWidget);
+    final sent=adapter.requests.singleWhere((r)=>r.path==_movePath&&r.method=='POST');
+    final body=sent.data is String?jsonDecode(sent.data as String):sent.data;
+    expect(body,{'expectedFingerprint':adapter.fingerprint});
+    expect(sent.followRedirects,isFalse);
+    expect(adapter.requests.where((r)=>r.path==_movePath&&r.method=='GET'),hasLength(3));
+  });
+
+  test('lost move fences both linked existing actions until exact GET-only historical recovery',()async{
+    final adapter=_MoveAdapter();
+    final(access,chosen,source,target)=await exactMove(adapter);
+    final review=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    adapter.lost=true;
+    final result=await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken());
+    expect(result.outcome,ReviewedConferenceMoveOutcome.uncertain);
+    expect(adapter.posts,1);
+    expect(directory.guardianConferenceMoveBlocksAction(school,chosen,source),isTrue);
+    expect(directory.guardianConferenceMoveBlocksAction(school,chosen,target),isTrue);
+    for(final selection in [source,target]){
+      await expectLater(directory.applyGuardianConferenceAction(school,access,chosen,selection,cancel:CancelToken()),
+          issue(ConferenceActionIssue.notSent));
+    }
+    expect(adapter.requests.where((r)=>r.method!='GET'),hasLength(1));
+    final recovered=await directory.checkReviewedGuardianConferenceMove(school,review,cancel:CancelToken());
+    expect(recovered.outcome,ReviewedConferenceMoveOutcome.observed);
+    expect(directory.guardianConferenceMoveBlocksAction(school,chosen,source),isFalse);
+    expect(directory.guardianConferenceMoveBlocksAction(school,chosen,target),isFalse);
+    expect((await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.notSent);
+    expect(adapter.posts,1);
+  });
+
+  test('stale proof or linked child revoke stops replacement dispatch',()async{
+    final adapter=_MoveAdapter();
+    final(access,chosen,source,target)=await exactMove(adapter);
+    final review=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    adapter.fingerprint='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    expect((await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.notSent);
+    final fresh=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    adapter.revoked=true;
+    expect((await directory.applyReviewedGuardianConferenceMove(school,fresh,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.notSent);
+    expect(adapter.posts,0);
+  });
+
+  for(final revoke in [true,false]){
+    test('foreign marker or late link loss withholds successful move and resend: $revoke',()async{
+      final adapter=_MoveAdapter();
+      final(access,chosen,source,target)=await exactMove(adapter);
+      final review=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+      adapter.revokeAfterSend=revoke;adapter.foreignReceipt=!revoke;
+      expect((await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+          ReviewedConferenceMoveOutcome.uncertain);
+      expect(directory.guardianConferenceMoveBlocksAction(school,chosen,source),isTrue);
+      expect(adapter.posts,1);
+      if(revoke){
+        expect((await directory.checkReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+            ReviewedConferenceMoveOutcome.uncertain);
+      }
+      expect(adapter.posts,1);
+    });
+  }
+
+  test('historical cancelled destination marker never offers another reschedule write',()async{
+    final adapter=_MoveAdapter()..moved=true;
+    adapter.cancelled=true;
+    final(access,chosen,source,target)=await exactMove(adapter);
+    final review=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    expect(review.recorded,isTrue);
+    expect(review.destinationCancelled,isTrue);
+    expect(review.canConfirm,isFalse);
+    expect((await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.notSent);
+    expect(adapter.posts,0);
+  });
+
+
+  test('stale held move cannot send after a different reviewed move verified in same account scope',()async{
+    final adapter=_MoveAdapter();
+    final(access,chosen,source,target)=await exactMove(adapter);
+    final first=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    final held=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    expect((await directory.applyReviewedGuardianConferenceMove(school,first,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.recorded);
+    adapter.moved=false; // synthetic stale old marker response
+    expect((await directory.applyReviewedGuardianConferenceMove(school,held,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.notSent);
+    expect(adapter.posts,1);
+  });
+
+  test('foreground relock retains opaque same-account unresolved source and target fence',()async{
+    final adapter=_MoveAdapter();
+    final(access,chosen,source,target)=await exactMove(adapter);
+    final review=await directory.prepareGuardianConferenceMove(school,access,chosen,source,target,cancel:CancelToken());
+    adapter.lost=true;
+    expect((await directory.applyReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.uncertain);
+    final epoch=session.suspendProtectedReads();
+    review.forget();
+    await session.resumeProtectedReads(epoch,revalidate:false);
+    final newAccess=await directory.conferenceAccess(school);
+    final newChild=(await directory.conferenceChildren(school,newAccess)).children.first;
+    final newSource=(await directory.guardianConferencePage(school,newAccess,newChild,ConferenceLane.reservations)).choices.single;
+    final newTarget=(await directory.guardianConferencePage(school,newAccess,newChild,ConferenceLane.slots)).choices.single;
+    expect(directory.guardianConferenceMoveBlocksAction(school,newChild,newSource),isTrue);
+    expect(directory.guardianConferenceMoveBlocksAction(school,newChild,newTarget),isTrue);
+    expect((await directory.checkReviewedGuardianConferenceMove(school,review,cancel:CancelToken())).outcome,
+        ReviewedConferenceMoveOutcome.uncertain);
+    expect(adapter.posts,1);
+  });
 
   test(
     'school date, local clock and opaque exact slot cursor come from server',
