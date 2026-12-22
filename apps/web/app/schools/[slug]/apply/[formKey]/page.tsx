@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { ApiError } from '../../../../../lib/api';
+import { ApiError, schoolBrand } from '../../../../../lib/api';
 import { hasOtherPublishedForms, IncompletePublishedApplicationForm, privateReceipt, publishedForm, publishedSchoolForApplicationRetry } from '../../../../../lib/applicant-api';
 import { getApplicantCancellation } from '../../../../../lib/applicant-cancellation-api';
 import { applicantCancellationPath } from '../../../../../lib/applicant-cancellation-contracts';
 import { RevalidatePrivatePage } from '../../../../workspace/[schoolId]/my-report-cards/print-controls';
 import { applicantReceiptCheckPath, formRoute, SCHOOL_ADMISSION_LIST_ID, verifiedApplicantStatusPath } from '../../../../../lib/applicant-contracts';
+import { publicHomepageLanguage } from '../../../../../lib/public-school-language';
 import { sessionToken } from '../../../../../lib/auth';
 import { EduverseMark } from '../../../../mark';
 import { ApplicantForm } from './form';
@@ -99,6 +100,15 @@ export default async function PublicApplicationPage({params,searchParams}: {
   if (published.kind==='unavailable'&&!receipt&&receiptRead?.kind!=='unavailable'&&!checkFormAgain&&!signInAfterPublicOutage)
     throw published.error;
   const form=published.kind==='loaded'?published.form:null;
+  // Branding is optional display context for the anonymous published form only.
+  // It never decides availability or changes the verified application target.
+  const brand = !token && form ? await schoolBrand(slug).catch(() => null) : null;
+  const publicLanguage = !token && form
+    ? publicHomepageLanguage(brand?.slug === slug ? brand.locale : 'en', query.language)
+    : null;
+  const publicCopy = publicLanguage?.copy;
+  const authoredLang = publicLanguage?.canSwitch ? '' : undefined;
+  const home = '/schools/' + slug + (publicLanguage?.englishOverride ? '?language=en' : '');
   // Anonymous discovery is separate from any signed-in receipt or sign-in recovery.
   const otherForms = !token && published.kind === 'loaded' && !form
     ? await hasOtherPublishedForms(slug,formKey) : false;
@@ -110,14 +120,14 @@ export default async function PublicApplicationPage({params,searchParams}: {
   const statusUrl=applicantCancellationPath({slug,formKey});
   const privateStatusUrl=verifiedApplicantStatusPath({slug,formKey});
   const signIn='/auth/login?'+new URLSearchParams({applySchool:slug,applyForm:formKey});
-  return <div className="page-shell">
+  return <div className="page-shell" lang={publicCopy?.lang}>
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
       {token&&<form action="/auth/logout" method="post"><button className="button secondary" type="submit">Sign out</button></form>}
     </header>
     <main id="content" tabIndex={-1} className="workspace-main">
-      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={'/schools/'+slug}>School home</Link></nav>
-      <p className="eyebrow">Admissions</p>
-      <h1>{form?.title ?? (receipt?'Your school application':'School application')}</h1>
+      <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={home}>{publicCopy?.applicationHome ?? 'School home'}</Link></nav>
+      <p className="eyebrow">{publicCopy?.sections.ADMISSIONS ?? 'Admissions'}</p>
+      <h1 lang={authoredLang}>{form?.title ?? (receipt?'Your school application':'School application')}</h1>
       {receipt?<section className="panel" aria-labelledby="submission-status">
         <RevalidatePrivatePage/>
         <h2 id="submission-status">Application status</h2>
@@ -149,15 +159,15 @@ export default async function PublicApplicationPage({params,searchParams}: {
         <a className="button secondary" href={'/schools/'+slug+'/apply/'+formKey}>Check the form again</a>
       </section>:<section className="panel">
         {signInAfterPublicOutage?<p className="lead">We couldn’t check whether this form is accepting applications.</p>
-          :form?<p className="lead">{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
+          :form?<p className="lead" lang={authoredLang}>{form.guidance}</p>:<p className="lead">This form is not currently accepting applications.{!signInAgain&&' If you already applied, sign in with the same account to check your status.'}</p>}
         {otherForms&&<p><a className="text-link" href={'/schools/'+slug+'#'+SCHOOL_ADMISSION_LIST_ID}>Browse open applications</a></p>}
-        <p><a className="text-link" href={privateStatusUrl}>Check verified status only</a></p>
+        <p><a className="text-link" href={privateStatusUrl}>{publicCopy?.applicationVerifiedStatus ?? 'Check verified status only'}</a></p>
         {signInAgain&&<p role="status">We couldn’t check your application status. Sign in again. If you already applied, use the same account.</p>}
         {form&&token&&!signInAgain?<><p>Enter only the information requested. Do not upload or share identity documents on this page.</p>
           <ApplicantForm slug={slug} formKey={formKey} questions={form.questions} /></>:null}
         <form action={signIn} method="post">
           <button className={token?'button secondary':'button'} type="submit">
-            {signInAgain?'Sign in again to check application status':form&&!token?'Sign in to apply':token?'Sign in again with a verified email':'Sign in to check application status'}
+            {signInAgain?'Sign in again to check application status':form&&!token?(publicCopy?.applicationSignIn ?? 'Sign in to apply'):token?'Sign in again with a verified email':'Sign in to check application status'}
           </button>
         </form>
       </section>}

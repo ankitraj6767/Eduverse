@@ -107,3 +107,12 @@ preserving the source and previous records), unchanged manual behavior,
 different-tenant independent locks, and denied wrong class/school and
 read-only actor. This is a design gate, not implementation or Scenario I
 completion.
+
+**Implemented catalogue boundary only.** Academic year and class creation
+share one exclusive transaction lock per school, with existing permission
+checked again after waiting. These are the only current application year/class
+writers. The matching shared primitive requires an active READ COMMITTED
+transaction; a future consumer must read fresh state in a subsequent statement
+and hold the guard through its work. It does not protect external SQL,
+permissions, school time, or learner placement, and it does not change the
+current repeatable-read preview or manual promotion. No reviewed apply exists.

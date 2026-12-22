@@ -25,6 +25,9 @@ const english = {
   formCode: (code: string) => ' (form code ' + code + ')',
   catalogue: 'Browse all published forms',
   catalogueTitle: 'Published admission forms',
+  applicationHome: 'School home',
+  applicationSignIn: 'Sign in to apply',
+  applicationVerifiedStatus: 'Check verified status only',
   backHome: 'Back to school home',
   catalogueUnverified: 'This page of published forms could not be verified.',
   catalogueRetry: 'Retry this page',
@@ -58,6 +61,9 @@ const hindi: typeof english = {
   formCode: (code) => ' (फ़ॉर्म कोड ' + code + ')',
   catalogue: 'सभी प्रकाशित फ़ॉर्म देखें',
   catalogueTitle: 'प्रकाशित प्रवेश फ़ॉर्म',
+  applicationHome: 'स्कूल का मुखपृष्ठ',
+  applicationSignIn: 'आवेदन करने के लिए साइन इन करें',
+  applicationVerifiedStatus: 'केवल सत्यापित स्थिति देखें',
   backHome: 'स्कूल के मुखपृष्ठ पर लौटें',
   catalogueUnverified: 'प्रकाशित फ़ॉर्म के इस पृष्ठ की पुष्टि नहीं हो सकी।',
   catalogueRetry: 'इस पृष्ठ को फिर से लोड करें',
@@ -71,7 +77,7 @@ export function publicSchoolCopy(locale = 'en'): PublicSchoolCopy {
   return locale.split('-')[0]?.toLowerCase() === 'hi' ? hindi : english;
 }
 
-// Only the published Hindi configuration offers a homepage alternative.
+// Only the published Hindi configuration offers a public language alternative.
 export function publicHomepageLanguage(locale: string, requested: string | string[] | undefined) {
   const defaultCopy = publicSchoolCopy(locale);
   const canSwitch = defaultCopy.lang === 'hi';

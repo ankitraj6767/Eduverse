@@ -56,7 +56,7 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogue
   const showCodes = new Set(names).size < names.length;
   return <><ul id={SCHOOL_ADMISSION_LIST_ID} className={styles.applications} aria-label={copy.open} role="list" tabIndex={-1}>
     {[...exactForms.values()].map(({formKey, title}) => <li key={formKey}>
-      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{authoredLang !== undefined ? <span lang={authoredLang}>{title}</span> : title}{showCodes ? copy.formCode(formKey) : null}</a>
+      <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey) + (englishOverride ? '?language=en' : '')}>{authoredLang !== undefined ? <span lang={authoredLang}>{title}</span> : title}{showCodes ? copy.formCode(formKey) : null}</a>
     </li>)}
   </ul>{forms.length === 100 && showCatalogueLink &&
     <p><a className="text-link" href={'/schools/' + school.data + '/admission-forms' + (englishOverride ? '?language=en' : '')}>{copy.catalogue}</a></p>}</>;

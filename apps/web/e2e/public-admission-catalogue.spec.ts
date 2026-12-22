@@ -115,7 +115,7 @@ test('Hindi catalogue localizes chrome and keeps explicit English within one sch
     await expect(retry).toHaveAttribute('href',later);
     await configure(false);
     await retry.click();
-    await expect(page.getByRole('link',{name:'Fictional public form 101',exact:true})).toHaveAttribute('href',home+'/apply/form-101');
+    await expect(page.getByRole('link',{name:'Fictional public form 101',exact:true})).toHaveAttribute('href',home+'/apply/form-101?language=en');
     await expect(page.getByRole('link',{name:'First page of published forms',exact:true})).toHaveAttribute('href',listing+'?language=en');
     const seen = (await (await request.get(hindiFixture)).json()) as {query:string;credential:boolean}[];
     expect(seen.length).toBeGreaterThan(0);
@@ -131,4 +131,71 @@ test('Hindi catalogue localizes chrome and keeps explicit English within one sch
     await expect(page.getByRole('link',{name:'Back to school home',exact:true})).toHaveAttribute('href',school);
     await expect(page.getByRole('link',{name:'Next page of published forms',exact:true})).toHaveAttribute('href',second);
   } finally { await configure(false,true); }
+});
+
+test('anonymous published form chrome uses only verified same-school locale', async ({page,request}) => {
+  test.setTimeout(220_000);
+  const home = '/schools/catalogue-keyset-hi';
+  const form = home+'/apply/form-101';
+  const hindiFixture = fixture.replace('scope=keyset','scope=keyset-hi');
+  const configure = async(brandMode:string,reset=false) => {
+    expect((await request.post(hindiFixture,{data:{fail:false,reset,brandMode}})).ok()).toBe(true);
+  };
+  const heading = page.getByRole('heading',{name:'Fictional public form 101',exact:true});
+  const guidance = page.getByText('Guidance for the exact later application.',{exact:true});
+  const shell = page.locator('.page-shell');
+  const official = 'Fictional public form 101';
+  const rawSignIn = '/auth/login?applySchool=catalogue-keyset-hi&applyForm=form-101';
+  const signIn = (name:string)=>page.locator('form').filter({has:page.getByRole('button',{name,exact:true})});
+  const hindiSignIn = 'आवेदन करने के लिए साइन इन करें';
+  const englishSignIn = 'Sign in to apply';
+
+  await configure('exact',true);
+  try {
+    expect((await page.goto(form))?.status()).toBe(200);
+    await expect(shell).toHaveAttribute('lang','hi');
+    await expect(heading).toHaveText(official);
+    await expect(heading).toHaveAttribute('lang','');
+    await expect(guidance).toHaveAttribute('lang','');
+    await expect(page.getByRole('link',{name:'स्कूल का मुखपृष्ठ',exact:true})).toHaveAttribute('href',home);
+    await expect(signIn(hindiSignIn)).toHaveAttribute('action',rawSignIn);
+    const status = page.getByRole('link',{name:'केवल सत्यापित स्थिति देखें',exact:true});
+    const statusHref = form+'/status';
+    await expect(status).toHaveAttribute('href',statusHref);
+    await expect(page.locator('main input, main select, main textarea')).toHaveCount(0);
+
+    await page.goto(home+'/admission-forms?after=form-100&language=en');
+    const exact = page.getByRole('link',{name:official,exact:true});
+    await expect(exact).toHaveAttribute('href',form+'?language=en');
+    await exact.click();
+    await expect(page).toHaveURL(form+'?language=en');
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(heading).toHaveAttribute('lang','');
+    await expect(guidance).toBeVisible();
+    await expect(page.getByRole('link',{name:'School home',exact:true})).toHaveAttribute('href',home+'?language=en');
+    await expect(page.getByRole('link',{name:'Check verified status only',exact:true})).toHaveAttribute('href',statusHref);
+    await expect(signIn(englishSignIn)).toHaveAttribute('action',rawSignIn);
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content',/noindex.*nofollow/);
+
+    for (const query of ['language=en&language=en','language=unknown']) {
+      await page.goto(form+'?'+query);
+      await expect(shell).toHaveAttribute('lang','hi');
+    }
+    for(const mode of ['foreign','unavailable']) {
+      await configure(mode);
+      expect((await page.goto(form+'?language=en'))?.status()).toBe(200);
+      await expect(shell).toHaveAttribute('lang','en');
+      await expect(guidance).toBeVisible();
+      await expect(page.getByRole('link',{name:'School home',exact:true})).toHaveAttribute('href',home);
+      await expect(signIn(englishSignIn)).toHaveAttribute('action',rawSignIn);
+    }
+    const seen = (await (await request.get(hindiFixture)).json()) as {resource:string;query:string;credential:boolean}[];
+    expect(seen.some(({resource})=>resource==='/admission-forms/form-101')).toBe(true);
+    expect(seen.every(({query,credential})=>!query.includes('language')&&!credential)).toBe(true);
+
+    await page.goto(detail+'?language=en');
+    await expect(shell).toHaveAttribute('lang','en');
+    await expect(page.getByRole('link',{name:'School home',exact:true})).toHaveAttribute('href',school);
+    await expect(signIn(englishSignIn)).toHaveAttribute('action','/auth/login?applySchool=catalogue-keyset&applyForm=form-101');
+  } finally {await configure('exact',true);}
 });

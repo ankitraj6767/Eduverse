@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -91,7 +92,7 @@ class AcademicService {
             """).param("school",school).query(AcademicYear.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AcademicYear addYear(String actor,UUID school,NewYear body) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
@@ -101,6 +102,8 @@ class AcademicService {
         if (body.startsOn().getYear()<1900 || body.endsOn().getYear()>9999) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Academic year dates are outside the supported range");
         }
+        AcademicCatalogueLock.writer(db,school);
+        schools.require(actor,school,"academics.manage");
         var year=new AcademicYear(UUID.randomUUID(),body.label().strip(),body.startsOn(),body.endsOn());
         db.sql("""
             insert into academic_year(school_id,id,label,starts_on,ends_on)
@@ -122,10 +125,12 @@ class AcademicService {
             """).param("school",school).param("year",year).query(AcademicClass.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AcademicClass addClass(String actor,UUID school,UUID year,NewClass body) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
+        AcademicCatalogueLock.writer(db,school);
+        schools.require(actor,school,"academics.manage");
         requireYear(school,year);
         var result=new AcademicClass(UUID.randomUUID(),year,body.label().strip(),body.section().strip());
         db.sql("""

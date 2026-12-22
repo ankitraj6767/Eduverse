@@ -46,7 +46,7 @@ export default async function PublicAdmissionCatalogue({ params, searchParams }:
     </> : <>
       {after.data && page.items.length === 0
         ? <p>{copy.catalogueEnd}</p>
-        : <SchoolAdmissionLinks slug={school.slug} forms={page.items} copy={copy} authoredLang={authoredLang} showEmpty showCatalogueLink={false}/>}
+        : <SchoolAdmissionLinks slug={school.slug} forms={page.items} copy={copy} authoredLang={authoredLang} englishOverride={englishOverride} showEmpty showCatalogueLink={false}/>}
       {page.nextAfter && <p><a href={href(page.nextAfter)}>{copy.catalogueNext}</a></p>}
     </>}
     {after.data && <p><a href={href()}>{copy.catalogueFirst}</a></p>}
