@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "14d8119bff5a8d159b9c9cf90995d401e0fb3c83",
-  "candidate": "667e0e2bde188c3feaba553380141b6cb934e583",
-  "tree": "4da3ccbe163594147c06ecaf9742f5efcbdfee8c",
+  "lane": "api",
+  "base": "b4e6fcf88deedb90b4db02cd01f7a45721564a03",
+  "candidate": "02b4c551a44c286f0dbfee6835dd80888d3d9c1e",
+  "tree": "d27ae5d000ba05adbe565ae73c08cda257d3dae9",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/admissions_cases.dart",
-    "apps/mobile/lib/features/workspace/data/staff_admission_pipelines.dart",
-    "apps/mobile/lib/features/workspace/presentation/admissions_view.dart",
-    "apps/mobile/test/admission_stage_move_test.dart"
+    "apps/api/src/main/java/com/eduverse/Curriculum.java",
+    "apps/api/src/main/java/com/eduverse/ReviewedAcademicSubjectCatalogueCopies.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedAcademicSubjectCatalogueCopyTest.java",
+    "contracts/openapi/reviewed-academic-subject-catalogue-copy.yaml"
   ]
 }
