@@ -75,3 +75,60 @@ test('a saturated public catalogue reaches the exact later form and retries only
     await configure(false,true);
   }
 });
+
+test('Hindi catalogue localizes chrome and keeps explicit English within one school', async ({page,request}) => {
+  test.setTimeout(220_000);
+  const home = '/schools/catalogue-keyset-hi';
+  const listing = home + '/admission-forms';
+  const hindiFixture = fixture.replace('scope=keyset','scope=keyset-hi');
+  const configure = async(fail:boolean,reset=false) => {
+    expect((await request.post(hindiFixture,{data:{fail,reset}})).ok()).toBe(true);
+  };
+  await configure(true,true);
+  try {
+    await page.goto(home);
+    const hindiBrowse = page.getByRole('link',{name:'सभी प्रकाशित फ़ॉर्म देखें',exact:true});
+    await expect(hindiBrowse).toHaveAttribute('href',listing);
+    await hindiBrowse.click();
+    await expect(page.getByRole('heading',{name:'प्रकाशित प्रवेश फ़ॉर्म',exact:true})).toBeVisible();
+    await expect(page.locator('main.page-shell')).toHaveAttribute('lang','hi');
+    const authored = page.getByRole('link',{name:'Fictional public form 1',exact:true});
+    await expect(authored.locator('span')).toHaveAttribute('lang','');
+    await expect(authored).toHaveAttribute('href',home+'/apply/form-001');
+    await expect(page.getByRole('link',{name:'प्रकाशित फ़ॉर्म का अगला पृष्ठ',exact:true}))
+      .toHaveAttribute('href',listing+'?after=form-100');
+    await expect(page.getByRole('link',{name:'स्कूल के मुखपृष्ठ पर लौटें',exact:true})).toHaveAttribute('href',home);
+
+    await page.goto(home+'?language=en');
+    const englishBrowse = page.getByRole('link',{name:'Browse all published forms',exact:true});
+    await expect(englishBrowse).toHaveAttribute('href',listing+'?language=en');
+    await englishBrowse.click();
+    await expect(page.locator('main.page-shell')).toHaveAttribute('lang','en');
+    await expect(page.getByRole('heading',{name:'Published admission forms',exact:true})).toBeVisible();
+    await expect(page.getByRole('link',{name:'Back to school home',exact:true})).toHaveAttribute('href',home+'?language=en');
+    const next = page.getByRole('link',{name:'Next page of published forms',exact:true});
+    const later = listing+'?after=form-100&language=en';
+    await expect(next).toHaveAttribute('href',later);
+    await next.click();
+    await expect(page.getByRole('status')).toHaveText('This page of published forms could not be verified.');
+    const retry = page.getByRole('link',{name:'Retry this page',exact:true});
+    await expect(retry).toHaveAttribute('href',later);
+    await configure(false);
+    await retry.click();
+    await expect(page.getByRole('link',{name:'Fictional public form 101',exact:true})).toHaveAttribute('href',home+'/apply/form-101');
+    await expect(page.getByRole('link',{name:'First page of published forms',exact:true})).toHaveAttribute('href',listing+'?language=en');
+    const seen = (await (await request.get(hindiFixture)).json()) as {query:string;credential:boolean}[];
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(({query,credential})=>!query.includes('language')&&!credential)).toBe(true);
+
+    for (const language of ['language=en&language=en','language=unknown']) {
+      await page.goto(listing+'?'+language);
+      await expect(page.locator('main.page-shell')).toHaveAttribute('lang','hi');
+      await expect(page.getByRole('link',{name:'स्कूल के मुखपृष्ठ पर लौटें',exact:true})).toHaveAttribute('href',home);
+    }
+    await page.goto(catalogue+'?language=en');
+    await expect(page.locator('main.page-shell')).toHaveAttribute('lang','en');
+    await expect(page.getByRole('link',{name:'Back to school home',exact:true})).toHaveAttribute('href',school);
+    await expect(page.getByRole('link',{name:'Next page of published forms',exact:true})).toHaveAttribute('href',second);
+  } finally { await configure(false,true); }
+});

@@ -40,7 +40,7 @@ export async function generateMetadata({ params }: Pick<Props, 'params'>): Promi
 }
 export default async function SchoolPage({ params, searchParams }: Props) {
   const school = await loadSchool((await params).slug);
-  const { canSwitch, copy } = publicHomepageLanguage(school.locale, (await searchParams).language);
+  const { canSwitch, englishOverride, copy } = publicHomepageLanguage(school.locale, (await searchParams).language);
   const schoolPath = '/schools/' + school.slug;
   const authoredLang = canSwitch ? '' : undefined;
   const [admissions, homepage] = await Promise.all([
@@ -80,10 +80,10 @@ export default async function SchoolPage({ params, searchParams }: Props) {
       </section>
       {homepage === null
         ? <p role="status">{copy.unavailable}</p>
-        : <SchoolHomepageBlocks blocks={homepage} copy={copy} authoredLang={authoredLang} admissions={{slug:school.slug,forms:admissions}}/>}
+        : <SchoolHomepageBlocks blocks={homepage} copy={copy} authoredLang={authoredLang} admissions={{slug:school.slug,forms:admissions,englishOverride}}/>}
       {!hasAdmissionsBlock && (admissions === null || admissions.length > 0) && <section className="school-information" aria-labelledby="school-admissions">
         <div><p className="eyebrow">{copy.admission}</p><h2 id="school-admissions">{admissions === null ? copy.online : copy.open}</h2></div>
-        <SchoolAdmissionLinks slug={school.slug} forms={admissions} copy={copy} authoredLang={authoredLang}/>
+        <SchoolAdmissionLinks slug={school.slug} forms={admissions} copy={copy} authoredLang={authoredLang} englishOverride={englishOverride}/>
       </section>}
       <section className="school-information" aria-labelledby="school-info">
         <div><p className="eyebrow">{copy.information}</p><h2 id="school-info">{copy.details}</h2></div>

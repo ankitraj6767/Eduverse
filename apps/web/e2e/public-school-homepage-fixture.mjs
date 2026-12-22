@@ -2,6 +2,7 @@
 export function createPublicSchoolHomepageFixture() {
   const catalogue = createCatalogueFixture();
   const keyset = createKeysetFixture();
+  const hindiKeyset = createKeysetFixture('catalogue-keyset-hi','hi-IN');
   let mode = 'published';
   let calls = [];
   const slug = 'homepage-example';
@@ -15,6 +16,7 @@ export function createPublicSchoolHomepageFixture() {
     async health(request, read, json) {
       if (request.url === '/health/public-school-homepage?scope=catalogue') return catalogue.health(request,read,json);
       if (request.url === '/health/public-school-homepage?scope=keyset') return keyset.health(request,read,json);
+      if (request.url === '/health/public-school-homepage?scope=keyset-hi') return hindiKeyset.health(request,read,json);
       if (request.method === 'POST') {
         let input;
         try { input = JSON.parse(await read(request)); } catch { return json(400, {}); }
@@ -25,7 +27,7 @@ export function createPublicSchoolHomepageFixture() {
       return json(200, calls);
     },
     handle({path,request,json,orchard}) {
-      if (catalogue.handle({path,request,json}) || keyset.handle({path,request,json})) return true;
+      if (catalogue.handle({path,request,json}) || keyset.handle({path,request,json}) || hindiKeyset.handle({path,request,json})) return true;
       const match=path.pathname.match(/^\/api\/v1\/public\/schools\/(homepage-example|orchard|summit)(?:\/(homepage|admission-forms))?$/);
       if (!match || request.method !== 'GET') return false;
       if (match[1] !== slug) {
@@ -104,10 +106,9 @@ function createCatalogueFixture() {
   };
 }
 
-function createKeysetFixture() {
-  const slug = 'catalogue-keyset';
+function createKeysetFixture(slug = 'catalogue-keyset', locale = 'en-IN') {
   const root = '/api/v1/public/schools/' + slug;
-  const brand = {slug,displayName:'Keyset Example School',brandColor:'#245EA8',timezone:'Asia/Kolkata',locale:'en-IN'};
+  const brand = {slug,displayName:locale === 'hi-IN' ? 'Hindi Keyset School' : 'Keyset Example School',brandColor:'#245EA8',timezone:'Asia/Kolkata',locale};
   const first = Array.from({length:100}, (_,index) => ({
     formKey:'form-' + String(index+1).padStart(3,'0'),title:'Fictional public form ' + (index+1),
   }));

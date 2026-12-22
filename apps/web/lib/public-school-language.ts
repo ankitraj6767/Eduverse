@@ -24,6 +24,13 @@ const english = {
   admissionEmpty: 'No online application forms are currently open.',
   formCode: (code: string) => ' (form code ' + code + ')',
   catalogue: 'Browse all published forms',
+  catalogueTitle: 'Published admission forms',
+  backHome: 'Back to school home',
+  catalogueUnverified: 'This page of published forms could not be verified.',
+  catalogueRetry: 'Retry this page',
+  catalogueEnd: 'No more published forms.',
+  catalogueNext: 'Next page of published forms',
+  catalogueFirst: 'First page of published forms',
 };
 
 const hindi: typeof english = {
@@ -50,6 +57,13 @@ const hindi: typeof english = {
   admissionEmpty: 'फ़िलहाल कोई ऑनलाइन आवेदन फ़ॉर्म खुला नहीं है।',
   formCode: (code) => ' (फ़ॉर्म कोड ' + code + ')',
   catalogue: 'सभी प्रकाशित फ़ॉर्म देखें',
+  catalogueTitle: 'प्रकाशित प्रवेश फ़ॉर्म',
+  backHome: 'स्कूल के मुखपृष्ठ पर लौटें',
+  catalogueUnverified: 'प्रकाशित फ़ॉर्म के इस पृष्ठ की पुष्टि नहीं हो सकी।',
+  catalogueRetry: 'इस पृष्ठ को फिर से लोड करें',
+  catalogueEnd: 'और प्रकाशित फ़ॉर्म उपलब्ध नहीं हैं।',
+  catalogueNext: 'प्रकाशित फ़ॉर्म का अगला पृष्ठ',
+  catalogueFirst: 'प्रकाशित फ़ॉर्म का पहला पृष्ठ',
 };
 
 export type PublicSchoolCopy = typeof english;
@@ -61,5 +75,6 @@ export function publicSchoolCopy(locale = 'en'): PublicSchoolCopy {
 export function publicHomepageLanguage(locale: string, requested: string | string[] | undefined) {
   const defaultCopy = publicSchoolCopy(locale);
   const canSwitch = defaultCopy.lang === 'hi';
-  return { canSwitch, copy: canSwitch && requested === 'en' ? english : defaultCopy };
+  const englishOverride = canSwitch && requested === 'en';
+  return { canSwitch, englishOverride, copy: englishOverride ? english : defaultCopy };
 }

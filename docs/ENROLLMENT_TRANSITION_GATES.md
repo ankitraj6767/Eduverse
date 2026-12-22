@@ -63,3 +63,47 @@ migrations on native PostgreSQL 17.12, including four new opt-in PostgreSQL
 cases and eight PDF tests. API archive SHA-256:
 `a632b0d2a3a5fac50b1446d65d5e648d8f7bf2202c50a2d4c1d146af26e2af1f`.
 Separate signed acceptance is pending; this is not deployment evidence.
+
+## Reviewed single-learner rollover (design, not implemented)
+
+The exact rollover preview checks the existing manual next-year policy and
+can reject a stale fingerprint or school day. The V24 manual PUT accepts an
+exact target year/class but doesn't consume that reviewed proof. A reviewed
+write must reject drift before invoking existing V24 behavior, not treat a
+preview as authority or introduce bulk execution.
+
+| Eligibility input | Current application writer or boundary |
+| --- | --- |
+| Earliest next year and exact year/class identity | `AcademicService.addYear` and `addClass` insert catalogue rows; existing year/class rows have no update or delete API. An inserted earlier eligible year can invalidate the reviewed target without changing its rows. Any future edit/retire/import path must join the same boundary. |
+| School-local day and availability | Branding updates school timezone. Module settings can disable the preview; role permission replacement and assignment/revocation can remove required effective grants. Recheck active school and membership, including any future active-state writers. |
+| Exact learner placement and promotion | Direct placement and manual V24 promotion share `PlacementWriterLock`; V24 also holds its exact source-year lock. A different target placement or existing outgoing promotion changes eligibility. Dated graduation is not an enrollment-state writer. |
+
+**Candidate transaction order.** Inventory and prove the order across *all*
+participating writers before implementation. Start with school authority
+coordination (existing role and relevant module locks in one documented
+order), then a proposed shared school catalogue guard, then
+`PlacementWriterLock`, then the existing V24 exact source-year lock. Take any
+school clock row lock only in a verified compatible order, and read the
+school-local day after blocking locks resolve. Role/module and catalogue
+writers must use conflicting modes at their respective boundaries. A lock
+on existing year rows cannot protect against insertion of a new eligible
+year. Do not rely on a repeatable-read snapshot taken before a lock wait.
+Under the held guards recheck current explicit action grant plus existing
+authority, exact source and target, the reviewed fingerprint/day, eligible
+status and absence of an earlier promotion. Invoke V24 in the same
+transaction. Never label a stale or ambiguous replay successful; refresh the
+existing promotion instead. Legacy manual promotion and preview are unchanged.
+
+**Required synthetic PostgreSQL acceptance.** Use concurrent application
+requests on separate connections with a verified blocked transaction, not
+sleep-based ordering. Commit each competing winner before releasing the
+reviewed write: (1) a newly configured earlier eligible year; (2) an
+incompatible exact target placement or outgoing promotion; (3) revoked
+effective permission, disabled required module, or changed school-local day.
+Each stale/denied request must produce no additional target placement,
+promotion, or audit and return no learner data. Also prove the opposite
+ordering (a valid reviewed request makes one V24 promotion and audit,
+preserving the source and previous records), unchanged manual behavior,
+different-tenant independent locks, and denied wrong class/school and
+read-only actor. This is a design gate, not implementation or Scenario I
+completion.

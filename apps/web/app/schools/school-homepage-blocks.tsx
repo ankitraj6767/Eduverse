@@ -6,7 +6,7 @@ import styles from './school-homepage-blocks.module.css';
 import type { z } from 'zod';
 
 // Null means the live form list is unavailable, not known empty.
-type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null };
+type Admissions = { slug: string; forms: readonly z.output<typeof publicFormSummary>[] | null; englishOverride?: boolean };
 export { SCHOOL_ADMISSION_LIST_ID } from '../../lib/applicant-contracts';
 
 export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy, authoredLang }: {
@@ -39,7 +39,7 @@ export function SchoolHomepageBlocks({ blocks, admissions, preview = false, copy
   )}</>;
 }
 
-export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogueLink = true,copy = publicSchoolCopy(),authoredLang}: Admissions &
+export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogueLink = true,copy = publicSchoolCopy(),authoredLang,englishOverride}: Admissions &
     {showEmpty?: boolean; showCatalogueLink?: boolean; copy?: PublicSchoolCopy; authoredLang?: ''}) {
   const school = slugSchema.safeParse(slug);
   if (!school.success) return null;
@@ -59,5 +59,5 @@ export function SchoolAdmissionLinks({slug,forms,showEmpty = false,showCatalogue
       <a href={'/schools/' + encodeURIComponent(school.data) + '/apply/' + encodeURIComponent(formKey)}>{authoredLang !== undefined ? <span lang={authoredLang}>{title}</span> : title}{showCodes ? copy.formCode(formKey) : null}</a>
     </li>)}
   </ul>{forms.length === 100 && showCatalogueLink &&
-    <p><a className="text-link" href={'/schools/' + school.data + '/admission-forms'}>{copy.catalogue}</a></p>}</>;
+    <p><a className="text-link" href={'/schools/' + school.data + '/admission-forms' + (englishOverride ? '?language=en' : '')}>{copy.catalogue}</a></p>}</>;
 }
