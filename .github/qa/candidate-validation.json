@@ -1,13 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "b4e6fcf88deedb90b4db02cd01f7a45721564a03",
-  "candidate": "02b4c551a44c286f0dbfee6835dd80888d3d9c1e",
-  "tree": "d27ae5d000ba05adbe565ae73c08cda257d3dae9",
+  "lane": "flutter",
+  "base": "54d67a96da29990ded6603941f8aa50322fe2515",
+  "candidate": "1504ed901936665be03f06a260b00706e87b5fa8",
+  "tree": "36dc88b866e54c7d2f6d0c1498e08c9a08b333cc",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Curriculum.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedAcademicSubjectCatalogueCopies.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicSubjectCatalogueCopyTest.java",
-    "contracts/openapi/reviewed-academic-subject-catalogue-copy.yaml"
+    "apps/mobile/lib/features/workspace/data/fee_plans.dart",
+    "apps/mobile/lib/features/workspace/presentation/fee_plans_view.dart",
+    "apps/mobile/test/fee_plans_test.dart"
   ]
 }
