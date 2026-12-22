@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "f0e2d6d1ab975fcdbaade7e566777773b5b6dfaa",
-  "candidate": "ba02151d2a6e96a2f9bbd75e502e250ab551343c",
-  "tree": "e547e5c98cf500ef18019b6dc57dbe1fdc8178ec",
+  "base": "cfab17388f0a048ed283108eacab2d173b23b4f8",
+  "candidate": "bab2afd9fa69dfd1e7b06c49af5aa79f845f4dc1",
+  "tree": "5d3f40bf81dfe875138fd0b38be8e005d3539389",
   "paths": [
     "apps/mobile/lib/features/workspace/data/academic_configuration_comparison.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
