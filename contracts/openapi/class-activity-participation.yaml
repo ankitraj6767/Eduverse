@@ -1,0 +1,65 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private same-day group activity participation marker
+  version: 1.0.0
+  description: >-
+    A single fixed positive observation for an existing class activity and a known exact
+    learner placement. This is not an assessment, attendance record, absence determination,
+    or proof of active enrollment. No child profile fields, notes, list, historical read,
+    public/family view or automatic grants. Reviewed correction and retention policy are
+    prerequisites for broader use.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/activity-log/{day}/{category}/students/{student}/participation:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: year, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: classId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: day, in: path, required: true, schema: {type: string, format: date}}
+      - {name: category, in: path, required: true, schema: {type: string, enum: [ART, GROUP_PLAY, MOVEMENT, MUSIC, OUTDOOR_PLAY, STORY_TIME]}}
+      - {name: student, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactActivityParticipationMarker
+      description: >-
+        Requires an active member with students.read, class_activities.read and
+        class_activity_participation.read, and an exact current staff assignment. Both modules
+        must be enabled. Day must be school-local today within the selected academic year.
+        There must be an exact existing group activity and configured learner placement
+        with no recorded outgoing promotion.
+      responses:
+        '200':
+          description: Marker state only. False means not recorded, not that the learner did not participate.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [recorded]
+                properties: {recorded: {type: boolean}}
+        '400': {description: Invalid or non-current school date or category.}
+        '401': {description: Authentication required.}
+        '403': {description: Required permissions or modules unavailable.}
+        '404': {description: Exact assignment, eligible placement or group activity unavailable.}
+    put:
+      operationId: recordExactActivityParticipationMarker
+      description: >-
+        All read requirements apply, plus class_activity_participation.record.
+        Creates one positive marker and one audit event. Exact replay is a no-op.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, maxProperties: 0}
+      responses:
+        '204':
+          description: Marker recorded, including an exact replay.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+        '400': {description: Invalid or non-current school date, category or request document.}
+        '401': {description: Authentication required.}
+        '403': {description: Required permissions or modules unavailable.}
+        '404': {description: Exact assignment, eligible placement or group activity unavailable.}
+        '415': {description: Expected application/json.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
