@@ -1,0 +1,140 @@
+name: Candidate validation
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/candidate-validation.json
+permissions:
+  contents: read
+jobs:
+  manifest:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.review.outputs.candidate }}
+      lane: ${{ steps.review.outputs.lane }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main push
+        id: review
+        run: python3 -I scripts/qa/candidate_validation.py manifest --control "$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+      - name: Check candidate guard against synthetic local Git repositories
+        run: python3 -B scripts/qa/test_candidate_validation.py
+
+  api:
+    needs: manifest
+    if: needs.manifest.outputs.lane == 'api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_DB: eduverse_test
+          POSTGRES_USER: edu_migrate
+          POSTGRES_PASSWORD: local-ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U edu_migrate -d eduverse_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      EDU_RUN_PG_TESTS: 'true'
+      EDU_DB_URL: jdbc:postgresql://localhost:5432/eduverse_test
+      EDU_DB_USER: edu_app
+      EDU_DB_PASSWORD: local-ci-app
+      EDU_MIGRATION_USER: edu_migrate
+      EDU_MIGRATION_PASSWORD: local-ci-only
+      EDU_OIDC_ISSUER: http://localhost:8081/realms/eduverse
+      EDU_REPORT_PDF_FONT_DIR: /usr/share/fonts/truetype/noto
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ needs.manifest.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact independent candidate checkout
+        run: python3 -I control/scripts/qa/candidate_validation.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare least-privilege runtime role
+        working-directory: candidate
+        run: docker exec -i -e EDU_DB_PASSWORD ${{ job.services.postgres.id }} bash -s < infra/postgres/01-role.sh
+        env:
+          EDU_DB_PASSWORD: local-ci-app
+      - name: Install offline report fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends fonts-noto-core
+      - name: Test exact candidate API against PostgreSQL
+        working-directory: candidate
+        run: mvn -B -f apps/api/pom.xml verify
+
+  flutter:
+    needs: manifest
+    if: needs.manifest.outputs.lane == 'flutter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ needs.manifest.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact independent candidate checkout
+        run: python3 -I control/scripts/qa/candidate_validation.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Check exact candidate native packaging source policy
+        working-directory: candidate/apps/mobile
+        run: python3 -B qa/test_native_packaging.py
+      - name: Install verified Flutter SDK
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$RUNNER_TEMP/flutter.tar.xz"
+          echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $RUNNER_TEMP/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Disable analytics
+        working-directory: candidate/apps/mobile
+        run: flutter config --no-analytics
+      - name: Resolve exact locked dependencies
+        working-directory: candidate/apps/mobile
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze exact candidate
+        working-directory: candidate/apps/mobile
+        run: flutter analyze
+      - name: Test exact candidate
+        working-directory: candidate/apps/mobile
+        run: flutter test
