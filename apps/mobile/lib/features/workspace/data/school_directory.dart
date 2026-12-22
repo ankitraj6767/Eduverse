@@ -32,6 +32,7 @@ import 'released_certificate_identity.dart';
 import 'released_exam_result_wire.dart';
 import 'released_report_sections.dart';
 import 'released_report_selection.dart';
+import 'reviewed_subject_catalogue_proof.dart';
 import 'released_report_wire.dart';
 import 'timetable_subject_identity.dart';
 import 'workspace_quick_links_wire.dart';
@@ -50,6 +51,7 @@ part 'reviewed_learner_rollover_apply.dart';
 part 'academic_catalogue.dart';
 part 'reviewed_class_staff.dart';
 part 'academic_configuration_comparison.dart';
+part 'reviewed_subject_catalogue_copy.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'subject_group_order.dart';
@@ -533,7 +535,11 @@ bool _matchesClass(
     course._yearId == year.id;
 
 class SchoolDirectory {
-  SchoolDirectory(this._dio, this._session);
+  SchoolDirectory(this._dio, this._session, {
+    this.reviewedSubjectCatalogueEnabled = const bool.fromEnvironment('EDUVERSE_REVIEWED_SUBJECT_CATALOGUE_COPY_ENABLED'),
+  });
+  final bool reviewedSubjectCatalogueEnabled;
+  bool get _reviewedSubjectCatalogueEnabled => reviewedSubjectCatalogueEnabled;
   final Object _assignmentAuthority = Object();
   final Object _academicDiscoveryAuthority = Object();
   final Object _memberLibraryAuthority = Object();

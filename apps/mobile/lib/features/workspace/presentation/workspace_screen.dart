@@ -32,6 +32,7 @@ part 'workspace_quick_link_configuration_view.dart';
 part 'academic_browse.dart';
 part 'academic_catalogue_view.dart';
 part 'academic_configuration_comparison_view.dart';
+part 'reviewed_subject_catalogue_view.dart';
 part 'admissions_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';

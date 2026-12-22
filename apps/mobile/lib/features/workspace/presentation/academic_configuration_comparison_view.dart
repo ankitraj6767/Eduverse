@@ -25,6 +25,7 @@ class _AcademicConfigurationComparisonViewState
   List<AcademicYear>? _targets;
   AcademicConfigurationComparison? _result;
   bool _failed = false;
+  bool _showReviewedSubject = false;
 
   bool get _current =>
       mounted && identical(widget.school, _school) &&
@@ -61,6 +62,7 @@ class _AcademicConfigurationComparisonViewState
     _targets = null;
     _result = null;
     _failed = false;
+    _showReviewedSubject = false;
   }
 
   void _scopeChanged() {
@@ -75,6 +77,7 @@ class _AcademicConfigurationComparisonViewState
       _targets = null;
       _result = null;
       _failed = false;
+      _showReviewedSubject = false;
       _request = request;
     });
     List<AcademicYear>? targets;
@@ -117,6 +120,12 @@ class _AcademicConfigurationComparisonViewState
     if (!_current) return const SizedBox.shrink();
     final result = _result;
     final targets = _targets;
+    if (result != null && _showReviewedSubject && _school.canCopyReviewedSubjectCatalogue &&
+        _runtime.directory.reviewedSubjectCatalogueAvailable) {
+      return _ReviewedSubjectCatalogueView(school: _school, source: result.source,
+        target: result.target, runtime: _runtime,
+        onBack: () => setState(() => _showReviewedSubject = false));
+    }
     if (result == null) {
       return _List(
         count: 2 + (targets?.length ?? 0),
@@ -173,6 +182,9 @@ class _AcademicConfigurationComparisonViewState
                   'Nothing is copied, date-shifted, approved or reserved. '
                   'This does not establish enrollment or rollover eligibility.'),
               OutlinedButton(onPressed: () => _load(), child: const Text('Choose another target year')),
+              if (_school.canCopyReviewedSubjectCatalogue && _runtime.directory.reviewedSubjectCatalogueAvailable)
+                OutlinedButton(onPressed: () => setState(() => _showReviewedSubject = true),
+                  child: const Text('Review subject catalogue generation or recorded receipt')),
             ],
           );
         }
