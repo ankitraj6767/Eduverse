@@ -15,7 +15,6 @@ final class StaffHomeworkTask {
   const StaffHomeworkTask._(
     this._assigned,
     this._id,
-    this._after,
     this._revision,
     this._termId,
     this._subjectId,
@@ -25,7 +24,6 @@ final class StaffHomeworkTask {
   );
   final AssignedClass _assigned;
   final String _id;
-  final String? _after;
   final int _revision;
   final String _termId, _subjectId;
   final String title;
@@ -185,6 +183,7 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     Map<String, Object>? body,
     required int limitBytes,
     bool rejectEnvelopePromptly = false,
+    bool exactTask = false,
     void Function()? reserve,
   }) async {
     _requireHwScope(school, assigned, cancel);
@@ -229,8 +228,9 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
               cancelToken: cancel,
             );
       check();
-      if (!_privateWholeHomeworkJson(response) || response.data == null) {
-        if (rejectEnvelopePromptly) {
+      if (!_privateWholeHomeworkJson(response) || response.data == null ||
+          (exactTask && !_exactPrivateHomeworkTaskHeaders(response.headers))) {
+        if (rejectEnvelopePromptly || exactTask) {
           // An invalid envelope is terminal. Never let a stalled response
           // pipe keep the exact read in a loading state while it cancels.
           if (response.data case final body?) {
@@ -251,6 +251,15 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
         },
       );
       check();
+      if (exactTask) {
+        final length = response.headers.value('content-length');
+        final encoding = response.headers.value('content-encoding')?.trim().toLowerCase();
+        if (length != null && (encoding == null || encoding == 'identity') &&
+            int.tryParse(length.trim()) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        return raw;
+      }
       return jsonDecode(raw);
     } on DioException catch (err) {
       check();
@@ -297,7 +306,6 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
           StaffHomeworkTask._(
             assigned,
             row.id,
-            prior,
             row.revision,
             row.termId,
             row.subjectId,
@@ -318,6 +326,7 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     );
   }
 
+
   Future<_PublishedHomeworkWire> _stillPublishedHw(
     SchoolMembership school,
     StaffHomeworkTask task,
@@ -327,18 +336,32 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
     final raw = await _hwWire(
       school,
       task._assigned,
-      _hwTasks(school, task._assigned),
+      '${_hwTasks(school, task._assigned)}/${task._id}',
       cancel,
-      query: {'limit': 1, 'after': ?task._after},
       limitBytes: 28 * 1024,
-      rejectEnvelopePromptly: instructionsRead,
+      exactTask: true,
+      rejectEnvelopePromptly: true,
     );
     final unconfirmed = instructionsRead ? _invalid : _forbidden;
-    if (raw is! List<Object?> || raw.length != 1) throw unconfirmed;
-    final row = _staffHwTaskRow(raw.single);
+    if (raw is! String) throw unconfirmed;
+    final _PublishedHomeworkWire row;
+    try {
+      final wire = _StaffCategoryWire(raw);
+      row = _staffHwTaskRow(wire._object(9, (key) => switch (key) {
+        'id' || 'termId' || 'subjectId' || 'subjectLabel' || 'title' || 'instructions' || 'dueOn' => wire._string(),
+        'published' => wire._boolean(),
+        'revision' => wire._revision(),
+        _ => throw _invalid,
+      }));
+      wire._end();
+    } on FormatException {
+      throw _invalid;
+    }
     if (row.id != task._id ||
         !row.published ||
         row.revision != task._revision ||
+        row.termId != task._termId ||
+        row.subjectId != task._subjectId ||
         row.title != task.title ||
         row.subject != task.subject ||
         row.due != task.dueOn) {
@@ -689,6 +712,23 @@ extension StaffHomeworkDraftDirectory on SchoolDirectory {
       rethrow;
     }
   }
+}
+
+
+bool _exactPrivateHomeworkTaskHeaders(Headers headers) {
+  List<String> values(String name) => headers.map.entries
+      .where((entry) => entry.key.toLowerCase() == name)
+      .expand((entry) => entry.value).toList(growable: false);
+  final directives = values('cache-control').expand((value) => value.split(','))
+      .map((value) => value.trim().toLowerCase()).toList(growable: false);
+  final age = values('age'), encoding = values('content-encoding'), length = values('content-length');
+  return values('cache-control').length == 1 &&
+      directives.toSet().length == directives.length &&
+      (age.isEmpty || (age.length == 1 && age.single.trim() == '0')) &&
+      (encoding.isEmpty || (encoding.length == 1 &&
+          const {'identity', 'gzip'}.contains(encoding.single.trim().toLowerCase()))) &&
+      (length.isEmpty || (length.length == 1 &&
+          RegExp(r'^(0|[1-9][0-9]{0,15})$').stringMatch(length.single.trim()) == length.single.trim()));
 }
 
 bool _privateWholeHomeworkJson(Response<Object?> reply) {

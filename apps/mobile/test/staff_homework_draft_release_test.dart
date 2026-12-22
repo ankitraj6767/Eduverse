@@ -25,7 +25,8 @@ const _peer = '887d917d-3da8-42dd-879c-000000000003';
 const _learner = '887d917d-3da8-42dd-879c-000000000005';
 const _tasks =
     '/api/v1/schools/$schoolId/academic-years/$firstId/classes/$firstClassId/homework';
-const _answers = '$_tasks/$_homework/submissions';
+const _taskDetail = '$_tasks/$_homework';
+const _answers = '$_taskDetail/submissions';
 const _feedback = '$_answers/$_learner/feedback';
 const _taskPageCursor = '887d917d-3da8-42dc-879c-000000000012';
 const _brief = 'Explain the observations.';
@@ -110,13 +111,14 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
       ]);
     }
     if (path == myClassesPath) return send([if (assigned) firstAssignment]);
-    if (path == _tasks) {
-      final exact = request.queryParameters['limit'] == 1;
+    if (path == _tasks || path == _taskDetail) {
+      final exact = path == _taskDetail;
+      if (exact) expect(request.queryParameters, isEmpty);
       final row = {
-        'id': exact && briefFault == 'intervening row'
+        'id': exact && briefFault == 'foreign exact id'
             ? '887d917d-3da8-42dc-879c-000000000013'
             : _homework,
-        'termId': '887d917d-3da8-42dd-879c-000000000010',
+        'termId': exact && briefFault == 'other term' ? '887d917d-3da8-42dd-879c-000000000019' : '887d917d-3da8-42dd-879c-000000000010',
         'subjectId': exact && briefFault == 'same-title other subject'
             ? '887d917d-3da8-42dd-879c-000000000016'
             : '887d917d-3da8-42dd-879c-000000000011',
@@ -131,6 +133,25 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
             : 2,
       };
       if (exact && briefFault == 'late class loss') assigned = false;
+      if (exact) {
+        if (briefFault == 'duplicate field') {
+          return ResponseBody.fromString(jsonEncode(row).replaceFirst('"published":true', '"published":true,"published":true'), 200,
+            headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+        }
+        if (const {'duplicate cache', 'aged', 'bad length', 'unknown encoding'}.contains(briefFault)) {
+          return ResponseBody.fromString(jsonEncode(row), 200, headers: {
+            'content-type': ['application/json'],
+            'cache-control': briefFault == 'duplicate cache' ? ['no-store', 'no-store'] : ['no-store'],
+            if (briefFault == 'aged') 'age': ['10'],
+            if (briefFault == 'bad length') 'content-length': ['1'],
+            if (briefFault == 'unknown encoding') 'content-encoding': ['br'],
+          });
+        }
+        return send(row, partial: briefFault == 'ranged');
+      }
+      if (briefFault == 'intervening class list row' && request.queryParameters['limit'] == 1) {
+        return send([{...row, 'id': '887d917d-3da8-42dc-879c-000000000013'}]);
+      }
       if (twoTaskPages && request.queryParameters['after'] == null) {
         return send([
           for (var i = 1; i <= 12; i++)
@@ -141,7 +162,7 @@ class _TeacherHomeworkAdapter implements HttpClientAdapter {
             },
         ]);
       }
-      return send([row], partial: exact && briefFault == 'ranged');
+      return send([row]);
     }
     if (path == _answers) {
       if (request.queryParameters['limit'] == 1) {
@@ -343,6 +364,33 @@ void main() {
         cancel: CancelToken(),
       );
 
+  test('known exact task remains valid after unrelated class list insertion; no fallback traversal', () async {
+    final chosen = await select();
+    adapter.briefFault = 'intervening class list row';
+    final start = adapter.requests.length;
+    final exact = await check(chosen);
+    expect(exact.answer, 'This exact current answer.');
+    final reads = adapter.requests.skip(start);
+    expect(reads.where((r) => r.path == _taskDetail), hasLength(2));
+    expect(reads.where((r) => r.path == _tasks), isEmpty);
+    expect(reads.where((r) => r.path == _taskDetail).every((r) => r.queryParameters.isEmpty), isTrue);
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('same-title different term or subject is denied before feedback or answer reads', () async {
+    final chosen = await select();
+    for (final fault in ['same-title other subject', 'other term', 'foreign exact id']) {
+      adapter.briefFault = fault;
+      final start = adapter.requests.length;
+      await expectLater(check(chosen), throwsA(isA<DirectoryFailure>()));
+      final reads = adapter.requests.skip(start);
+      expect(reads.where((r) => r.path == _taskDetail), hasLength(1));
+      expect(reads.where((r) => r.path.startsWith(_answers)), isEmpty);
+      expect(reads.where((r) => r.path == _tasks), isEmpty);
+    }
+    expect(adapter.writes, isEmpty);
+  });
+
   test(
     'existing private draft save and separately requested release use exact revisions',
     () async {
@@ -540,10 +588,16 @@ void main() {
     null,
     'same-title other subject',
     'changed revision',
-    'intervening row',
+    'foreign exact id',
+    'other term',
     'withdrawn',
     'late class loss',
     'ranged',
+    'duplicate field',
+    'duplicate cache',
+    'aged',
+    'bad length',
+    'unknown encoding',
   ]) {
     testWidgets(
       'read exact published homework instructions without opening learner answers: ${fault ?? 'healthy'}',
@@ -582,7 +636,7 @@ void main() {
         expect(find.text(_brief), findsNothing);
         expect(
           adapter.requests.where(
-            (r) => r.path == _tasks && r.queryParameters['limit'] == 1,
+            (r) => r.path == _taskDetail,
           ),
           isEmpty,
         );
@@ -614,9 +668,10 @@ void main() {
           findsNothing,
         );
         final exact = adapter.requests.singleWhere(
-          (r) => r.path == _tasks && r.queryParameters['limit'] == 1,
+          (r) => r.path == _taskDetail,
         );
-        expect(exact.queryParameters, {'limit': 1, 'after': _taskPageCursor});
+        expect(exact.queryParameters, isEmpty);
+        expect(adapter.requests.where((r) => r.path == _tasks && r.queryParameters['limit'] == 1), isEmpty);
         expect(
           adapter.requests.where((r) => r.path.startsWith(_answers)),
           isEmpty,
