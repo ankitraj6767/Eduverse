@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-enum _AcademicCatalogueArea { terms, subjects }
+enum _AcademicCatalogueArea { terms, subjects, configurationComparison }
 
 class _AcademicCatalogueView extends StatelessWidget {
   const _AcademicCatalogueView({
@@ -18,6 +18,10 @@ class _AcademicCatalogueView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => switch (area) {
+    _AcademicCatalogueArea.configurationComparison =>
+      _AcademicConfigurationComparisonView(
+        school: school, source: year, runtime: runtime,
+      ),
     _AcademicCatalogueArea.terms => _AcademicBrowse<AcademicCatalogueTerm>(
       title: 'Academic terms',
       subtitle: '${year.label} · Read only · School dates',

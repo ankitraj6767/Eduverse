@@ -36,6 +36,7 @@ class _SchoolTools extends StatelessWidget {
     required this.campusCatalogue,
     required this.exactAssignedCampus,
     required this.exactCampusGrantReceipt,
+    required this.exactTransportIssueReceipt,
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
@@ -107,6 +108,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback campusCatalogue;
   final VoidCallback exactAssignedCampus;
   final VoidCallback exactCampusGrantReceipt;
+  final VoidCallback exactTransportIssueReceipt;
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
@@ -671,6 +673,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check one campus reference provided by your school.',
           allowed: true,
           open: exactAssignedCampus,
+        ),
+      if (school.canReadTransportIssueReceipt)
+        _tool(
+          icon: Icons.receipt_long_outlined,
+          label: 'Check known supervisor operation',
+          description: 'Check one recorded supervisor operation by exact reference.',
+          allowed: true,
+          open: exactTransportIssueReceipt,
         ),
       if (school.canReadCampusGrantReceipt)
         _tool(

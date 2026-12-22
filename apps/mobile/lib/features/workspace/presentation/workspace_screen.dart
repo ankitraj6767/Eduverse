@@ -30,6 +30,7 @@ part 'workspace_quick_links_view.dart';
 part 'workspace_quick_link_configuration_view.dart';
 part 'academic_browse.dart';
 part 'academic_catalogue_view.dart';
+part 'academic_configuration_comparison_view.dart';
 part 'admissions_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';
@@ -94,6 +95,7 @@ part 'staff_library_catalog_view.dart';
 part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
+part 'transport_issue_receipt_view.dart';
 part 'assigned_trip_closure_view.dart';
 part 'campus_catalogue_view.dart';
 part 'member_transport_trips_view.dart';
@@ -182,6 +184,7 @@ enum _WorkspaceArea {
   campusCatalogue,
   exactAssignedCampus,
   exactCampusGrantReceipt,
+  exactTransportIssueReceipt,
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
@@ -932,6 +935,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.exactTransportIssueReceipt =>
+                  _ExactTransportIssueReceiptView(
+                    key: ValueKey(('transport-issue-receipt', school.id)),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
                   key: _campusCatalogue,
                   school: school,
@@ -1349,6 +1358,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.exactAssignedCampus),
                   exactCampusGrantReceipt: () => setState(
                     () => _area = _WorkspaceArea.exactCampusGrantReceipt,
+                  ),
+                  exactTransportIssueReceipt: () => setState(
+                    () => _area = _WorkspaceArea.exactTransportIssueReceipt,
                   ),
                   campusCatalogue: () =>
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
@@ -2309,6 +2321,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   }),
                   child: const Text('View academic subjects'),
                 ),
+                if (school.canCompareAcademicConfiguration)
+                  OutlinedButton(
+                    onPressed: () => setState(() {
+                      _academicCatalogueArea = _AcademicCatalogueArea.configurationComparison;
+                    }),
+                    child: const Text('Compare year configuration'),
+                  ),
                 if (school.canReadSubjectGroups)
                   OutlinedButton(
                     onPressed: () => setState(() {
