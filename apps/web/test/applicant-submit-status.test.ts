@@ -25,6 +25,10 @@ const pipeline={id:'37c941f3-cc20-4cf1-8031-000000000102',label:'Synthetic admis
 const managedApi='/api/v1/schools/'+schoolId+'/admission-forms';
 const pipelinesApi='/api/v1/schools/'+schoolId+'/admission-pipelines';
 const memberApi='/api/v1/me/schools';
+const syntheticPreviewQuestions=[
+  {key:'cycle',label:'Cycle',required:true,options:['Autumn','Spring']},
+  {key:'backup-cycle',label:'Cycle',required:false,options:['Winter','Summer']},
+];
 const managedPage='app/workspace/[schoolId]/admissions/forms/';
 const notFound=new Error('Synthetic not found');
 const exactReceipt={reference:'APP-'+'A'.repeat(32),outcome:'OPEN',submittedAt:'2026-01-01T00:00:00Z'};
@@ -77,7 +81,7 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       if (url.pathname===memberApi) return Response.json([{id:schoolId,slug,displayName:'Fictional school',permissions:grants}]);
       if (url.pathname===pipelinesApi) return Response.json([pipeline]);
       if (url.pathname===managedApi) return Response.json([
-        {...formView,id:'37c941f3-cc20-4cf1-8031-000000000103',pipelineId:pipeline.id,revision:8,enabled:false,title:managedTitles?.[0]??formView.title},
+        {...formView,questions:syntheticPreviewQuestions,id:'37c941f3-cc20-4cf1-8031-000000000103',pipelineId:pipeline.id,revision:8,enabled:false,title:managedTitles?.[0]??formView.title},
         {...formView,id:'37c941f3-cc20-4cf1-8031-000000000104',pipelineId:pipeline.id,revision:4,enabled:true,formKey:'grade-six',title:managedTitles?.[1]??'Grade Six Admission'},
       ]);
       if (url.pathname===mine+'/cancellation') return new Response(null,{status:404});
@@ -545,6 +549,22 @@ test('configured forms give staff a stable exact applicant link and a closed for
   assert.doesNotMatch(signedView,/Submit application/);
   assert.deepEqual(owner.reads,[[formApi,null],[mine,'Bearer '+token]]);
   assert.deepEqual(owner.writes,[]);
+});
+
+test('saved closed form preview is inert, ordered, exact, and needs only the existing authorized reads',async()=>{
+  const school=fixture();
+  const html=await school.renderManaged();
+  const preview=html.match(/<section[^>]+aria-labelledby="applicant-preview-[^"]+-heading"[^>]*>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(preview);
+  assert.match(preview,/Grade Five Admission: private applicant preview/);
+  assert.match(preview,/Fixture admissions form/);
+  assert.match(preview,/Applicant name/);
+  assert.match(preview,/Question 1: Cycle \(required\)[\s\S]*Autumn[\s\S]*Spring[\s\S]*Question 2: Cycle[\s\S]*Winter[\s\S]*Summer/);
+  assert.match(preview,/<fieldset disabled=""/);
+  assert.doesNotMatch(preview,/<(?:a |form|button)| name=|Grade Six Admission/);
+  assert.equal((html.match(/private applicant preview/g)??[]).length,1);
+  assert.deepEqual(school.reads,[[memberApi,'Bearer '+token],[pipelinesApi,'Bearer '+token],[managedApi,'Bearer '+token]]);
+  assert.deepEqual(school.writes,[]);
 });
 
 test('configured same-title forms have distinct exact applicant, definition and publication control names',async()=>{

@@ -32,12 +32,45 @@ test('configure-only staff create a closed structured form and resolve publicati
   await draft.getByRole('button', { name: 'Create closed form' }).click();
   await expect(draft.getByRole('alert')).toContainText('distinct options');
   await question.getByLabel('Option 2', { exact: true }).fill('Spring');
+  await draft.getByRole('button', { name: 'Add question' }).click();
+  const second = draft.getByRole('group', { name: 'Question 2', exact: true });
+  await second.getByLabel('Question wording').fill('Which cycle?');
+  await second.getByLabel('Question key').fill('backup-cycle');
+  await second.getByLabel('Option 1', { exact: true }).fill('Winter');
+  await second.getByLabel('Option 2', { exact: true }).fill('Summer');
   await draft.getByRole('button', { name: 'Create closed form' }).click();
   await expect(draft.getByRole('status')).toContainText('Application intake is closed');
   await expect(page.getByText('Intake closed', { exact: true })).toBeVisible();
   await page.getByText('Review form definition', { exact: true }).click();
-  await expect(page.getByText('Which cycle?', { exact: true })).toBeVisible();
+  await expect(page.getByText('Which cycle?', { exact: true })).toHaveCount(2);
   await page.setViewportSize({ width: 320, height: 780 });
+  const preview=page.getByRole('region',{name:'Fixture Intake Form: private applicant preview'});
+  await expect(preview).toBeHidden();
+  const previewRequests:string[]=[];
+  const recordPreviewRequest=(request:import('@playwright/test').Request)=>{
+    if(request.isNavigationRequest()||request.method()!=='GET'||new URL(request.url()).pathname.startsWith('/api/'))
+      previewRequests.push(request.method()+' '+request.url());
+  };
+  page.on('request',recordPreviewRequest);
+  await page.getByText('Preview applicant layout',{exact:true}).click();
+  await expect(preview.getByText('Choose the intake cycle.',{exact:true})).toBeVisible();
+  await expect(preview.getByText(/Intake is closed/)).toBeVisible();
+  await expect(preview.getByLabel('Applicant name',{exact:true})).toBeDisabled();
+  const labels=['Question 1: Which cycle? (required)','Question 2: Which cycle?'];
+  await expect(preview.locator('select')).toHaveCount(2);
+  for(const [index,options] of [['Autumn','Spring'],['Winter','Summer']].entries()){
+    const field=preview.getByLabel(labels[index],{exact:true});
+    await expect(field).toBeDisabled();
+    expect(await field.evaluate((node)=>node.id)).toBe(await preview.locator('select').nth(index).evaluate((node)=>node.id));
+    await expect(field.locator('option')).toHaveText(['Select an option',...options]);
+    await expect(preview.getByRole('list',{name:'Choices for '+labels[index],exact:true}).getByRole('listitem')).toHaveText(options);
+  }
+  await expect(preview.getByRole('form')).toHaveCount(0);
+  await expect(preview.getByRole('link')).toHaveCount(0);
+  await expect(preview.getByRole('button')).toHaveCount(0);
+  expect(await preview.evaluate(node=>node.closest('form'))).toBeNull();
+  expect(previewRequests).toEqual([]);
+  page.off('request',recordPreviewRequest);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
   const other = await context.newPage();

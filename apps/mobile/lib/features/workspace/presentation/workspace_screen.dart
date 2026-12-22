@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -35,6 +37,7 @@ part 'attendance_correction_review_view.dart';
 part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
 part 'private_academic_programs_draft_view.dart';
+part 'school_module_overview_view.dart';
 part 'assigned_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
@@ -179,6 +182,7 @@ enum _WorkspaceArea {
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
+  schoolModuleOverview,
   hostel,
   conferences,
   operations,
@@ -952,6 +956,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.schoolModuleOverview =>
+                  _SchoolModuleOverviewView(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.hostel => _hostelPage(school),
                 _WorkspaceArea.certificates => _certificatesPage(school),
                 _WorkspaceArea.curriculumObjectives =>
@@ -1266,6 +1276,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   privateAcademicProgramsDraft: () => setState(
                     () => _area = _WorkspaceArea.privateAcademicProgramsDraft,
                   ),
+                  schoolModuleOverview: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadSchoolModuleOverview &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(
+                        () => _area = _WorkspaceArea.schoolModuleOverview,
+                      );
+                    }
+                  },
                   transport: () =>
                       setState(() => _area = _WorkspaceArea.transport),
                   managerTransportArchive: () => setState(

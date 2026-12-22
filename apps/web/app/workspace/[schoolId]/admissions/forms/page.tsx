@@ -8,6 +8,7 @@ import { managedForms } from '../../../../../lib/managed-admission-forms';
 import { EduverseMark } from '../../../../mark';
 import { onAdmissionError, schoolForAdmissions } from '../access';
 import { FormEditor, PublicationControl } from './editor';
+import { SavedApplicantPreview } from './applicant-preview';
 import styles from './forms.module.css';
 
 export const metadata: Metadata = { title: 'Admissions forms', robots: { index: false, follow: false } };
@@ -71,6 +72,7 @@ export default async function AdmissionFormsPage({ params, searchParams }: {
                   {question.options.map((option) => <li key={option}>{option}</li>)}</ul>
               </li>)}</ol> : <p className="hint">No multiple-choice questions.</p>}
             </details>
+            <SavedApplicantPreview item={item} qualifiedTitle={qualifiedTitle} />
             <p><a className="text-link" href={'/schools/' + school.slug + '/apply/' + item.formKey}
               referrerPolicy="no-referrer" aria-label={'Open applicant page for ' + (qualifiedTitle ?? item.title)}>Open applicant page</a></p>
             <PublicationControl schoolId={school.id} item={item} qualifiedTitle={qualifiedTitle} />

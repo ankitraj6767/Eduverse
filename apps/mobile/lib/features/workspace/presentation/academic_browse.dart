@@ -38,6 +38,7 @@ class _SchoolTools extends StatelessWidget {
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
+    required this.schoolModuleOverview,
     required this.hostel,
     required this.conferences,
     required this.operations,
@@ -105,6 +106,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
+  final VoidCallback schoolModuleOverview;
   final VoidCallback hostel;
   final VoidCallback conferences;
   final VoidCallback operations;
@@ -218,6 +220,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review and edit an existing private notice by its exact reference.',
           allowed: true,
           open: schoolNoticeDraft,
+        ),
+      if (school.canReadSchoolModuleOverview)
+        _tool(
+          icon: Icons.settings_outlined,
+          label: 'Check school module settings',
+          description: 'Read the default or saved setting for this school.',
+          allowed: true,
+          open: schoolModuleOverview,
         ),
       if (school.canReadPrivateAcademicProgramsDraft)
         _tool(
