@@ -3,6 +3,13 @@ package com.eduverse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Duration;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.util.HexFormat;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -75,6 +82,21 @@ class SchoolConferences {
     ResponseEntity<MemberConferenceBooking> cancel(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID child,@PathVariable UUID booking) {
         return result(HttpStatus.OK,meetings.cancelBooking(SchoolDirectory.subject(jwt),school,child,booking));
+    }
+    @GetMapping(MINE+"/reservations/{booking}/reschedule/{target}")
+    ResponseEntity<ConferenceMoveReview> reviewMove(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String child,@PathVariable String booking,@PathVariable String target,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw ConferenceMoveInput.invalid();
+        return result(HttpStatus.OK,meetings.reviewMove(ConferenceMoveInput.actor(jwt),ConferenceMoveInput.id(school),
+            ConferenceMoveInput.id(child),ConferenceMoveInput.id(booking),ConferenceMoveInput.id(target)));
+    }
+    @PostMapping(MINE+"/reservations/{booking}/reschedule/{target}")
+    ResponseEntity<ConferenceMoveReceipt> move(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String child,@PathVariable String booking,@PathVariable String target,@RequestBody ConferenceMoveInput input,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw ConferenceMoveInput.invalid();
+        var moved=meetings.move(ConferenceMoveInput.actor(jwt),ConferenceMoveInput.id(school),
+            ConferenceMoveInput.id(child),ConferenceMoveInput.id(booking),ConferenceMoveInput.id(target),input.expectedFingerprint());
+        return result(moved.created()?HttpStatus.CREATED:HttpStatus.OK,moved.receipt());
     }
     private static <T> ResponseEntity<T> result(HttpStatus status,T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
@@ -282,12 +304,7 @@ class SchoolConferenceService {
             """).param("school",school).param("actor",actor).param("child",child).param("start",selected.startsAt()).param("end",selected.endsAt())
             .query(Boolean.class).single()) throw conflict();
         UUID id=UUID.randomUUID();
-        if(scopeBooking("""
-            insert into school_conference_booking(school_id,id,slot_id,student_id,guardian_subject)
-            values(:school,:id,:slot,:child,:actor) on conflict do nothing
-            """,actor,school,child).param("id",id).param("slot",slot).update()!=1) throw conflict();
-        bumpSlot(school,slot);
-        audit(actor,school,slot,id,"conferences.reservation.created");
+        createBookingRow(actor,school,child,slot,id);
         return new ConferenceBookResult(booking(actor,school,child,id),true);
     }
     @Transactional
@@ -303,14 +320,194 @@ class SchoolConferenceService {
         var current=booking(actor,school,child,id);
         if(!current.active())return current;
         if(!db.sql("select clock_timestamp()<:start").param("start",current.startsAt()).query(Boolean.class).single()) throw conflict();
+        cancelBookingRow(actor,school,child,slot,id);
+        return booking(actor,school,child,id);
+    }
+    // Reuse the native row changes and their existing audit events. The
+    // reschedule path takes both slot locks and invokes both in one transaction.
+    private void createBookingRow(String actor,UUID school,UUID child,UUID slot,UUID id){
+        if(scopeBooking("""
+            insert into school_conference_booking(school_id,id,slot_id,student_id,guardian_subject)
+            values(:school,:id,:slot,:child,:actor) on conflict do nothing
+            """,actor,school,child).param("id",id).param("slot",slot).update()!=1) throw conflict();
+        bumpSlot(school,slot);
+        audit(actor,school,slot,id,"conferences.reservation.created");
+    }
+    private boolean cancelBookingRow(String actor,UUID school,UUID child,UUID slot,UUID id){
         if(scopeBooking("""
             update school_conference_booking set cancelled_at=greatest(clock_timestamp(),booked_at),cancelled_by=:actor
             where school_id=:school and id=:id and student_id=:child and guardian_subject=:actor and cancelled_at is null
-            """,actor,school,child).param("id",id).update()==1) {
-            bumpSlot(school,slot);
-            audit(actor,school,slot,id,"conferences.reservation.cancelled");
+            """,actor,school,child).param("id",id).update()!=1)return false;
+        bumpSlot(school,slot);
+        audit(actor,school,slot,id,"conferences.reservation.cancelled");
+        return true;
+    }
+
+    private record MoveBasis(UUID original,UUID year,UUID cls,String facilitator,MemberConferenceSlot source,MemberConferenceSlot target,
+        OffsetDateTime bookedAt,boolean sourceActive,String cancelledBy,boolean eligible,boolean targetReserved){
+        @Override public String toString(){return "MoveBasis[original="+original+"]";}
+    }
+    private record DestinationRow(UUID slotId,UUID studentId,String guardianSubject,boolean cancelled){
+        @Override public String toString(){return "DestinationRow[slotId="+slotId+"]";}
+    }
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    ConferenceMoveReview reviewMove(String actor,UUID school,UUID child,UUID original,UUID target){
+        guardian(actor,school,child);
+        var basis=moveBasis(actor,school,child,original,target);
+        String fingerprint=moveFingerprint(school,child,basis);
+        var receipt=moveReceipt(actor,school,child,basis,fingerprint);
+        if(receipt==null)requireNewMove(actor,school,child,basis);
+        guardian(actor,school,child);
+        return new ConferenceMoveReview(original,basis.source(),basis.target(),fingerprint,receipt);
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    ConferenceMoveResult move(String actor,UUID school,UUID child,UUID original,UUID target,String fingerprint){
+        guardian(actor,school,child);
+        advisory("guardian",school,actor);
+        advisory("learner",school,child.toString());
+        var initial=moveBasis(actor,school,child,original,target);
+        if(!moveFingerprint(school,child,initial).equals(fingerprint))throw conflict();
+        // Identical global lock order as book/cancel: module and verified
+        // link -> guardian -> learner -> assigned facilitator -> slot locks.
+        // Two competing moves acquire both slot rows by the same PG UUID order.
+        ClassStaffService.scopedLock(db,school,initial.year(),initial.cls(),initial.facilitator(),true);
+        var locked=db.sql("""
+            select id from school_conference_slot where school_id=:school and id in (:source,:target)
+            order by id for update
+            """).param("school",school).param("source",initial.source().id()).param("target",target).query(UUID.class).list();
+        if(locked.size()!=2)throw notFound();
+        var basis=moveBasis(actor,school,child,original,target);
+        if(!moveFingerprint(school,child,basis).equals(fingerprint))throw conflict();
+        var prior=moveReceipt(actor,school,child,basis,fingerprint);
+        if(prior!=null){
+            guardian(actor,school,child);
+            return new ConferenceMoveResult(false,prior);
         }
-        return booking(actor,school,child,id);
+        requireNewMove(actor,school,child,basis);
+        UUID next=moveDestinationId(fingerprint);
+        if(!cancelBookingRow(actor,school,child,basis.source().id(),original))throw conflict();
+        createBookingRow(actor,school,child,target,next);
+        auditMove(actor,school,original,next,fingerprint);
+        // Current active guardian link/member/school, immutable source and
+        // target, exact facilitator/placement and real DB clock in one fresh
+        // statement after all FK/update/audit waits. No independent old
+        // cancellation can survive a failed destination or stale authority.
+        var recordedBasis=moveBasis(actor,school,child,original,target);
+        var receipt=moveReceipt(actor,school,child,recordedBasis,fingerprint);
+        if(receipt==null||receipt.destinationCancelled())throw conflict();
+        var finalBasis=moveBasis(actor,school,child,original,target);
+        if(!moveFingerprint(school,child,finalBasis).equals(fingerprint)||!finalBasis.eligible()||
+            finalBasis.sourceActive()||!actor.equals(finalBasis.cancelledBy())||!finalBasis.targetReserved())throw conflict();
+        return new ConferenceMoveResult(true,receipt);
+    }
+    private void requireNewMove(String actor,UUID school,UUID child,MoveBasis basis){
+        if(!basis.sourceActive()||!basis.eligible()||basis.targetReserved())throw conflict();
+        // Native overlap rule, excluding only the exact old reservation that
+        // is about to be cancelled atomically. Siblings and other guardians
+        // sharing this learner still retain the native conflict protection.
+        if(db.sql("""
+            select exists(select 1 from school_conference_booking b
+              join school_conference_slot c on c.school_id=b.school_id and c.id=b.slot_id
+              where b.school_id=:school and (b.guardian_subject=:actor or b.student_id=:child)
+                and b.cancelled_at is null and b.id<>:original
+                and c.starts_at<:end and c.ends_at>:start)
+            """).param("school",school).param("actor",actor).param("child",child).param("original",basis.original())
+            .param("start",basis.target().startsAt()).param("end",basis.target().endsAt()).query(Boolean.class).single())throw conflict();
+    }
+    private MoveBasis moveBasis(String actor,UUID school,UUID child,UUID original,UUID target){
+        return db.sql("""
+            with tick as materialized(select clock_timestamp() as now)
+            select b.id original_id,s.year_id,s.class_id,s.facilitator_subject,b.booked_at,
+                b.cancelled_at is null as source_active,b.cancelled_by,
+                s.id source_id,s.label source_label,s.facilitator_label source_facilitator,s.starts_at source_start,
+                s.ends_at source_end,s.timezone source_zone,s.service_on source_day,
+                to_char(s.starts_at at time zone s.timezone,'HH24:MI') source_local_start,
+                to_char(s.ends_at at time zone s.timezone,'HH24:MI') source_local_end,
+                t.id target_id,t.label target_label,t.facilitator_label target_facilitator,t.starts_at target_start,
+                t.ends_at target_end,t.timezone target_zone,t.service_on target_day,
+                to_char(t.starts_at at time zone t.timezone,'HH24:MI') target_local_start,
+                to_char(t.ends_at at time zone t.timezone,'HH24:MI') target_local_end,
+                (s.state='OPEN' and t.state='OPEN' and s.starts_at>tick.now and t.starts_at>tick.now
+                  and exists(select 1 from school_membership m join class_staff cs on cs.school_id=m.school_id and cs.subject=m.subject
+                    where m.school_id=s.school_id and m.subject=s.facilitator_subject and m.active
+                      and cs.year_id=s.year_id and cs.class_id=s.class_id)
+                  and exists(select 1 from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+                    where p.school_id=s.school_id and p.student_id=:child and p.year_id=t.year_id and p.class_id=t.class_id
+                      and t.service_on between y.starts_on and y.ends_on and s.service_on between y.starts_on and y.ends_on)) eligible,
+                exists(select 1 from school_conference_booking occupied where occupied.school_id=t.school_id and occupied.slot_id=t.id
+                    and occupied.cancelled_at is null) target_reserved
+            from school_conference_booking b
+            join school_conference_slot s on s.school_id=b.school_id and s.id=b.slot_id
+            join school_conference_slot t on t.school_id=s.school_id and t.year_id=s.year_id and t.class_id=s.class_id
+                  and t.facilitator_subject=s.facilitator_subject and t.id=:target and t.id<>s.id
+            join guardian_relationship g on g.school_id=b.school_id and g.student_id=b.student_id and g.subject=b.guardian_subject and g.revoked_at is null
+            join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
+            join school sc on sc.id=m.school_id and sc.active
+            cross join tick
+            where b.school_id=:school and b.id=:original and b.student_id=:child and b.guardian_subject=:actor
+            """).param("school",school).param("child",child).param("actor",actor).param("original",original).param("target",target)
+            .query((rs,n)->new MoveBasis(rs.getObject("original_id",UUID.class),rs.getObject("year_id",UUID.class),
+                rs.getObject("class_id",UUID.class),rs.getString("facilitator_subject"),moveSlot(rs,"source"),moveSlot(rs,"target"),
+                rs.getObject("booked_at",OffsetDateTime.class),rs.getBoolean("source_active"),rs.getString("cancelled_by"),
+                rs.getBoolean("eligible"),rs.getBoolean("target_reserved"))).optional().orElseThrow(SchoolConferenceService::notFound);
+    }
+    private static MemberConferenceSlot moveSlot(java.sql.ResultSet rs,String prefix)throws java.sql.SQLException{
+        return new MemberConferenceSlot(rs.getObject(prefix+"_id",UUID.class),rs.getString(prefix+"_label"),
+            rs.getString(prefix+"_facilitator"),rs.getObject(prefix+"_start",OffsetDateTime.class),
+            rs.getObject(prefix+"_end",OffsetDateTime.class),rs.getString(prefix+"_zone"),rs.getObject(prefix+"_day",LocalDate.class),
+            rs.getString(prefix+"_local_start"),rs.getString(prefix+"_local_end"));
+    }
+    private ConferenceMoveReceipt moveReceipt(String actor,UUID school,UUID child,MoveBasis basis,String fingerprint){
+        UUID id=moveDestinationId(fingerprint);
+        var row=db.sql("""
+            select slot_id,student_id,guardian_subject,cancelled_at is not null as cancelled
+            from school_conference_booking where school_id=:school and id=:id
+            """).param("school",school).param("id",id).query(DestinationRow.class).optional();
+        // V43 permits only the redacted audit id/school/action/time columns.
+        // The deterministic linkage-event ID independently proves the native
+        // atomic move; do not expand audit ACLs or infer it from booking IDs.
+        var event=db.sql("select action from audit_event where school_id=:school and id=:id")
+            .param("school",school).param("id",moveAuditId(fingerprint)).query(String.class).optional();
+        if(row.isEmpty()&&event.isEmpty())return null;
+        if(row.isEmpty()||event.isEmpty()||!event.get().equals("conferences.reservation.rescheduled"))throw conflict();
+        var actual=row.get();
+        if(basis.sourceActive()||!actor.equals(basis.cancelledBy())||!actual.slotId().equals(basis.target().id())||
+            !actual.studentId().equals(child)||!actual.guardianSubject().equals(actor))throw conflict();
+        return new ConferenceMoveReceipt(basis.original(),id,basis.source(),basis.target(),actual.cancelled());
+    }
+    private static String moveFingerprint(UUID school,UUID child,MoveBasis basis){
+        try(var bytes=new ByteArrayOutputStream();var out=new DataOutputStream(bytes)){
+            out.writeUTF("eduverse-conference-reschedule-v1");out.writeUTF(school.toString());out.writeUTF(child.toString());
+            out.writeUTF(basis.original().toString());out.writeUTF(basis.year().toString());out.writeUTF(basis.cls().toString());
+            out.writeUTF(basis.bookedAt().toInstant().toString());
+            for(var slot:List.of(basis.source(),basis.target())){
+                out.writeUTF(slot.id().toString());out.writeUTF(slot.label());out.writeUTF(slot.facilitatorLabel());
+                out.writeUTF(slot.startsAt().toInstant().toString());out.writeUTF(slot.endsAt().toInstant().toString());
+                out.writeUTF(slot.timezone());out.writeUTF(slot.serviceOn().toString());out.writeUTF(slot.localStart());out.writeUTF(slot.localEnd());
+            }
+            out.flush();return HexFormat.of().formatHex(moveHash(bytes.toByteArray()));
+        }catch(java.io.IOException impossible){throw new IllegalStateException(impossible);}
+    }
+    private void auditMove(String actor,UUID school,UUID original,UUID destination,String fingerprint){
+        try{
+            db.sql("""
+                insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+                values(:id,:school,:actor,'conferences.reservation.rescheduled',:destination,:original)
+                """).param("id",moveAuditId(fingerprint)).param("school",school).param("actor",actor)
+                .param("destination",destination).param("original",original).update();
+        }catch(org.springframework.dao.DuplicateKeyException collision){throw conflict();}
+    }
+    private static UUID moveDestinationId(String fingerprint){return moveId("eduverse-conference-rescheduled-id-v1:",fingerprint);}
+    private static UUID moveAuditId(String fingerprint){return moveId("eduverse-conference-rescheduled-audit-id-v1:",fingerprint);}
+    private static UUID moveId(String namespace,String fingerprint){
+        byte[] digest=moveHash((namespace+fingerprint).getBytes(StandardCharsets.US_ASCII));
+        digest[6]=(byte)((digest[6]&15)|128);digest[8]=(byte)((digest[8]&63)|128);
+        var bytes=ByteBuffer.wrap(digest);return new UUID(bytes.getLong(),bytes.getLong());
+    }
+    private static byte[] moveHash(byte[] bytes){
+        try{return MessageDigest.getInstance("SHA-256").digest(bytes);}
+        catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
     private void lockSlot(UUID school,UUID year,UUID cls,UUID id) {
         classQuery("""

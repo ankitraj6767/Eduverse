@@ -287,6 +287,98 @@ class WithdrawalLifecycleServiceTest {
         });
     }
 
+    @Test void exactAuthorAndReviewerRecoveryNeverResendsOrClaimsCurrentEligibility()throws Exception{
+        fixture((owner,service,today)->{
+            seed(owner,A,today);seed(owner,B,today);
+            catalog(owner);grant(owner,A);grant(owner,B);
+            execute(owner,"grant select,insert on "+TABLES+" to edu_app");
+            execute(owner,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",A,OTHER_ROLE,DRAFT);
+            var json=new ObjectMapper();
+            var mvc=MockMvcBuilders.standaloneSetup(new SchoolWithdrawalLifecycle(service,json))
+                .setControllerAdvice(new ApiErrors())
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+            String path="/api/v1/schools/"+A+"/academic-years/"+YEAR+"/classes/"+CLASS+"/students/"+LEARNER+"/withdrawal-intents";
+            String whole="/api/v1/schools/"+A+"/students/"+UNPLACED+"/withdrawal-intents";
+            String current=path+"/current",available=path+"/draft-availability";
+            role(owner,true);
+            as(mvc,AUTHOR,get(available)).andExpect(status().isServiceUnavailable());
+            as(mvc,REVIEWER,get(path+"/review-availability")).andExpect(status().isServiceUnavailable());
+            flags(service,true,true);
+            as(mvc,REVIEWER,get(path+"/review-availability")).andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(content().string(""));
+            as(mvc,REVIEWER,get(whole+"/review-availability")).andExpect(status().isNoContent());
+            as(mvc,REVIEWER,get(path.replace(CLASS.toString(),PEER_CLASS.toString())+"/review-availability"))
+                .andExpect(status().isNotFound());
+            as(mvc,REVIEWER,get(path+"/review-availability").param("intent","anything")).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR,get(available)).andExpect(status().isNoContent()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(content().string(""));
+            as(mvc,AUTHOR,get(whole+"/draft-availability")).andExpect(status().isNoContent());
+            as(mvc,REVIEWER,get(available)).andExpect(status().isForbidden());
+            as(mvc,AUTHOR,get(available.replace(CLASS.toString(),PEER_CLASS.toString()))).andExpect(status().isNotFound());
+            as(mvc,AUTHOR,get(available).param("probe","other")).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR,get(current).content("{}")).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR,get(current)).andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"));
+            String valid="{\"effectiveOn\":\""+today.plusDays(2)+"\"}";
+            // Simulate lost response: only a GET re-establishes the exact
+            // author's newly generated intent ID, never another POST.
+            var created=json.readTree(as(mvc,AUTHOR,post(path).contentType(MediaType.APPLICATION_JSON).content(valid))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            role(owner,false);var before=state(owner,A);role(owner,true);
+            assertThat(json.readTree(as(mvc,AUTHOR,get(current)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.authorSubject").doesNotExist())
+                .andExpect(jsonPath("$.approvalId").doesNotExist()).andReturn().getResponse().getContentAsString())).isEqualTo(created);
+            as(mvc,OTHER,get(current)).andExpect(status().isNotFound());
+            as(mvc,OTHER,get(available)).andExpect(status().isNoContent());
+            as(mvc,REVIEWER,get(current)).andExpect(status().isForbidden());
+            as(mvc,AUTHOR,get(current.replace(CLASS.toString(),PEER_CLASS.toString()))).andExpect(status().isNotFound());
+            as(mvc,AUTHOR,get(current.replace(A.toString(),B.toString()))).andExpect(status().isNotFound());
+            role(owner,false);assertThat(state(owner,A)).isEqualTo(before);role(owner,true);
+            String intent=path+"/"+created.get("intentId").asText();
+            String receipt=intent+"/approval/2";
+            as(mvc,REVIEWER,get(intent+"/approval/1")).andExpect(status().isNotFound());
+            var revised=json.readTree(as(mvc,OTHER,post(intent+"/revisions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedRevision\":1,\"effectiveOn\":\""+today.plusDays(3)+"\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            as(mvc,AUTHOR,get(current)).andExpect(status().isNotFound());
+            assertThat(json.readTree(as(mvc,OTHER,get(current)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString())).isEqualTo(revised);
+            var proof=json.readTree(as(mvc,REVIEWER,get(intent+"/review")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).get("fingerprint").asText();
+            var saved=json.readTree(as(mvc,REVIEWER,post(intent+"/approval").contentType(MediaType.APPLICATION_JSON)
+                .content(approvalBody(2,proof))).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            role(owner,false);var recorded=state(owner,A);
+            // Historical recovery is not a new eligibility decision. A
+            // different current zone and former author's revoked grant do
+            // not make the recorded review/approval change.
+            execute(owner,"update school set timezone='Asia/Kolkata' where id=?",A);
+            execute(owner,"delete from role_permission where school_id=? and role_id=? and permission=?",A,OTHER_ROLE,DRAFT);
+            role(owner,true);
+            assertThat(json.readTree(as(mvc,REVIEWER,get(receipt)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.reviewerSubject").doesNotExist())
+                .andReturn().getResponse().getContentAsString())).isEqualTo(saved);
+            as(mvc,AUTHOR,get(receipt)).andExpect(status().isNotFound());
+            as(mvc,OTHER,get(receipt)).andExpect(status().isNotFound());
+            as(mvc,REVIEWER,get(intent+"/approval/1")).andExpect(status().isNotFound());
+            as(mvc,REVIEWER,get(receipt.replace(CLASS.toString(),PEER_CLASS.toString()))).andExpect(status().isNotFound());
+            as(mvc,REVIEWER,get(receipt.replace(A.toString(),B.toString()))).andExpect(status().isNotFound());
+            for(String bad:List.of("0","02","-1","2.0","9007199254740992"))
+                as(mvc,REVIEWER,get(intent+"/approval/"+bad)).andExpect(status().isBadRequest());
+            as(mvc,REVIEWER,get(receipt).param("extra","1")).andExpect(status().isBadRequest());
+            as(mvc,OTHER,get(current)).andExpect(status().isForbidden());
+            role(owner,false);
+            execute(owner,"update school_membership set active=false where school_id=? and subject=?",A,REVIEWER);
+            role(owner,true);
+            as(mvc,REVIEWER,get(receipt)).andExpect(status().isForbidden()).andExpect(header().string("Cache-Control","no-store"));
+            as(mvc,REVIEWER,get(path+"/review-availability")).andExpect(status().isForbidden());
+            role(owner,false);
+            assertThat(state(owner,A)).isEqualTo(recorded);
+            assertThat(count(owner,"select count(*) from audit_event where school_id=? and action='academic.withdrawal.approved'",A)).isEqualTo(1);
+            execute(owner,"update school_module_setting set enabled=false where school_id=? and module_key=?",A,MODULE);
+            role(owner,true);
+            as(mvc,AUTHOR,get(available)).andExpect(status().isForbidden());
+        });
+    }
+
     private static String approvalBody(long revision,String fingerprint){
         return "{\"expectedRevision\":"+revision+",\"fingerprint\":\""+fingerprint+"\",\"confirmed\":true}";
     }

@@ -1,0 +1,98 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed guardian conference rescheduling
+  version: 0.1.0
+  description: Exact own reservation replacement within the same school, child, year, class and facilitator. Uses existing configured Conferences module and current verified guardian link. No notification or external calendar.
+paths:
+  /api/v1/schools/{school}/my-conferences/children/{child}/reservations/{booking}/reschedule/{target}:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: child, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: booking, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: target, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Review the exact source reservation and selected target slot, or recover a recorded move.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact review. A recorded receipt is historical only.
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [originalBookingId, source, target, fingerprint, recordedReceipt]
+                properties:
+                  originalBookingId: {type: string, format: uuid}
+                  source: {$ref: '#/components/schemas/Slot'}
+                  target: {$ref: '#/components/schemas/Slot'}
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  recordedReceipt:
+                    oneOf:
+                      - {$ref: '#/components/schemas/Receipt'}
+                      - {type: 'null'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Conferences module unavailable}
+        '404': {description: Exact current own scope unavailable}
+        '409': {description: Unavailable target, stale or incompatible reservation, or collision}
+    post:
+      summary: Explicitly cancel original and create one exact replacement atomically.
+      description: A newly recorded reschedule has both native audit events and an exact deterministic linkage audit; destination-only or audit-only evidence is a conflict. Replaying the exact reviewed fingerprint can return its recorded destination even if subsequently canceled, under current exact guardian authority. It never rebooks. No automatic retry.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedFingerprint]
+              properties:
+                expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Conferences module unavailable}
+        '404': {description: Exact current own scope unavailable}
+        '409': {description: Unavailable target, stale or incompatible reservation, or collision}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Slot:
+      type: object
+      additionalProperties: false
+      required: [id, label, facilitatorLabel, startsAt, endsAt, timezone, serviceOn, localStart, localEnd]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        facilitatorLabel: {type: string}
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        timezone: {type: string}
+        serviceOn: {type: string, format: date}
+        localStart: {type: string}
+        localEnd: {type: string}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [originalBookingId, destinationBookingId, source, target, destinationCancelled]
+      properties:
+        originalBookingId: {type: string, format: uuid}
+        destinationBookingId: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/Slot'}
+        target: {$ref: '#/components/schemas/Slot'}
+        destinationCancelled: {type: boolean, description: Stored cancellation state at readback; not proof of an upcoming appointment.}
+  responses:
+    Receipt:
+      description: Exact minimal recorded reschedule, not the current entire appointment schedule.
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}

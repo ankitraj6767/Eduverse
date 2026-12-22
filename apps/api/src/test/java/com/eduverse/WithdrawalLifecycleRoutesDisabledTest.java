@@ -41,6 +41,9 @@ class WithdrawalLifecycleRoutesDisabledTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"effectiveOn\":\"2031-03-10\"}")).andExpect(status().isNotFound());
             mvc.perform(get(path+"/"+intent+"/review").with(jwt().jwt(j->j.subject("synthetic-disabled-withdrawal"))))
                 .andExpect(status().isNotFound());
+            for(String recovery:new String[]{"/current","/draft-availability","/review-availability","/"+intent+"/approval/1"})
+                mvc.perform(get(path+recovery).with(jwt().jwt(j->j.subject("synthetic-disabled-withdrawal"))))
+                    .andExpect(status().isNotFound());
         }
     }
 }

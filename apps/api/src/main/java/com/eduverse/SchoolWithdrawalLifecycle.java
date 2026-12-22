@@ -95,6 +95,55 @@ class SchoolWithdrawalLifecycle {
             new WithdrawalReceiptView(WithdrawalIntentView.of(receipt.review()),receipt.approvalId(),receipt.approvedAt().toInstant().toString()));
     }
 
+    @GetMapping(path="/current",produces=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<WithdrawalIntentView> current(@AuthenticationPrincipal Jwt jwt,@PathVariable("school") String school,
+            @PathVariable("student") String student,@PathVariable(name="year",required=false) String year,
+            @PathVariable(name="classId",required=false) String clazz,HttpServletRequest request){
+        var actor=actor(jwt);
+        noGetInput(request);
+        return response(HttpStatus.OK,WithdrawalIntentView.of(service.currentAuthoredIntent(actor,scope(school,student,year,clazz))));
+    }
+
+    @GetMapping(path="/{intent}/approval/{revision}",produces=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<WithdrawalReceiptView> receipt(@AuthenticationPrincipal Jwt jwt,@PathVariable("school") String school,
+            @PathVariable("student") String student,@PathVariable(name="year",required=false) String year,
+            @PathVariable(name="classId",required=false) String clazz,@PathVariable("intent") String intent,
+            @PathVariable("revision") String revision,HttpServletRequest request){
+        var actor=actor(jwt);
+        noGetInput(request);
+        if(revision==null||!revision.matches("[1-9][0-9]{0,15}"))throw invalid();
+        long value=Long.parseLong(revision);
+        if(value>WithdrawalRequest.MAX_REVISION)throw invalid();
+        var receipt=service.recordedApproval(actor,scope(school,student,year,clazz),id(intent),value);
+        return response(HttpStatus.OK,new WithdrawalReceiptView(WithdrawalIntentView.of(receipt.review()),
+            receipt.approvalId(),receipt.approvedAt().toInstant().toString()));
+    }
+
+    @GetMapping(path="/draft-availability")
+    ResponseEntity<Void> availability(@AuthenticationPrincipal Jwt jwt,@PathVariable("school") String school,
+            @PathVariable("student") String student,@PathVariable(name="year",required=false) String year,
+            @PathVariable(name="classId",required=false) String clazz,HttpServletRequest request){
+        var actor=actor(jwt);
+        noGetInput(request);
+        service.draftAvailability(actor,scope(school,student,year,clazz));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @GetMapping(path="/review-availability")
+    ResponseEntity<Void> reviewAvailability(@AuthenticationPrincipal Jwt jwt,@PathVariable("school") String school,
+            @PathVariable("student") String student,@PathVariable(name="year",required=false) String year,
+            @PathVariable(name="classId",required=false) String clazz,HttpServletRequest request){
+        var actor=actor(jwt);
+        noGetInput(request);
+        service.reviewAvailability(actor,scope(school,student,year,clazz));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    private static void noGetInput(HttpServletRequest request){
+        WithdrawalRequest.noQuery(request);
+        if(request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null)throw invalid();
+    }
+
     private static String actor(Jwt jwt){
         if(jwt==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var subject=SchoolDirectory.subject(jwt);

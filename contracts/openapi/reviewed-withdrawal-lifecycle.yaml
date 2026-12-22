@@ -225,6 +225,192 @@ paths:
         '413': {$ref: '#/components/responses/Denied413'}
         '415': {$ref: '#/components/responses/Denied415'}
         '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/current:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Read the exact latest intent evidence authored by this caller
+      description: >
+        Current draft authority, required module and lifecycle gates. Only the
+        exact latest author's intent evidence is available; no history, author ID,
+        approval state or current enrollment assertion. Missing or other-authored
+        exact intent is 404. This can recover a lost generated ID; a matching
+        recorded event alone does not prove which submission created it. No query or body.
+      responses:
+        '200': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/{intent}/approval/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+      - name: revision
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Revision'}
+    get:
+      summary: Read one exact immutable receipt issued by this reviewer
+      description: >
+        Current approval authority, required module and lifecycle gates, exact
+        revision, intent and scope, and same recorded reviewer. No other reviewer
+        history or approval state is exposed. Missing, wrong revision or other
+        reviewer is 404. No fresh approval proof, new mutation or enrollment claim.
+        No query or body. This is recovery by GET, not repeated POST.
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/draft-availability:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Check exact current draft authority and existing exact learner scope
+      description: >
+        Requires current draft grant, existing exact scope, module and lifecycle
+        gates. No query or body. No intent-existence check or eligibility decision,
+        no reservation of authority, and no discoverable grant list. Recheck at
+        any later action; a 204 only means this scoped capability was available.
+      responses:
+        '204':
+          description: Empty private response, scoped capability currently available
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/review-availability:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Check exact current review authority and existing exact learner scope
+      description: >
+        Requires current approval grant, existing exact scope, module and lifecycle
+        gates. No query or body. No intent-existence check or eligibility decision,
+        no proof or reservation of authority, and no discoverable grant list. Recheck at
+        any later action; a 204 only means this scoped capability was available.
+      responses:
+        '204':
+          description: Empty private response, scoped capability currently available
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/current:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Read the exact latest intent evidence authored by this caller
+      description: >
+        Current draft authority, required module and lifecycle gates. Only the
+        exact latest author's intent evidence is available; no history, author ID,
+        approval state or current enrollment assertion. Missing or other-authored
+        exact intent is 404. This can recover a lost generated ID; a matching
+        recorded event alone does not prove which submission created it. No query or body.
+      responses:
+        '200': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/{intent}/approval/{revision}:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+      - name: revision
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Revision'}
+    get:
+      summary: Read one exact immutable receipt issued by this reviewer
+      description: >
+        Current approval authority, required module and lifecycle gates, exact
+        revision, intent and scope, and same recorded reviewer. No other reviewer
+        history or approval state is exposed. Missing, wrong revision or other
+        reviewer is 404. No fresh approval proof, new mutation or enrollment claim.
+        No query or body. This is recovery by GET, not repeated POST.
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/draft-availability:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Check exact current draft authority and existing exact learner scope
+      description: >
+        Requires current draft grant, existing exact scope, module and lifecycle
+        gates. No query or body. No intent-existence check or eligibility decision,
+        no reservation of authority, and no discoverable grant list. Recheck at
+        any later action; a 204 only means this scoped capability was available.
+      responses:
+        '204':
+          description: Empty private response, scoped capability currently available
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/review-availability:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+    get:
+      summary: Check exact current review authority and existing exact learner scope
+      description: >
+        Requires current approval grant, existing exact scope, module and lifecycle
+        gates. No query or body. No intent-existence check or eligibility decision,
+        no proof or reservation of authority, and no discoverable grant list. Recheck at
+        any later action; a 204 only means this scoped capability was available.
+      responses:
+        '204':
+          description: Empty private response, scoped capability currently available
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
 components:
   parameters:
     school:

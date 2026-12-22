@@ -114,6 +114,58 @@ class SchoolWithdrawalLifecycleService {
         return review;
     }
 
+    /** Read the latest exact authored evidence, not its current eligibility or approval status. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    WithdrawalReview currentAuthoredIntent(String actor,WithdrawalScope scope){
+        enter(actor,scope,DRAFT);
+        var review=requireCurrent(scope,currentIntent(scope).orElseThrow(SchoolWithdrawalLifecycleService::notFound));
+        if(!actor.equals(review.authorSubject()))throw notFound();
+        validateRecorded(review);
+        requireAuthority(actor,scope.school(),DRAFT,null);
+        return review;
+    }
+
+    /** Recovery is read-only and never refreshes a historical proof. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    WithdrawalApprovalReceipt recordedApproval(String actor,WithdrawalScope scope,UUID intentId,long revision){
+        if(!WithdrawalScope.validId(intentId)||revision<1||revision>MAX_REVISION)throw invalid();
+        enter(actor,scope,APPROVE);
+        var review=requireCurrent(scope,intentId);
+        if(review.revision()!=revision)throw notFound();
+        validateRecorded(review);
+        var prior=approval(review).orElseThrow(SchoolWithdrawalLifecycleService::notFound);
+        if(!actor.equals(prior.reviewerSubject()))throw notFound();
+        requireAuthority(actor,scope.school(),APPROVE,null);
+        return prior;
+    }
+
+    /** Current action/scope availability only, never an eligibility or intent-existence probe. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    void draftAvailability(String actor,WithdrawalScope scope){
+        availability(actor,scope,DRAFT);
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    void reviewAvailability(String actor,WithdrawalScope scope){
+        availability(actor,scope,APPROVE);
+    }
+
+    private void availability(String actor,WithdrawalScope scope,String action){
+        enter(actor,scope,action);
+        boolean present=scope.kind()==WithdrawalScopeKind.SCHOOL?db.sql("""
+            select exists(select 1 from student where school_id=:school and id=:student)
+            """).param("school",scope.school()).param("student",scope.student()).query(Boolean.class).single():
+            db.sql("""
+            select exists(select 1 from student_placement p
+                join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+                join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+                where p.school_id=:school and p.student_id=:student and p.year_id=:year and p.class_id=:class)
+            """).param("school",scope.school()).param("student",scope.student()).param("year",scope.year())
+            .param("class",scope.clazz()).query(Boolean.class).single();
+        if(!present)throw notFound();
+        requireAuthority(actor,scope.school(),action,null);
+    }
+
     /** HTTP proof is a caller-bound digest, not a bearer grant or posted actor. */
     @Transactional(isolation=Isolation.READ_COMMITTED)
     WithdrawalApprovalResult approveReviewed(String actor,WithdrawalScope scope,UUID intentId,long expectedRevision,
