@@ -1,12 +1,16 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "c26ea5ce65818ad887a06f088b000833be9bcbd7",
-  "candidate": "8793ee8e6685ce8050a7b56f8ed9eb542bbbca03",
-  "tree": "66f99aa17d29de31b4d05e08161e7e15d20fd84d",
+  "lane": "web",
+  "base": "727e27cd86d9568c04bac5bc6002f6a83023ee82",
+  "candidate": "332c9b0d48e78f3bd9237d9533d145488b29e1a9",
+  "tree": "cf3f06dd4594adde8c5f399fee460331e3b0071e",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/school_calendar.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
-    "apps/mobile/test/school_calendar_test.dart"
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/actions.ts",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/form.tsx",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/page.tsx",
+    "apps/web/lib/academic-term-catalogue-plan-api.ts",
+    "apps/web/lib/academic-term-catalogue-plan-contracts.ts",
+    "apps/web/lib/academic-term-catalogue-plan-ticket.ts",
+    "apps/web/test/academic-term-catalogue-plan.test.ts"
   ]
 }
