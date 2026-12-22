@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "55944610ec21b78de93c592f750e0d4fdd5b70b1",
-  "candidate": "bb8f02fc4bdb3c78ec5d7d87534cdbc1c513b19b",
-  "tree": "47317b9f07c00aafa0bed9144fbdc31b43a9de8c",
+  "lane": "flutter",
+  "base": "f0e2d6d1ab975fcdbaade7e566777773b5b6dfaa",
+  "candidate": "ba02151d2a6e96a2f9bbd75e502e250ab551343c",
+  "tree": "e547e5c98cf500ef18019b6dc57dbe1fdc8178ec",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolAcademicRolloverApply.java",
-    "apps/api/src/main/java/com/eduverse/SchoolAcademicRolloverReview.java",
-    "apps/api/src/main/java/com/eduverse/WithdrawalPlacementTargetEvidence.java",
-    "apps/api/src/main/resources/db/migration/V129__reviewed_academic_rollover_apply_grant.sql",
-    "apps/api/src/test/java/com/eduverse/ReviewedRolloverApplyPostgresTest.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalPlacementTargetEvidenceTest.java",
-    "contracts/openapi/academic-rollover-preview.yaml"
+    "apps/mobile/lib/features/workspace/data/academic_configuration_comparison.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/transport_issue_receipt.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_catalogue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_configuration_comparison_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/transport_issue_receipt_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/academic_configuration_comparison_test.dart",
+    "apps/mobile/test/transport_issue_receipt_test.dart"
   ]
 }
