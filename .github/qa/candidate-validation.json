@@ -1,21 +1,16 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "11d2b32f520b826c476abc60df200f023eb5e20a",
-  "candidate": "652a5d0a0e4ce857b27fb8365458cccf5bdde2c1",
-  "tree": "6fedba88a66ab91f4a034a9727eee94699a8fedd",
+  "lane": "api",
+  "base": "8ab2a7a74cc0a8152a9f2ff728c62c823157b690",
+  "candidate": "1da0760ad5d871234a02f02c1e2a3a9dc390f28a",
+  "tree": "3e07859ee0f688f226252c64c1b0f125c487aae4",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/curriculum_objectives.dart",
-    "apps/mobile/lib/features/workspace/data/guardian_conferences.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_withdrawal.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/curriculum_objectives_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/guardian_conference_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_withdrawal_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_placements_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/curriculum_objectives_test.dart",
-    "apps/mobile/test/guardian_conferences_test.dart",
-    "apps/mobile/test/reviewed_withdrawal_test.dart"
+    "apps/api/src/main/java/com/eduverse/AdmissionDocuments.java",
+    "apps/api/src/main/java/com/eduverse/ExamMarkedRosters.java",
+    "apps/api/src/main/java/com/eduverse/ExamMarks.java",
+    "apps/api/src/test/java/com/eduverse/AdmissionDocumentIntentSafetyTest.java",
+    "apps/api/src/test/java/com/eduverse/WithdrawalExamFirstMarkGuardTest.java",
+    "apps/api/src/test/java/com/eduverse/WithdrawalExamSplitRosterTest.java",
+    "contracts/openapi/exam-mark-rosters.yaml"
   ]
 }
