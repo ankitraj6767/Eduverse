@@ -1,15 +1,16 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "366d343a386db88faac39a809b530944fc340de5",
-  "candidate": "190609492c3f7f1917c5bf5b5fd743dfb7723d94",
-  "tree": "7fb8e90e3ebeec161f4866adcebf8af852add317",
+  "lane": "web",
+  "base": "5f18d0073f6f9281b0de093a7dfd68f3ea81483d",
+  "candidate": "de6900728acf268530c669943da0b0c9a123c8d7",
+  "tree": "dfdb9e6940b141ed1180fe4f751671aeee49f4c7",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/staff_admission_pipelines.dart",
-    "apps/mobile/lib/features/workspace/data/staff_exam_schedule.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_admission_pipelines_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_exam_schedule_view.dart",
-    "apps/mobile/test/staff_admission_pipelines_test.dart",
-    "apps/mobile/test/staff_exam_schedule_test.dart"
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/actions.ts",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/form.tsx",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/page.tsx",
+    "apps/web/lib/academic-term-catalogue-plan-api.ts",
+    "apps/web/lib/academic-term-catalogue-plan-contracts.ts",
+    "apps/web/lib/academic-term-catalogue-plan-ticket.ts",
+    "apps/web/test/academic-term-catalogue-plan.test.ts"
   ]
 }
