@@ -2,6 +2,7 @@ import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:math' show Random;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
 
 import '../../schools/data/public_admission_forms.dart'

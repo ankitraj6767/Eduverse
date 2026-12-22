@@ -339,6 +339,7 @@ extension OwnUpcomingFacilityGrant on SchoolMembership {
 }
 
 typedef OwnUpcomingFacilities = ({
+  PrivateFacility record,
   DateTime from,
   DateTime to,
   String windowTimezone,
@@ -672,6 +673,7 @@ extension SchoolFacilityDirectory on SchoolDirectory {
             throw _forbidden;
           }
           return (
+            record: selected,
             from: from,
             to: to,
             windowTimezone: clock.timezone,
@@ -787,5 +789,298 @@ void _validateFacilityOrder<T>(
     final id = key(row);
     if (last != null && id.compareTo(last) <= 0) throw _invalid;
     last = id;
+  }
+}
+
+typedef _FacilityMoveInterval = (String, String, String);
+enum FacilityMoveOutcome { notSent, uncertain, recorded, observed }
+
+final class ReviewedOwnFacilityMove {
+  ReviewedOwnFacilityMove._(this._room, this._row, this._source, this._target, this._fingerprint, this._token, this._epochs);
+  PrivateFacility? _room;
+  FacilityReservation? _row;
+  _FacilityMoveInterval? _source, _target;
+  String? _fingerprint, _token;
+  final (Object, Object) _epochs;
+  Object? _owner;
+  bool _used = false;
+  String get sourceStart => _source?.$1 ?? '';
+  String get sourceEnd => _source?.$2 ?? '';
+  String get sourceZone => _source?.$3 ?? '';
+  String get targetStart => _target?.$1 ?? '';
+  String get targetEnd => _target?.$2 ?? '';
+  String get targetZone => _target?.$3 ?? '';
+  void forget() { _room = null; _row = null; _source = null; _target = null; _fingerprint = null; _token = null; }
+}
+final class _FacilityMoveFence {
+  _FacilityMoveFence(this.generation);
+  final int generation;
+  final salt = (Random.secure().nextInt(1 << 30), Random.secure().nextInt(1 << 30));
+  final epochs = <int, Object>{};
+  final pending = <int, Object>{};
+  (int, int) keys(PrivateFacility room, FacilityReservation row, _FacilityMoveInterval target) => (
+    Object.hash(salt, 'source', room._scope.$2, room._exact, row._key),
+    Object.hash(salt, 'target', room._scope.$2, room._exact,
+        DateTime.parse(target.$1).toUtc(), DateTime.parse(target.$2).toUtc()),
+  );
+  Object? _epoch(int key) {
+    if (epochs.containsKey(key)) return epochs[key];
+    if (epochs.length >= 2048) return null;
+    return epochs[key] = Object();
+  }
+  (Object, Object)? review((int, int) keys) {
+    if (keys.$1 == keys.$2 || pending.containsKey(keys.$1) || pending.containsKey(keys.$2)) return null;
+    final a = _epoch(keys.$1), b = _epoch(keys.$2);
+    return a == null || b == null ? null : (a, b);
+  }
+  Object? claim((int, int) keys, (Object, Object) prior) {
+    if (review(keys) != prior) return null;
+    final owner = Object();
+    for (final key in [keys.$1, keys.$2]) {
+      pending[key] = owner;
+      epochs[key] = Object();
+    }
+    return owner;
+  }
+  void finish((int, int) keys, Object owner) {
+    for (final key in [keys.$1, keys.$2]) {
+      if (identical(pending[key], owner)) pending.remove(key);
+    }
+  }
+}
+final _facilityMoveFences = Expando<_FacilityMoveFence>();
+final _facilityMoveFingerprint = RegExp(r'^[a-f0-9]{64}$');
+String _facilityMoveOffset(String value) => value.endsWith('Z') ? '${value.substring(0, value.length - 1)}+00:00' : value;
+String _facilityOriginalClock(FacilityBookingTime time) =>
+    '${_schoolDatePath(time.schoolDay)}T${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:00${time.offset == 'UTC' ? '+00:00' : time.offset.substring(3)}';
+_FacilityMoveInterval _facilityOriginalInterval(FacilityReservation row) =>
+    (_facilityOriginalClock(row.starts), _facilityOriginalClock(row.ends), row.bookingTimezone);
+_FacilityMoveInterval _facilityMoveInterval(String start, String end, String zone) {
+  final a = _facilityMoveOffset(start), b = _facilityMoveOffset(end);
+  final fields = {'startsAt': a, 'endsAt': b, 'timezone': zone};
+  final first = FacilityBookingTime._parse(fields, 'startsAt'), last = FacilityBookingTime._parse(fields, 'endsAt');
+  final duration = last.instant.difference(first.instant);
+  if (duration < const Duration(minutes: 15) || duration > const Duration(hours: 8) ||
+      (first.schoolDay != last.schoolDay &&
+          !(last.schoolDay == first.schoolDay.add(const Duration(days: 1)) && last.hour == 0 && last.minute == 0))) {
+    throw _invalid;
+  }
+  return (a, b, _facilityZone(fields));
+}
+_FacilityMoveInterval _readFacilityMoveInterval(_StaffCategoryWire wire) {
+  final json = wire._object(3, (_) => wire._string());
+  return _facilityMoveInterval(_field(json, 'startsAt', 25), _field(json, 'endsAt', 25), _field(json, 'timezone', 64));
+}
+String _facilityMoveDestination(String fingerprint) {
+  final bytes = sha256.convert(ascii.encode('eduverse-facility-move-reservation-v1:$fingerprint')).bytes.take(16).toList();
+  bytes[6] = (bytes[6] & 15) | 128;
+  bytes[8] = (bytes[8] & 63) | 128;
+  final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+bool _facilityMovePrivate(Headers headers) {
+  if (!_staffFollowupPrivateReceipt(headers)) return false;
+  List<String> values(String name) => headers.map.entries.where((e) => e.key.toLowerCase() == name)
+      .expand((e) => e.value).toList(growable: false);
+  final directives = values('cache-control').expand((v) => v.split(',')).map((v) => v.trim().toLowerCase()).toList(growable: false);
+  final age = values('age'), encoding = values('content-encoding'), length = values('content-length');
+  return values('cache-control').length == 1 && directives.toSet().length == directives.length &&
+      (age.isEmpty || (age.length == 1 && age.single.trim() == '0')) &&
+      (encoding.isEmpty || (encoding.length == 1 && const {'identity', 'gzip'}.contains(encoding.single.trim().toLowerCase()))) &&
+      (length.isEmpty || (length.length == 1 && RegExp(r'^(0|[1-9][0-9]{0,15})$').hasMatch(length.single.trim())));
+}
+
+extension ReviewedOwnFacilityMoveDirectory on SchoolDirectory {
+  _FacilityMoveFence _facilityMoveFence() {
+    var fence = _facilityMoveFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _FacilityMoveFence(_session.generation);
+      _facilityMoveFences[this] = fence;
+    }
+    return fence;
+  }
+  void _requireFacilityMove(SchoolMembership school, PrivateFacility room, CancelToken cancel) {
+    if (cancel.isCancelled) throw _unavailable;
+    if (!school.canReadOwnUpcomingFacilities || room._scope != _facilityScope(school) ||
+        _session.phase != SessionPhase.signedIn || _session.protectedReadsSuspended) {
+      throw _forbidden;
+    }
+  }
+  Future<AccessLease> _facilityMoveLease(SchoolMembership school, PrivateFacility room, String token, CancelToken cancel) async {
+    _requireFacilityMove(school, room, cancel);
+    final lease = await _session.access();
+    _requireFacilityMove(school, room, cancel);
+    if (!_session.isCurrent(lease) || lease.token != token) throw _signedOut;
+    return lease;
+  }
+  Future<_FacilityClock> _proveFacilityMove(SchoolMembership school, PrivateFacility room, String token, CancelToken cancel) async {
+    await _facilityMoveLease(school, room, token, cancel);
+    final rows = await _readMemberships(cancel: cancel, retryUnauthorized: false, requireCompleteResponse: true, exactPrivateJson: true);
+    final exact = rows.where((member) => member.id == school.id);
+    if (exact.length != 1 || !exact.single.canReadOwnUpcomingFacilities) throw _forbidden;
+    final capability = await _facilityCapability(school, room._scope, cancel, exactPrivate: true);
+    await _facilityMoveLease(school, room, token, cancel);
+    if (!capability.book) throw _forbidden;
+    return capability.clock;
+  }
+  bool canReviewOwnFacilityMove(SchoolMembership school, OwnUpcomingFacilities page, FacilityReservation row) =>
+      school.canReadOwnUpcomingFacilities && page.record._scope == _facilityScope(school) &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      row.state == FacilityReservationState.booked && page.reservations.any((candidate) => identical(candidate, row));
+  Future<String> _facilityMoveRequest(SchoolMembership school, PrivateFacility room, String token, CancelToken request,
+      String path, {Map<String, Object?>? query, Map<String, Object?>? body, void Function()? onSend}) async {
+    final lease = await _facilityMoveLease(school, room, token, request);
+    void live() {
+      _requireFacilityMove(school, room, request);
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    live();
+    onSend?.call();
+    final response = await _dio.request<ResponseBody>(path, queryParameters: query, data: body, cancelToken: request,
+      options: Options(method: body == null ? 'GET' : 'POST', followRedirects: false,
+        responseType: ResponseType.stream, receiveDataWhenStatusError: false,
+        validateStatus: (status) => status == 200 || (body != null && status == 201),
+        contentType: body == null ? null : Headers.jsonContentType,
+        headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+    live();
+    final reply = response.data;
+    if (reply == null || !_facilityMovePrivate(response.headers)) {
+      request.cancel();
+      throw _invalid;
+    }
+    final raw = await readBoundedUtf8Body(reply.stream, maxBytes: 4096, ensureCurrent: live, abort: request.cancel);
+    final length = response.headers.value('content-length'), encoding = response.headers.value('content-encoding')?.trim().toLowerCase();
+    if (length != null && (encoding == null || encoding == 'identity') && int.tryParse(length.trim()) != utf8.encode(raw).length) {
+      throw _invalid;
+    }
+    await _facilityMoveLease(school, room, token, request);
+    if (body != null && response.statusCode == 201) {
+      // A new successful replacement cannot already be recorded as cancelled in its creation receipt.
+      final wire = _StaffCategoryWire(raw);
+      final record = wire._object(5, (key) => switch (key) {
+        'source' || 'target' => _readFacilityMoveInterval(wire),
+        'destinationCancelled' => wire._boolean(),
+        _ => wire._string(),
+      });
+      wire._end();
+      if (record['destinationCancelled'] != false) throw _invalid;
+    }
+    return raw;
+  }
+  String _facilityMoveRoot(SchoolMembership school, PrivateFacility room, FacilityReservation row) =>
+      '${_facilityPath(school, room._exact)}/reservations/${row._key}';
+  Future<String> _exactFacilityMoveReview(SchoolMembership school, PrivateFacility room, FacilityReservation row,
+      _FacilityMoveInterval source, _FacilityMoveInterval target, String token, CancelToken request) async {
+    final clock = await _proveFacilityMove(school, room, token, request);
+    if (clock.timezone != target.$3) throw _forbidden;
+    final raw = await _facilityMoveRequest(school, room, token, request, '${_facilityMoveRoot(school, room, row)}/reschedule-review',
+      query: {'startsAt': target.$1, 'endsAt': target.$2});
+    final wire = _StaffCategoryWire(raw);
+    final result = wire._object(5, (key) => switch (key) {
+      'source' || 'target' => _readFacilityMoveInterval(wire),
+      'reviewedOriginalRevision' => wire._revision(),
+      'originalReservationId' || 'fingerprint' => wire._string(),
+      _ => throw _invalid,
+    });
+    wire._end();
+    final fp = result['fingerprint'];
+    if (result['originalReservationId'] != row._key || result['reviewedOriginalRevision'] != 0 ||
+        result['source'] != source || result['target'] != target || fp is! String || _facilityMoveFingerprint.stringMatch(fp) != fp) {
+      throw _invalid;
+    }
+    if ((await _proveFacilityMove(school, room, token, request)).timezone != target.$3) throw _forbidden;
+    return fp;
+  }
+  Future<ReviewedOwnFacilityMove> prepareOwnFacilityMove(SchoolMembership school, OwnUpcomingFacilities page,
+      FacilityReservation row, String starts, String ends, {required CancelToken cancel}) async {
+    if (!canReviewOwnFacilityMove(school, page, row)) throw _forbidden;
+    final room = page.record, source = _facilityOriginalInterval(row), target = _facilityMoveInterval(starts, ends, page.windowTimezone);
+    if (source == target) throw _invalid;
+    final lease = await _session.access();
+    final token = lease.token, fence = _facilityMoveFence(), keys = fence.keys(room, row, target), epochs = fence.review(keys);
+    if (epochs == null) throw _forbidden;
+    final fp = await _withStaffFollowupTransport(cancel,
+        (request) => _exactFacilityMoveReview(school, room, row, source, target, token, request));
+    await _facilityMoveLease(school, room, token, cancel);
+    if (fence.review(keys) != epochs) throw _forbidden;
+    return ReviewedOwnFacilityMove._(room, row, source, target, fp, token, epochs);
+  }
+  bool _parseFacilityMoveReceipt(String raw, FacilityReservation row, _FacilityMoveInterval source,
+      _FacilityMoveInterval target, String fp) {
+    final wire = _StaffCategoryWire(raw);
+    final result = wire._object(5, (key) => switch (key) {
+      'source' || 'target' => _readFacilityMoveInterval(wire),
+      'destinationCancelled' => wire._boolean(),
+      'originalReservationId' || 'destinationReservationId' => wire._string(),
+      _ => throw _invalid,
+    });
+    wire._end();
+    if (result['originalReservationId'] != row._key || result['destinationReservationId'] != _facilityMoveDestination(fp) ||
+        result['destinationReservationId'] == row._key || result['source'] != source || result['target'] != target) {
+      throw _invalid;
+    }
+    return result['destinationCancelled']! as bool;
+  }
+  Future<bool> _facilityMoveReceipt(SchoolMembership school, PrivateFacility room, FacilityReservation row,
+      _FacilityMoveInterval source, _FacilityMoveInterval target, String fp, String token, CancelToken request) async {
+    await _proveFacilityMove(school, room, token, request);
+    final raw = await _facilityMoveRequest(school, room, token, request, '${_facilityMoveRoot(school, room, row)}/reschedule-receipt',
+      query: {'startsAt': target.$1, 'endsAt': target.$2, 'timezone': target.$3, 'expectedFingerprint': fp});
+    final cancelled = _parseFacilityMoveReceipt(raw, row, source, target, fp);
+    await _proveFacilityMove(school, room, token, request);
+    return cancelled;
+  }
+  Future<FacilityMoveOutcome> confirmOwnFacilityMove(SchoolMembership school, ReviewedOwnFacilityMove review,
+      {required CancelToken cancel}) async {
+    final room = review._room, row = review._row, source = review._source, target = review._target, fp = review._fingerprint, token = review._token;
+    if (room == null || row == null || source == null || target == null || fp == null || token == null || review._used) {
+      return FacilityMoveOutcome.notSent;
+    }
+    var sent = false;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        if (await _exactFacilityMoveReview(school, room, row, source, target, token, request) != fp) {
+          return FacilityMoveOutcome.notSent;
+        }
+        final fence = _facilityMoveFence(), keys = fence.keys(room, row, target);
+        final raw = await _facilityMoveRequest(school, room, token, request, '${_facilityMoveRoot(school, room, row)}/reschedule',
+          body: {'startsAt': target.$1, 'endsAt': target.$2, 'timezone': target.$3, 'expectedFingerprint': fp},
+          onSend: () {
+            _requireFacilityMove(school, room, cancel);
+            if (review._used || review._fingerprint != fp) throw _forbidden;
+            final owner = fence.claim(keys, review._epochs);
+            if (owner == null) throw _forbidden;
+            review._owner = owner;
+            review._used = true;
+            sent = true;
+          });
+        final recordedCancelled = _parseFacilityMoveReceipt(raw, row, source, target, fp);
+        final observedCancelled = await _facilityMoveReceipt(school, room, row, source, target, fp, token, request);
+        await _facilityMoveLease(school, room, token, cancel);
+        if (recordedCancelled && !observedCancelled) throw _invalid;
+        fence.finish(keys, review._owner!);
+        return FacilityMoveOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? FacilityMoveOutcome.uncertain : FacilityMoveOutcome.notSent;
+    }
+  }
+  Future<FacilityMoveOutcome> checkOwnFacilityMove(SchoolMembership school, ReviewedOwnFacilityMove review,
+      {required CancelToken cancel}) async {
+    final room = review._room, row = review._row, source = review._source, target = review._target, fp = review._fingerprint,
+      token = review._token, owner = review._owner;
+    if (room == null || row == null || source == null || target == null || fp == null || token == null || owner == null) {
+      return FacilityMoveOutcome.uncertain;
+    }
+    try {
+      await _withStaffFollowupTransport(cancel, (request) => _facilityMoveReceipt(school, room, row, source, target, fp, token, request));
+      await _facilityMoveLease(school, room, token, cancel);
+      if (review._fingerprint != fp) return FacilityMoveOutcome.uncertain;
+      final fence = _facilityMoveFence();
+      fence.finish(fence.keys(room, row, target), owner);
+      return FacilityMoveOutcome.observed;
+    } catch (_) {
+      return FacilityMoveOutcome.uncertain;
+    }
   }
 }

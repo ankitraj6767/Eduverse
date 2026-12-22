@@ -7,6 +7,7 @@ enum _FacilityScreen {
   dates,
   schedule,
   ownUpcoming,
+  reschedule,
   maintenance,
   staffTriage,
   unavailable,
@@ -33,6 +34,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
   FacilityCategory? _category;
   PrivateFacility? _selected;
   FacilityScheduleSelection? _range;
+  OwnUpcomingFacilities? _movePage;
+  FacilityReservation? _moveRow;
   bool _invalidRange = false;
   final _maintenance = GlobalKey<_FacilityMaintenanceViewState>();
   final _triage = GlobalKey<_StaffFacilityTriageViewState>();
@@ -44,6 +47,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
     _end.dispose();
     _selected = null;
     _range = null;
+    _movePage = null;
+    _moveRow = null;
     super.dispose();
   }
 
@@ -77,6 +82,10 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
         case _FacilityScreen.schedule:
           _clearDates();
           _screen = _FacilityScreen.dates;
+        case _FacilityScreen.reschedule:
+          _movePage = null;
+          _moveRow = null;
+          _screen = _FacilityScreen.ownUpcoming;
         case _FacilityScreen.ownUpcoming:
         case _FacilityScreen.unavailable:
         case _FacilityScreen.capacity:
@@ -123,6 +132,8 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
       _FacilityScreen.dates => _record(_selected!, dateForm: true),
       _FacilityScreen.schedule => _schedule(_range!),
       _FacilityScreen.ownUpcoming => _ownUpcoming(_selected!),
+      _FacilityScreen.reschedule => _OwnFacilityMovePane(school: widget.school, runtime: widget.runtime,
+        page: _movePage!, row: _moveRow!, close: _back),
       _FacilityScreen.unavailable => _reviewUnavailable(_selected!),
       _FacilityScreen.capacity => _FacilityCapacityView(
         school: widget.school,
@@ -410,7 +421,15 @@ class _SchoolFacilitiesViewState extends State<_SchoolFacilitiesView> {
             _ when data.reservations.isEmpty => const Text(
               'You have no upcoming reservations in this window.',
             ),
-            _ => _FacilityReservationCard(data.reservations[index - 3]),
+            _ => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _FacilityReservationCard(data.reservations[index - 3]),
+              if (widget.runtime.directory.canReviewOwnFacilityMove(widget.school, data, data.reservations[index - 3]))
+                OutlinedButton(onPressed: () => setState(() {
+                  _movePage = data;
+                  _moveRow = data.reservations[index - 3];
+                  _screen = _FacilityScreen.reschedule;
+                }), child: const Text('Review same-room reschedule')),
+            ]),
           },
         ),
       );
@@ -915,5 +934,139 @@ class _FacilityCapacityViewState extends State<_FacilityCapacityView> {
         ),
       ],
     );
+  }
+}
+
+class _OwnFacilityMovePane extends StatefulWidget {
+  const _OwnFacilityMovePane({required this.school, required this.runtime, required this.page, required this.row, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final OwnUpcomingFacilities page;
+  final FacilityReservation row;
+  final VoidCallback close;
+  @override
+  State<_OwnFacilityMovePane> createState() => _OwnFacilityMovePaneState();
+}
+class _OwnFacilityMovePaneState extends State<_OwnFacilityMovePane> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _page = widget.page;
+  late final _row = widget.row;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  final _start = TextEditingController(), _end = TextEditingController();
+  CancelToken? _pending;
+  ReviewedOwnFacilityMove? _review;
+  FacilityMoveOutcome? _outcome;
+  bool _unavailable = false;
+  bool get _current => mounted && identical(_school, widget.school) && identical(_runtime, widget.runtime) &&
+      identical(_row, widget.row) && _school.canReadOwnUpcomingFacilities &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacy);
+  }
+  void _forget() {
+    _pending?.cancel();
+    _pending = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _start.clear();
+    _end.clear();
+    _unavailable = false;
+  }
+  void _privacy() {
+    if (mounted && !_current) setState(_forget);
+  }
+  @override
+  void didUpdateWidget(covariant _OwnFacilityMovePane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _forget();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_privacy);
+    _forget();
+    _start.dispose();
+    _end.dispose();
+    super.dispose();
+  }
+  Future<void> _prepare() async {
+    if (!_current || _pending != null || _review != null || _outcome != null) return;
+    final request = CancelToken(), start = _start.text, end = _end.text;
+    setState(() { _pending = request; _unavailable = false; _start.clear(); _end.clear(); });
+    ReviewedOwnFacilityMove? review;
+    try {
+      review = await _runtime.directory.prepareOwnFacilityMove(_school, _page, _row, start, end, cancel: request);
+    } catch (_) {
+      // The exact native same-room review is mandatory.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() { _pending = null; _review = review; _unavailable = review == null; });
+  }
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != FacilityMoveOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly ? await _runtime.directory.checkOwnFacilityMove(_school, review, cancel: request)
+      : await _runtime.directory.confirmOwnFacilityMove(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _outcome = outcome;
+      if (outcome != FacilityMoveOutcome.uncertain) { review.forget(); _review = null; }
+    });
+  }
+  Widget _dateTime(TextEditingController input, String label) => TextField(
+    controller: input, maxLength: 25, autocorrect: false, enableSuggestions: false,
+    decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DDTHH:mm:00+HH:mm'));
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final review = _review, outcome = _outcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Reviewed own same-room reservation reschedule'),
+      Text(_page.record.label),
+      const Text('Review a destination in the same exact room. Native review is not a hold or availability guarantee and does not send a notification.'),
+      if (_pending != null) const LinearProgressIndicator(semanticsLabel: 'Checking exact room reservation')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          FacilityMoveOutcome.recorded => 'The exact historical reservation replacement receipt and read-back were verified.',
+          FacilityMoveOutcome.observed => 'The exact recorded replacement was observed. This does not identify which request recorded it.',
+          FacilityMoveOutcome.notSent => 'No replacement request was sent from this review.',
+          FacilityMoveOutcome.uncertain => 'The replacement could not be confirmed. It may already be recorded. Check the original reviewed receipt only; do not resend.',
+        })),
+        if (outcome == FacilityMoveOutcome.uncertain)
+          OutlinedButton(onPressed: () => _confirm(checkOnly: true), child: const Text('Check exact recorded room replacement only'))
+        else if (outcome != FacilityMoveOutcome.notSent)
+          const Text('Historical replacement does not prove current occupancy, availability or an active upcoming booking.'),
+      ] else if (review != null) ...[
+        Text('Original: ${review.sourceStart} → ${review.sourceEnd}'),
+        Text('Original booking zone: ${review.sourceZone}'),
+        Text('Reviewed destination: ${review.targetStart} → ${review.targetEnd}'),
+        Text('Destination school zone: ${review.targetZone}'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm exact same-room reschedule')),
+        OutlinedButton(onPressed: () => setState(() { review.forget(); _review = null; }), child: const Text('Cancel reschedule review')),
+      ] else ...[
+        _FacilityReservationCard(_row),
+        Text('Current school time zone: ${_page.windowTimezone}. Enter each local timestamp with its explicit UTC offset; do not use the device time zone.'),
+        _dateTime(_start, 'Destination start with offset'),
+        _dateTime(_end, 'Destination end with offset'),
+        FilledButton(onPressed: _prepare, child: const Text('Review exact destination interval')),
+        if (_unavailable) const Text('The exact original or destination could not be verified. No replacement request was sent.'),
+      ],
+      OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed upcoming reservations')),
+    ]);
   }
 }

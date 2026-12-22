@@ -153,6 +153,57 @@ class _OwnUpcomingAdapter extends DirectoryAdapter {
   }
 }
 
+final _moveRoot = '$_calendar/${_slotId(1)}';
+const _moveStart = '2028-11-06T10:00:00+05:30';
+const _moveEnd = '2028-11-06T10:30:00+05:30';
+const _moveDestination = 'db166bc6-94e6-871f-a735-eda5b56e9c63';
+final _moveFp = List.filled(64, 'a').join();
+class _FacilityMoveAdapter extends DirectoryAdapter {
+  _FacilityMoveAdapter() : super(_standard);
+  bool grant = true, lose = false, badReceipt = false, revokeAfterSend = false, wrongReview = false, committed = false;
+  bool destinationCancelled = false;
+  String zone = _zone;
+  final writes = <RequestOptions>[];
+  Map<String, Object?> get source => {'startsAt': _dst(1)['startsAt'], 'endsAt': _dst(1)['endsAt'], 'timezone': _bookingZone};
+  Map<String, Object?> get target => {'startsAt': _moveStart, 'endsAt': _moveEnd, 'timezone': _zone};
+  Map<String, Object?> receipt() => {
+    'originalReservationId': _slotId(1), 'destinationReservationId': badReceipt ? _slotId(2) : _moveDestination,
+    'source': source, 'target': target, 'destinationCancelled': destinationCancelled,
+  };
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data, Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody response(Object? body, [int status = 200]) => ResponseBody.fromString(jsonEncode(body), status,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    if (request.path == membershipPath) return response([{..._member, 'permissions': [_readCat, if (grant) _book]}]);
+    if (request.path == _cap) return response(_capability(schedule: false, zone: zone));
+    if (request.path == _ownUpcoming) {
+      return response({
+        'schoolId': schoolId, 'categoryId': _catId(1), 'facilityId': _facilityId(1), 'from': _date, 'to': '2028-11-11',
+        'windowTimezone': zone, 'reservations': committed ? [] : [_dst(1)],
+      });
+    }
+    if (request.path == '$_moveRoot/reschedule-review') {
+      if (committed) return response(null, 409);
+      expect(request.queryParameters, {'startsAt': _moveStart, 'endsAt': _moveEnd});
+      return response({'originalReservationId': _slotId(1), 'reviewedOriginalRevision': 0,
+        'source': wrongReview ? {...source, 'timezone': 'UTC'} : source, 'target': target, 'fingerprint': _moveFp});
+    }
+    if (request.path == '$_moveRoot/reschedule' && request.method == 'POST') {
+      writes.add(request);
+      committed = true;
+      if (revokeAfterSend) grant = false;
+      return lose ? response(null, 503) : response(receipt(), 201);
+    }
+    if (request.path == '$_moveRoot/reschedule-receipt') {
+      expect(request.queryParameters, {'startsAt': _moveStart, 'endsAt': _moveEnd, 'timezone': _zone, 'expectedFingerprint': _moveFp});
+      return committed ? response(receipt()) : response(null, 404);
+    }
+    final (status, body) = _standard(request);
+    return response(body, status);
+  }
+}
+
 class _OwnCancellationAdapter extends DirectoryAdapter {
   _OwnCancellationAdapter(this.fault) : super(_standard);
   final String? fault;
@@ -513,6 +564,88 @@ void main() {
     await tester.enterText(fields.at(1), end);
     await tester.pump();
   }
+
+
+  test('own same-room reviewed reschedule preserves source DST offsets and exact deterministic replacement', () async {
+    final adapter = _FacilityMoveAdapter();
+    await signIn(adapter);
+    final booker = SchoolMembership.fromJson({..._member, 'permissions': [_readCat, _book]});
+    final room = (await items(booker)).rows.first;
+    final page = await directory.ownUpcomingFacilityReservations(booker, room, cancel: CancelToken());
+    final row = page.reservations.single;
+    final first = await directory.prepareOwnFacilityMove(booker, page, row, _moveStart, _moveEnd, cancel: CancelToken());
+    final held = await directory.prepareOwnFacilityMove(booker, page, row, _moveStart, _moveEnd, cancel: CancelToken());
+    expect(first.sourceStart, '2028-11-05T01:45:00-04:00');
+    expect(first.sourceEnd, '2028-11-05T01:15:00-05:00');
+    expect(first.targetZone, _zone);
+    expect(adapter.writes, isEmpty);
+    expect(await directory.confirmOwnFacilityMove(booker, first, cancel: CancelToken()), FacilityMoveOutcome.recorded);
+    expect(await directory.confirmOwnFacilityMove(booker, held, cancel: CancelToken()), FacilityMoveOutcome.notSent);
+    expect(adapter.writes.single.data, {'startsAt': _moveStart, 'endsAt': _moveEnd, 'timezone': _zone, 'expectedFingerprint': _moveFp});
+    expect(adapter.requests.where((r) => r.path.endsWith('/reschedule-receipt')).single.method, 'GET');
+  });
+
+  test('changed source zone or current booking grant cannot send an exact move', () async {
+    final adapter = _FacilityMoveAdapter()..wrongReview = true;
+    await signIn(adapter);
+    final booker = SchoolMembership.fromJson({..._member, 'permissions': [_readCat, _book]});
+    final room = (await items(booker)).rows.first;
+    final page = await directory.ownUpcomingFacilityReservations(booker, room, cancel: CancelToken());
+    final row = page.reservations.single;
+    await expectLater(directory.prepareOwnFacilityMove(booker, page, row, _moveStart, _moveEnd, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    adapter.wrongReview = false;
+    final review = await directory.prepareOwnFacilityMove(booker, page, row, _moveStart, _moveEnd, cancel: CancelToken());
+    adapter.grant = false;
+    expect(await directory.confirmOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.notSent);
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('unknown room replacement only accepts exact historical derived receipt, no resend or active booking claim', () async {
+    final adapter = _FacilityMoveAdapter()..lose = true;
+    await signIn(adapter);
+    final booker = SchoolMembership.fromJson({..._member, 'permissions': [_readCat, _book]});
+    final room = (await items(booker)).rows.first;
+    final page = await directory.ownUpcomingFacilityReservations(booker, room, cancel: CancelToken());
+    final row = page.reservations.single;
+    final review = await directory.prepareOwnFacilityMove(booker, page, row, _moveStart, _moveEnd, cancel: CancelToken());
+    expect(await directory.confirmOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.uncertain);
+    adapter.badReceipt = true;
+    expect(await directory.checkOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.uncertain);
+    adapter.badReceipt = false;
+    adapter.destinationCancelled = true;
+    expect(await directory.checkOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.observed);
+    expect(await directory.confirmOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.notSent);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  test('late loss of booking authority after accepted move leaves outcome uncertain and blocks repeat send', () async {
+    final adapter = _FacilityMoveAdapter()..revokeAfterSend = true;
+    await signIn(adapter);
+    final booker = SchoolMembership.fromJson({..._member, 'permissions': [_readCat, _book]});
+    final room = (await items(booker)).rows.first;
+    final page = await directory.ownUpcomingFacilityReservations(booker, room, cancel: CancelToken());
+    final review = await directory.prepareOwnFacilityMove(booker, page, page.reservations.single, _moveStart, _moveEnd, cancel: CancelToken());
+    expect(await directory.confirmOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.uncertain);
+    expect(await directory.checkOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.uncertain);
+    expect(await directory.confirmOwnFacilityMove(booker, review, cancel: CancelToken()), FacilityMoveOutcome.notSent);
+    expect(adapter.writes, hasLength(1));
+    expect(adapter.requests.where((r) => r.path.endsWith('/reschedule-receipt')), isEmpty);
+  });
+
+  testWidgets('booker explicitly reviews original and target local offsets before one reschedule', (tester) async {
+    final adapter = _FacilityMoveAdapter();
+    await showRoom(tester, adapter);
+    await tap(tester, _upcomingEntry);
+    await tap(tester, 'Review same-room reschedule');
+    await fillDates(tester, _moveStart, _moveEnd);
+    await tap(tester, 'Review exact destination interval');
+    expect(find.textContaining('2028-11-05T01:45:00-04:00'), findsOneWidget);
+    expect(find.textContaining(_moveStart), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+    await tap(tester, 'Confirm exact same-room reschedule');
+    expect(find.textContaining('historical reservation replacement receipt'), findsOneWidget);
+    expect(adapter.writes, hasLength(1));
+  });
 
   testWidgets('booker opens only an exact private upcoming window', (
     tester,
