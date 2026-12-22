@@ -15,7 +15,8 @@ const source='app/schools/[slug]/apply/[formKey]/';
 const slug='cedar-school', formKey='grade-five', token='synthetic-applicant';
 const origin='https://eduverse.invalid';
 const formPage='/schools/'+slug+'/apply/'+formKey;
-const publicFormsApi='/api/v1/public/schools/'+slug+'/admission-forms';
+const publicSchoolApi='/api/v1/public/schools/'+slug;
+const publicFormsApi=publicSchoolApi+'/admission-forms';
 const formApi=publicFormsApi+'/'+formKey;
 const upstream=formApi+'/applications', mine=formApi+'/my-application';
 const formView={formKey,title:'Grade Five Admission',guidance:'Fixture admissions form',questions:[]};
@@ -57,6 +58,11 @@ function fixture(reply:object|number|Error=exactReceipt,{signed=true,requestOrig
       assert.equal(init.cache,'no-store');
       assert.equal(init.redirect,'error');
       reads.push([url.pathname,authorization]);
+      if (url.pathname===publicSchoolApi) {
+        assert.equal(authorization,null);
+        assert.equal(url.search,'');
+        return Response.json({slug,displayName:'Fictional school',brandColor:'#112244',timezone:'Asia/Kolkata',locale:'en-IN'});
+      }
       if (url.pathname===publicFormsApi) {
         assert.equal(authorization,null);
         if(publicList instanceof Error)throw publicList;
@@ -325,7 +331,8 @@ test('a temporarily unavailable private receipt offers one neutral exact retry w
       assert.deepEqual(recovered.writes,[]);
       const signedOut=fixture(exactReceipt,{readback:exactReceipt,publicDefinition,signed:false});
       assert.doesNotMatch(await signedOut.renderFreshStatus(),/APP-[A-Z0-9]+|Submit application|Try checking application status again/);
-      assert.deepEqual(signedOut.reads,publicDefinition===404?[[formApi,null],[publicFormsApi,null]]:[[formApi,null]]);
+      assert.deepEqual(signedOut.reads,publicDefinition===404
+        ?[[formApi,null],[publicFormsApi,null]]:[[formApi,null],[publicSchoolApi,null]]);
     }
   }
 });

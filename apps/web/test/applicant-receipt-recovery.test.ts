@@ -129,9 +129,11 @@ test('anonymous exact-form outage offers one manual retry only after fresh exact
     assert.doesNotMatch(html,/TEST: applicant form|Sign in to apply|Check verified status only|not currently accepting|Grade Five Admission|Private fixture deadline|Fixture Public School/);
     assert.deepEqual(target.received,[[formPath,null],[brandPath,null]]);
   }
-  const restored=fixture({session:null});
-  assert.match(await restored.render(),/Grade Five Admission/);
-  assert.deepEqual(restored.received,[[formPath,null]]);
+  const restored=fixture({session:null,brandReply:schoolBrand});
+  const restoredHtml=await restored.render();
+  assert.match(restoredHtml,/Grade Five Admission/);
+  assert.match(restoredHtml,/Sign in to apply/);
+  assert.deepEqual(restored.received,[[formPath,null],[brandPath,null]]);
 });
 
 test('anonymous retry cannot infer public authority and a signed-in account still uses its own receipt read',async()=>{
