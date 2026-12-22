@@ -1,0 +1,105 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed transport supervisor issuance
+  version: 0.1.0
+  description: >
+    Separate exact reviewed issuance with durable recovery. Uses existing
+    transport supervisor management and target assigned-route grants.
+    No new permissions, broad member discovery or legacy grant semantics.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/schools/{school}/transport/routes/{route}/supervisor-issues:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: route, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: issueReviewedTransportSupervisor
+      summary: Issue one reviewed supervisor grant or recover an exact prior recorded result
+      description: >
+        Requires current active manager authority and enabled transport. A
+        new operation requires current exact published route revision and
+        active nonself target with current assigned-route permission. The
+        exact operation UUID is scoped to the school; matching prior issuer,
+        route, target and reviewed revision return the prior recorded receipt,
+        never a new grant even after revocation, archive or target entitlement
+        loss. A conflicting operation or prior active grant does not issue.
+        Target and issuer authority are checked after blocking writes before
+        the original success audit and linked receipt can commit. No query
+        parameters, duplicate or unknown JSON fields, noncanonical IDs or
+        automatic resend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, subject, expectedRouteRevision]
+              properties:
+                operationId: {type: string, format: uuid}
+                subject: {type: string, minLength: 1, maxLength: 255}
+                expectedRouteRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+      responses:
+        '201':
+          description: One new exact grant and operation recorded with one existing grant audit
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '200':
+          description: Exact historical operation receipt; no grant or audit mutation
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Malformed or noncanonical input}
+        '401': {description: Authentication required}
+        '403': {description: Current manager authority unavailable or self-issuance}
+        '404': {description: Exact route or current eligible target unavailable}
+        '409': {description: Conflicting operation or current route/assignment state; no new grant}
+  /api/v1/schools/{school}/transport/routes/{route}/supervisor-issues/{operation}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: route, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: operation, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactReviewedTransportSupervisorReceipt
+      summary: Recover one known exact original issuer operation without a new grant
+      description: >
+        Current manager authority and same issuer, school, route and
+        operation are required. No receipt listing or other issuer discovery.
+        The recipient and reviewed revision are the original immutable intent
+        binding for that issuer; compare them with the original explicit
+        review before confirming delivery. The recorded revoked flag is not
+        effective current access (an archived route or lost target permission
+        can make an unrevoked grant unusable). Missing evidence is inconclusive,
+        not permission to send again.
+      responses:
+        '200':
+          description: Exact recorded private receipt; no mutation
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Malformed reference or unexpected query parameter}
+        '401': {description: Authentication required}
+        '403': {description: Current exact manager authority unavailable}
+        '404': {description: Unknown or foreign scope/issuer operation}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, grantId, subject, expectedRouteRevision, revoked]
+      properties:
+        operationId: {type: string, format: uuid}
+        grantId: {type: string, format: uuid}
+        subject: {type: string, minLength: 1, maxLength: 255}
+        expectedRouteRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+        revoked: {type: boolean, description: Recorded revocation only; never effective access}

@@ -118,7 +118,7 @@ class TransportSupervisorService {
         return db.sql(ISSUE_AUTHORITY+query).param("school",school).param("actor",actor).param("target",subject)
             .param("manage",MANAGE).param("assigned",SCOPED);
     }
-    private void requireGrantAuthority(String actor,UUID school,String subject) {
+    void requireGrantAuthority(String actor,UUID school,String subject) {
         var authority=grantProof(actor,school,subject,"""
             select exists(select 1 from effective where subject=:actor and permission=:manage) as manager,
                    exists(select 1 from effective where subject=:target and permission=:assigned) as target
