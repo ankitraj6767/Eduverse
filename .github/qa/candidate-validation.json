@@ -1,17 +1,18 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "1f036e091bd3993a00eec386545c5714a8275af7",
-  "candidate": "b6cb63ae94c1443a91296b439aacf32442edc7f1",
-  "tree": "6bdfe6860e4d815e546c025ef0d2919bfd0b498b",
+  "lane": "api",
+  "base": "3d8a31bb8294a405f807049f009adebee0d0d70c",
+  "candidate": "7fcc57db6d2ab98dbba7921bc168b2d9ec0f23af",
+  "tree": "0b06662ccd502b889a1e43c07af8db7d026efb0a",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/academics/class-agenda/page.tsx",
-    "apps/web/app/workspace/[schoolId]/academics/timetable-copy/actions.ts",
-    "apps/web/app/workspace/[schoolId]/academics/timetable-copy/form.tsx",
-    "apps/web/app/workspace/[schoolId]/academics/timetable-copy/page.tsx",
-    "apps/web/lib/reviewed-timetable-copy-api.ts",
-    "apps/web/lib/reviewed-timetable-copy-contracts.ts",
-    "apps/web/lib/reviewed-timetable-copy-ticket.ts",
-    "apps/web/test/reviewed-timetable-copy.test.ts"
+    "apps/api/src/main/java/com/eduverse/ConferenceMoveInput.java",
+    "apps/api/src/main/java/com/eduverse/SchoolConferences.java",
+    "apps/api/src/main/java/com/eduverse/SchoolWithdrawalLifecycle.java",
+    "apps/api/src/main/java/com/eduverse/SchoolWithdrawalLifecycleService.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedConferenceRescheduleTest.java",
+    "apps/api/src/test/java/com/eduverse/WithdrawalLifecycleRoutesDisabledTest.java",
+    "apps/api/src/test/java/com/eduverse/WithdrawalLifecycleServiceTest.java",
+    "contracts/openapi/reviewed-conference-reschedule.yaml",
+    "contracts/openapi/reviewed-withdrawal-lifecycle.yaml"
   ]
 }
