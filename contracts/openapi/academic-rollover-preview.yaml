@@ -1,10 +1,11 @@
 openapi: 3.1.0
 info:
-  title: Eduverse exact read-only academic rollover preview
+  title: Eduverse exact academic rollover preview and separately authorized caller confirmation
   version: 0.1.0
   description: Default-off school academic_rollover module. Requires academic_rollover.preview, academics.manage and
-    students.read. No promotions, enrollment updates, jobs, exports, bulk execution, attendance/result/fee modification,
-    or external actions.
+    students.read. Preview remains read-only; separately gated exact single-learner apply additionally requires
+    academic_rollover.apply and a fresh actor-bound review fingerprint. No jobs, exports, bulk execution,
+    attendance/result/fee modification, independent reviewer approval or external actions.
 security:
 - bearerAuth: []
 paths:
@@ -97,14 +98,14 @@ paths:
         fields. Verifies membership in the exact source placement and current earliest next-year rule. An existing
         exact target placement is ready, but any prior promotion or incompatible target placement is not. Does not
         scan a cohort, disclose learner identifiers or labels, authorize apply, reserve a placement, or mutate records.
-        Every later apply would have to reprove the exact actor, scope, current grants, school time, placement and
-        catalogue under transaction locks. There is no apply endpoint.
+        A separately authorized apply must reprove the exact actor, scope, current grants, school time, placement and
+        catalogue under transaction locks. The applyAvailable flag is a current grant observation, not write authority.
       parameters:
       - $ref: '#/components/parameters/targetYearId'
       - $ref: '#/components/parameters/targetClassId'
       responses:
         '200':
-          description: Private no-store observation for one exact ready learner; apply remains unavailable.
+          description: Private no-store observation for one exact ready learner; applyAvailable only describes current effective action grant.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -122,6 +123,48 @@ paths:
           $ref: '#/components/responses/Error404'
         '409':
           description: Exact learner is not ready for reviewed apply; no proof or mutation.
+  /api/v1/schools/{school}/academic-years/{source}/classes/{sourceClass}/rollover-review/students/{student}/apply:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/source'
+    - $ref: '#/components/parameters/sourceClass'
+    - $ref: '#/components/parameters/student'
+    post:
+      operationId: applyReviewedExactSingleLearnerRollover
+      summary: Confirm and apply a fresh exact caller review for one learner
+      description: Requires independently configured academic_rollover.apply plus existing preview, academics.manage and
+        students.read permissions and enabled academic_rollover module. The authenticated caller supplies only the exact
+        target IDs, fingerprint and explicit true confirmation. No duplicate or unknown fields, query parameters,
+        bulk operations, auto replay, or independent reviewer approval. Rechecks current actor, scope, role, module,
+        catalogue, learner placement, prior promotion and school clock under transaction guards. Invokes existing V24
+        promotion semantics, preserving source/history and ordinary audit behavior. A prior promotion, even to the same
+        destination, conflicts. No new mutation on denial; do not retry an uncertain request blindly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedApplyInput'
+      responses:
+        '201':
+          description: Exact newly recorded promotion receipt, not proof of a configurable approval process.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewedApplyReceipt'
+        '400':
+          description: Invalid, duplicate, unexpected or unconfirmed input.
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          description: Exact school or required current action authority absent.
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Current exact review is stale, no longer ready, or already promoted. No replay mutation.
   /api/v1/schools/{school}/academic-rollover/capabilities:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -231,6 +274,27 @@ components:
     Error422:
       description: The exact cohort exceeds 1,000 learners; no partial result or exception rows are returned.
   schemas:
+    ReviewedApplyInput:
+      type: object
+      additionalProperties: false
+      required: [targetYearId, targetClassId, fingerprint, confirmed]
+      properties:
+        targetYearId: {type: string, format: uuid}
+        targetClassId: {type: string, format: uuid}
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        confirmed: {type: boolean, const: true}
+    ReviewedApplyReceipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, studentId, sourceYearId, sourceClassId, targetYearId, targetClassId, promotedAt]
+      properties:
+        schoolId: {type: string, format: uuid}
+        studentId: {type: string, format: uuid}
+        sourceYearId: {type: string, format: uuid}
+        sourceClassId: {type: string, format: uuid}
+        targetYearId: {type: string, format: uuid}
+        targetClassId: {type: string, format: uuid}
+        promotedAt: {type: string, format: date-time}
     ReadOnlyReview:
       type: object
       additionalProperties: false
@@ -252,7 +316,6 @@ components:
           enum: [READY_NEW_PLACEMENT, READY_EXISTING_TARGET_PLACEMENT]
         applyAvailable:
           type: boolean
-          const: false
     Capability:
       type: object
       required:

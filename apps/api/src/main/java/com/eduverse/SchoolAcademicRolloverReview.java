@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -63,10 +64,21 @@ class SchoolAcademicRolloverReviewService {
         SchoolModuleService.lock(db,path.school(),"academic_rollover",true);
         AcademicCatalogueLock.sharedReadCommitted(db,path.school());
         require(actor,path.school());
+        var current=observe(actor,path,student);
+        require(actor,path.school());
+        var exact=current.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(!exact.ready())throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return new AcademicRolloverReadOnlyReview(AcademicRolloverApplyFingerprint.fingerprint(exact),
+            exact.schoolDay(),exact.schoolTimezone(),exact.actualTargetClass()==null?
+            AcademicRolloverReason.READY_NEW_PLACEMENT:AcademicRolloverReason.READY_EXISTING_TARGET_PLACEMENT,
+            schools.hasPermission(actor,path.school(),"academic_rollover.apply"));
+    }
+
+    /** Only authorized internal callers under their transaction guards; no independent privilege or reservation. */
+    Optional<AcademicRolloverApplyFingerprint.Review> observe(String actor,AcademicRolloverPath path,UUID student){
         // This single statement observes the exact learner and both offerings,
-        // rather than using the bounded cohort hash or scanning other students.
-        // No write lock or reservation is acquired for the observed learner.
-        var current=db.sql("""
+        // rather than using a cohort hash or scanning other students.
+        return db.sql("""
             select sy.id sy,sy.label sy_label,sy.starts_on sy_start,sy.ends_on sy_end,
               sc.id sc,sc.label sc_label,sc.section sc_section,
               ty.id ty,ty.label ty_label,ty.starts_on ty_start,ty.ends_on ty_end,
@@ -93,12 +105,6 @@ class SchoolAcademicRolloverReviewService {
                 r.getObject("source_placement",UUID.class),r.getObject("target_placement",UUID.class),
                 r.getBoolean("is_next"),r.getBoolean("has_prior"),r.getObject("school_day",LocalDate.class),
                 r.getString("timezone"),r.getLong("brand_revision"))).optional();
-        require(actor,path.school());
-        var exact=current.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(!exact.ready())throw new ResponseStatusException(HttpStatus.CONFLICT);
-        return new AcademicRolloverReadOnlyReview(AcademicRolloverApplyFingerprint.fingerprint(exact),
-            exact.schoolDay(),exact.schoolTimezone(),exact.actualTargetClass()==null?
-            AcademicRolloverReason.READY_NEW_PLACEMENT:AcademicRolloverReason.READY_EXISTING_TARGET_PLACEMENT,false);
     }
 
     private void require(String actor,UUID school){
