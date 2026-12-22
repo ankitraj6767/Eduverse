@@ -7,6 +7,9 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
@@ -78,6 +81,10 @@ class AcademicService {
     private final JdbcClient db;
     private final SchoolService schools;
     private final ClassStaffService staff;
+    @Value("${eduverse.withdrawal.placement-guard-enabled:false}")
+    private boolean withdrawalPlacementGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     AcademicService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
         this.db=db; this.schools=schools; this.staff=staff;
     }
@@ -142,12 +149,24 @@ class AcademicService {
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentPlacement place(String actor,UUID school,UUID year,UUID student,UUID classId) {
         placementAuthority(actor,school);
+        prospectivePlacementGate(school);
         requireClass(school,year,classId);
         PlacementWriterLock.acquire(db,school,student);
         placementAuthority(actor,school);
+        if(withdrawalPlacementGuardEnabled){
+            var existing=db.sql("""
+                select class_id from student_placement where school_id=:school and year_id=:year and student_id=:student
+                """).param("school",school).param("year",year).param("student",student).query(UUID.class).optional();
+            if(existing.isPresent()){
+                if(!existing.get().equals(classId))throw incompatiblePlacement();
+                // Existing exact historical replay never needs cutoff evidence or ACL.
+                return new StudentPlacement(student,year,classId);
+            }
+            guardProspectiveTarget(actor,school,year,student,classId);
+        }
         int inserted=db.sql("""
             insert into student_placement(school_id,year_id,student_id,class_id)
             values(:school,:year,:student,:class) on conflict do nothing
@@ -165,7 +184,75 @@ class AcademicService {
                 """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
                 .param("student",student).param("class",classId).update();
         }
+        if(withdrawalPlacementGuardEnabled)guardProspectiveTarget(actor,school,year,student,classId);
         return new StudentPlacement(student,year,classId);
+    }
+
+    void prospectivePlacementGate(UUID school){
+        if(!withdrawalPlacementGuardEnabled)return;
+        // Every caller, including legacy promotion, enters before learner and
+        // V24 source locks. Nested calls are reentrant, never lock upgrades.
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+        AcademicCatalogueLock.sharedReadCommitted(db,school);
+    }
+
+    void guardProspectiveTarget(String actor,UUID school,UUID year,UUID student,UUID classId){
+        if(!withdrawalPlacementGuardEnabled)return;
+        Instant observed=prospectiveAuthority(actor,school);
+        var target=new WithdrawalParticipationEvidence.Scope(school,student,year,classId);
+        switch(WithdrawalPlacementTargetEvidence.atInstant(db,target,observed)){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            case INCOMPATIBLE_EXISTING_PLACEMENT -> throw incompatiblePlacement();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
+    }
+
+    UUID guardProspectivePromotionSource(String actor,UUID school,UUID source,UUID student,UUID priorClass){
+        if(!withdrawalPlacementGuardEnabled)return null;
+        Instant observed=prospectiveAuthority(actor,school);
+        UUID classId=db.sql("""
+            select class_id from student_placement where school_id=:school and year_id=:year and student_id=:student
+            """).param("school",school).param("year",source).param("student",student).query(UUID.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(priorClass!=null&&!priorClass.equals(classId))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        var exact=new WithdrawalParticipationEvidence.Scope(school,student,source,classId);
+        switch(WithdrawalParticipationEvidence.atInstant(db,exact,observed)){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
+        return classId;
+    }
+
+    private Instant prospectiveAuthority(String actor,UUID school){
+        // No ACL or enablement is supplied by this staged integration.
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // Both effective grants must coexist in the same current snapshot.
+        // Cutover/catalogue/learner locks stabilize the following exact scoped
+        // evidence reads; the clock is fresh before and after actual writes.
+        return db.sql("""
+            select clock_timestamp() from school sc
+            join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+            where sc.id=:school and sc.active and (
+                select count(distinct rp.permission) from membership_role mr
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                where mr.school_id=m.school_id and mr.subject=m.subject
+                  and rp.permission in ('academics.manage','students.read')
+                  and coalesce(pref.enabled,mod.default_enabled,true)
+            )=2
+            """).param("school",school).param("actor",actor).query(OffsetDateTime.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN)).toInstant();
+    }
+
+    private static ResponseStatusException incompatiblePlacement(){
+        return new ResponseStatusException(HttpStatus.CONFLICT,"Student is already placed in a different class for this academic year");
     }
 
     void placementAuthority(String actor,UUID school) {

@@ -10,6 +10,7 @@ import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -134,6 +136,10 @@ class HostelAllocationService {
     private static final String CURRENT_DAY=" and (now() at time zone sc.timezone)::date between y.starts_on and y.ends_on)";
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.hostel-allocation-guard-enabled:false}")
+    private boolean withdrawalHostelGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     HostelAllocationService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
     @Transactional
     HostelAllocationCapability capability(String actor,UUID school) {
@@ -171,20 +177,44 @@ class HostelAllocationService {
         access(actor,school);
         return find(school,student,null);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffHostelAllocation allocate(String actor,UUID school,UUID student,NewHostelAllocation input) {
+        if(withdrawalHostelGuardEnabled){
+            schools.scope(school);
+            schools.require(actor,school,MANAGE);
+            schools.require(actor,school,"students.read");
+            // Initial scope and grants only: take the common cutover gate
+            // before the hostel module and building/room/bed row locks.
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         access(actor,school);
         lockDestination(school,input);
         access(actor,school);
-        LocalDate day=eligibleDay(school,student);
+        var placement=withdrawalHostelGuardEnabled?prospectiveAllocation(actor,school,student,input):null;
+        LocalDate day=placement==null?eligibleDay(school,student):placement.schoolToday();
         UUID assignment=UUID.randomUUID();
-        if(db.sql("""
+        var write=db.sql(placement==null?"""
             insert into hostel_allocation(school_id,id,student_id,building_id,room_id,bed_id,allocated_on)
             values(:school,:id,:student,:building,:room,:bed,:day) on conflict do nothing
+            """:"""
+            insert into hostel_allocation(school_id,id,student_id,building_id,room_id,bed_id,allocated_on,allocated_at)
+            values(:school,:id,:student,:building,:room,:bed,:day,:instant) on conflict do nothing
             """).param("school",school).param("id",assignment).param("student",student).param("building",input.buildingId())
-              .param("room",input.roomId()).param("bed",input.bedId()).param("day",day).update()!=1) throw conflict();
+              .param("room",input.roomId()).param("bed",input.bedId()).param("day",day);
+        if(placement!=null)write.param("instant",placement.observedAt());
+        if(write.update()!=1)throw conflict();
         audit(actor,school,student,assignment,"hostel.allocation.created");
-        return find(school,student,assignment);
+        var saved=find(school,student,assignment);
+        if(withdrawalHostelGuardEnabled){
+            // Reprove current grants, destination, exact current placement,
+            // school date and fixed onset after possible insert/audit FK waits.
+            var fresh=prospectiveAllocation(actor,school,student,input);
+            if(!placement.yearId().equals(fresh.yearId())||!placement.classId().equals(fresh.classId())||
+                !placement.schoolToday().equals(fresh.schoolToday())||!saved.allocatedOn().equals(fresh.schoolToday())||
+                !saved.active()||!saved.buildingId().equals(input.buildingId())||!saved.roomId().equals(input.roomId())||
+                !saved.bedId().equals(input.bedId()))throw conflict();
+        }
+        return saved;
     }
     @Transactional
     StaffHostelAllocation transfer(String actor,UUID school,UUID student,UUID sourceId,NewHostelAllocation destination) {
@@ -267,6 +297,70 @@ class HostelAllocationService {
             .param("school",school).param("actor",actor);
         if(child!=null) q.param("child",child);
         return q.query(PrivateHostelAllocation.class).optional().orElseThrow(HostelAllocationService::notFound);
+    }
+    private record ProspectiveAllocation(UUID yearId,UUID classId,LocalDate schoolToday,OffsetDateTime observedAt,
+        UUID buildingId,UUID roomId,UUID bedId,Boolean destinationActive){}
+    private ProspectiveAllocation prospectiveAllocation(String actor,UUID school,UUID student,NewHostelAllocation input){
+        // This assertion/ACL is not supplied by the staged integration;
+        // incomplete rollout fails closed for new allocation only.
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // V54 allocation is not permanently tied to a year/class. One exact
+        // current placement is necessary for a non-arbitrary observation.
+        // Both effective grants and exact destination must coexist in this
+        // fresh snapshot; physical occupancy rules remain independent.
+        var rows=db.sql("""
+            with wall_clock as materialized (select clock_timestamp() observed_at),
+            permitted as materialized (
+                select sc.id,(wall_clock.observed_at at time zone sc.timezone)::date school_today,wall_clock.observed_at
+                from school sc join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                cross join wall_clock
+                where sc.id=:school and sc.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                      and rp.permission in ('hostel.allocations.manage','students.read')
+                      and coalesce(pref.enabled,mod.default_enabled,true)
+                )=2
+            )
+            select selected.year_id,selected.class_id,p.school_today,p.observed_at,
+                b.id building_id,r.id room_id,d.id bed_id,(b.active and r.active and d.active) destination_active
+            from permitted p
+            left join hostel_building b on b.school_id=p.id and b.id=:building
+            left join hostel_room r on r.school_id=b.school_id and r.building_id=b.id and r.id=:room
+            left join hostel_bed d on d.school_id=r.school_id and d.building_id=r.building_id and d.room_id=r.id and d.id=:bed
+            left join lateral (
+                select placement.year_id,placement.class_id from student_placement placement
+                join academic_year y on y.school_id=placement.school_id and y.id=placement.year_id
+                join academic_class c on c.school_id=placement.school_id and c.year_id=placement.year_id and c.id=placement.class_id
+                where placement.school_id=p.id and placement.student_id=:student
+                    and p.school_today between y.starts_on and y.ends_on
+                order by placement.year_id,placement.class_id limit 2
+            ) selected on true
+            """).param("actor",actor).param("school",school).param("student",student).param("building",input.buildingId())
+            .param("room",input.roomId()).param("bed",input.bedId()).query(ProspectiveAllocation.class).list();
+        if(rows.isEmpty())throw denied();
+        if(rows.size()!=1)throw conflict();
+        var scope=rows.getFirst();
+        if(scope.buildingId()==null||scope.roomId()==null||scope.bedId()==null||scope.yearId()==null||scope.classId()==null)
+            throw notFound();
+        if(!Boolean.TRUE.equals(scope.destinationActive()))throw conflict();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,student,scope.yearId(),scope.classId());
+        accept(WithdrawalParticipationEvidence.onSchoolDate(db,exact,scope.schoolToday()));
+        accept(WithdrawalParticipationEvidence.atInstant(db,exact,scope.observedAt().toInstant()));
+        return scope;
+    }
+    private static void accept(WithdrawalParticipationEvidence.Observation observation){
+        switch(observation){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
     }
     private void lockDestination(UUID school,NewHostelAllocation input) {
         if(!db.sql("select active from hostel_building where school_id=:school and id=:building for share")

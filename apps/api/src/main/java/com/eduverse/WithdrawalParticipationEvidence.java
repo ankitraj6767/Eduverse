@@ -92,6 +92,23 @@ final class WithdrawalParticipationEvidence {
         return classify(read(db,scope),row->!observedAt.isBefore(row.effectiveOnset().toInstant()));
     }
 
+    /**
+     * Internal upcoming-session boundary for an already authorized exact
+     * placement. Does not disclose evidence or establish an entitlement.
+     * Both the earliest validated local cutoff and exclusion at the fixed
+     * instant are derived from the same evidence observation.
+     */
+    record ScheduleWindow(Observation observation,LocalDate firstExcludedDay){}
+    static ScheduleWindow scheduleWindow(JdbcClient db,Scope scope,Instant observedAt){
+        Objects.requireNonNull(observedAt);
+        var rows=read(db,scope);
+        var observation=classify(rows,row->!observedAt.isBefore(row.effectiveOnset().toInstant()));
+        if(observation!=Observation.BEFORE_RECORDED_CUTOFF&&observation!=Observation.EXCLUDED_BY_CUTOFF)
+            return new ScheduleWindow(observation,null);
+        var first=rows.stream().map(Evidence::effectiveOn).min(LocalDate::compareTo).orElseThrow();
+        return new ScheduleWindow(observation,first);
+    }
+
     private static List<Evidence> read(JdbcClient db,Scope scope){
         Objects.requireNonNull(scope);
         return db.sql(OBSERVE).param("school",scope.school()).param("student",scope.student())

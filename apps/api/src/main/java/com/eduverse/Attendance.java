@@ -17,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -149,6 +152,10 @@ class AttendanceService {
     private final SchoolService schools;
 
     private final ClassStaffService staff;
+    @Value("${eduverse.withdrawal.attendance-guard-enabled:false}")
+    private boolean withdrawalAttendanceGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     AttendanceService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
         this.db=db; this.schools=schools; this.staff=staff;
     }
@@ -183,9 +190,13 @@ class AttendanceService {
 
     @Transactional
     AttendanceMark mark(String actor,UUID school,UUID year,UUID classId,LocalDate date,UUID student,AttendanceInput body) {
-        authorize(actor,school,year,classId,date,true,false);
-        verifyDirectEdit(school,year,classId,date,body.expectedRevision()!=0);
-        return applyMark(actor,school,year,classId,date,student,body);
+        authorizeProspective(actor,school,year,classId,date);
+        boolean editsExisting=body.expectedRevision()!=0;
+        verifyDirectEdit(school,year,classId,date,editsExisting);
+        guardProspective(actor,school,year,classId,date,List.of(student),editsExisting,false);
+        var saved=applyMark(actor,school,year,classId,date,student,body);
+        guardProspective(actor,school,year,classId,date,List.of(student),editsExisting,false);
+        return saved;
     }
 
     @Transactional
@@ -197,17 +208,23 @@ class AttendanceService {
 
     @Transactional
     AttendanceBatchResult batch(String actor,UUID school,UUID year,UUID classId,LocalDate date,AttendanceBatchInput body) {
-        authorize(actor,school,year,classId,date,true,false);
-        verifyDirectEdit(school,year,classId,date,body.marks().stream().anyMatch(item->item.expectedRevision()!=0));
-        return writeBatch(actor,school,year,classId,date,body.marks(),orderedMarks(body.marks()));
+        authorizeProspective(actor,school,year,classId,date);
+        boolean editsExisting=body.marks().stream().anyMatch(item->item.expectedRevision()!=0);
+        verifyDirectEdit(school,year,classId,date,editsExisting);
+        var ordered=orderedMarks(body.marks());
+        var students=ordered.stream().map(AttendanceBatchItem::studentId).toList();
+        guardProspective(actor,school,year,classId,date,students,editsExisting,false);
+        var result=writeBatch(actor,school,year,classId,date,body.marks(),ordered);
+        guardProspective(actor,school,year,classId,date,students,editsExisting,false);
+        return result;
     }
 
     @Transactional
     ReviewedAttendanceSave reviewedBatch(String actor,UUID school,UUID year,UUID classId,LocalDate date,
             ReviewedAttendanceInput body) {
-        // Keep the legacy attendance/class/calendar/correction ordering, then take only the reviewed
-        // module and this actor+operation lock. The module setter uses its own single module key.
-        authorize(actor,school,year,classId,date,true,false);
+        // Optional school cutover precedes existing attendance/class/calendar/correction
+        // locks, then the reviewed module and this actor+operation key.
+        authorizeProspective(actor,school,year,classId,date);
         boolean editsExisting=body.marks().stream().anyMatch(item->item.expectedRevision()!=0);
         verifyDirectEdit(school,year,classId,date,editsExisting);
         SchoolModuleService.lock(db,school,REVIEWED_MODULE,true);
@@ -228,6 +245,10 @@ class AttendanceService {
             return new ReviewedAttendanceSave(new ReviewedAttendanceReceipt(body.operationId(),receipt.appliedCount()),true);
         }
 
+        // Exact historical replay above never consults participation evidence.
+        // Only the new reviewed operation is a prospective writer.
+        var students=ordered.stream().map(AttendanceBatchItem::studentId).toList();
+        guardProspective(actor,school,year,classId,date,students,editsExisting,true);
         writeBatch(actor,school,year,classId,date,body.marks(),ordered);
         // A mark may have waited for a row or foreign-key lock. Reprove authority after the last
         // write; any denial also rolls back all the marks and audit rows just written here.
@@ -238,6 +259,9 @@ class AttendanceService {
             values(:school,:actor,:operation,:year,:class,:date,:digest,:count)
             """).param("school",school).param("actor",actor).param("operation",body.operationId())
             .param("year",year).param("class",classId).param("date",date).param("digest",digest).param("count",ordered.size()).update();
+        // The receipt insertion has its own possible FK waits. Recheck the
+        // whole batch, policy and current clock after the final write.
+        guardProspective(actor,school,year,classId,date,students,editsExisting,true);
         return new ReviewedAttendanceSave(new ReviewedAttendanceReceipt(body.operationId(),ordered.size()),false);
     }
 
@@ -373,6 +397,54 @@ class AttendanceService {
 
     private JdbcClient.StatementSpec scope(String sql,UUID school,UUID year,UUID classId,LocalDate date) {
         return db.sql(sql).param("school",school).param("year",year).param("class",classId).param("date",date);
+    }
+
+    private void authorizeProspective(String actor,UUID school,UUID year,UUID classId,LocalDate date){
+        if(withdrawalAttendanceGuardEnabled){
+            schools.scope(school);
+            if(!canAccess(actor,school,year,classId,true,false))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            // No other domain locks have been taken. Never upgrade this
+            // shared school cutover guard in a prospective writer.
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
+        authorize(actor,school,year,classId,date,true,false);
+    }
+
+    private void guardProspective(String actor,UUID school,UUID year,UUID classId,LocalDate date,
+            List<UUID> students,boolean editsExisting,boolean reviewed){
+        if(!withdrawalAttendanceGuardEnabled)return;
+        // Operator assertions are rollout prerequisites, not proof of
+        // cross-domain completeness. Both flags default off. No migration
+        // grants V127 to the app; incomplete configuration fails closed.
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if(reviewed)reproveReviewed(actor,school,year,classId,date);
+        else{
+            if(!canAccess(actor,school,year,classId,true,false))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+            validateWindow(school,year,classId,date,true);
+        }
+        verifyDirectEdit(school,year,classId,date,editsExisting);
+        // Fresh database wall clock, not transaction_timestamp/statement
+        // time cached before a potentially blocking domain/receipt write.
+        Instant observed=db.sql("select clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+        for(UUID student:students){
+            var exact=new WithdrawalParticipationEvidence.Scope(school,student,year,classId);
+            requireParticipationObservation(WithdrawalParticipationEvidence.onSchoolDate(db,exact,date));
+            // Even a pre-cutoff dated mark must not be directly backfilled
+            // or edited when the immutable stored onset has already passed.
+            requireParticipationObservation(WithdrawalParticipationEvidence.atInstant(db,exact,observed));
+        }
+    }
+
+    private static void requireParticipationObservation(WithdrawalParticipationEvidence.Observation observation){
+        switch(observation){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
     }
 
     private void authorize(String actor,UUID school,UUID year,UUID classId,LocalDate date,boolean write,boolean named) {

@@ -14,6 +14,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -147,6 +148,10 @@ class SchoolLibraryReservationService {
         """+LIVE;
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.library-reservation-guard-enabled:false}")
+    private boolean withdrawalLibraryReservationGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolLibraryReservationService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
     // Callers already hold the original library advisory lock; all callers take
@@ -208,26 +213,47 @@ class SchoolLibraryReservationService {
 
     @Transactional
     LibraryReserveResult reserve(String actor,UUID school,UUID book,UUID operation) {
+        LibraryReservationLink initial=null;
+        if(withdrawalLibraryReservationGuardEnabled){
+            schools.scope(school);
+            // requiredModule takes both module advisory keys; initial
+            // scope/account checks must not take them before cutover.
+            if(!db.sql("""
+                select count(*)=2 from school_module_catalog c
+                left join school_module_setting s on s.school_id=:school and s.module_key=c.module_key
+                where c.module_key in ('library','library_reservations') and coalesce(s.enabled,c.default_enabled)
+                """).param("school",school).query(Boolean.class).single())throw forbidden();
+            initial=link(actor,school,null,true);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         requiredModule(school);
         link(actor,school,null,true);
         String state=bookLock(db,school,book,true);
         var linked=link(actor,school,null,true);
+        if(withdrawalLibraryReservationGuardEnabled&&!initial.equals(linked))throw notFound();
         var time=time(db,school);
         var prior=exact(db.sql("select id,(actor_subject=:actor and student_id=:student and linked_at=:link) same_actor_and_link"+
             " from library_reservation"+BOOK_SCOPE+" and operation_id=:op"),school,book).param("actor",actor)
             .param("student",linked.studentId()).param("link",linked.linkedAt()).param("op",operation).query(LibraryReservationPrior.class).optional();
         if(prior.isPresent()) {
             if(!prior.get().sameActorAndLink())throw conflict();
+            // Original exact creation receipt, never current queue state or
+            // a new request. No prospective ACL/evidence lookup on replay.
+            if(withdrawalLibraryReservationGuardEnabled&&!linked.equals(link(actor,school,null,true)))throw notFound();
             return new LibraryReserveResult(new LibraryReservationReceipt(prior.get().id(),0),false);
         }
         if(!state.equals("PUBLISHED"))throw notFound();
-        if(!exact(db.sql("""
-            select exists(select 1 from library_copy where school_id=:school and book_id=:book and status='ACTIVE')
-                and not exists(select 1 from library_loan where school_id=:school and book_id=:book and student_id=:student and returned_at is null)
-                and exists(select 1 from student_placement p join academic_year y
-                    on y.school_id=p.school_id and y.id=p.year_id where p.school_id=:school and p.student_id=:student
-                    and :day between y.starts_on and y.ends_on)
-            """),school,book).param("student",linked.studentId()).param("day",time.schoolToday()).query(Boolean.class).single())throw conflict();
+        var placement=withdrawalLibraryReservationGuardEnabled?prospectiveReservation(actor,school,book,linked):null;
+        if(placement!=null)time=new LibraryReservationTime(placement.schoolToday(),placement.expiresOn(),placement.nowAt(),placement.expiresAt());
+        else{
+            if(!exact(db.sql("""
+                select exists(select 1 from library_copy where school_id=:school and book_id=:book and status='ACTIVE')
+                    and not exists(select 1 from library_loan where school_id=:school and book_id=:book and student_id=:student and returned_at is null)
+                    and exists(select 1 from student_placement p join academic_year y
+                        on y.school_id=p.school_id and y.id=p.year_id where p.school_id=:school and p.student_id=:student
+                        and :day between y.starts_on and y.ends_on)
+                """),school,book).param("student",linked.studentId()).param("day",time.schoolToday()).query(Boolean.class).single())throw conflict();
+        }
         exact(db.sql("update library_reservation set state='EXPIRED',revision=1"+BOOK_SCOPE+
             " and student_id=:student and state='WAITING' and (expires_at<=:now or linked_at<>:link or actor_subject<>:actor)"),
             school,book).param("student",linked.studentId()).param("now",time.nowAt()).param("link",linked.linkedAt()).param("actor",actor).update();
@@ -243,6 +269,15 @@ class SchoolLibraryReservationService {
             .param("link",linked.linkedAt()).param("op",operation).param("now",time.nowAt()).param("expiry",time.expiresAt())
             .param("date",time.expiresOn()).query(LibraryReservationReceipt.class).optional().orElseThrow(SchoolLibraryReservationService::conflict);
         audit(actor,school,saved.id(),book,"library.reservation.requested");
+        if(withdrawalLibraryReservationGuardEnabled){
+            // Native same-learner expiry and queue insertion, including all
+            // possible FK/audit waits, commit only with current authority
+            // and eligibility. No queue sweep from withdrawal evidence.
+            var fresh=prospectiveReservation(actor,school,book,linked);
+            if(!placement.yearId().equals(fresh.yearId())||!placement.classId().equals(fresh.classId())||
+                !placement.schoolToday().equals(fresh.schoolToday())||!placement.expiresOn().equals(fresh.expiresOn())||
+                !placement.expiresAt().toInstant().equals(fresh.expiresAt().toInstant()))throw conflict();
+        }
         return new LibraryReserveResult(saved,true);
     }
 
@@ -332,6 +367,59 @@ class SchoolLibraryReservationService {
             school,book).param("reservation",id).update();
         audit(actor,school,id,book,"library.reservation.cancelled");
         return new LibraryReservationReceipt(id,1);
+    }
+    private record ProspectiveReservation(UUID yearId,UUID classId,LocalDate schoolToday,LocalDate expiresOn,
+        OffsetDateTime nowAt,OffsetDateTime expiresAt,String bookState,boolean hasCopy,boolean hasOpenLoan){}
+    private ProspectiveReservation prospectiveReservation(String actor,UUID school,UUID book,LibraryReservationLink linked){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        var rows=db.sql("""
+            with wall_clock as materialized (select clock_timestamp() now_at),
+            permitted as materialized (
+                select sc.id,sc.timezone,(wall_clock.now_at at time zone sc.timezone)::date school_today,wall_clock.now_at
+                from school sc join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                join student_account a on a.school_id=m.school_id and a.subject=m.subject
+                    and a.student_id=:student and a.linked_at=:link and a.revoked_at is null
+                cross join wall_clock
+                where sc.id=:school and sc.active and (
+                    select count(*) from school_module_catalog c left join school_module_setting s
+                    on s.school_id=sc.id and s.module_key=c.module_key
+                    where c.module_key in ('library','library_reservations') and coalesce(s.enabled,c.default_enabled)
+                )=2
+            )
+            select pl.year_id,pl.class_id,p.school_today,p.school_today+7 expires_on,p.now_at,
+                ((p.school_today+7)::timestamp at time zone p.timezone) expires_at,b.state book_state,
+                exists(select 1 from library_copy c where c.school_id=p.id and c.book_id=b.id and c.status='ACTIVE') has_copy,
+                exists(select 1 from library_loan l where l.school_id=p.id and l.book_id=b.id and l.student_id=:student and l.returned_at is null) has_open_loan
+            from permitted p left join library_book b on b.school_id=p.id and b.id=:book
+            left join lateral (
+                select x.year_id,x.class_id from student_placement x
+                join academic_year y on y.school_id=x.school_id and y.id=x.year_id
+                join academic_class c on c.school_id=x.school_id and c.year_id=x.year_id and c.id=x.class_id
+                where x.school_id=p.id and x.student_id=:student and p.school_today between y.starts_on and y.ends_on
+                order by x.year_id,x.class_id limit 2
+            ) pl on true
+            """).param("actor",actor).param("school",school).param("book",book).param("student",linked.studentId())
+            .param("link",linked.linkedAt()).query(ProspectiveReservation.class).list();
+        if(rows.isEmpty())throw notFound();
+        if(rows.size()!=1)throw conflict();
+        var scope=rows.getFirst();
+        if(!"PUBLISHED".equals(scope.bookState()))throw notFound();
+        if(scope.yearId()==null||scope.classId()==null||!scope.hasCopy()||scope.hasOpenLoan())throw conflict();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,linked.studentId(),scope.yearId(),scope.classId());
+        accept(WithdrawalParticipationEvidence.onSchoolDate(db,exact,scope.schoolToday()));
+        accept(WithdrawalParticipationEvidence.atInstant(db,exact,scope.nowAt().toInstant()));
+        return scope;
+    }
+    private static void accept(WithdrawalParticipationEvidence.Observation evidence){
+        switch(evidence){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
     }
     private LibraryReservationLink link(String actor,UUID school,UUID child,boolean required) {
         boolean guardian=child!=null;

@@ -3,6 +3,8 @@ package com.eduverse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -111,6 +113,10 @@ class SchoolLibraryLoanService {
         """;
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.library-loan-guard-enabled:false}")
+    private boolean withdrawalLibraryLoanGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolLibraryLoanService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
     @Transactional
@@ -193,6 +199,13 @@ class SchoolLibraryLoanService {
 
     @Transactional
     LibraryLoanResult issue(String actor,UUID school,UUID book,UUID copy,IssueLibraryLoan input) {
+        if(withdrawalLibraryLoanGuardEnabled){
+            schools.scope(school);
+            schools.require(actor,school,MANAGE);
+            // Initial authority only; school cutover precedes native
+            // library/reservation module, book, copy and operation locks.
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         staffAccess(actor,school,true);
         boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
         String bookState=SchoolLibraryReservationService.bookLock(db,school,book,reservations);
@@ -200,7 +213,7 @@ class SchoolLibraryLoanService {
         schools.require(actor,school,MANAGE);
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as library_issue")
             .param("key","eduverse:library-issue:"+school+":"+input.operationId()).query(Integer.class).single();
-        if(reservations)schools.require(actor,school,MANAGE);
+        if(reservations||withdrawalLibraryLoanGuardEnabled)schools.require(actor,school,MANAGE);
         var prior=db.sql("""
             select id,book_id,copy_id,student_id,due_on from library_loan where school_id=:school and operation_id=:operation
             """).param("school",school).param("operation",input.operationId()).query(ExistingLoanOperation.class).optional();
@@ -208,27 +221,47 @@ class SchoolLibraryLoanService {
             var old=prior.get();
             if(!old.bookId().equals(book)||!old.copyId().equals(copy)||!old.studentId().equals(input.studentId())
                 ||!old.dueOn().equals(input.dueOn())) throw conflict();
-            return new LibraryLoanResult(staffLoan(school,old.id()),false);
+            var saved=staffLoan(school,old.id());
+            if(withdrawalLibraryLoanGuardEnabled)schools.require(actor,school,MANAGE);
+            return new LibraryLoanResult(saved,false);
         }
         if(!bookState.equals("PUBLISHED")||!copyStatus.equals("ACTIVE")) throw conflict();
+        var placement=withdrawalLibraryLoanGuardEnabled?prospectiveLoan(actor,school,book,copy,input.studentId()):null;
         var reservationTime=reservations?SchoolLibraryReservationService.time(db,school):null;
-        LocalDate date=reservations?reservationTime.schoolToday():today(school);
+        LocalDate date=placement!=null?placement.schoolToday():reservations?reservationTime.schoolToday():today(school);
+        if(placement!=null&&reservations&&!date.equals(reservationTime.schoolToday()))throw conflict();
         if(input.dueOn().isBefore(date)||input.dueOn().isAfter(date.plusDays(365)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        boolean eligible=db.sql("select exists(select 1 from student s where s.school_id=:school and s.id=:student and "+ELIGIBLE+")")
-            .param("school",school).param("student",input.studentId()).param("today",date).query(Boolean.class).single();
-        if(!eligible) throw notFound();
+        if(placement==null){
+            boolean eligible=db.sql("select exists(select 1 from student s where s.school_id=:school and s.id=:student and "+ELIGIBLE+")")
+                .param("school",school).param("student",input.studentId()).param("today",date).query(Boolean.class).single();
+            if(!eligible) throw notFound();
+        }
+        // No new ranking, pruning, expiry or cancellation. A legally
+        // retained reservation may still hold this edition's available seat.
         UUID reservation=reservations?SchoolLibraryReservationService.chooseForNewLoan(db,school,book,input.studentId(),reservationTime):null;
         UUID loan=UUID.randomUUID();
-        int created=db.sql("""
+        var write=db.sql(placement==null?"""
             insert into library_loan(school_id,id,book_id,copy_id,student_id,operation_id,issued_on,due_on)
             values(:school,:id,:book,:copy,:student,:operation,:day,:due) on conflict do nothing
+            """:"""
+            insert into library_loan(school_id,id,book_id,copy_id,student_id,operation_id,issued_on,due_on,issued_at)
+            values(:school,:id,:book,:copy,:student,:operation,:day,:due,:instant) on conflict do nothing
             """).param("school",school).param("id",loan).param("book",book).param("copy",copy).param("student",input.studentId())
-            .param("operation",input.operationId()).param("day",date).param("due",input.dueOn()).update();
-        if(created!=1) throw conflict();
+            .param("operation",input.operationId()).param("day",date).param("due",input.dueOn());
+        if(placement!=null)write.param("instant",placement.observedAt());
+        if(write.update()!=1)throw conflict();
         if(reservation!=null)SchoolLibraryReservationService.fulfil(db,school,book,input.studentId(),reservation,loan);
         audit(actor,school,loan,input.studentId(),"library.loan.issued");
-        return new LibraryLoanResult(staffLoan(school,loan),true);
+        var saved=staffLoan(school,loan);
+        if(withdrawalLibraryLoanGuardEnabled){
+            // A late denial rolls back physical-copy issue, any native
+            // reservation fulfillment and audit in the same transaction.
+            var fresh=prospectiveLoan(actor,school,book,copy,input.studentId());
+            if(!placement.yearId().equals(fresh.yearId())||!placement.classId().equals(fresh.classId())||
+                !placement.schoolToday().equals(fresh.schoolToday())||!saved.issuedOn().equals(fresh.schoolToday()))throw conflict();
+        }
+        return new LibraryLoanResult(saved,true);
     }
 
     @Transactional
@@ -295,6 +328,60 @@ class SchoolLibraryLoanService {
             .query(MemberLibraryLoan.class).optional();
     }
 
+    private record ProspectiveLoan(UUID yearId,UUID classId,LocalDate schoolToday,OffsetDateTime observedAt,
+        String bookState,String copyStatus){}
+    private ProspectiveLoan prospectiveLoan(String actor,UUID school,UUID book,UUID copy,UUID student){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        var rows=db.sql("""
+            with wall_clock as materialized (select clock_timestamp() observed_at),
+            permitted as materialized (
+                select sc.id,(wall_clock.observed_at at time zone sc.timezone)::date school_today,wall_clock.observed_at
+                from school sc join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                cross join wall_clock
+                where sc.id=:school and sc.active and exists (
+                    select 1 from membership_role mr join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject and rp.permission='library.loans.manage'
+                      and coalesce(pref.enabled,mod.default_enabled,true)
+                )
+            )
+            select selected.year_id,selected.class_id,p.school_today,p.observed_at,b.state book_state,c.status copy_status
+            from permitted p
+            left join library_book b on b.school_id=p.id and b.id=:book
+            left join library_copy c on c.school_id=b.school_id and c.book_id=b.id and c.id=:copy
+            left join lateral (
+                select pl.year_id,pl.class_id from student_placement pl
+                join academic_year y on y.school_id=pl.school_id and y.id=pl.year_id
+                join academic_class a on a.school_id=pl.school_id and a.year_id=pl.year_id and a.id=pl.class_id
+                where pl.school_id=p.id and pl.student_id=:student and p.school_today between y.starts_on and y.ends_on
+                order by pl.year_id,pl.class_id limit 2
+            ) selected on true
+            """).param("actor",actor).param("school",school).param("book",book).param("copy",copy)
+            .param("student",student).query(ProspectiveLoan.class).list();
+        if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(rows.size()!=1)throw conflict();
+        var scope=rows.getFirst();
+        if(scope.bookState()==null||scope.copyStatus()==null||scope.yearId()==null||scope.classId()==null)throw notFound();
+        if(!scope.bookState().equals("PUBLISHED")||!scope.copyStatus().equals("ACTIVE"))throw conflict();
+        // V45 stores no placement binding. Never borrow eligibility from
+        // an arbitrary overlapping year or infer participation from due_on.
+        var exact=new WithdrawalParticipationEvidence.Scope(school,student,scope.yearId(),scope.classId());
+        accept(WithdrawalParticipationEvidence.onSchoolDate(db,exact,scope.schoolToday()));
+        accept(WithdrawalParticipationEvidence.atInstant(db,exact,scope.observedAt().toInstant()));
+        return scope;
+    }
+    private static void accept(WithdrawalParticipationEvidence.Observation evidence){
+        switch(evidence){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
+    }
     private StaffLibraryLoan staffLoan(UUID school,UUID loan) {
         return db.sql(STAFF+" and l.id=:loan").param("school",school).param("loan",loan)
             .query(StaffLibraryLoan.class).optional().orElseThrow(SchoolLibraryLoanService::notFound);

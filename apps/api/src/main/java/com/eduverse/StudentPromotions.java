@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -63,9 +64,10 @@ class StudentPromotionService {
             """).param("school",school).param("student",student).query(StudentYearPlacement.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentPromotion promote(String actor,UUID school,UUID source,UUID student,PromotionInput body) {
         academics.placementAuthority(actor,school);
+        academics.prospectivePlacementGate(school);
         PlacementWriterLock.acquire(db,school,student);
         academics.placementAuthority(actor,school);
         // Keep the exact source key shared by V81 graduation. Always take it after the common writer key.
@@ -88,6 +90,10 @@ class StudentPromotionService {
             .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         if(!AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId()))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        // A new promotion is prospective even if its target placement was
+        // already recorded. Only the exact prior promotion above is replay.
+        var sourceClass=academics.guardProspectivePromotionSource(actor,school,source,student,null);
+        academics.guardProspectiveTarget(actor,school,body.targetYearId(),student,body.targetClassId());
         academics.place(actor,school,body.targetYearId(),student,body.targetClassId());
         var result=db.sql("""
             insert into student_promotion(school_id,student_id,source_year_id,target_year_id,target_class_id)
@@ -99,6 +105,10 @@ class StudentPromotionService {
             values(:audit,:school,:actor,'academic.student.promoted',:student,:class)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("student",student).param("class",body.targetClassId()).update();
+        // Reprove after both placement and promotion/audit writes. Any late
+        // denial rolls back the complete enclosing V24 transaction.
+        academics.guardProspectivePromotionSource(actor,school,source,student,sourceClass);
+        academics.guardProspectiveTarget(actor,school,body.targetYearId(),student,body.targetClassId());
         return result;
     }
 }

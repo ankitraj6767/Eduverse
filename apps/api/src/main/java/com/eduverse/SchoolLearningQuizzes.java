@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.text.Normalizer;
+import java.time.OffsetDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.List;
 import java.util.Locale;
 import java.util.TreeMap;
@@ -175,6 +177,10 @@ class LearningQuizService {
     private final SchoolLearningService learning;
     private final ClassStaffService staff;
     private final ObjectMapper json;
+    @Value("${eduverse.withdrawal.learning-quiz-guard-enabled:false}")
+    private boolean withdrawalLearningQuizGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
 
     LearningQuizService(JdbcClient db,SchoolService schools,SchoolLearningService learning,ClassStaffService staff,ObjectMapper json) {
         this.db=db; this.schools=schools; this.learning=learning; this.staff=staff; this.json=json;
@@ -260,6 +266,19 @@ class LearningQuizService {
 
     @Transactional
     QuizSubmissionReceipt submit(String actor,UUID school,UUID course,UUID quiz,SubmitLearningQuiz input) {
+        QuizAttemptScope initial=null;
+        if(withdrawalLearningQuizGuardEnabled){
+            schools.scope(school);
+            // learning.scope acquires the learning module key. The first
+            // module/current own-link observation deliberately does not.
+            if(!db.sql("""
+                select coalesce(s.enabled,c.default_enabled) from school_module_catalog c
+                left join school_module_setting s on s.school_id=:school and s.module_key=c.module_key
+                where c.module_key='learning'
+                """).param("school",school).query(Boolean.class).single())throw forbidden();
+            initial=ownQuizScope(actor,school,course,quiz);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         UUID student=memberCourse(actor,school,null,course);
         quiz(school,course,quiz,true,false);
         verifyPlacement(actor,school,course,student);
@@ -277,6 +296,24 @@ class LearningQuizService {
             if(answer==key.correctIndex()) score++;
         }
         String serialized=serialize(answerValues);
+        QuizAttemptScope prospective=null;
+        if(withdrawalLearningQuizGuardEnabled){
+            prospective=ownQuizScope(actor,school,course,quiz);
+            requireSameAttemptScope(initial,prospective);
+            if(!prospective.studentId().equals(student))throw notFound();
+            // A previously committed exact operation is historical evidence.
+            // Verify its exact normalized answers and own scope without
+            // trying an INSERT or requiring prospective V127 ACL.
+            var prior=exact(db.sql("select score,total,(operation_id=:operation and answers=cast(:answers as jsonb)) matches"+ATTEMPT),
+                school,course,quiz).param("student",student).param("operation",input.operationId()).param("answers",serialized)
+                .query(StoredQuizOperation.class).optional();
+            if(prior.isPresent()){
+                if(!prior.get().matches())throw conflict();
+                requireSameAttemptScope(prospective,ownQuizScope(actor,school,course,quiz));
+                return new QuizSubmissionReceipt(new LearningQuizScore(prior.get().score(),prior.get().total()),false);
+            }
+            guardNewQuiz(school,prospective);
+        }
         UUID id=UUID.randomUUID();
         int created=exact(db.sql("""
             insert into learning_quiz_attempt(school_id,course_id,quiz_id,student_id,id,operation_id,answers,score,total)
@@ -289,11 +326,20 @@ class LearningQuizService {
         verifyPlacement(actor,school,course,student);
         if(created==1) {
             audit(actor,school,id,quiz,"learning.quiz.attempt.submitted");
+            if(withdrawalLearningQuizGuardEnabled){
+                // Recheck after actual attempt and audit waits. A late
+                // denial rolls back the complete native scored attempt.
+                var fresh=ownQuizScope(actor,school,course,quiz);
+                requireSameAttemptScope(prospective,fresh);
+                guardNewQuiz(school,fresh);
+            }
             return new QuizSubmissionReceipt(new LearningQuizScore(score,keys.size()),true);
         }
         var previous=exact(db.sql("select score,total"+ATTEMPT+" and operation_id=:operation and answers=cast(:answers as jsonb)"),
             school,course,quiz).param("student",student).param("operation",input.operationId()).param("answers",serialized)
             .query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::conflict);
+        if(withdrawalLearningQuizGuardEnabled)
+            requireSameAttemptScope(prospective,ownQuizScope(actor,school,course,quiz));
         return new QuizSubmissionReceipt(previous,false);
     }
 
@@ -348,6 +394,49 @@ class LearningQuizService {
     private void recheckStaff(String actor,UUID school,UUID year,UUID cls) {
         schools.require(actor,school,MANAGE);
         if(!schools.hasPermission(actor,school,"academics.manage")&&!staff.assigned(actor,school,year,cls,false)) throw forbidden();
+    }
+
+    private record StoredQuizOperation(int score,int total,boolean matches){}
+    private record QuizAttemptScope(UUID studentId,UUID yearId,UUID classId,OffsetDateTime linkedAt,OffsetDateTime observedAt){}
+    private QuizAttemptScope ownQuizScope(String actor,UUID school,UUID course,UUID quiz){
+        // Exact own active account only. No guardian or account inferred from
+        // a posted student ID. No locks here: memberCourse/quiz owns them.
+        return db.sql("""
+            with wall_clock as materialized (select clock_timestamp() observed_at)
+            select p.student_id,c.year_id,c.class_id,l.linked_at,wall_clock.observed_at
+            from learning_course c join school sc on sc.id=c.school_id and sc.active
+            join school_membership m on m.school_id=c.school_id and m.subject=:actor and m.active
+            join academic_year y on y.school_id=c.school_id and y.id=c.year_id
+            join student_placement p on p.school_id=c.school_id and p.year_id=c.year_id and p.class_id=c.class_id
+            join student_account l on l.school_id=p.school_id and l.student_id=p.student_id and l.subject=m.subject and l.revoked_at is null
+            join learning_quiz q on q.school_id=c.school_id and q.course_id=c.id and q.id=:quiz and q.state='PUBLISHED'
+            join school_module_catalog module on module.module_key='learning'
+            left join school_module_setting setting on setting.school_id=sc.id and setting.module_key=module.module_key
+            cross join wall_clock
+            where c.school_id=:school and c.id=:course and c.state='PUBLISHED'
+              and coalesce(setting.enabled,module.default_enabled)
+              and (wall_clock.observed_at at time zone sc.timezone)::date between y.starts_on and y.ends_on
+            """).param("actor",actor).param("school",school).param("course",course).param("quiz",quiz)
+            .query(QuizAttemptScope.class).optional().orElseThrow(LearningQuizService::notFound);
+    }
+    private static void requireSameAttemptScope(QuizAttemptScope before,QuizAttemptScope after){
+        if(!before.studentId().equals(after.studentId())||!before.yearId().equals(after.yearId())||
+            !before.classId().equals(after.classId())||!before.linkedAt().equals(after.linkedAt()))throw notFound();
+    }
+    private void guardNewQuiz(UUID school,QuizAttemptScope scope){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // This is an undated first online submission, not an attested prior
+        // exam sitting or staff late-grade correction. Use fixed onset.
+        var exact=new WithdrawalParticipationEvidence.Scope(school,scope.studentId(),scope.yearId(),scope.classId());
+        switch(WithdrawalParticipationEvidence.atInstant(db,exact,scope.observedAt().toInstant())){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
     }
 
     private UUID memberCourse(String actor,UUID school,UUID child,UUID course) {

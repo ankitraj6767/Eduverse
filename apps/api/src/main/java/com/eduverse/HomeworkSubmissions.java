@@ -12,6 +12,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -63,6 +64,10 @@ class HomeworkSubmissionService {
     private final JdbcClient db;
     private final SchoolService schools;
     private final HomeworkService homework;
+    @Value("${eduverse.withdrawal.homework-submission-guard-enabled:false}")
+    private boolean withdrawalHomeworkGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     HomeworkSubmissionService(JdbcClient db,SchoolService schools,HomeworkService homework) {
         this.db=db; this.schools=schools; this.homework=homework;
     }
@@ -120,11 +125,13 @@ class HomeworkSubmissionService {
     @Transactional
     HomeworkAnswer submit(String actor,UUID school,UUID id,SubmissionInput body) {
         UUID student=activeStudent(actor,school);
+        if(withdrawalHomeworkGuardEnabled)EnrollmentCutoverLock.prospectiveWriter(db,school);
         StudentAccountService.lock(db,school,student);
         if(!activeStudent(actor,school).equals(student)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         var cutoff=deadline(school,student,id,true);
         if(cutoff.dueOn().isBefore(LocalDate.now(ZoneId.of(cutoff.timezone()))))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        var basis=withdrawalHomeworkGuardEnabled?guardSubmission(actor,school,student,id):null;
         var sql=body.expectedRevision()==0 ? """
             insert into homework_submission(school_id,homework_id,student_id,answer)
             values(:school,:id,:student,:answer) on conflict do nothing
@@ -143,6 +150,13 @@ class HomeworkSubmissionService {
             values(:audit,:school,:actor,'academic.homework.submitted',:homework,:student)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("homework",id).param("student",student).update();
+        // Submission/audit FK and row waits may outlive account, deadline
+        // or fixed enrollment onset. The entire native write rolls back.
+        if(withdrawalHomeworkGuardEnabled){
+            var fresh=guardSubmission(actor,school,student,id);
+            if(!basis.yearId().equals(fresh.yearId())||!basis.classId().equals(fresh.classId()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
         return saved;
     }
 
@@ -167,6 +181,34 @@ class HomeworkSubmissionService {
             .param("school",school).param("id",id).param("year",year).param("class",cls).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query.query(ReviewedHomeworkAnswer.class).list();
+    }
+
+    private record SubmissionScope(UUID yearId,UUID classId,LocalDate dueOn,LocalDate schoolToday,OffsetDateTime observedAt){}
+    private SubmissionScope guardSubmission(String actor,UUID school,UUID student,UUID id){
+        // The active original account, exact published placement, deadline
+        // and fresh wall clock must be observed together after waits.
+        var observed=scoped("""
+            with instant as materialized (select clock_timestamp() as observed_at)
+            select h.year_id,h.class_id,h.due_on,
+                (instant.observed_at at time zone s.timezone)::date as school_today,instant.observed_at
+            from student_account a
+            join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+            join school s on s.id=a.school_id and s.active
+            cross join instant
+            left join lateral (
+                select h.year_id,h.class_id,h.due_on from class_homework h
+                join student_placement p on p.school_id=h.school_id and p.year_id=h.year_id and p.class_id=h.class_id
+                    and p.student_id=a.student_id
+                where h.school_id=a.school_id and h.id=:id and h.published
+            ) h on true
+            where a.school_id=:school and a.student_id=:student and a.subject=:actor and a.revoked_at is null
+            """,school,student,id).param("actor",actor)
+            .query(SubmissionScope.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN));
+        if(observed.yearId()==null||observed.classId()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(observed.dueOn().isBefore(observed.schoolToday()))throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        LearnerWithdrawalWriterGuard.require(db,withdrawalCrossDomainGatesApproved,school,student,
+            observed.yearId(),observed.classId(),observed.observedAt());
+        return observed;
     }
 
     private UUID activeStudent(String actor,UUID school) {

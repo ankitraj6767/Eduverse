@@ -5,6 +5,8 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -98,6 +100,10 @@ class SchoolTransportAssignmentService {
         """;
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.transport-assignment-guard-enabled:false}")
+    private boolean withdrawalTransportGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolTransportAssignmentService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
     @Transactional
     TransportAssignmentCapability capability(String actor,UUID school) {
@@ -145,6 +151,14 @@ class SchoolTransportAssignmentService {
     }
     @Transactional
     StaffTransportAssignment assign(String actor,UUID school,UUID student,NewTransportAssignment input) {
+        if(withdrawalTransportGuardEnabled){
+            schools.scope(school);
+            schools.require(actor,school,MANAGE);
+            schools.require(actor,school,"students.read");
+            // Scope/initial grants only. staffAccess acquires the transport
+            // module key, so it must follow the common school cutover gate.
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         staffAccess(actor,school);
         var state=db.sql("select state from transport_route where school_id=:school and id=:route for share")
             .param("school",school).param("route",input.routeId()).query(String.class).optional()
@@ -154,7 +168,8 @@ class SchoolTransportAssignmentService {
             .param("school",school).param("route",input.routeId()).param("stop",input.stopId()).query(Boolean.class).single();
         if(!exact) throw notFound();
         staffAccess(actor,school);
-        var today=db.sql("""
+        var placement=withdrawalTransportGuardEnabled?prospectiveAssignment(actor,school,student,input):null;
+        LocalDate today=placement!=null?placement.schoolToday():db.sql("""
             select (now() at time zone sc.timezone)::date
             from school sc where sc.id=:school and sc.active and exists (
               select 1 from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
@@ -162,13 +177,27 @@ class SchoolTransportAssignmentService {
             """).param("school",school).param("student",student).query(LocalDate.class).optional()
             .orElseThrow(SchoolTransportAssignmentService::notFound);
         UUID assignment=UUID.randomUUID();
-        if(db.sql("""
+        var write=db.sql(placement==null?"""
             insert into transport_assignment(school_id,id,student_id,route_id,stop_id,assigned_on)
             values(:school,:id,:student,:route,:stop,:today) on conflict do nothing
+            """:"""
+            insert into transport_assignment(school_id,id,student_id,route_id,stop_id,assigned_on,assigned_at)
+            values(:school,:id,:student,:route,:stop,:today,:instant) on conflict do nothing
             """).param("school",school).param("id",assignment).param("student",student).param("route",input.routeId())
-            .param("stop",input.stopId()).param("today",today).update()!=1) throw conflict();
+            .param("stop",input.stopId()).param("today",today);
+        if(placement!=null)write.param("instant",placement.observedAt());
+        if(write.update()!=1)throw conflict();
         audit(actor,school,student,assignment,"transport.assignment.created");
-        return find(school,student,assignment);
+        var saved=find(school,student,assignment);
+        if(withdrawalTransportGuardEnabled){
+            // Reprove both effective grants and exact current placement,
+            // route/stop and fresh school day/onset after possible FK waits.
+            var fresh=prospectiveAssignment(actor,school,student,input);
+            if(!placement.yearId().equals(fresh.yearId())||!placement.classId().equals(fresh.classId())||
+                !placement.schoolToday().equals(fresh.schoolToday())||!saved.assignedOn().equals(fresh.schoolToday()))
+                throw conflict();
+        }
+        return saved;
     }
     @Transactional
     StaffTransportAssignment revoke(String actor,UUID school,UUID student,UUID assignment) {
@@ -205,6 +234,65 @@ class SchoolTransportAssignmentService {
             " and exists("+CURRENT+")"+(child==null?"":" and a.student_id=:child")).param("school",school).param("actor",actor);
         if(child!=null) q.param("child",child);
         return q.query(PrivateTransportStop.class).optional().orElseThrow(SchoolTransportAssignmentService::notFound);
+    }
+    private record ProspectiveAssignment(UUID yearId,UUID classId,LocalDate schoolToday,OffsetDateTime observedAt,
+        String routeState,UUID stopId){}
+    private ProspectiveAssignment prospectiveAssignment(String actor,UUID school,UUID student,NewTransportAssignment input){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // Current school-wide assignment is not bound to a placement in V49.
+        // Only a unique current placement can provide an unambiguous dated
+        // eligibility basis. Never pick an arbitrary first or infer policy
+        // from "any placement" if multiple current years overlap.
+        var rows=db.sql("""
+            with wall_clock as materialized (select clock_timestamp() as observed_at),
+            permitted as materialized (
+                select sc.id,(wall_clock.observed_at at time zone sc.timezone)::date as school_today,wall_clock.observed_at
+                from school sc join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                cross join wall_clock
+                where sc.id=:school and sc.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                      and rp.permission in ('transport.assignments.manage','students.read')
+                      and coalesce(pref.enabled,mod.default_enabled,true)
+                )=2
+            )
+            select selected.year_id,selected.class_id,p.school_today,p.observed_at,r.state as route_state,st.id as stop_id
+            from permitted p
+            left join transport_route r on r.school_id=p.id and r.id=:route
+            left join transport_stop st on st.school_id=r.school_id and st.route_id=r.id and st.id=:stop
+            left join lateral (
+                select placement.year_id,placement.class_id from student_placement placement
+                join academic_year y on y.school_id=placement.school_id and y.id=placement.year_id
+                join academic_class c on c.school_id=placement.school_id and c.year_id=placement.year_id and c.id=placement.class_id
+                where placement.school_id=p.id and placement.student_id=:student
+                    and p.school_today between y.starts_on and y.ends_on
+                order by placement.year_id,placement.class_id limit 2
+            ) selected on true
+            """).param("actor",actor).param("school",school).param("student",student)
+            .param("route",input.routeId()).param("stop",input.stopId()).query(ProspectiveAssignment.class).list();
+        if(rows.isEmpty())throw forbidden();
+        if(rows.size()!=1)throw conflict();
+        var scope=rows.getFirst();
+        if(scope.routeState()==null||scope.stopId()==null||scope.yearId()==null||scope.classId()==null)throw notFound();
+        if(!scope.routeState().equals("PUBLISHED"))throw conflict();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,student,scope.yearId(),scope.classId());
+        accept(WithdrawalParticipationEvidence.onSchoolDate(db,exact,scope.schoolToday()));
+        accept(WithdrawalParticipationEvidence.atInstant(db,exact,scope.observedAt().toInstant()));
+        return scope;
+    }
+    private static void accept(WithdrawalParticipationEvidence.Observation evidence){
+        switch(evidence){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw conflict();
+        }
     }
     private StaffTransportAssignment find(UUID school,UUID student,UUID id) {
         var q=db.sql("select a.id,a.route_id,a.stop_id,a.assigned_on,a.revoked_at is null as active,"+LABELS+ASSIGNMENT+
