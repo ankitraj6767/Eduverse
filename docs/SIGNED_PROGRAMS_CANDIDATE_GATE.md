@@ -86,4 +86,13 @@ private empty config files succeeded. The revised runner blob comes
 from `6011f37daac4db240bc03b854bfb5e4651fdf8a5`: it uses distinct
 private npm config files and separates safe dependency/Chromium phase
 failures, with no raw logs, credentials or weaker sandbox/engine checks.
-The corrected hosted result is still unverified.
+The corrected hosted qualification (run 51137652768, job 157924644659)
+got past the archived dependency and Chromium installs, then failed
+with the earlier generic service readiness diagnostic. It did not
+establish which service was unavailable. The next reviewed runner
+revision `611a361756d679d3e2960c470477482d2f71a485` matches the canonical
+local signed readiness deadlines (Keycloak 180s, API/Web 120s), requires
+exact HTTP 200 over fixed local IPv4 routes without curlrc or proxy,
+checks the seeded public fixture separately and reports only a bounded
+phase/status category. No raw response, credentials, service logs, or
+network fallback. The subsequent signed result remains unverified.
