@@ -36,7 +36,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class PlacementWriterLockTest {
-    private static final UUID MAIN=id(1),OTHER=id(2),RACE=id(3),GRANT=id(4),SOURCE_WAIT=id(5),ROLLBACK=id(6),YEARS=id(7);
+    private static final UUID MAIN=id(1),OTHER=id(2),RACE=id(3),GRANT=id(4),SOURCE_WAIT=id(5),ROLLBACK=id(6),YEARS=id(7),
+        CATALOGUE=id(18),DIRECT_FK=id(19),PROMOTE_FK=id(20),PROMOTE_SOURCE_FK=id(21);
     private static final UUID S1=id(8),S2=id(9),NEXT=id(10),C1=id(11),C2=id(12),A=id(13),B=id(14),LEARNER=id(15),SIBLING=id(16),ROLE=id(17);
     private static final String WRITER="synthetic-placement-writer", DENIED="synthetic-placement-read-only";
     @Autowired MockMvc mvc;
@@ -48,7 +49,7 @@ class PlacementWriterLockTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(MAIN,OTHER,RACE,GRANT,SOURCE_WAIT,ROLLBACK,YEARS)) {
+        for(var school:List.of(MAIN,OTHER,RACE,GRANT,SOURCE_WAIT,ROLLBACK,YEARS,CATALOGUE,DIRECT_FK,PROMOTE_FK,PROMOTE_SOURCE_FK)) {
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                    values('%1$s','placement-key-%2$s','Synthetic placement school','#164E63','UTC','en-IN',false);
@@ -163,6 +164,85 @@ class PlacementWriterLockTest {
             assertThat(promote.get(10,TimeUnit.SECONDS)).isEqualTo(403);
         }
         assertNoPlacementMutation(SOURCE_WAIT);
+    }
+
+
+    @Test
+    void catalogueWaitUsesFreshNextYearBeforeAnyPlacementOrPromotion()throws Exception{
+        try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            lock(blocker,"eduverse:academic-catalogue:"+CATALOGUE);
+            var pending=pool.submit(()->statusOf(promote(CATALOGUE,S1,LEARNER,A,WRITER)));
+            try{
+                awaitBlockedBy(blocker,"academic_catalogue_lock");
+                try(var sql=blocker.createStatement()){
+                    sql.execute("""
+                        insert into academic_year(school_id,id,label,starts_on,ends_on)
+                        values('%s','%s','Earlier next candidate','2025-01-01','2025-12-31')
+                        """.formatted(CATALOGUE,id(99)));
+                }
+                blocker.commit();
+                assertThat(pending.get(10,TimeUnit.SECONDS)).isEqualTo(422);
+            }finally{blocker.rollback();}
+        }
+        assertNoPlacementMutation(CATALOGUE);
+    }
+
+    @Test
+    void lateTargetClassFkWaitReprovesJointGrantForDirectAndPromotion()throws Exception{
+        for(var school:List.of(DIRECT_FK,PROMOTE_FK)){
+            try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                try(var sql=blocker.prepareStatement("select id from academic_class where school_id=? and year_id=? and id=? for update")){
+                    sql.setObject(1,school);sql.setObject(2,NEXT);sql.setObject(3,A);
+                    try(var row=sql.executeQuery()){assertThat(row.next()).isTrue();}
+                }
+                var pending=pool.submit(()->statusOf(school.equals(DIRECT_FK)
+                    ?place(school,LEARNER,A,WRITER):promote(school,S1,LEARNER,A,WRITER)));
+                try{
+                    awaitBlockedBy(blocker,"insert into student_placement");
+                    // Remove the exact current actor's role while the native
+                    // FK INSERT waits. This is not the earlier advisory wait.
+                    revoke(school);
+                }finally{blocker.rollback();}
+                assertThat(pending.get(10,TimeUnit.SECONDS)).isEqualTo(403);
+            }
+            assertNoPlacementMutation(school);
+        }
+    }
+
+    @Test
+    void sourceFkWaitAfterNestedPlacementReprovesPromotionAndRollsBackBoth()throws Exception{
+        try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            try(var sql=blocker.prepareStatement("select student_id from student_placement where school_id=? and year_id=? and student_id=? for update")){
+                sql.setObject(1,PROMOTE_SOURCE_FK);sql.setObject(2,S1);sql.setObject(3,LEARNER);
+                try(var row=sql.executeQuery()){assertThat(row.next()).isTrue();}
+            }
+            var pending=pool.submit(()->statusOf(promote(PROMOTE_SOURCE_FK,S1,LEARNER,A,WRITER)));
+            try{
+                awaitBlockedBy(blocker,"insert into student_promotion");
+                revoke(PROMOTE_SOURCE_FK);
+            }finally{blocker.rollback();}
+            assertThat(pending.get(10,TimeUnit.SECONDS)).isEqualTo(403);
+        }
+        assertNoPlacementMutation(PROMOTE_SOURCE_FK);
+    }
+
+    private static void awaitBlockedBy(Connection blocker,String marker)throws Exception{
+        long pid;
+        try(var stmt=blocker.createStatement();var rows=stmt.executeQuery("select pg_backend_pid()")){
+            rows.next();pid=rows.getLong(1);
+        }
+        var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        while(System.nanoTime()<deadline){
+            if(scalar("""
+               select count(*) from pg_stat_activity where usename='edu_app'
+                and %s=any(pg_blocking_pids(pid)) and query ilike '%%%s%%'
+               """.formatted(pid,marker))>0)return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Expected exact blocking transaction: "+marker);
     }
 
     @Test

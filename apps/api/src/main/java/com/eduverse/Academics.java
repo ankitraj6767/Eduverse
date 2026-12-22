@@ -185,14 +185,17 @@ class AcademicService {
                 .param("student",student).param("class",classId).update();
         }
         if(withdrawalPlacementGuardEnabled)guardProspectiveTarget(actor,school,year,student,classId);
+        // Always reprove existing joint authority after INSERT/FK/audit waits,
+        // independent of the staged withdrawal policy.
+        placementAuthority(actor,school);
         return new StudentPlacement(student,year,classId);
     }
 
     void prospectivePlacementGate(UUID school){
-        if(!withdrawalPlacementGuardEnabled)return;
-        // Every caller, including legacy promotion, enters before learner and
-        // V24 source locks. Nested calls are reentrant, never lock upgrades.
-        EnrollmentCutoverLock.prospectiveWriter(db,school);
+        // The catalogue guard is independent of withdrawal activation.
+        // Preserve cutover -> catalogue -> learner -> V24 ordering when enabled;
+        // both direct and nested placement retake the same shared key.
+        if(withdrawalPlacementGuardEnabled)EnrollmentCutoverLock.prospectiveWriter(db,school);
         AcademicCatalogueLock.sharedReadCommitted(db,school);
     }
 
@@ -232,9 +235,15 @@ class AcademicService {
                and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
                and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
             """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
-        // Both effective grants must coexist in the same current snapshot.
         // Cutover/catalogue/learner locks stabilize the following exact scoped
         // evidence reads; the clock is fresh before and after actual writes.
+        return placementAuthorityAt(actor,school);
+    }
+
+    // Both existing effective grants must coexist in one fresh snapshot.
+    // This query does not read withdrawal evidence or need its ACL.
+    private Instant placementAuthorityAt(String actor,UUID school){
+        schools.scope(school);
         return db.sql("""
             select clock_timestamp() from school sc
             join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
@@ -256,9 +265,7 @@ class AcademicService {
     }
 
     void placementAuthority(String actor,UUID school) {
-        schools.require(actor,school,"academics.manage");
-        schools.require(actor,school,"students.read");
-        schools.scope(school);
+        placementAuthorityAt(actor,school);
     }
 
     @Transactional

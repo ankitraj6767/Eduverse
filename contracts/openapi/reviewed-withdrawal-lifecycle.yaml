@@ -1,0 +1,397 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact reviewed withdrawal evidence
+  version: 0.1.0
+  description: >
+    Staged routes, default disabled. Route, internal lifecycle, and cross-domain
+    assertions are all required, plus separately approved module, current
+    effective grants and append-only V127 ACL. No grant, ACL, production action
+    or activation is supplied. These operations store reviewed evidence only.
+    They do not assert current enrollment, delete placement or history, revoke
+    accounts or guardian links, close physical obligations, or execute deployment.
+    All requests are exact known scope, never roster/discovery APIs.
+paths:
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+    post:
+      summary: Create one immutable exact school-wide withdrawal draft
+      description: >
+        Current enrollment_withdrawal.draft, academics.manage and students.read
+        are required. No duplicate current intent for this exact scope.
+        Effective day must be strictly after the reviewed school day.
+        UTF-8 JSON, maximum 512 bytes, no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/{intent}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    post:
+      summary: Append one exact current draft revision
+      description: >
+        Current draft authority required; exact expected revision must be current.
+        A committed approval cannot be revised. UTF-8 JSON, maximum 512 bytes,
+        no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RevisionInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/{intent}/review:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    get:
+      summary: Review one exact current unapproved intent for independent approval
+      description: >
+        Current enrollment_withdrawal.approve, academics.manage and students.read
+        required, together with current original draft-author authority. The reviewer
+        must differ from the latest author. Stale, self-authored, approved and ambiguous
+        scope cannot produce a new proof. The proof binds this exact reviewer and
+        immutable intent and reserves no authority. No raw subject IDs or other history
+        are included. No query parameters or body.
+      responses:
+        '200': {$ref: '#/components/responses/Review'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/students/{student}/withdrawal-intents/{intent}/approval:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    post:
+      summary: Confirm one exact independent reviewed withdrawal evidence event
+      description: >
+        Exact current reviewer authorization and unchanged proof required for a new
+        approval. An exact same-reviewer replay returns only the already recorded
+        historical receipt under current approval authority; it adds no evidence or
+        audit and does not reapply any transition. No proof refresh or automatic resend.
+        UTF-8 JSON, maximum 512 bytes, no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+    post:
+      summary: Create one immutable exact placement withdrawal draft
+      description: >
+        Current enrollment_withdrawal.draft, academics.manage and students.read
+        are required. No duplicate current intent for this exact scope.
+        Effective day must be strictly after the reviewed school day, within the configured year.
+        UTF-8 JSON, maximum 512 bytes, no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/{intent}/revisions:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    post:
+      summary: Append one exact current draft revision
+      description: >
+        Current draft authority required; exact expected revision must be current.
+        A committed approval cannot be revised. UTF-8 JSON, maximum 512 bytes,
+        no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RevisionInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Intent'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/{intent}/review:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    get:
+      summary: Review one exact current unapproved intent for independent approval
+      description: >
+        Current enrollment_withdrawal.approve, academics.manage and students.read
+        required, together with current original draft-author authority. The reviewer
+        must differ from the latest author. Stale, self-authored, approved and ambiguous
+        scope cannot produce a new proof. The proof binds this exact reviewer and
+        immutable intent and reserves no authority. No raw subject IDs or other history
+        are included. No query parameters or body.
+      responses:
+        '200': {$ref: '#/components/responses/Review'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '503': {$ref: '#/components/responses/Denied503'}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/students/{student}/withdrawal-intents/{intent}/approval:
+    parameters:
+      - $ref: '#/components/parameters/school'
+      - $ref: '#/components/parameters/year'
+      - $ref: '#/components/parameters/classId'
+      - $ref: '#/components/parameters/student'
+      - $ref: '#/components/parameters/intent'
+    post:
+      summary: Confirm one exact independent reviewed withdrawal evidence event
+      description: >
+        Exact current reviewer authorization and unchanged proof required for a new
+        approval. An exact same-reviewer replay returns only the already recorded
+        historical receipt under current approval authority; it adds no evidence or
+        audit and does not reapply any transition. No proof refresh or automatic resend.
+        UTF-8 JSON, maximum 512 bytes, no query parameters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalInput'}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Denied400'}
+        '401': {$ref: '#/components/responses/Denied401'}
+        '403': {$ref: '#/components/responses/Denied403'}
+        '404': {$ref: '#/components/responses/Denied404'}
+        '409': {$ref: '#/components/responses/Denied409'}
+        '413': {$ref: '#/components/responses/Denied413'}
+        '415': {$ref: '#/components/responses/Denied415'}
+        '503': {$ref: '#/components/responses/Denied503'}
+components:
+  parameters:
+    school:
+      name: school
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    student:
+      name: student
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    year:
+      name: year
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    classId:
+      name: classId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    intent:
+      name: intent
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+  schemas:
+    Id:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      not: {const: '00000000-0000-0000-0000-000000000000'}
+    Day:
+      type: string
+      format: date
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    Revision:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    Proof:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      minLength: 64
+      maxLength: 64
+    DraftInput:
+      type: object
+      additionalProperties: false
+      required: [effectiveOn]
+      properties:
+        effectiveOn: {$ref: '#/components/schemas/Day'}
+    RevisionInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, effectiveOn]
+      properties:
+        expectedRevision: {type: integer, minimum: 1, maximum: 9007199254740990}
+        effectiveOn: {$ref: '#/components/schemas/Day'}
+    ApprovalInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, fingerprint, confirmed]
+      properties:
+        expectedRevision: {$ref: '#/components/schemas/Revision'}
+        fingerprint: {$ref: '#/components/schemas/Proof'}
+        confirmed: {const: true}
+    Intent:
+      type: object
+      additionalProperties: false
+      required: [schoolId, studentId, scope, yearId, classId, intentId, revision, reviewedOn, reviewedTimezone, effectiveOn, effectiveOnset]
+      properties:
+        schoolId: {$ref: '#/components/schemas/Id'}
+        studentId: {$ref: '#/components/schemas/Id'}
+        scope: {enum: [SCHOOL, PLACEMENT]}
+        yearId:
+          oneOf:
+            - {$ref: '#/components/schemas/Id'}
+            - {type: 'null'}
+        classId:
+          oneOf:
+            - {$ref: '#/components/schemas/Id'}
+            - {type: 'null'}
+        intentId: {$ref: '#/components/schemas/Id'}
+        revision: {$ref: '#/components/schemas/Revision'}
+        reviewedOn: {$ref: '#/components/schemas/Day'}
+        reviewedTimezone: {type: string, minLength: 1, maxLength: 64}
+        effectiveOn: {$ref: '#/components/schemas/Day'}
+        effectiveOnset: {type: string, format: date-time, description: 'Immutable first valid instant in the reviewed zone, serialized in UTC.'}
+      allOf:
+        - if:
+            properties:
+              scope: {const: SCHOOL}
+          then:
+            properties:
+              yearId: {type: 'null'}
+              classId: {type: 'null'}
+          else:
+            properties:
+              yearId: {$ref: '#/components/schemas/Id'}
+              classId: {$ref: '#/components/schemas/Id'}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [intent, fingerprint]
+      properties:
+        intent: {$ref: '#/components/schemas/Intent'}
+        fingerprint: {$ref: '#/components/schemas/Proof'}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [intent, approvalId, approvedAt]
+      properties:
+        intent: {$ref: '#/components/schemas/Intent'}
+        approvalId: {$ref: '#/components/schemas/Id'}
+        approvedAt: {type: string, format: date-time, description: 'Recorded approval instant in UTC, not an enrollment-state timestamp.'}
+  responses:
+    Intent:
+      description: Private exact intent evidence only
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Intent'}
+    Review:
+      description: Private exact review evidence only
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Review'}
+    Receipt:
+      description: Private exact receipt evidence only
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}
+    Denied400:
+      description: Malformed exact input, stale revision bounds, query parameters, invalid UUID or effective date
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied401:
+      description: Authentication or exact actor text invalid
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied403:
+      description: Current required authority absent
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied404:
+      description: Exact known scope or intent unavailable, or routes disabled
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied409:
+      description: Stale, self-authored, approved, conflicting, or mismatched immutable proof; exact outgoing placement transition held for review
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied413:
+      description: Request exceeds the 512-byte bound
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied415:
+      description: Expected UTF-8 application/json
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}
+    Denied503:
+      description: Internal lifecycle/cross-domain assertion or append-only V127 ACL prerequisite absent
+      headers:
+        Cache-Control: {schema: {type: string, pattern: 'no-store'}}

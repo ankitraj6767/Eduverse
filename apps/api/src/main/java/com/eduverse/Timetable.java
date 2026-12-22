@@ -135,6 +135,13 @@ class TimetableService {
 
     @Transactional
     TimetablePeriod schedule(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
+        return scheduleWithId(actor,school,year,cls,term,input,UUID.randomUUID());
+    }
+
+    // Package-internal deterministic identity for a reviewed atomic term
+    // copy only. The public create route never accepts a caller-supplied ID.
+    @Transactional
+    TimetablePeriod scheduleWithId(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input,UUID id) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
         var window=validateScope(school,year,cls,term);
@@ -184,7 +191,6 @@ class TimetableService {
         if (conflict||(teacher!=null&&SchoolTimetableSubstitutionService.clashesWithCover(
             db,school,teacher,weekday,start,end,window.startsOn(),window.endsOn())))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
-        UUID id=UUID.randomUUID();
         scoped("""
             insert into class_timetable_period(school_id,year_id,class_id,term_id,id,subject_id,
                 teacher_subject,room,room_key,weekday,starts_minute,ends_minute)

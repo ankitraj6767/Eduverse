@@ -109,6 +109,11 @@ class StudentPromotionService {
         // denial rolls back the complete enclosing V24 transaction.
         academics.guardProspectivePromotionSource(actor,school,source,student,sourceClass);
         academics.guardProspectiveTarget(actor,school,body.targetYearId(),student,body.targetClassId());
+        if(!AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId()))
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        // Existing permissions are jointly re-proved after every blocking
+        // write, even while withdrawal activation remains off.
+        academics.placementAuthority(actor,school);
         return result;
     }
 }

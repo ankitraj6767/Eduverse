@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.DayOfWeek;
@@ -20,9 +21,18 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionDefinition;
@@ -30,6 +40,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
 @Import(WithdrawalLifecycleServiceTest.ClaimsOnly.class)
@@ -181,6 +193,110 @@ class WithdrawalLifecycleServiceTest {
         });
     }
 
+    @Test void exactPrivateRouteParsesBoundedBodiesAndConfirmsOnlyCurrentReviewerProof()throws Exception{
+        fixture((owner,service,today)->{
+            seed(owner,A,today);seed(owner,B,today);
+            catalog(owner);grant(owner,A);grant(owner,B);
+            execute(owner,"grant select,insert on "+TABLES+" to edu_app");
+            role(owner,true);flags(service,true,true);
+            var json=new ObjectMapper();
+            // Real service on the fixture's writable RC transaction and
+            // restricted role. No globally committed app ACL or route flag.
+            var mvc=MockMvcBuilders.standaloneSetup(new SchoolWithdrawalLifecycle(service,json))
+                .setControllerAdvice(new ApiErrors())
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+            String path="/api/v1/schools/"+A+"/academic-years/"+YEAR+"/classes/"+CLASS+"/students/"+LEARNER+"/withdrawal-intents";
+            String valid="{\"effectiveOn\":\""+today.plusDays(2)+"\"}";
+            for(String bad:new String[]{valid+" {}",valid.replace("}",",\"actor\":\""+AUTHOR+"\"}"),
+                    valid.replace("}",",\"effectiveOn\":\""+today.plusDays(3)+"\"}"),"{\"effectiveOn\":\"2031-02-30\"}"})
+                as(mvc,AUTHOR,post(path).contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control","no-store"));
+            as(mvc,AUTHOR,post(path).param("extra","1").contentType(MediaType.APPLICATION_JSON).content(valid)).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR,post(path).contentType(MediaType.APPLICATION_JSON).content(" ".repeat(512)+valid)).andExpect(status().is(413));
+            as(mvc,AUTHOR,post(path).contentType(MediaType.APPLICATION_JSON).content(new byte[]{(byte)0xc3,0x28})).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR,post(path).contentType("application/json;charset=UTF-16").content(valid)).andExpect(status().isUnsupportedMediaType());
+            as(mvc,AUTHOR,post(path).contentType(MediaType.TEXT_PLAIN).content(valid)).andExpect(status().isUnsupportedMediaType());
+            as(mvc,AUTHOR,post(path.replace(A.toString(),A.toString().toUpperCase(java.util.Locale.ROOT)))
+                .contentType(MediaType.APPLICATION_JSON).content(valid)).andExpect(status().isBadRequest());
+            as(mvc,AUTHOR+(char)0xd800,post(path).contentType(MediaType.APPLICATION_JSON).content(valid)).andExpect(status().isUnauthorized());
+            var draft=json.readTree(as(mvc,AUTHOR,post(path).contentType(MediaType.APPLICATION_JSON).content(valid))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.studentId").value(LEARNER.toString())).andExpect(jsonPath("$.scope").value("PLACEMENT"))
+                .andExpect(jsonPath("$.authorSubject").doesNotExist()).andExpect(jsonPath("$.recordedAt").doesNotExist())
+                .andReturn().getResponse().getContentAsString());
+            String intentPath=path+"/"+draft.get("intentId").asText(),reviewPath=intentPath+"/review",approvalPath=intentPath+"/approval";
+            as(mvc,AUTHOR,get(reviewPath)).andExpect(status().isConflict()).andExpect(header().string("Cache-Control","no-store"));
+            as(mvc,REVIEWER,get(reviewPath).param("extra","1")).andExpect(status().isBadRequest());
+            as(mvc,REVIEWER,get(reviewPath).content("{}")).andExpect(status().isBadRequest());
+            var first=json.readTree(as(mvc,REVIEWER,get(reviewPath)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.intent.authorSubject").doesNotExist())
+                .andExpect(jsonPath("$.intent.revision").value(1))
+                .andReturn().getResponse().getContentAsString()).get("fingerprint").asText();
+            var other=json.readTree(as(mvc,OTHER,get(reviewPath)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).get("fingerprint").asText();
+            assertThat(first).matches("[0-9a-f]{64}").isNotEqualTo(other);
+            as(mvc,OTHER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(approvalBody(1,first)))
+                .andExpect(status().isConflict());
+            as(mvc,REVIEWER,get(reviewPath.replace(A.toString(),B.toString()))).andExpect(status().isNotFound());
+            as(mvc,AUTHOR,post(intentPath+"/revisions").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedRevision\":1,\"effectiveOn\":\""+today.plusDays(3)+"\"}"))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(2));
+            as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(approvalBody(1,first)))
+                .andExpect(status().isConflict());
+            var second=json.readTree(as(mvc,REVIEWER,get(reviewPath)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.intent.revision").value(2)).andReturn().getResponse().getContentAsString()).get("fingerprint").asText();
+            assertThat(second).isNotEqualTo(first);
+            var exact=approvalBody(2,second);
+            for(String bad:new String[]{exact.replace("\"expectedRevision\":2","\"expectedRevision\":2.0"),
+                    exact.replace("\"confirmed\":true","\"confirmed\":false"),exact.replace("}",",\"reviewer\":\""+REVIEWER+"\"}"),exact+" {}"})
+                as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(bad)).andExpect(status().isBadRequest());
+            as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(approvalBody(2,first)))
+                .andExpect(status().isConflict());
+            String saved=as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(exact))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.reviewerSubject").doesNotExist()).andExpect(jsonPath("$.intent.authorSubject").doesNotExist())
+                .andExpect(jsonPath("$.intent.revision").value(2)).andReturn().getResponse().getContentAsString();
+            assertThat(as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(exact))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).isEqualTo(saved);
+            as(mvc,OTHER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(exact)).andExpect(status().isConflict());
+            as(mvc,REVIEWER,get(reviewPath)).andExpect(status().isConflict());
+            role(owner,false);
+            var approved=state(owner,A);
+            execute(owner,"delete from role_permission where school_id=? and role_id=? and permission=?",A,REVIEWER_ROLE,APPROVE);
+            role(owner,true);
+            as(mvc,REVIEWER,post(approvalPath).contentType(MediaType.APPLICATION_JSON).content(exact)).andExpect(status().isForbidden());
+            role(owner,false);assertThat(state(owner,A)).isEqualTo(approved);
+            execute(owner,"insert into role_permission(school_id,role_id,permission) values (?,?,?)",A,REVIEWER_ROLE,APPROVE);
+            role(owner,true);
+            // School-wide exact known learner without a placement is the
+            // separate path, never a discovered class or school roster.
+            String whole="/api/v1/schools/"+A+"/students/"+UNPLACED+"/withdrawal-intents";
+            var schoolDraft=json.readTree(as(mvc,AUTHOR,post(whole).contentType(MediaType.APPLICATION_JSON).content(valid))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.scope").value("SCHOOL"))
+                .andReturn().getResponse().getContentAsString());
+            assertThat(schoolDraft.get("yearId").isNull()).isTrue();
+            assertThat(schoolDraft.get("classId").isNull()).isTrue();
+            String schoolIntent=whole+"/"+schoolDraft.get("intentId").asText();
+            var schoolProof=json.readTree(as(mvc,REVIEWER,get(schoolIntent+"/review")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).get("fingerprint").asText();
+            as(mvc,REVIEWER,post(schoolIntent+"/approval").contentType(MediaType.APPLICATION_JSON).content(approvalBody(1,schoolProof)))
+                .andExpect(status().isCreated());
+            role(owner,false);
+            assertThat(count(owner,"select count(*) from school_withdrawal_approval_evidence where school_id=?",A)).isEqualTo(2);
+            assertThat(count(owner,"select count(*) from audit_event where school_id=? and action='academic.withdrawal.approved'",A)).isEqualTo(2);
+        });
+    }
+
+    private static String approvalBody(long revision,String fingerprint){
+        return "{\"expectedRevision\":"+revision+",\"fingerprint\":\""+fingerprint+"\",\"confirmed\":true}";
+    }
+    private static ResultActions as(MockMvc mvc,String actor,MockHttpServletRequestBuilder request)throws Exception{
+        var context=SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new JwtAuthenticationToken(Jwt.withTokenValue("synthetic").header("alg","none").subject(actor).build()));
+        SecurityContextHolder.setContext(context);
+        try{return mvc.perform(request);}finally{SecurityContextHolder.clearContext();}
+    }
+
     @Test void actualExclusiveGateThenApprovalRevisionFkWaitRevocationRollsBackTerminalEvidenceAndAudit()throws Exception{
         WithdrawalReview exact;
         // Only exact synthetic school/learner/roles and review data commit to
@@ -221,7 +337,8 @@ class WithdrawalLifecycleServiceTest {
                                 }catch(Exception failure){throw new IllegalStateException(failure);}
                                 var db=JdbcClient.create(ds);
                                 var service=new SchoolWithdrawalLifecycleService(db,new SchoolService(db));flags(service,true,true);
-                                service.approve(REVIEWER,exact,true);
+                                service.approveReviewed(REVIEWER,exact.scope(),exact.intentId(),exact.revision(),
+                                    WithdrawalReviewFingerprint.fingerprint(REVIEWER,exact),true);
                             }finally{status.setRollbackOnly();}
                         }));
                         return denied.getStatusCode().value();

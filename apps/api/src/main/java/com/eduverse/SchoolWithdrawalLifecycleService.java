@@ -31,11 +31,13 @@ enum WithdrawalScopeKind { SCHOOL,PLACEMENT }
 record WithdrawalReview(WithdrawalScope scope,UUID intentId,long revision,String authorSubject,LocalDate reviewedOn,
     String reviewedTimezone,OffsetDateTime recordedAt,LocalDate effectiveOn,OffsetDateTime effectiveOnset){}
 record WithdrawalApprovalReceipt(WithdrawalReview review,UUID approvalId,String reviewerSubject,OffsetDateTime approvedAt){}
+record WithdrawalApprovalResult(boolean created,WithdrawalApprovalReceipt receipt){}
 record WithdrawalReviewClock(LocalDate schoolDay,String timezone,OffsetDateTime observedAt){}
 
 /**
- * Inactive service candidate, with no controller, catalog grant, module
- * registration or runtime table ACL. Both operator assertions must remain
+ * Inactive service candidate. No catalog grant, module registration or
+ * runtime table ACL is supplied. Optional controller routes remain separately
+ * disabled. Both operator assertions must remain
  * false until every prospective domain and historical obligation is proven
  * on the same release. Only V127 append-only evidence and one terminal
  * approval audit can be written; no domain/placement/account history changes.
@@ -94,7 +96,40 @@ class SchoolWithdrawalLifecycleService {
         var scope=expected.scope();
         enter(actor,scope,APPROVE);
         var review=requireCurrent(scope,expected.intentId());
-        if(!review.equals(expected)||actor.equals(review.authorSubject()))throw conflict();
+        if(!review.equals(expected))throw conflict();
+        return approveCurrent(actor,review).receipt();
+    }
+
+    /** Exact unapproved reviewer read; no listing, authority reservation or evidence write. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    WithdrawalReview reviewForApproval(String actor,WithdrawalScope scope,UUID intentId){
+        if(!WithdrawalScope.validId(intentId))throw invalid();
+        enter(actor,scope,APPROVE);
+        var review=requireCurrent(scope,intentId);
+        validateRecorded(review);
+        if(actor.equals(review.authorSubject())||approval(review).isPresent())throw conflict();
+        // The same exact fresh basis required by approval, under the same
+        // ordering. This read does not reserve authority beyond its return.
+        reprove(review,actor,APPROVE,review.authorSubject());
+        return review;
+    }
+
+    /** HTTP proof is a caller-bound digest, not a bearer grant or posted actor. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    WithdrawalApprovalResult approveReviewed(String actor,WithdrawalScope scope,UUID intentId,long expectedRevision,
+            String fingerprint,boolean confirmed){
+        if(!confirmed||!WithdrawalScope.validId(intentId)||expectedRevision<1||expectedRevision>MAX_REVISION||
+            fingerprint==null||!fingerprint.matches("[0-9a-f]{64}"))throw invalid();
+        enter(actor,scope,APPROVE);
+        var review=requireCurrent(scope,intentId);
+        validateRecorded(review);
+        if(review.revision()!=expectedRevision||!WithdrawalReviewFingerprint.matches(actor,review,fingerprint))throw conflict();
+        return approveCurrent(actor,review);
+    }
+
+    private WithdrawalApprovalResult approveCurrent(String actor,WithdrawalReview review){
+        var scope=review.scope();
+        if(actor.equals(review.authorSubject()))throw conflict();
         validateRecorded(review);
         var prior=approval(review);
         if(prior.isPresent()){
@@ -102,7 +137,7 @@ class SchoolWithdrawalLifecycleService {
             // current approval authority; no new review/time/domain mutation.
             if(!prior.get().reviewerSubject().equals(actor))throw conflict();
             requireAuthority(actor,scope.school(),APPROVE,null);
-            return prior.get();
+            return new WithdrawalApprovalResult(false,prior.get());
         }
         var when=clock(scope.school());
         requireAuthority(actor,scope.school(),APPROVE,review.authorSubject());
@@ -130,7 +165,7 @@ class SchoolWithdrawalLifecycleService {
         var receipt=approval(review).orElseThrow(SchoolWithdrawalLifecycleService::conflict);
         if(!receipt.approvalId().equals(approvalId)||!receipt.reviewerSubject().equals(actor)||
             !receipt.approvedAt().isEqual(when.observedAt()))throw conflict();
-        return receipt;
+        return new WithdrawalApprovalResult(true,receipt);
     }
 
     private void enter(String actor,WithdrawalScope scope,String action){

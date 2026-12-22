@@ -1,0 +1,107 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed class timetable term reuse
+  version: 0.1.0
+  description: Exact same-school/year/class copy of 1–50 immutable source periods into an empty future target term. No teacher identity, new grant or source edits.
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{target}/timetable-copy:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: year, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: cls, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: target, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Review exact bounded same-class source timetable and target term
+      parameters:
+        - {name: sourceTerm, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact review, not a write or proof of current target completeness
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema:
+                required: [source, target, sourcePeriods, fingerprint, alreadyRecorded, targetContainsOtherPeriods]
+                type: object
+                additionalProperties: false
+                properties:
+                  source: {$ref: '#/components/schemas/Term'}
+                  target: {$ref: '#/components/schemas/Term'}
+                  sourcePeriods: {type: array, minItems: 1, maxItems: 50, items: {$ref: '#/components/schemas/Period'}}
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  alreadyRecorded: {type: boolean}
+                  targetContainsOtherPeriods: {type: boolean}
+        '400': {description: Invalid exact scope or query}
+        '401': {description: Authentication required}
+        '403': {description: Current academic read and manage authority must coexist}
+        '404': {description: Unavailable exact class or term}
+        '409': {description: Empty source, occupied target, past target or conflicting recorded copy}
+        '422': {description: Source exceeds bounded maximum}
+    post:
+      summary: Explicit reviewed atomic whole-source term copy or exact recorded-copy recovery
+      description: >
+        New writes require exact current source selection, empty future target and native
+        period compatibility. Previously recorded exact immutable copy may be recovered under
+        current same scope even if unrelated periods now exist. No automatic retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sourceTermId, periodIds, expectedFingerprint]
+              properties:
+                sourceTermId: {type: string, format: uuid}
+                periodIds: {type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: {type: string, format: uuid}}
+                expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '201': {$ref: '#/components/responses/Copy'}
+        '200': {$ref: '#/components/responses/Copy'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Current academic read and manage authority must coexist}
+        '404': {description: Missing exact scope or native subject/teacher eligibility}
+        '409': {description: Stale review, incomplete or incompatible recorded copy, native timetable clash or unavailable future empty target}
+        '422': {description: Source exceeds bounded maximum}
+components:
+  schemas:
+    Term:
+      type: object
+      additionalProperties: false
+      required: [id, label, startsOn, endsOn]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    Period:
+      type: object
+      additionalProperties: false
+      required: [id, subjectId, subjectCode, subjectLabel, weekday, startsAt, endsAt, room]
+      properties:
+        id: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        subjectCode: {type: string}
+        subjectLabel: {type: string}
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        startsAt: {type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^[0-2][0-9]:[0-5][0-9]$'}
+        room: {type: [string, 'null']}
+  responses:
+    Copy:
+      description: Immutable recorded copy subset, not original issuer identity or current entire term state
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [sourceTermId, targetTermId, recordedPeriods, targetContainsOtherPeriods]
+            properties:
+              sourceTermId: {type: string, format: uuid}
+              targetTermId: {type: string, format: uuid}
+              recordedPeriods: {type: array, minItems: 1, maxItems: 50, items: {$ref: '#/components/schemas/Period'}}
+              targetContainsOtherPeriods: {type: boolean}
