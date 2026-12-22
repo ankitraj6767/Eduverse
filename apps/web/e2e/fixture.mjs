@@ -45,6 +45,7 @@ import { createStaffCanteenArchiveFixture } from './staff-canteen-archive-fixtur
 import { createStaffSubstitutionFixture } from './staff-substitution-fixture.mjs';
 import { createAcademicRolloverFixture } from './academic-rollover-fixture.mjs';
 import { createHomepageCmsFixture } from './homepage-cms-fixture.mjs';
+import { createAcademicProgramsPublicationFixture } from './academic-programs-publication-fixture.mjs';
 import { createAcademicProgramsDraftFixture } from './academic-programs-draft-fixture.mjs';
 import { createChecklistAdminFixture } from './operational-checklist-admin-fixture.mjs';
 import { createCurriculumObjectiveFixture } from './curriculum-objective-fixture.mjs';
@@ -289,6 +290,7 @@ const staffCanteenFixture=createStaffCanteenFixture();
 const staffSubstitutionFixture=createStaffSubstitutionFixture();
 const academicRolloverFixture=createAcademicRolloverFixture();
 const homepageCmsFixture=createHomepageCmsFixture();
+const academicProgramsPublicationFixture=createAcademicProgramsPublicationFixture();
 const academicProgramsDraftFixture=createAcademicProgramsDraftFixture();
 const checklistAdminFixture=createChecklistAdminFixture();
 const curriculumObjectiveFixture=createCurriculumObjectiveFixture();
@@ -2329,7 +2331,11 @@ const requestHandler = async (request, response) => {
     if (tenantProfile === null || (tenantProfile && (platform || family || student || correctionReviewer ||
         certificateActor || guardianSwitch || programsAuthor || routeServiceDay || admissionPlacement || checklistHistory || canteenArchive)))
       return json(400, { error: 'invalid_request' });
-    codes.set(code, { tenantProfile, nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay, admissionPlacement, checklistHistory, canteenArchive });
+    const programsPublisher=academicProgramsPublicationFixture.selected(request);
+    if(programsPublisher&&(tenantProfile||platform||family||student||correctionReviewer||certificateActor||
+      guardianSwitch||programsAuthor||routeServiceDay||admissionPlacement||checklistHistory||canteenArchive))
+      return json(400,{error:'invalid_request'});
+    codes.set(code, { programsPublisher, tenantProfile, nonce: q.get('nonce'), challenge: q.get('code_challenge'), platform, family, student, correctionReviewer, certificateActor, guardianSwitch, programsAuthor, routeServiceDay, admissionPlacement, checklistHistory, canteenArchive });
     return go(callback + '?' + new URLSearchParams({ code, state: q.get('state') }));
   }
   if (path.pathname === '/token') {
@@ -2357,10 +2363,11 @@ const requestHandler = async (request, response) => {
     const profileMember = profileWorkspaces.identity(details.tenantProfile);
     const idToken = await new SignJWT({ nonce: details.nonce })
       .setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).setAudience('fixture').setIssuer(issuer)
-      .setSubject(profileMember ? profileMember.subject : canteenArchiveMember ? canteenArchiveMember.subject : checklistHistoryMember ? checklistHistoryMember.subject : placementMember ? placementMember.subject : routeServiceMember ? routeServiceMember.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-    return json(200, { access_token: profileMember ? profileMember.token : canteenArchiveMember ? canteenArchiveMember.token : checklistHistoryMember ? checklistHistoryMember.token : placementMember ? placementMember.token : routeServiceMember ? routeServiceMember.token : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
+      .setSubject(profileMember ? profileMember.subject : canteenArchiveMember ? canteenArchiveMember.subject : checklistHistoryMember ? checklistHistoryMember.subject : placementMember ? placementMember.subject : routeServiceMember ? routeServiceMember.subject : details.programsPublisher ? academicProgramsPublicationFixture.subject : details.programsAuthor ? academicProgramsDraftFixture.subject : details.guardianSwitch ? 'synthetic-guardian-switch' : details.platform ? 'synthetic-platform-operator' : details.family ? 'synthetic-family' : details.student ? 'synthetic-student' : details.correctionReviewer ? 'synthetic-correction-reviewer' : details.certificateActor ? 'synthetic-certificate-'+details.certificateActor : 'synthetic-staff').setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return json(200, { access_token: profileMember ? profileMember.token : canteenArchiveMember ? canteenArchiveMember.token : checklistHistoryMember ? checklistHistoryMember.token : placementMember ? placementMember.token : routeServiceMember ? routeServiceMember.token : details.programsPublisher ? academicProgramsPublicationFixture.accessToken : details.programsAuthor ? academicProgramsDraftFixture.accessToken : details.guardianSwitch ? guardianSwitchToken : details.platform ? platformToken : details.family ? familyAccessToken : details.student ? studentToken : details.correctionReviewer ? correctionReviewerToken : details.certificateActor ? fixtureCertificateStaffTokens[details.certificateActor] : accessToken, token_type: 'Bearer', expires_in: 300, id_token: idToken });
   }
   if (path.pathname === '/end-session') return go(origin + '/workspace');
+  if (await academicProgramsPublicationFixture.api(path,request,response,read,json)) return;
   if (await academicProgramsDraftFixture.api(path,request,response,read,json)) return;
   if (path.pathname === '/health/public-school-homepage') return publicSchoolHomepageFixture.health(request,read,json);
   if (applicantVerifiedStatusBookmarkFixture.handle({path,request,response,json,origin,accessToken,familyAccessToken})) return;

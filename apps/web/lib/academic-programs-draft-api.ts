@@ -9,7 +9,7 @@ const maxBytes=48*1024;
 const path=(schoolId:string)=>'/api/v1/schools/'+schoolIdSchema.parse(schoolId)+'/website/pages/academic-programs/draft';
 const invalid=()=>new Error('Invalid Academic Programs draft response');
 
-async function privateBody(result:Response,limit:number):Promise<string>{
+export async function readPrivateProgramsBody(result:Response,limit:number):Promise<string>{
   const reader=result.body?.getReader();
   if(!reader)throw invalid();
   try{
@@ -35,7 +35,7 @@ function parseJson(text:string):unknown{
 }
 
 export async function readAcademicProgramsDraft(token:string,schoolId:string){
-  const wire=await privateBody(await response(path(schoolId),token),maxBytes);
+  const wire=await readPrivateProgramsBody(await response(path(schoolId),token),maxBytes);
   const parsed=academicProgramsDraft.safeParse(parseJson(wire));
   if(!parsed.success)throw invalid();
   return parsed.data;
@@ -44,7 +44,7 @@ export async function readAcademicProgramsDraft(token:string,schoolId:string){
 export async function appendAcademicProgramsDraft(token:string,schoolId:string,expected:number,content:AcademicProgramsContent){
   const expectedRevision=academicProgramsExpectedRevision.parse(expected);
   const body={expectedRevision,title:content.title,blocks:content.blocks};
-  const wire=await privateBody(await response(path(schoolId),token,body,'PUT'),256);
+  const wire=await readPrivateProgramsBody(await response(path(schoolId),token,body,'PUT'),256);
   // This wire document contains exactly one integer field. Do not let
   // JSON.parse collapse duplicate properties into a credible receipt.
   if(!/^\s*\{\s*"revision"\s*:\s*[1-9][0-9]{0,15}\s*\}\s*$/.test(wire))throw invalid();
