@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "5da91c9955b22413c1c551be4bdd67e21c23bca4",
-  "candidate": "85e1d12b655aec727fd78a9fd74c48a154f5179e",
-  "tree": "1df212881f61a4534408f64c174da3c12c4d6bee",
+  "base": "bf912109db16ea01cf3f3152a1ca08bf5a1a7e2e",
+  "candidate": "a8ba0dee07da6779fb4464037c37d48a47396199",
+  "tree": "4cf0d157ef4cb399e8c45046a042e34dfa324e2e",
   "paths": [
     "apps/mobile/lib/features/workspace/data/private_graduation_cancel.dart",
     "apps/mobile/lib/features/workspace/data/private_graduation_release.dart",
