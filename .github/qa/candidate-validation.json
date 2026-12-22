@@ -1,18 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "148db9e16f5ed00cfaf9a00a72a2834575ad11fb",
-  "candidate": "075403593b3264bf7556e54edf9c775ff6f1c1a0",
-  "tree": "386c0c572db2efcd3ee8fd49b13422abffc62316",
+  "lane": "flutter",
+  "base": "9b028e1b23eb2070aa7b8e1f10275340d3e395dc",
+  "candidate": "0229c62638c3f71670bab62fd86449cdad710ab9",
+  "tree": "10aec34e5bf56ad2ccb2e81fa304601333a8aa5b",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ApiSecurity.java",
-    "apps/api/src/main/java/com/eduverse/CustomPageService.java",
-    "apps/api/src/main/java/com/eduverse/FeePlans.java",
-    "apps/api/src/main/java/com/eduverse/SchoolCustomPages.java",
-    "apps/api/src/test/java/com/eduverse/CustomPageDefaultOffHttpTest.java",
-    "apps/api/src/test/java/com/eduverse/CustomPageRuntimeTest.java",
-    "apps/api/src/test/java/com/eduverse/FeePlanCreationLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/FeePlanLabelContractTest.java",
-    "contracts/openapi/custom-public-pages.yaml"
+    "apps/mobile/lib/features/workspace/data/staff_school_notice_draft.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_school_notice_draft_view.dart",
+    "apps/mobile/test/staff_school_notice_draft_test.dart"
   ]
 }
