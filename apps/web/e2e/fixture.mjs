@@ -5024,7 +5024,7 @@ const requestHandler = async (request, response) => {
     if (tenant !== school && tenant !== limited) return json(403, {});
     const row = tenant === school ? [...students.values()].find((item) => item.id === id) : mapleProfile.id === id ? mapleProfile : undefined;
     if (!row) return json(404, {});
-    if (request.method === 'GET') return json(200, { revision: 0, ...row });
+    if (request.method === 'GET') return json(200, { revision: 0, ...row }, {'Cache-Control':'no-store'});
     if (request.method !== 'PUT') return json(405, {});
     if (tenant !== school) return json(403, {});
     const { displayName, expectedRevision } = JSON.parse(await read(request));
@@ -5032,7 +5032,7 @@ const requestHandler = async (request, response) => {
     if (expectedRevision !== (row.revision ?? 0)) return json(409, {});
     const updated = { id: row.id, studentNumber: row.studentNumber, displayName: displayName.trim(), revision: expectedRevision + 1 };
     students.set(updated.studentNumber, updated);
-    return json(200, updated);
+    return json(200, updated, {'Cache-Control':'no-store'});
   }
   if (studentRecordSampleFixture.readOnlyRoster(path.pathname))
     return request.method === 'GET' ? json(200, []) : json(405, {});

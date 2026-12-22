@@ -12,7 +12,8 @@ export function StudentNameForm({ schoolId, record }: { schoolId: string; record
   const hydrated = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [name, setName] = useState(record.displayName);
   const [revision, setRevision] = useState(record.revision);
-  const [state, action, pending] = useActionState<StudentEditState, FormData>(async (_previous, form) => {
+  const [state, action, pending] = useActionState<StudentEditState, FormData>(async (previous, form) => {
+    if(previous.kind==='conflict'||previous.kind==='unconfirmed')return previous;
     const result = await saveStudentName(schoolId, record.id, form);
     if (result.saved) {
       setName(result.saved.displayName);
@@ -31,8 +32,8 @@ export function StudentNameForm({ schoolId, record }: { schoolId: string; record
       </div>
     </fieldset>
     <div className="branding-buttons">
-      <button className="button" type="submit" disabled={!hydrated || pending || state.kind === 'conflict'}>{pending ? 'Saving…' : 'Save display name'}</button>
-      {state.kind === 'conflict' && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload student record</button>}
+      <button className="button" type="submit" disabled={!hydrated || pending || state.kind === 'conflict' || state.kind === 'unconfirmed'}>{pending ? 'Saving…' : 'Save display name'}</button>
+      {(state.kind === 'conflict'||state.kind === 'unconfirmed') && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Reload student record</button>}
     </div>
     {state.message && <p role={state.kind === 'success' ? 'status' : 'alert'} className={state.kind === 'success' ? 'success' : 'alert'}>{state.message}</p>}
   </form>;
