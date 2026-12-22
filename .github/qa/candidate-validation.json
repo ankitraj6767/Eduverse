@@ -1,16 +1,18 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "c40a61131c35f36cf6e766ba84dd3b43881a2987",
-  "candidate": "fc792eb0719770bcbfcc20c27b9cf3501b9ede27",
-  "tree": "243a43cb2e0b50c46c925c3aaec2c15679c538d7",
+  "lane": "flutter",
+  "base": "7e9cc65ac386c61b1f87e7a9aee047db46da5074",
+  "candidate": "f26a63820a4b8067b6827d259a37ad8a7c4afaf0",
+  "tree": "d797503e7be9d27274b08fa4c1ab61d54048d575",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ReviewedTransportSupervisorIssues.java",
-    "apps/api/src/main/java/com/eduverse/TransportSupervisors.java",
-    "apps/api/src/main/java/com/eduverse/WithdrawalParticipationEvidence.java",
-    "apps/api/src/main/resources/db/migration/V128__reviewed_transport_supervisor_issue.sql",
-    "apps/api/src/test/java/com/eduverse/ReviewedTransportSupervisorIssueTest.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalParticipationEvidenceTest.java",
-    "contracts/openapi/reviewed-transport-supervisor-issues.yaml"
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/school_role_capabilities.dart",
+    "apps/mobile/lib/features/workspace/data/staff_report_review.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_role_capabilities_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_report_review_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/school_role_capabilities_test.dart",
+    "apps/mobile/test/staff_report_review_test.dart"
   ]
 }
