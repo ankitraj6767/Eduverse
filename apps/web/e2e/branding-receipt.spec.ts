@@ -53,6 +53,8 @@ for (const field of ['name', 'color'] as const) {
       const result = form.getByRole('alert').or(form.getByRole('status'));
       // On the unmodified editor this reaches the real success message, not a missing-element timeout.
       await expect(result).toHaveText('We could not confirm the save. Reload the page to check the current settings.');
+      await expect(save).toBeDisabled();
+      await expect(form.getByRole('button', { name: 'Reload latest settings' })).toBeVisible();
       await expect(name).toHaveValue('  ' + draftName + '  ');
       await expect(color).toHaveValue(draftColor);
       await expect(preview.getByRole('heading', { name: draftName, exact: true })).toBeVisible();
@@ -61,7 +63,7 @@ for (const field of ['name', 'color'] as const) {
       const put = { displayName: draftName, brandColor: draftColor, expectedRevision: 0 };
       expect(await (await request.get(control)).json()).toEqual({ writes: [put], revision: 0 });
 
-      await page.reload();
+      await form.getByRole('button', { name: 'Reload latest settings' }).click();
       await expect(name).toHaveValue(originalName);
       await expect(color).toHaveValue('#2b4c6b');
       expect(await (await request.get(control)).json()).toEqual({ writes: [put], revision: 0 });

@@ -1,15 +1,20 @@
 import type {Metadata} from 'next';
 import {notFound,redirect} from 'next/navigation';
 import {ApiError,memberships} from '../../../../lib/api';
-import {sessionToken} from '../../../../lib/auth';
+import {sessionToken,key} from '../../../../lib/auth';
 import {academicView} from '../../../../lib/academic-view';
 import {academicConfigurationComparisonPath,canCompareAcademicConfiguration,configurationComparisonChoice,
   configurationComparisonId,configurationStatusLabels,type ConfigurationComparison} from '../../../../lib/academic-configuration-comparison-contracts';
 import {readAcademicConfigurationComparison,readConfigurationYearOptions} from '../../../../lib/academic-configuration-comparison-api';
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
+import {canCopyClassCatalogue,catalogueCopyScope,matchesCatalogueComparison,type CatalogueCopyEnvelope}
+  from '../../../../lib/academic-class-catalogue-copy-contracts';
+import {readCatalogueCopyReview} from '../../../../lib/academic-class-catalogue-copy-api';
+import {sealCatalogueCopy} from '../../../../lib/academic-class-catalogue-copy-ticket';
+import {ConfirmClassCatalogue,KnownClassCatalogueReceipt} from './class-copy-form';
 
-export const metadata:Metadata={title:'Academic year configuration comparison',robots:{index:false,follow:false}};
+export const metadata:Metadata={title:'Academic year configuration comparison',robots:{index:false,follow:false},referrer:'same-origin'};
 export const dynamic='force-dynamic';
 
 async function exactSchool(token:string,id:string){
@@ -83,9 +88,31 @@ export default async function AcademicConfigurationComparisonPage({params,search
       }
       return {kind:'unavailable' as const};
     })):null;
-  // Do not return a fetched comparison or options after losing membership or
-  // either grant while the requests were running. No client-side cached data.
-  await exactSchool(token,schoolId.data);
+  let copyEnvelope:CatalogueCopyEnvelope|null=null,copyRecoveryAvailable=false;
+  const copyScope=choice.success?catalogueCopyScope.safeParse({school:school.id,...choice.data}):null;
+  if(copyScope?.success&&result?.kind==='ready'&&canCopyClassCatalogue(school.permissions)){
+    try{
+      const review=await readCatalogueCopyReview(token,copyScope.data);
+      if(matchesCatalogueComparison(review,result.value)){
+        copyEnvelope={scope:copyScope.data,review};copyRecoveryAvailable=true;
+      }
+    }catch(cause){
+      // A native conflict or bounded rejection occurred only after current
+      // feature/scope authorization. No fresh copy may be offered. A known
+      // prior opaque operation can still be checked through its GET receipt.
+      if(cause instanceof ApiError&&[409,422].includes(cause.status))copyRecoveryAvailable=true;
+    }
+  }
+  // Do not return a fetched comparison or copy proof after losing grants
+  // while requests were running. The exact same bearer must remain current.
+  const current=await exactSchool(token,schoolId.data);
+  let copyTicket:string|null=null;
+  if(copyRecoveryAvailable){
+    if(!canCopyClassCatalogue(current.permissions)||await sessionToken()!==token){copyEnvelope=null;copyRecoveryAvailable=false;}
+    else if(copyEnvelope){
+      try{copyTicket=await sealCatalogueCopy(key(),token,copyEnvelope);}catch{copyEnvelope=null;copyRecoveryAvailable=false;}
+    }
+  }
   const source=options?.find(year=>year.id===choice.data?.sourceYearId);
   const target=options?.find(year=>year.id===choice.data?.targetYearId);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Academic year configuration comparison">
@@ -114,6 +141,9 @@ export default async function AcademicConfigurationComparisonPage({params,search
       {hasQuery&&!choice.success&&<p role="alert">Choose two distinct exact year IDs. No comparison was requested.</p>}
     </section>
     {result?.kind==='ready'&&<Comparison value={result.value}/>}
+    {copyEnvelope&&copyTicket&&<ConfirmClassCatalogue key={copyEnvelope.review.operationId} scope={copyEnvelope.scope}
+      review={copyEnvelope.review} ticket={copyTicket}/>}
+    {copyRecoveryAvailable&&copyScope?.success&&<KnownClassCatalogueReceipt key={JSON.stringify(copyScope.data)} scope={copyScope.data}/>}
     {result?.kind==='over-limit'&&<section className="panel"><h2>Comparison exceeds the supported limit</h2>
       <p role="alert">At least one selected year exceeds 400 classes, 400 subjects or 100 terms. No partial configuration is displayed.</p></section>}
     {result?.kind==='stale'&&<section className="panel"><h2>Comparison needs a fresh request</h2>

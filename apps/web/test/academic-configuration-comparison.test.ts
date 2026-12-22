@@ -68,6 +68,7 @@ function fixture(options:Options={}){
     const mod={exports:{}};modules.set(file,mod.exports);
     compileFunction(output.outputText,['require','module','exports','fetch','process'],{filename:file})((name:string)=>{
       if(name==='server-only')return {};
+      if(name==='next/headers')return {headers:async()=>new Headers()};
       if(name==='next/navigation')return {notFound:()=>{throw gone;},redirect:()=>{throw signedOut;}};
       if(name==='next/link')return ({children,...attrs}:{children?:ReactNode;href:string})=>createElement('a',attrs,children);
       if(name.endsWith('.module.css'))return new Proxy({},{get:(_target,prop)=>prop==='__esModule'?false:prop});

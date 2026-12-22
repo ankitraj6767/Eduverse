@@ -28,6 +28,7 @@ export default async function AdmissionPipelinePage({params, searchParams}: {
     <main id="content" tabIndex={-1} className="workspace-main">
       <nav className="breadcrumb" aria-label="Breadcrumb"><Link href={returnQueue} prefetch={cursor?.success ? false : undefined}>Admissions</Link></nav>
       <p className="eyebrow">Admission pipeline</p><h1>{workflow.label}</h1>
+      {school.permissions.includes('admissions.configure')&&<p><Link className="button secondary" href={url+'/pipelines/'+workflow.id+'/copy'}>Review copy as new pipeline</Link></p>}
       <div className="academic-layout">
         <section className="panel"><h2>Stages</h2><ol className="academic-list">{workflow.stages.map((item) => <li key={item.key} id={admissionStageAnchor(item.key)} tabIndex={-1}>
           <strong>{item.label}</strong><span>{item.entryPoint ? 'Entry stage' : outcomeLabels[item.outcome]}</span>

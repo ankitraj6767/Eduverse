@@ -14,7 +14,7 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
   const [reviewedTimezone, setReviewedTimezone] = useState<string>();
   const timezoneChange = schoolTimezoneChange(schoolId, current, draft.timezone);
   const [state, action, pending] = useActionState<SaveState, FormData>(async (previous, form) => {
-    if (previous.kind === 'conflict') return previous;
+    if (previous.kind === 'conflict' || previous.kind === 'unconfirmed') return previous;
     const result = await saveBranding(schoolId, form);
     if (result.saved) {
       setDraft(result.saved);
@@ -64,9 +64,9 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
       </div>
     </fieldset>
     <div className="branding-buttons">
-      <button className="button" disabled={pending || state.kind === 'conflict' || Boolean(timezoneChange && reviewedTimezone !== timezoneChange.confirmation)}>{pending ? 'Saving…' : 'Save branding'}</button>
+      <button className="button" disabled={pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || Boolean(timezoneChange && reviewedTimezone !== timezoneChange.confirmation)}>{pending ? 'Saving…' : 'Save branding'}</button>
       {current.publicEnabled && <Link className="button secondary" href={'/schools/' + initial.slug} prefetch={false}>View public page</Link>}
-      {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload latest settings</button>}
+      {(state.kind === 'conflict' || state.kind === 'unconfirmed') && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload latest settings</button>}
     </div>
     {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'} role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
   </form>

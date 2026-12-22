@@ -32,5 +32,8 @@ export function ModuleForm({ school, module, label }: {school: string; module: M
         role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
       {mustReload && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload settings</button>}
     </form>
+    {!mustReload&&!sending&&<p><a className="button secondary" href={'/workspace/'+school+'/modules/reviewed-change?'+new URLSearchParams({module:module.key})}>
+      Review exact {label.toLowerCase()} toggle
+    </a></p>}
   </section>;
 }
