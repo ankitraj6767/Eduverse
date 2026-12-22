@@ -44,7 +44,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
   _SchoolDraftWire() : super((_) => (404, null));
   bool granted = true, schoolWide = true, open = true;
   bool foreign = false, classScoped = false, published = false, updated = false;
-  bool deniedAfterWrite = false, commitLost = false, drop = false;
+  bool deniedAfterWrite = false, commitLost = false, drop = false, withdrawn = false;
   bool ranged = false, wrongReceipt = false, wrongPublicationTime = false;
   int revision = 4;
   Completer<void>? pending;
@@ -61,7 +61,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
     'classId': classScoped ? _otherId : null,
     'title': changed ? _newTitle : 'Synthetic original title',
     'body': changed ? _newBody : 'Synthetic original body',
-    'state': published ? 'PUBLISHED' : 'DRAFT',
+    'state': withdrawn ? 'WITHDRAWN' : published ? 'PUBLISHED' : 'DRAFT',
     'revision': revision,
     'publishedAt': published ? '2028-02-29T11:30:00+05:30' : null,
   };
@@ -78,7 +78,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
     Object? body;
     if (path == membershipPath) {
       body = [
-        granted && !((updated || published) && deniedAfterWrite)
+        granted && !(writes.isNotEmpty && deniedAfterWrite)
             ? _manager
             : _classOnlyManager,
       ];
@@ -97,6 +97,7 @@ class _SchoolDraftWire extends DirectoryAdapter {
       await pending?.future;
       if (!drop) {
         published = true;
+        withdrawn = (request.data as Map<String, Object?>)['state'] == 'WITHDRAWN';
         revision++;
       }
       status = commitLost || drop ? 503 : 200;
@@ -374,18 +375,90 @@ void main() {
         ]),
       );
       expect(outcomes.every((result) => result.publishedAt == null), isTrue);
-      final reopen = await prepare();
-      final result = await directory.publishReviewedSchoolNotice(
-        actor,
-        reopen,
-        cancel: life,
-      );
-      expect(result.outcome, SchoolNoticePublicationOutcome.notSent);
-      expect(result.publishedAt, isNull);
+      await expectLater(prepare(), throwsA(isA<DirectoryFailure>()));
       expect(fixture.writes.single.path, _publication);
       expect(fixture.published, isFalse);
     },
   );
+
+  test('exact published notice withdrawal is one send; lost receipt fences until matching GET only', () async {
+    final fixture = _SchoolDraftWire()..published = true..commitLost = true;
+    await signIn(fixture);
+    final actor = SchoolMembership.fromJson(_manager);
+    final token = CancelToken();
+    final review = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    final held = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    expect(review.title, 'Synthetic original title');
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, held, cancel: token), SchoolNoticeWithdrawalOutcome.notSent);
+    expect(fixture.writes.single.data, {'state': 'WITHDRAWN', 'expectedRevision': 4});
+    fixture.foreign = true;
+    expect(await directory.checkSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    fixture.foreign = false;
+    expect(await directory.checkSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.observed);
+    expect(fixture.writes, hasLength(1));
+  });
+
+  test('uncertain school-wide publication blocks withdrawal even when published row appears', () async {
+    final fixture = _SchoolDraftWire()..commitLost = true;
+    await signIn(fixture);
+    final actor = SchoolMembership.fromJson(_manager);
+    final token = CancelToken();
+    final draft = await directory.openKnownSchoolNoticeDraft(actor, _id, cancel: token);
+    final publish = await directory.reviewSchoolNoticePublication(actor, draft, cancel: token);
+    expect((await directory.publishReviewedSchoolNotice(actor, publish, cancel: token)).outcome, SchoolNoticePublicationOutcome.unconfirmed);
+    await expectLater(directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token), throwsA(isA<DirectoryFailure>()));
+    expect((await directory.checkReviewedSchoolNoticePublication(actor, publish, cancel: token)).outcome, SchoolNoticePublicationOutcome.observed);
+    final withdrawal = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    fixture.commitLost = false;
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, withdrawal, cancel: token), SchoolNoticeWithdrawalOutcome.recorded);
+    expect(fixture.writes, hasLength(2));
+  });
+
+  test('withdrawal stale text, changed receipt timestamp, later revision and grant loss cannot release uncertainty', () async {
+    final fixture = _SchoolDraftWire()..published = true;
+    await signIn(fixture);
+    final actor = SchoolMembership.fromJson(_manager);
+    final token = CancelToken();
+    final stale = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    fixture.updated = true;
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, stale, cancel: token), SchoolNoticeWithdrawalOutcome.notSent);
+    expect(fixture.writes, isEmpty);
+    fixture.updated = false;
+    final review = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    fixture.wrongPublicationTime = true;
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    fixture.revision++;
+    expect(await directory.checkSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    fixture.revision--;
+    expect(await directory.checkSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    await expectLater(directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token), throwsA(isA<DirectoryFailure>()));
+    expect(fixture.writes, hasLength(1));
+  });
+
+  test('withdrawal current grant lost after accepted write cannot confirm or resend', () async {
+    final fixture = _SchoolDraftWire()..published = true..deniedAfterWrite = true;
+    await signIn(fixture);
+    final actor = SchoolMembership.fromJson(_manager);
+    final token = CancelToken();
+    final review = await directory.reviewKnownSchoolNoticeWithdrawal(actor, _id, cancel: token);
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    expect(await directory.checkSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.uncertain);
+    expect(await directory.confirmSchoolNoticeWithdrawal(actor, review, cancel: token), SchoolNoticeWithdrawalOutcome.notSent);
+    expect(fixture.writes, hasLength(1));
+  });
+
+  testWidgets('known school-wide withdrawal explicit confirmation', (tester) async {
+    final fixture = _SchoolDraftWire()..published = true;
+    await workspace(tester, fixture);
+    await tap(tester, _entry);
+    await tester.enterText(find.byType(TextField).first, _id);
+    await tap(tester, 'Review exact published notice withdrawal');
+    expect(fixture.writes, isEmpty);
+    await tap(tester, 'Confirm school-wide withdrawal');
+    expect(find.textContaining('matching read-back were verified'), findsOneWidget);
+    expect(fixture.writes.single.data, {'state': 'WITHDRAWN', 'expectedRevision': 4});
+  });
 
   testWidgets(
     'authorized staff edit one exact known private school-wide draft',

@@ -31,6 +31,8 @@ class _StaffSchoolNoticeDraftViewState
   ReviewedSchoolNoticePublication? _publication;
   SchoolNoticePublicationResult? _publicationResult;
   bool _cannotReviewPublication = false;
+  ReviewedSchoolNoticeWithdrawal? _withdrawal;
+  SchoolNoticeWithdrawalOutcome? _withdrawalOutcome;
 
   bool get _isSavedText {
     final draft = _draft;
@@ -285,10 +287,67 @@ class _StaffSchoolNoticeDraftViewState
     );
   }
 
+  Future<void> _lookupWithdrawal() async {
+    if (!_current || _busy || _draft != null) return;
+    final reference = _reference.text;
+    setState(() { _busy = true; _lookupFailed = false; _reference.clear(); });
+    try {
+      final review = await _runtime.directory.reviewKnownSchoolNoticeWithdrawal(_school, reference, cancel: _life);
+      if (_current) setState(() => _withdrawal = review);
+    } catch (_) {
+      if (_current) setState(() => _lookupFailed = true);
+    } finally {
+      if (_current) setState(() => _busy = false);
+    }
+  }
+  Future<void> _applyWithdrawal({required bool check}) async {
+    final review = _withdrawal;
+    if (!_current || _busy || review == null ||
+        (check ? _withdrawalOutcome != SchoolNoticeWithdrawalOutcome.uncertain : _withdrawalOutcome != null)) {
+      return;
+    }
+    setState(() => _busy = true);
+    final outcome = check
+      ? await _runtime.directory.checkSchoolNoticeWithdrawal(_school, review, cancel: _life)
+      : await _runtime.directory.confirmSchoolNoticeWithdrawal(_school, review, cancel: _life);
+    if (!_current) return;
+    setState(() {
+      _busy = false;
+      _withdrawalOutcome = outcome;
+      if (outcome != SchoolNoticeWithdrawalOutcome.uncertain) _withdrawal = null;
+    });
+  }
+  Widget? _withdrawalView() {
+    final outcome = _withdrawalOutcome, review = _withdrawal;
+    if (outcome != null) {
+      final text = switch (outcome) {
+        SchoolNoticeWithdrawalOutcome.notSent => 'No new withdrawal request was sent.',
+        SchoolNoticeWithdrawalOutcome.uncertain => 'Withdrawal could not be confirmed. Check this exact notice without resending.',
+        SchoolNoticeWithdrawalOutcome.recorded => 'The exact reviewed school-wide withdrawal and matching read-back were verified.',
+        SchoolNoticeWithdrawalOutcome.observed => 'The exact next withdrawn revision was observed. This does not identify which request recorded it.',
+      };
+      return _Notice('School-wide withdrawal', text, actions: [
+        if (outcome == SchoolNoticeWithdrawalOutcome.uncertain && review != null)
+          ('Check exact school-wide withdrawal', () => _applyWithdrawal(check: true)),
+      ]);
+    }
+    if (review == null) return null;
+    return _List(count: 6, item: (_, index) => switch(index) {
+      0 => const _Heading('Review exact school-wide withdrawal', 'This changes only the selected notice in Eduverse. No external notification or delivery status is implied.'),
+      1 => Text(review.title),
+      2 => Text(review.body),
+      3 => Text('Recorded publication: ${review.publishedAt.toUtc().toIso8601String()}'),
+      4 => FilledButton(onPressed: () => _applyWithdrawal(check: false), child: const Text('Confirm school-wide withdrawal')),
+      _ => OutlinedButton(onPressed: () => setState(() => _withdrawal = null), child: const Text('Cancel withdrawal review')),
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
     if (_busy) return const _Busy();
+    final withdrawal = _withdrawalView();
+    if (withdrawal != null) return withdrawal;
     final publication = _publicationView();
     if (publication != null) return publication;
     final outcome = _outcome;
@@ -349,7 +408,7 @@ class _StaffSchoolNoticeDraftViewState
     }
     if (_draft == null) {
       return _List(
-        count: 4,
+        count: 5,
         item: (_, index) => switch (index) {
           0 => const _Heading(
             'Edit a known school-wide draft',
@@ -369,6 +428,8 @@ class _StaffSchoolNoticeDraftViewState
             onPressed: _lookup,
             child: const Text('Open exact private draft'),
           ),
+          3 => OutlinedButton(onPressed: _lookupWithdrawal,
+            child: const Text('Review exact published notice withdrawal')),
           _ =>
             _lookupFailed
                 ? const Text(
