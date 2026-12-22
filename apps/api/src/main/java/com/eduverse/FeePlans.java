@@ -25,6 +25,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -114,7 +115,7 @@ class FeePlanService {
         return detail(school,id);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     FeePlanView create(String actor,UUID school,NewFeePlan body) {
         scopes(actor,school);
         verifyCurrency(body.currency());
@@ -139,6 +140,9 @@ class FeePlanService {
             values(:school,:id,:year,:class,:label,:currency)
             """).param("school",school).param("id",id).param("year",body.yearId()).param("class",body.classId())
             .param("label",label).param("currency",body.currency()).update();
+        // The exact academic year/class FK can wait. Current create authority
+        // must still cover the complete planned schedule before adding lines.
+        schools.require(actor,school,"fees.manage");
         for(int i=0;i<lines.size();i++) {
             var line=lines.get(i);
             db.sql("""
@@ -148,7 +152,11 @@ class FeePlanService {
                 .param("label",line.label()).param("amount",line.amountMinor()).param("due",line.dueOn()).update();
         }
         audit(actor,school,id,"fees.plan.created");
-        return detail(school,id);
+        var view=detail(school,id);
+        // Lines or the creation audit can wait separately. A late denial
+        // rolls back the whole draft, all installments and its audit.
+        schools.require(actor,school,"fees.manage");
+        return view;
     }
 
     @Transactional

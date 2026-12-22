@@ -60,8 +60,8 @@ final class FeePlanLabelContractTest {
         assertEquals(PLAN_LABEL, view.plan().label());
         assertEquals(List.of(line(LINE_LABEL, 700), line("Part two", 300)), view.lines());
         assertEquals(1000, view.totalMinor());
-        assertEquals(List.of("authority", "scope", "academic year", "create draft", "add line", "add line", "audit",
-            "read plan", "read lines"), fixture.trace);
+        assertEquals(List.of("authority", "scope", "academic year", "create draft", "authority", "add line", "add line", "audit",
+            "read plan", "read lines", "authority"), fixture.trace);
     }
 
     @Test void fractionalAmountInLaterInstallmentCannotQuantizeOrWriteAnyLine() throws Exception {
@@ -85,8 +85,8 @@ final class FeePlanLabelContractTest {
             .andExpect(jsonPath("$.lines[0].amountMinor").value(1))
             .andExpect(jsonPath("$.lines[1].amountMinor").value(10000000000L));
         assertEquals(List.of(line("First installment",1),line("Second installment",10000000000L)),fixture.stored);
-        assertEquals(List.of("authority","scope","academic year","create draft","add line","add line","audit","read plan",
-            "read lines"),fixture.trace);
+        assertEquals(List.of("authority","scope","academic year","create draft","authority","add line","add line","audit","read plan",
+            "read lines","authority"),fixture.trace);
     }
 
     private static ResultActions request(RecordedPlan fixture,String amount) throws Exception {

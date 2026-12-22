@@ -1,0 +1,284 @@
+openapi: 3.1.0
+info:
+  title: Default-off reviewed school custom public pages
+  version: 1.0.0
+description: |
+  Source-only feature. Both eduverse.website.custom-pages.enabled and
+  eduverse.website.custom-pages.public-enabled default false. Anonymous GET is
+  permitted only at the exact public page route when both flags are true.
+  V131 storage is inert: no runtime ACL, policy, permission catalogue keys or
+  role holders are introduced by this contract. Those require separate review,
+  owner consent, activation proof and signed browser verification.
+  Distinct future website.custom-pages.draft and website.custom-pages.publish
+  scopes never inherit or broaden homepage/Academic Programs permissions.
+  All responses are private no-store. Content is a closed typed plain-text v1
+  model; no HTML, script, arbitrary URL, private-record reference, or file.
+  Raw source is strictly bounded and revalidated at every projection.
+  Publication is an exact independent review, not a current-state or privacy
+  consent claim. Historical receipts do not imply current exposure or approve
+  personal content. No real publication or domain configuration is included. Before enabling the
+  anonymous projection, independently review any pointer recorded while its
+  public flag was off; do not assume activation itself is a publication review.
+paths:
+  /api/v1/schools/{school}/website/custom-pages/{page}/draft:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Page'
+    get:
+      responses:
+        '200':
+          description: Exact authorized latest draft, revision zero and document null if empty.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftView'}
+        '403': {description: Current authority unavailable}
+        '404': {description: Feature unavailable}
+        '503': {description: Storage or validated content unavailable}
+    put:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+      responses:
+        '200':
+          description: Exact recorded immutable draft. No publication.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DraftView'}
+        '400': {description: Invalid exact input}
+        '403': {description: Current authority unavailable}
+        '404': {description: Feature unavailable}
+        '409': {description: Stale revision, no-op or page limit}
+        '413': {description: Bound exceeded}
+        '503': {description: Storage or validated content unavailable}
+  /api/v1/schools/{school}/website/custom-pages/{page}/publication:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Page'
+    get:
+      responses:
+        '200':
+          description: Exact reviewer view. A nullable document never exposes malformed stored content.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationView'}
+        '403': {description: Current authority unavailable}
+        '404': {description: Feature unavailable}
+        '503': {description: Storage unavailable}
+  /api/v1/schools/{school}/website/custom-pages/{page}/publication/review/{action}:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Action'
+    get:
+      responses:
+        '200':
+          description: Exact source/revision and actor-bound event identity; no mutation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Review'}
+        '403': {description: Current authority unavailable}
+        '404': {description: Feature unavailable}
+        '409': {description: Not an eligible independent reviewed change}
+        '503': {description: Storage or validated publish content unavailable}
+  /api/v1/schools/{school}/website/custom-pages/{page}/publication/{action}/{event}:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Action'
+      - $ref: '#/components/parameters/Event'
+    put:
+      description: Explicit one reviewed publish or withdraw. Do not automatically retry a mutation after an uncertain response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationInput'}
+      responses:
+        '201':
+          description: One immutable publication event and audit.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '200':
+          description: Exact same-reviewer historical event already recorded.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Invalid exact input}
+        '403': {description: Current authority unavailable; no mutation}
+        '404': {description: Feature unavailable}
+        '409': {description: Stale, foreign, no-op or inconsistent review}
+        '413': {description: Bound exceeded}
+        '503': {description: Storage or validated content unavailable}
+  /api/v1/schools/{school}/website/custom-pages/{page}/publication/receipts/{event}:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/Event'
+      - name: action
+        in: query
+        required: true
+        schema: {type: string, enum: [publish, withdraw]}
+      - name: expectedPublicationRevision
+        in: query
+        required: true
+        schema: {$ref: '#/components/schemas/ExpectedRevision'}
+      - name: expectedDraftRevision
+        in: query
+        required: true
+        schema: {$ref: '#/components/schemas/DraftRevision'}
+    get:
+      responses:
+        '200':
+          description: Exact currently authorized issuer historical receipt only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '403': {description: Current authority unavailable}
+        '404': {description: No exact matching receipt or feature unavailable}
+        '409': {description: Partial or contradictory evidence}
+        '503': {description: Storage or validated content unavailable}
+  /api/v1/public/schools/{slug}/pages/{page}:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema: {type: string, maxLength: 63, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+      - $ref: '#/components/parameters/Page'
+    get:
+      responses:
+        '200':
+          description: Exact active public school and website module, latest nonwithdrawn published typed document only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicPage'}
+        '400': {description: Unexpected query parameters}
+        '401': {description: Anonymous matcher disabled}
+        '404': {description: Disabled, unpublished, withdrawn, invalid or unavailable exact page}
+        '503': {description: Storage unavailable}
+components:
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Page: {name: page, in: path, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,39}$'}}
+    Action: {name: action, in: path, required: true, schema: {type: string, enum: [publish, withdraw]}}
+    Event: {name: event, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Revision: {type: integer, minimum: 0, maximum: 9007199254740991}
+    ExpectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+    DraftRevision: {type: integer, minimum: 1, maximum: 9007199254740991}
+    Block:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, heading, body]
+          properties:
+            kind: {type: string, enum: [HERO, TEXT]}
+            heading: {type: string, minLength: 1, maxLength: 100}
+            body: {type: string, minLength: 1, maxLength: 600}
+        - type: object
+          additionalProperties: false
+          required: [kind, heading, questions]
+          properties:
+            kind: {const: FAQ}
+            heading: {type: string, minLength: 1, maxLength: 100}
+            questions:
+              type: array
+              minItems: 1
+              maxItems: 6
+              items:
+                type: object
+                additionalProperties: false
+                required: [question, answer]
+                properties:
+                  question: {type: string, minLength: 1, maxLength: 160}
+                  answer: {type: string, minLength: 1, maxLength: 480}
+        - type: object
+          additionalProperties: false
+          required: [kind, heading, target]
+          properties:
+            kind: {const: SCHOOL_LINK}
+            heading: {type: string, minLength: 1, maxLength: 100}
+            target: {type: string, enum: [HOME, ADMISSIONS]}
+    Document:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, title, blocks]
+      properties:
+        schemaVersion: {const: 1}
+        title: {type: string, minLength: 1, maxLength: 100}
+        blocks: {type: array, minItems: 1, maxItems: 8, items: {$ref: '#/components/schemas/Block'}}
+    DraftInput:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, expectedRevision, title, blocks]
+      properties:
+        schemaVersion: {const: 1}
+        expectedRevision: {$ref: '#/components/schemas/ExpectedRevision'}
+        title: {type: string, minLength: 1, maxLength: 100}
+        blocks: {type: array, minItems: 1, maxItems: 8, items: {$ref: '#/components/schemas/Block'}}
+    DraftView:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pageKey, revision, document]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pageKey: {type: string}
+        revision: {$ref: '#/components/schemas/Revision'}
+        document:
+          oneOf: [{$ref: '#/components/schemas/Document'}, {type: 'null'}]
+    PublicationView:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pageKey, publicationRevision, publishedDraftRevision, publishedDocument, draftRevision, draftDocument, canPublish, canWithdraw]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pageKey: {type: string}
+        publicationRevision: {$ref: '#/components/schemas/Revision'}
+        publishedDraftRevision: {oneOf: [{$ref: '#/components/schemas/DraftRevision'}, {type: 'null'}]}
+        publishedDocument: {oneOf: [{$ref: '#/components/schemas/Document'}, {type: 'null'}]}
+        draftRevision: {oneOf: [{$ref: '#/components/schemas/DraftRevision'}, {type: 'null'}]}
+        draftDocument: {oneOf: [{$ref: '#/components/schemas/Document'}, {type: 'null'}]}
+        canPublish: {type: boolean}
+        canWithdraw: {type: boolean}
+    PublicationInput:
+      type: object
+      additionalProperties: false
+      required: [expectedPublicationRevision, expectedDraftRevision]
+      properties:
+        expectedPublicationRevision: {$ref: '#/components/schemas/ExpectedRevision'}
+        expectedDraftRevision: {$ref: '#/components/schemas/DraftRevision'}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pageKey, action, expectedPublicationRevision, expectedDraftRevision, document, eventId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pageKey: {type: string}
+        action: {type: string, enum: [PUBLISH, WITHDRAW]}
+        expectedPublicationRevision: {$ref: '#/components/schemas/ExpectedRevision'}
+        expectedDraftRevision: {$ref: '#/components/schemas/DraftRevision'}
+        document: {oneOf: [{$ref: '#/components/schemas/Document'}, {type: 'null'}]}
+        eventId: {type: string, format: uuid}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pageKey, recordedPublicationRevision, recordedDraftRevision, recordedAction, eventId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pageKey: {type: string}
+        recordedPublicationRevision: {$ref: '#/components/schemas/DraftRevision'}
+        recordedDraftRevision: {$ref: '#/components/schemas/DraftRevision'}
+        recordedAction: {type: string, enum: [PUBLISH, WITHDRAW]}
+        eventId: {type: string, format: uuid}
+    PublicPage:
+      type: object
+      additionalProperties: false
+      required: [slug, pageKey, schemaVersion, title, blocks]
+      properties:
+        slug: {type: string}
+        pageKey: {type: string}
+        schemaVersion: {const: 1}
+        title: {type: string, minLength: 1, maxLength: 100}
+        blocks: {type: array, minItems: 1, maxItems: 8, items: {$ref: '#/components/schemas/Block'}}
