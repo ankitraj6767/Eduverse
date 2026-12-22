@@ -1,12 +1,18 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "54d67a96da29990ded6603941f8aa50322fe2515",
-  "candidate": "1504ed901936665be03f06a260b00706e87b5fa8",
-  "tree": "36dc88b866e54c7d2f6d0c1498e08c9a08b333cc",
+  "lane": "api",
+  "base": "148db9e16f5ed00cfaf9a00a72a2834575ad11fb",
+  "candidate": "075403593b3264bf7556e54edf9c775ff6f1c1a0",
+  "tree": "386c0c572db2efcd3ee8fd49b13422abffc62316",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/fee_plans.dart",
-    "apps/mobile/lib/features/workspace/presentation/fee_plans_view.dart",
-    "apps/mobile/test/fee_plans_test.dart"
+    "apps/api/src/main/java/com/eduverse/ApiSecurity.java",
+    "apps/api/src/main/java/com/eduverse/CustomPageService.java",
+    "apps/api/src/main/java/com/eduverse/FeePlans.java",
+    "apps/api/src/main/java/com/eduverse/SchoolCustomPages.java",
+    "apps/api/src/test/java/com/eduverse/CustomPageDefaultOffHttpTest.java",
+    "apps/api/src/test/java/com/eduverse/CustomPageRuntimeTest.java",
+    "apps/api/src/test/java/com/eduverse/FeePlanCreationLateAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/FeePlanLabelContractTest.java",
+    "contracts/openapi/custom-public-pages.yaml"
   ]
 }
