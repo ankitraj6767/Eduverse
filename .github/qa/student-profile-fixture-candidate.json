@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "base": "d551bf45eaedbba22e09351140e786386dbc76c7",
+  "candidate": "19bbc75a82794e9be1ace8fbd77ecf5818cd2593",
+  "tree": "d380208243a7953a26cd4be46f278b13954c4dd8",
+  "paths": [
+    "apps/web/app/workspace/[schoolId]/students/[studentId]/actions.ts",
+    "apps/web/app/workspace/[schoolId]/students/[studentId]/form.tsx",
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/lib/student-name-edit-api.ts",
+    "apps/web/test/student-name-edit-confirmation.test.ts"
+  ]
+}
