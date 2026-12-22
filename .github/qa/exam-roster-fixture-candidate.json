@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "base": "a79ca4cba369686a71fbac33a2bf86064cb1d095",
+  "candidate": "274189aa7d995efa05bff3ab3dce614b1208cb09",
+  "tree": "6f43cd1cac4c504ce1f73ef07afb8a47a747576c",
+  "paths": [
+    "apps/web/app/workspace/[schoolId]/exam-marks/actions.ts",
+    "apps/web/app/workspace/[schoolId]/exam-marks/forms.tsx",
+    "apps/web/app/workspace/[schoolId]/exam-marks/page.tsx",
+    "apps/web/e2e/fixture.mjs",
+    "apps/web/lib/exam-mark-api.ts",
+    "apps/web/lib/exam-mark-contracts.ts",
+    "apps/web/lib/exam-mark-decision-check.ts",
+    "apps/web/test/exam-mark-decision-check.test.ts",
+    "apps/web/test/exam-mark-maximum-integrity.test.ts",
+    "apps/web/test/exam-marks.test.ts"
+  ]
+}
