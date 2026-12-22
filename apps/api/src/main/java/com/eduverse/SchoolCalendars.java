@@ -101,6 +101,22 @@ class SchoolCalendarService {
     @Transactional
     CalendarEvent create(String actor,UUID school,NewCalendarEvent input) {
         authorize(actor,school,true);
+        return createWithId(actor,school,input,UUID.randomUUID(),UUID.randomUUID());
+    }
+
+    CalendarEvent createWithId(String actor,UUID school,NewCalendarEvent input,UUID id,UUID auditId) {
+        String label=validateDraft(school,input);
+        db.sql("""
+            insert into school_calendar_event(school_id,id,year_id,class_id,title,event_kind,starts_on,ends_on)
+            values(:school,:id,:year,:class,:title,:kind,:start,:end)
+            """).param("school",school).param("id",id).param("year",input.yearId())
+            .param("class",input.classId(),java.sql.Types.OTHER).param("title",label).param("kind",input.kind())
+            .param("start",input.startsOn()).param("end",input.endsOn()).update();
+        auditWithId(actor,school,id,"calendar.event.created",auditId);
+        return view(school,id);
+    }
+
+    String validateDraft(UUID school,NewCalendarEvent input) {
         window(input.startsOn(),input.endsOn());
         String label=input.title().strip();
         if(label.isBlank()||label.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
@@ -112,15 +128,7 @@ class SchoolCalendarService {
         if(input.classId()!=null && !db.sql("""
             select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
             """).param("school",school).param("year",input.yearId()).param("class",input.classId()).query(Boolean.class).single()) throw notFound();
-        UUID id=UUID.randomUUID();
-        db.sql("""
-            insert into school_calendar_event(school_id,id,year_id,class_id,title,event_kind,starts_on,ends_on)
-            values(:school,:id,:year,:class,:title,:kind,:start,:end)
-            """).param("school",school).param("id",id).param("year",input.yearId())
-            .param("class",input.classId(),java.sql.Types.OTHER).param("title",label).param("kind",input.kind())
-            .param("start",input.startsOn()).param("end",input.endsOn()).update();
-        audit(actor,school,id,"calendar.event.created");
-        return view(school,id);
+        return label;
     }
 
     @Transactional
@@ -380,7 +388,7 @@ class SchoolCalendarService {
             """).param("school",school).query(Boolean.class).single();
     }
 
-    private void authorize(String actor,UUID school,boolean write) {
+    void authorize(String actor,UUID school,boolean write) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,MODULE,true);
         if(write) schools.require(actor,school,MANAGE);
@@ -388,7 +396,7 @@ class SchoolCalendarService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
-    private CalendarEvent view(UUID school,UUID id) {
+    CalendarEvent view(UUID school,UUID id) {
         return db.sql(STAFF_SELECT+" and e.id=:id")
             .param("school",school).param("id",id).query(CalendarEvent.class).optional().orElseThrow(SchoolCalendarService::notFound);
     }
@@ -412,10 +420,13 @@ class SchoolCalendarService {
     }
 
     private void audit(String actor,UUID school,UUID id,String action) {
+        auditWithId(actor,school,id,action,UUID.randomUUID());
+    }
+    void auditWithId(String actor,UUID school,UUID id,String action,UUID auditId) {
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id)
             values(:audit,:school,:actor,:action,:event)
-            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("action",action).param("event",id).update();
+            """).param("audit",auditId).param("school",school).param("actor",actor).param("action",action).param("event",id).update();
     }
     private static ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
 }
