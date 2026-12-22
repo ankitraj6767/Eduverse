@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "33010ad7db27f9c906b846ec9b2474e2f46bcd91",
+  "candidate": "ff0960dbd8c9ef7d0020fb7c323118aa04bfe36c",
+  "tree": "a3d37645113a8c5a3b7ac8710530ba172630f9bc",
+  "paths": [
+    "apps/web/playwright.dual-guardian-live.config.ts",
+    "apps/web/qa-dual-guardian-browser-live/README.md",
+    "apps/web/qa-dual-guardian-browser-live/dual-guardian.spec.ts",
+    "infra/postgres/live-dual-guardian-browser-owner.sql",
+    "infra/postgres/live-dual-guardian-browser.sql",
+    "scripts/qa/live-dual-guardian-keycloak.py",
+    "scripts/qa/run-signed-dual-guardian-browser.sh"
+  ]
+}
