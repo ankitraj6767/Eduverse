@@ -39,6 +39,7 @@ class _SchoolTools extends StatelessWidget {
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
     required this.schoolModuleOverview,
+    required this.workspaceQuickLinkConfiguration,
     required this.hostel,
     required this.conferences,
     required this.operations,
@@ -107,6 +108,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback schoolModuleOverview;
+  final VoidCallback workspaceQuickLinkConfiguration;
   final VoidCallback hostel;
   final VoidCallback conferences;
   final VoidCallback operations;
@@ -220,6 +222,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Review and edit an existing private notice by its exact reference.',
           allowed: true,
           open: schoolNoticeDraft,
+        ),
+      if (school.canReadWorkspaceQuickLinkConfiguration)
+        _tool(
+          icon: Icons.push_pin_outlined,
+          label: 'Review saved dashboard shortcuts',
+          description: 'Read this school’s saved shortcut order without editing.',
+          allowed: true,
+          open: workspaceQuickLinkConfiguration,
         ),
       if (school.canReadSchoolModuleOverview)
         _tool(

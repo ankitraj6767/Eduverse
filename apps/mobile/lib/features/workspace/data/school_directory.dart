@@ -43,6 +43,7 @@ export 'released_report_sections.dart' show ReleasedReportSectionKind;
 
 part 'workspace_appearance.dart';
 part 'workspace_quick_links.dart';
+part 'workspace_quick_link_configuration.dart';
 part 'academic_rollover_preview.dart';
 part 'academic_catalogue.dart';
 part 'curriculum_objectives.dart';
