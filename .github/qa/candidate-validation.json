@@ -1,12 +1,16 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "2a7c042d707e3f89245f8b4253276cf4a6070d46",
-  "candidate": "3ac60e24aa6d39370cab3307449e2aa363737e89",
-  "tree": "4326ff53de8b28a89dffa20f9583f00eb726c7fd",
+  "lane": "web",
+  "base": "2cb68a66960a5bf158519d4598bf076857774a33",
+  "candidate": "4df04ae08651c1a40a233ddb79dd796b93b628bd",
+  "tree": "e943f8d2e4787e1801dddd9827b4405a56213f9b",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/RecordedAttendanceSummaries.java",
-    "apps/api/src/test/java/com/eduverse/RecordedAttendanceSummaryTest.java",
-    "contracts/openapi/recorded-attendance-summary.yaml"
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/page.tsx",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/subject-copy/form.tsx",
+    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/form.tsx",
+    "apps/web/lib/academic-term-catalogue-plan-api.ts",
+    "apps/web/lib/academic-term-catalogue-plan-contracts.ts",
+    "apps/web/test/academic-term-catalogue-plan.test.ts",
+    "apps/web/test/catalogue-forms-readiness.test.ts"
   ]
 }
