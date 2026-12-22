@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -13,11 +14,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -31,6 +35,13 @@ class SchoolRoles {
     @GetMapping
     List<RoleRecord> list(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID school) {
         return roles.list(SchoolDirectory.subject(jwt),school);
+    }
+
+    @GetMapping("/{role}")
+    ResponseEntity<RoleRecord> detail(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID role,
+                                     HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(roles.detail(SchoolDirectory.subject(jwt),school,role));
     }
 
     @PostMapping
@@ -124,6 +135,21 @@ class SchoolRoleService {
         schoolService.require(subject,school,MANAGE);
         return db.sql(ROLE_SELECT+" group by r.id,r.school_id order by r.label,r.id limit 200")
             .param("school",school).query(SchoolRoleService::map).list();
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    RoleRecord detail(String actor,UUID school,UUID role){
+        schoolService.scope(school);
+        schoolService.require(actor,school,MANAGE);
+        // Use the same tenant role key as definition/assignment writers,
+        // without acquiring exclusive write authority or changing grants.
+        db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as tenant_lock")
+            .param("key","roles:"+school).query(Integer.class).single();
+        schoolService.require(actor,school,MANAGE);
+        var exact=db.sql(ROLE_SELECT+" and r.id=:id group by r.id,r.school_id")
+            .param("school",school).param("id",role).query(SchoolRoleService::map).optional();
+        schoolService.require(actor,school,MANAGE);
+        return exact.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     @Transactional

@@ -130,6 +130,21 @@ paths:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
       - {in: path, name: role, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getExactSchoolRole
+      description: Current definition of one known school role under existing role-management authority, including configured permissions even if temporarily unavailable. This does not expose members, confirm grantability or prove a prior write.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact current role definition
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolRole'}
+        '400': {description: Query parameters are not accepted}
+        '403': {description: Current schools.roles.manage required}
+        '404': {description: Role not found in exact school}
     put:
       operationId: reviseSchoolRole
       security: [{bearerAuth: []}]
