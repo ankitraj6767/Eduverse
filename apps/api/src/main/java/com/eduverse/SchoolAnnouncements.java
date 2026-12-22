@@ -134,7 +134,45 @@ class SchoolAnnouncementService {
             where school_id=:school and id=:id
             """).param("school",school).param("id",id).param("state",input.state().name()).update();
         audit(actor,school,cls,id,publish?"announcements.published":"announcements.withdrawn");
-        return find(school,year,cls,id,true,false);
+        var saved=find(school,year,cls,id,true,false);
+        requireCurrentTransitionAccess(actor,school,year,cls);
+        return saved;
+    }
+
+    private void requireCurrentTransitionAccess(String actor,UUID school,UUID year,UUID cls) {
+        // Re-prove the same effective write scope in one fresh observation
+        // after audit and readback. No new class advisory lock after the notice
+        // lock: a broad manager may have lost that grant while waiting.
+        boolean permitted=db.sql("""
+            with effective as (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select exists(select 1 from effective where permission='announcements.manage')
+              and exists (
+                select 1 from school_module_catalog c
+                left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
+                where c.module_key='announcements' and coalesce(setting.enabled,c.default_enabled))
+              and case when :schoolWide then
+                exists(select 1 from effective where permission='schools.modules.manage')
+              else
+                exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
+                and (exists(select 1 from effective where permission='academics.manage')
+                  or exists(select 1 from class_staff a
+                      join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                      join school s on s.id=a.school_id and s.active
+                      where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor))
+              end
+            """).param("school",school).param("actor",actor).param("schoolWide",cls==null)
+            .param("year",year).param("class",cls).query(Boolean.class).single();
+        if(!permitted) throw forbidden();
     }
     @Transactional
     MemberAnnouncementCapabilities memberCapabilities(String actor,UUID school) {

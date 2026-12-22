@@ -159,9 +159,15 @@ class FeePlanService {
             where school_id=:school and id=:id and revision=:expected
             """).param("school",school).param("id",id).param("published",body.published())
             .param("expected",body.expectedRevision()).update();
+        // The revision CAS can wait on a concurrent row lock. Re-prove the
+        // existing effective grant before reading the result or recording it.
+        schools.require(actor,school,"fees.manage");
         var view=detail(school,id);
         if(count==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
         audit(actor,school,id,body.published()?"fees.plan.published":"fees.plan.closed");
+        // Audit insertion can also wait. Denial rolls back both the status
+        // transition and its event within the existing transaction.
+        schools.require(actor,school,"fees.manage");
         return view;
     }
 

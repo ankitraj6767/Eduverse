@@ -21,6 +21,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -71,17 +72,18 @@ class StudentRecordService {
         return find(school,student);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentRecord revise(String actor,UUID school,UUID student,StudentRevision body) {
-        schools.require(actor,school,"students.read");
-        schools.require(actor,school,"students.update");
-        schools.scope(school);
+        requireRevisionAuthority(actor,school);
         var result=db.sql("""
             update student set display_name=:name,revision=revision+1
             where school_id=:school and id=:student and revision=:expected
             returning id,student_number,display_name,revision
             """).param("school",school).param("student",student).param("name",SchoolService.studentDisplayName(body.displayName()))
             .param("expected",body.expectedRevision()).query(StudentRecord.class).optional();
+        // The CAS can wait behind another exact student writer. Reprove
+        // both grants before inspecting a stale row or appending its audit.
+        requireRevisionAuthority(actor,school);
         if (result.isEmpty()) {
             find(school,student);
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Student record changed; reload before saving");
@@ -92,7 +94,32 @@ class StudentRecordService {
             values(:id,:school,:actor,'student.record.revised',:student,:revision)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("student",student).param("revision",updated.revision()).update();
-        return updated;
+        var current=find(school,student);
+        if(!current.equals(updated))throw new ResponseStatusException(HttpStatus.CONFLICT,"Student record changed; reload before saving");
+        // A separate audit FK/table wait is not stabilized by the student
+        // row lock. This single fresh authority statement rolls back the
+        // name, revision and audit if either current grant disappeared.
+        requireRevisionAuthority(actor,school);
+        return current;
+    }
+
+    private void requireRevisionAuthority(String actor,UUID school){
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        schools.scope(school);
+        boolean allowed=db.sql("""
+            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                        and rp.permission in ('students.read','students.update')
+                        and coalesce(pref.enabled,mod.default_enabled,true)
+                )=2)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!allowed)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private StudentRecord find(UUID school,UUID student) {

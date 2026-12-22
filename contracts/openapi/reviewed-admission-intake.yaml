@@ -1,0 +1,151 @@
+openapi: 3.1.0
+info:
+  title: Reviewed staff admission intake
+  version: 1.0.0
+description: |
+  Default-off (`eduverse.admissions.reviewed-intake-enabled=false`).
+  Requires current same-school admissions.read and admissions.intake together.
+  The scope is one exact saved pipeline and its immutable OPEN entry stage.
+  The caller supplies an existing native reference and applicant display name for
+  a new case, reviews the normalized values, and explicitly confirms once. The server generates a fresh UUIDv4 operation
+  independently of applicant fields; the consistency fingerprint binds that nonce.
+  Audit and case identifiers depend only on actor/school/pipeline and opaque nonce.
+  No public submission, applicant account, document, admission decision,
+  enrollment, student or notification is generated. Legacy intake is unchanged.
+  Each authorized response is private no-store. Receipt confirms historical
+  creation (initial revision 0 and entry), not the current case stage. No applicant
+  values are carried in URLs, receipt bodies or audit fields; the receipt also omits the applicant-input fingerprint. On uncertain
+  response use the exact opaque operation GET; no automatic mutation retry.
+paths:
+  /api/v1/schools/{school}/admission-pipelines/{pipeline}/staff-intake/availability:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Pipeline'
+    get:
+      responses:
+        '200':
+          description: Exact currently authorized immutable entry capability; no case or applicant data.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Availability'}
+        '403': {description: Current permission unavailable}
+        '404': {description: Feature or exact pipeline unavailable}
+        '409': {description: Exact entry changed}
+  /api/v1/schools/{school}/admission-pipelines/{pipeline}/staff-intake/review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Pipeline'
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Input'}
+      responses:
+        '200':
+          description: Exact normalized applicant input and actor-bound source proof.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Review'}
+        '400': {description: Invalid input}
+        '403': {description: Current permission unavailable}
+        '404': {description: Feature or exact pipeline unavailable}
+        '409': {description: Reference exists or source snapshot changed}
+  /api/v1/schools/{school}/admission-pipelines/{pipeline}/staff-intake/confirm:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Pipeline'
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Confirmation'}
+      responses:
+        '201':
+          description: One case with initial history and native audit recorded.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '200':
+          description: Exact same-actor recorded intake receipt; no new mutation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Invalid input}
+        '403': {description: Current permission unavailable; mutation rolled back}
+        '404': {description: Exact pipeline or proof unavailable}
+        '409': {description: Reference, source, or proof conflict}
+  /api/v1/schools/{school}/admission-pipelines/{pipeline}/staff-intake/receipts/{operation}:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Pipeline'
+      - name: operation
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      responses:
+        '200':
+          description: Exact authorized original receipt. Not current case state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '403': {description: Current permission unavailable}
+        '404': {description: No currently verifiable receipt; outcome remains unknown}
+        '409': {description: Partial operation evidence or source proof changed during retrieval}
+components:
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Pipeline: {name: pipeline, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Availability:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pipelineId, entryStage, entryStageLabel]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pipelineId: {type: string, format: uuid}
+        entryStage: {type: string}
+        entryStageLabel: {type: string}
+    Input:
+      type: object
+      additionalProperties: false
+      required: [reference, applicantName]
+      properties:
+        reference: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'}
+        applicantName: {type: string, minLength: 1, maxLength: 160}
+    Confirmation:
+      type: object
+      additionalProperties: false
+      required: [reference, applicantName, expectedFingerprint, operationId]
+      properties:
+        reference: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$'}
+        applicantName: {type: string, minLength: 1, maxLength: 160}
+        expectedFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        operationId: {type: string, format: uuid}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pipelineId, pipelineLabel, entryStage, entryStageLabel, reference, applicantName, expectedFingerprint, operationId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pipelineId: {type: string, format: uuid}
+        pipelineLabel: {type: string}
+        entryStage: {type: string}
+        entryStageLabel: {type: string}
+        reference: {type: string}
+        applicantName: {type: string}
+        expectedFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        operationId: {type: string, format: uuid}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, pipelineId, caseId, recordedEntryStage, recordedRevision, operationId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        pipelineId: {type: string, format: uuid}
+        caseId: {type: string, format: uuid}
+        recordedEntryStage: {type: string}
+        recordedRevision: {type: integer, const: 0}
+        operationId: {type: string, format: uuid}
