@@ -7,6 +7,7 @@ import {academicView,signedSchool} from '../../../../../../lib/academic-view';
 import {staffTransportMode,transportId,transportStaffPath} from '../../../../../../lib/transport-staff-contracts';
 import {activeRouteSupervisorGrants} from '../../../../../../lib/transport-supervisor-api';
 import {canOpenTransportSupervisorGrants,transportSupervisorPath,transportSupervisorQuery} from '../../../../../../lib/transport-supervisor-contracts';
+import {canReadTransportSupervisorOperation} from '../../../../../../lib/transport-supervisor-issue';
 import {HomeworkFrame} from '../../../homework/frame';
 import styles from '../../../homework/homework.module.css';
 
@@ -38,6 +39,7 @@ export default async function RouteSupervisorGrants({params,searchParams}:{
       <a className="text-link" href={transportStaffPath(school.id,route.data)}>Back to route plan</a>}
     <section className={'panel '+styles.panel} aria-labelledby="current-supervisor-grants">
       <h2 id="current-supervisor-grants">Active grants for this route</h2>
+      {canReadTransportSupervisorOperation(school.permissions)&&<p><a className="text-link" href={transportSupervisorPath(school.id,route.data)+'/issue'}>Review or check a supervisor issuance operation</a></p>}
       <p>These are recorded route assignments. Each account must also retain its separate assigned-route permission to use it.</p>
       {shown.length?<ul className={styles.items}>{shown.map((grant,index)=><li className={styles.item} key={grant.id}>
         <bdi>Account identifier: {grant.subject}</bdi>
