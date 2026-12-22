@@ -14,7 +14,7 @@ import 'package:material_ui/material_ui.dart'
 
 import 'assigned_classes_test.dart' show firstAssignment, myClassesPath;
 import 'workspace_directory_test.dart' show allowedSchool, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, issued, MemoryVault, now;
 
 const _membership = '/api/v1/me/schools';
 const _decide = 'attendance.corrections.decide';
@@ -104,6 +104,7 @@ class _ReviewFake implements HttpClientAdapter {
   int windowStatus = 200;
   Object? labels = _labels;
   FutureOr<ResponseBody> Function(RequestOptions r)? reply;
+  FutureOr<ResponseBody> Function(RequestOptions r)? decisionReply;
 
   @override
   Future<ResponseBody> fetch(
@@ -112,8 +113,13 @@ class _ReviewFake implements HttpClientAdapter {
     Future<void>? cancel,
   ) async {
     calls.add(options);
-    if (options.method != 'GET') return _wire(null, status: 405);
     final path = options.path;
+    if (options.method == 'PUT' &&
+        path == '$_list/${_correctionId(1)}/decision' &&
+        decisionReply != null) {
+      return await decisionReply!(options);
+    }
+    if (options.method != 'GET') return _wire(null, status: 405);
     if (path == _membership) {
       return _wire([
         {
@@ -550,6 +556,341 @@ void main() {
       expect(api.calls.every((r) => r.method == 'GET'), isTrue);
     },
   );
+
+  const decisionReason = 'Reviewed the synthetic school record.';
+  const verified =
+      'Recorded decision verified. This is not a current attendance mark.';
+  const uncertain =
+      'The decision could not be verified. Check the exact record; do not resend.';
+
+  Map<String, Object?> decided(String decision) => {
+    ..._row(1, approved: true),
+    'state': decision == 'APPROVE' ? 'APPROVED' : 'REJECTED',
+    'decisionReason': decisionReason,
+  };
+
+  Future<void> reviewDecision(
+    WidgetTester t,
+    _ReviewFake api, {
+    String decision = 'APPROVE',
+  }) async {
+    await openClass(t, api);
+    await tapText(t, _entry);
+    await inputDay(t, _day);
+    await tapText(t, 'Open exact correction');
+    await tapText(
+      t,
+      decision == 'APPROVE' ? 'Review approval' : 'Review rejection',
+    );
+    final field = find.byType(TextField);
+    if (field.hitTestable().evaluate().isEmpty) {
+      await t.scrollUntilVisible(
+        field.hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    await t.enterText(field, decisionReason);
+    await t.pumpAndSettle();
+    await tapText(t, 'Review decision');
+    expect(api.calls.where((r) => r.method != 'GET'), isEmpty);
+  }
+
+  for (final decision in ['APPROVE', 'REJECT']) {
+    testWidgets('confirmed $decision checks a terminal receipt and exact readback',
+        (t) async {
+      final api = _ReviewFake()..reply = (_) => _wire([_row(1)]);
+      api.decisionReply = (_) {
+        api.reply = (_) => _wire([decided(decision)]);
+        return _wire(decided(decision));
+      };
+      await reviewDecision(t, api, decision: decision);
+      api.calls.clear();
+      await tapText(t, 'Confirm decision');
+      expect(find.text(verified), findsOneWidget);
+      final writes = api.calls.where((r) => r.method != 'GET').toList();
+      expect(writes, hasLength(1));
+      final write = writes.single;
+      expect(write.method, 'PUT');
+      expect(write.path, '$_list/${_correctionId(1)}/decision');
+      expect(write.data, {
+        'expectedRevision': 0,
+        'decision': decision,
+        'reason': decisionReason,
+      });
+      expect(write.followRedirects, isFalse);
+      expect(write.headers['Cache-Control'], 'no-store');
+      final index = api.calls.indexOf(write);
+      expect(api.calls.take(index).map((r) => r.path), [
+        _membership, myClassesPath, _caps, _list,
+        _membership, myClassesPath, _caps,
+      ]);
+      expect(api.calls.skip(index + 1).map((r) => r.path), [
+        _membership, myClassesPath, _caps, _list,
+        _membership, myClassesPath, _caps,
+      ]);
+      await tapText(t, 'Check exact correction');
+      expect(
+        find.text(
+          decision == 'APPROVE'
+              ? 'Review state: Approved'
+              : 'Review state: Rejected',
+        ),
+        findsOneWidget,
+      );
+      expect(api.calls.where((r) => r.method != 'GET'), hasLength(1));
+    });
+  }
+
+  for (final mode in ['revoked', 'stale', 'foreign']) {
+    testWidgets('$mode before confirmation sends no decision', (t) async {
+      final api = _ReviewFake()..reply = (_) => _wire([_row(1)]);
+      await reviewDecision(t, api);
+      if (mode == 'revoked') {
+        api.grants = [];
+      } else if (mode == 'stale') {
+        api.reply = (_) => _wire([decided('REJECT')]);
+      } else {
+        api.reply = (_) => _wire([_row(2, name: 'Unselected learner')]);
+      }
+      await tapText(t, 'Confirm decision');
+      expect(find.text(verified), findsNothing);
+      expect(find.textContaining('No decision was sent.'), findsOneWidget);
+      expect(find.text('Unselected learner'), findsNothing);
+      expect(api.calls.where((r) => r.method != 'GET'), isEmpty);
+    });
+  }
+
+  for (final mode in ['malformed', 'lost', 'late revocation']) {
+    testWidgets('$mode after send leaves decision unconfirmed without resend',
+        (t) async {
+      final api = _ReviewFake()..reply = (_) => _wire([_row(1)]);
+      await reviewDecision(t, api);
+      api.decisionReply = (_) {
+        // Simulate a possible committed decision; only an independent
+        // authoritative response can establish the subsequent record state.
+        api.reply = (_) => _wire([decided('APPROVE')]);
+        if (mode == 'malformed') {
+          return _wire({...decided('APPROVE'), 'id': _correctionId(2)});
+        }
+        if (mode == 'lost') return _wire(null, status: 503);
+        api.revokeAfter = true;
+        return _wire(decided('APPROVE'));
+      };
+      await tapText(t, 'Confirm decision');
+      expect(find.text(uncertain), findsOneWidget);
+      expect(find.text(verified), findsNothing);
+      expect(api.calls.where((r) => r.method != 'GET'), hasLength(1));
+      await tapText(t, 'Check exact correction');
+      if (mode == 'late revocation') {
+        expect(find.text(_denied), findsOneWidget);
+        expect(find.text(_positive), findsNothing);
+      } else {
+        expect(find.text('Review state: Approved'), findsOneWidget);
+      }
+      expect(find.text(verified), findsNothing);
+      expect(api.calls.where((r) => r.method != 'GET'), hasLength(1));
+    });
+  }
+
+  testWidgets(
+    'uncertain pending decision remains fenced after closing and reopening reviewer',
+    (t) async {
+      final api = _ReviewFake()..reply = (_) => _wire([_row(1)]);
+      await reviewDecision(t, api);
+      api.decisionReply = (_) => _wire(null, status: 503);
+      await tapText(t, 'Confirm decision');
+      expect(find.text(uncertain), findsOneWidget);
+      expect(api.calls.where((r) => r.method != 'GET'), hasLength(1));
+
+      // Deliberately dispose the review view while keeping the signed account
+      // and directory alive. The server still returns a pending correction.
+      await tapText(t, 'Back to correction records');
+      await tapText(t, 'Change school date');
+      await t.tap(find.byTooltip('Back'));
+      await t.pumpAndSettle();
+      await tapText(t, _entry);
+      await inputDay(t, _day);
+      await tapText(t, 'Open exact correction');
+      expect(find.text('Review state: Pending review'), findsOneWidget);
+      final fence = find.text(
+        'A decision was attempted in this account session. Review the recorded result; do not resend.',
+      );
+      if (fence.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          fence,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(fence, findsOneWidget);
+      expect(find.text('Review approval'), findsNothing);
+      expect(find.text('Review rejection'), findsNothing);
+      expect(api.calls.where((r) => r.method != 'GET'), hasLength(1));
+    },
+  );
+
+  Future<(
+    SchoolMembership,
+    AssignedClass,
+    AttendanceCorrectionReviewDay,
+    AttendanceCorrectionReviewRow,
+  )> exactDirectoryRow(SchoolDirectory directory) async {
+    final school = (await directory.memberships()).single;
+    final assigned = (await directory.myClasses(school)).single;
+    final day = directory.selectAssignedCorrectionReviewDay(
+      school,
+      assigned,
+      _day,
+    )!;
+    final page = await directory.assignedCorrectionReviewPage(
+      school,
+      assigned,
+      day,
+      cancel: CancelToken(),
+    );
+    final row = await directory.exactAssignedCorrectionReview(
+      school,
+      assigned,
+      day,
+      page.rows.single,
+      cancel: CancelToken(),
+    );
+    return (school, assigned, day, row);
+  }
+
+  test('an uncertain decision fence survives foreground relock in same account',
+      () async {
+    final api = _ReviewFake();
+    api.reply = (_) => _wire([_row(1)]);
+    api.decisionReply = (_) => _wire(null, status: 503);
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = api;
+    final session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    addTearDown(() {
+      session.dispose();
+      dio.close(force: true);
+    });
+    await session.restore();
+    await session.signIn();
+    final directory = SchoolDirectory(dio, session);
+    final (school, assigned, day, row) = await exactDirectoryRow(directory);
+    final review = row.reviewDecision(
+      AttendanceReviewDecision.approve,
+      decisionReason,
+    )!;
+    final oldLease = await session.access();
+    final generation = session.generation;
+    await expectLater(
+      directory.decideAssignedCorrection(
+        school, assigned, day, review, cancel: CancelToken(),
+      ),
+      throwsA(AttendanceReviewDecisionIssue.unconfirmed),
+    );
+    expect(directory.hasAttemptedCorrectionDecision(row), isTrue);
+    expect(api.calls.where((r) => r.method == 'PUT'), hasLength(1));
+
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: true);
+    expect(session.generation, generation);
+    expect(session.isCurrent(oldLease), isFalse);
+    final (newSchool, newAssigned, newDay, newRow) =
+        await exactDirectoryRow(directory);
+    expect(newRow.state, AttendanceCorrectionState.pending);
+    expect(directory.hasAttemptedCorrectionDecision(newRow), isTrue);
+
+    final another = newRow.reviewDecision(
+      AttendanceReviewDecision.reject,
+      decisionReason,
+    )!;
+    final before = api.calls.length;
+    await expectLater(
+      directory.decideAssignedCorrection(
+        newSchool, newAssigned, newDay, another, cancel: CancelToken(),
+      ),
+      throwsA(AttendanceReviewDecisionIssue.unconfirmed),
+    );
+    expect(api.calls.length, before);
+    expect(api.calls.where((r) => r.method == 'PUT'), hasLength(1));
+  });
+
+  test('new account generation clears old fence but cannot use old review or lease',
+      () async {
+    final api = _ReviewFake();
+    api.reply = (_) => _wire([_row(1)]);
+    api.decisionReply = (_) => _wire(null, status: 503);
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = api;
+    final auth = FakeAuth();
+    final session = WorkspaceSession(auth, MemoryVault(), now: () => now);
+    addTearDown(() {
+      session.dispose();
+      dio.close(force: true);
+    });
+    await session.restore();
+    await session.signIn();
+    final directory = SchoolDirectory(dio, session);
+    final (oldSchool, oldAssigned, oldDay, oldRow) =
+        await exactDirectoryRow(directory);
+    final oldLease = await session.access();
+    final oldGeneration = session.generation;
+    // Keep another unopened review handle as well as the attempted one.
+    final untouchedOldReview = oldRow.reviewDecision(
+      AttendanceReviewDecision.reject,
+      decisionReason,
+    )!;
+    await expectLater(
+      directory.decideAssignedCorrection(
+        oldSchool,
+        oldAssigned,
+        oldDay,
+        oldRow.reviewDecision(AttendanceReviewDecision.approve, decisionReason)!,
+        cancel: CancelToken(),
+      ),
+      throwsA(AttendanceReviewDecisionIssue.unconfirmed),
+    );
+    expect(directory.hasAttemptedCorrectionDecision(oldRow), isTrue);
+
+    await session.signOut();
+    auth.login = issued('access-next', refresh: 'refresh-next');
+    await session.signIn();
+    expect(session.generation, isNot(oldGeneration));
+    expect(session.isCurrent(oldLease), isFalse);
+    await expectLater(
+      session.access(rejected: oldLease),
+      throwsA(isA<NoWorkspaceSession>()),
+    );
+    final beforeOld = api.calls.length;
+    await expectLater(
+      directory.decideAssignedCorrection(
+        oldSchool, oldAssigned, oldDay, untouchedOldReview,
+        cancel: CancelToken(),
+      ),
+      throwsA(AttendanceReviewDecisionIssue.denied),
+    );
+    expect(api.calls.length, beforeOld);
+
+    final (newSchool, newAssigned, newDay, newRow) =
+        await exactDirectoryRow(directory);
+    expect(directory.hasAttemptedCorrectionDecision(oldRow), isFalse);
+    expect(directory.hasAttemptedCorrectionDecision(newRow), isFalse);
+    expect(newRow.state, AttendanceCorrectionState.pending);
+    await expectLater(
+      directory.decideAssignedCorrection(
+        newSchool,
+        newAssigned,
+        newDay,
+        newRow.reviewDecision(AttendanceReviewDecision.approve, decisionReason)!,
+        cancel: CancelToken(),
+      ),
+      throwsA(AttendanceReviewDecisionIssue.unconfirmed),
+    );
+    final writes = api.calls.where((r) => r.method == 'PUT').toList();
+    expect(writes, hasLength(2));
+    expect(writes.first.headers['Authorization'], 'Bearer access-initial');
+    expect(writes.last.headers['Authorization'], 'Bearer access-next');
+    expect(directory.hasAttemptedCorrectionDecision(newRow), isTrue);
+  });
 
   testWidgets(
     'relock cancels pending private review with no stale row or automatic replay',

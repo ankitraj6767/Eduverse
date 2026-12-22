@@ -559,6 +559,8 @@ class SchoolDirectory {
   final Object _staffFollowupAuthority = Object();
   final Object _staffSurveyAuthority = Object();
   final Object _attendanceCorrectionAuthority = Object();
+  int? _attendanceDecisionFenceGeneration;
+  final _attendanceDecisionFences = <_AttendanceDecisionFenceKey>{};
   final Object _schoolCalendarAuthority = Object();
   final Object _familyAttendanceAuthority = Object();
   final Object _admissionsAuthority = Object();

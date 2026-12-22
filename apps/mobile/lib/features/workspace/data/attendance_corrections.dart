@@ -131,7 +131,7 @@ class AttendanceCorrectionFailure implements Exception {
 
 const _maxCorrectionMarkRevision = 9007199254740990;
 final _correctionControls = RegExp(
-  r'[\u0000-\u001f\u007f-\u009f\p{Cf}]',
+  r'[\u0000-\u001f\u007f-\u009f\p{Cf}\p{Cs}]',
   unicode: true,
 );
 

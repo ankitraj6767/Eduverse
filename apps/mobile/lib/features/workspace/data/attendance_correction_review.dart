@@ -28,6 +28,54 @@ final class AttendanceCorrectionReviewRow {
   AttendanceCorrectionState get state => _record.state;
   String get reason => _record.reason;
   String? get decisionReason => _record.decisionReason;
+
+  bool sameCorrection(AttendanceCorrectionReviewRow other) =>
+      _day._proof._scope == other._day._proof._scope &&
+      _day.date == other._day.date &&
+      _record._recordId == other._record._recordId;
+
+  _AttendanceDecisionFenceKey get _decisionFence => (
+    _day._proof._scope.$2,
+    _day._proof._scope.$3,
+    _day._proof._scope.$4,
+    _day.date,
+    _record._recordId,
+  );
+
+  ReviewedAttendanceCorrectionDecision? reviewDecision(
+    AttendanceReviewDecision decision,
+    String reason,
+  ) {
+    if (!canReviewDecision ||
+        state != AttendanceCorrectionState.pending ||
+        studentName == null ||
+        !validAttendanceCorrectionReason(reason)) {
+      return null;
+    }
+    return ReviewedAttendanceCorrectionDecision._(this, decision, reason.trim());
+  }
+}
+
+/// School/year/class/date/opaque correction identity; no learner or reason.
+typedef _AttendanceDecisionFenceKey = (
+  String school,
+  String year,
+  String course,
+  DateTime date,
+  String id,
+);
+
+enum AttendanceReviewDecision { approve, reject }
+
+enum AttendanceReviewDecisionIssue { denied, stale, notSent, unconfirmed }
+
+final class ReviewedAttendanceCorrectionDecision {
+  ReviewedAttendanceCorrectionDecision._(this._row, this.decision, this.reason);
+
+  final AttendanceCorrectionReviewRow _row;
+  final AttendanceReviewDecision decision;
+  final String reason;
+  bool _used = false;
 }
 
 final class AttendanceCorrectionReviewCursor {
@@ -43,6 +91,24 @@ final class AttendanceCorrectionReviewPage {
 }
 
 extension AttendanceCorrectionReviewDirectory on SchoolDirectory {
+  void _syncAttendanceDecisionFences() {
+    final generation = _session.generation;
+    if (_attendanceDecisionFenceGeneration != generation) {
+      _attendanceDecisionFences.clear();
+      _attendanceDecisionFenceGeneration = generation;
+    }
+  }
+
+  /// An in-memory account-generation fence survives route disposal and
+  /// foreground lock/unlock. It is never a receipt or write permission.
+  bool hasAttemptedCorrectionDecision(AttendanceCorrectionReviewRow row) {
+    _syncAttendanceDecisionFences();
+    final scope = row._day._proof._scope;
+    return scope.$1 == _attendanceCorrectionAuthority &&
+        scope.$5 == _session.generation &&
+        _attendanceDecisionFences.contains(row._decisionFence);
+  }
+
   bool canReviewAssignedCorrections(
     SchoolMembership school,
     AssignedClass assigned,
@@ -256,6 +322,148 @@ extension AttendanceCorrectionReviewDirectory on SchoolDirectory {
     _requireCorrectionReviewScope(school, assigned, day, request);
     return current;
   });
+
+  Future<AttendanceCorrectionReviewRow> decideAssignedCorrection(
+    SchoolMembership school,
+    AssignedClass assigned,
+    AttendanceCorrectionReviewDay day,
+    ReviewedAttendanceCorrectionDecision review, {
+    required CancelToken cancel,
+  }) async {
+    final selected = review._row;
+    bool current() =>
+        !cancel.isCancelled &&
+        _session.phase == SessionPhase.signedIn &&
+        !_session.protectedReadsSuspended &&
+        canReviewAssignedCorrections(school, assigned) &&
+        identical(selected._day, day) &&
+        day._proof._scope == _correctionScope(school, assigned);
+    if (!current()) throw AttendanceReviewDecisionIssue.denied;
+    if (review._used || hasAttemptedCorrectionDecision(selected)) {
+      throw AttendanceReviewDecisionIssue.unconfirmed;
+    }
+    // Synchronously claim the exact key before any awaited preflight. A
+    // second review object, route, or foreground epoch cannot race a choice.
+    review._used = true;
+    _attendanceDecisionFences.add(selected._decisionFence);
+    final AccessLease lease;
+    try {
+      final fresh = await exactAssignedCorrectionReview(
+        school,
+        assigned,
+        day,
+        selected,
+        cancel: cancel,
+      );
+      if (fresh.state != AttendanceCorrectionState.pending ||
+          !fresh.canReviewDecision ||
+          fresh.studentName != selected.studentName) {
+        throw AttendanceReviewDecisionIssue.stale;
+      }
+      lease = await _session.access();
+      if (!current() || !_session.isCurrent(lease)) {
+        throw AttendanceReviewDecisionIssue.denied;
+      }
+    } on AttendanceReviewDecisionIssue {
+      rethrow;
+    } catch (error) {
+      if (!current() ||
+          error is NoWorkspaceSession ||
+          error is DirectoryFailure &&
+              (error.kind == DirectoryFailureKind.signInRequired ||
+                  error.kind == DirectoryFailureKind.forbidden)) {
+        throw AttendanceReviewDecisionIssue.denied;
+      }
+      throw AttendanceReviewDecisionIssue.notSent;
+    }
+
+    final targetState = review.decision == AttendanceReviewDecision.approve
+        ? AttendanceCorrectionState.approved
+        : AttendanceCorrectionState.rejected;
+    bool matches(AttendanceCorrectionReviewRow row) =>
+        row.sameCorrection(selected) &&
+        row._record.studentId == selected._record.studentId &&
+        row.original == selected.original &&
+        row.requested == selected.requested &&
+        row._record._originalRevision == selected._record._originalRevision &&
+        row.reason == selected.reason &&
+        row.state == targetState &&
+        row.decisionReason == review.reason &&
+        !row.canReviewDecision;
+
+    try {
+      final receipt = await _withStaffFollowupTransport(cancel, (
+        request,
+      ) async {
+        void ensureCurrent() {
+          if (!current() ||
+              !_session.isCurrent(lease) ||
+              request.isCancelled) {
+            throw _signedOut;
+          }
+        }
+        ensureCurrent();
+        final response = await _dio.put<ResponseBody>(
+          '${day._proof._path}/${selected._record._recordId}/decision',
+          data: {
+            'expectedRevision': 0,
+            'decision': review.decision.name.toUpperCase(),
+            'reason': review.reason,
+          },
+          cancelToken: request,
+          options: Options(
+            followRedirects: false,
+            responseType: ResponseType.stream,
+            receiveDataWhenStatusError: false,
+            validateStatus: (code) => code == 200,
+            contentType: Headers.jsonContentType,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json',
+              'Cache-Control': 'no-store',
+            },
+          ),
+        );
+        ensureCurrent();
+        final body = response.data;
+        if (body == null || !_staffFollowupPrivateReceipt(response.headers)) {
+          throw _invalid;
+        }
+        final wire = await readBoundedUtf8Body(
+          body.stream,
+          maxBytes: 16 * 1024,
+          ensureCurrent: ensureCurrent,
+          abort: () => request.cancel(),
+        );
+        final length = response.headers.value('content-length');
+        if (length != null &&
+            response.headers.value('content-encoding') == null &&
+            (int.tryParse(length) != utf8.encode(wire).length)) {
+          throw _invalid;
+        }
+        final rows = _parseCorrectionReviewPage('[$wire]', day, null);
+        if (rows.length != 1 || !matches(rows.single)) throw _invalid;
+        return rows.single;
+      });
+      // This read re-proves exact membership, assignment and date both before
+      // and after retrieving the immutable terminal row.
+      final exact = await exactAssignedCorrectionReview(
+        school,
+        assigned,
+        day,
+        receipt,
+        cancel: cancel,
+      );
+      if (!current() || !_session.isCurrent(lease) || !matches(exact)) {
+        throw _invalid;
+      }
+      return exact;
+    } catch (_) {
+      // Once the send might have happened, never retry or claim a result from
+      // response status alone. A separate, explicit GET is the recovery path.
+      throw AttendanceReviewDecisionIssue.unconfirmed;
+    }
+  }
 }
 
 String? _reviewCorrectionPredecessor(String id) {

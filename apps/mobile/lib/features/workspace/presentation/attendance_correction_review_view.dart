@@ -23,17 +23,146 @@ class _AttendanceCorrectionReviewViewState
   AttendanceCorrectionReviewDay? _selected;
   AttendanceCorrectionReviewRow? _selectedRow;
   AttendanceCorrectionReviewRow? _latestRow;
+  AttendanceCorrectionReviewRow? _decisionRow;
+  AttendanceReviewDecision? _decisionChoice;
+  ReviewedAttendanceCorrectionDecision? _reviewed;
+  final _decisionReason = TextEditingController();
+  CancelToken? _decisionCancel;
+  String? _decisionNotice;
+  bool _decisionBusy = false;
+  bool _invalidReason = false;
   bool _invalid = false;
+
+  bool _fenced(AttendanceCorrectionReviewRow row) =>
+      widget.runtime.directory.hasAttemptedCorrectionDecision(row);
+
+  void _beginDecision(
+    AttendanceCorrectionReviewRow row,
+    AttendanceReviewDecision choice,
+  ) {
+    if (!identical(row, _latestRow) ||
+        !row.canReviewDecision ||
+        row.studentName == null ||
+        _fenced(row)) {
+      return;
+    }
+    setState(() {
+      _decisionRow = row;
+      _decisionChoice = choice;
+      _reviewed = null;
+      _invalidReason = false;
+      _decisionReason.clear();
+    });
+  }
+
+  void _reviewDecision() {
+    final row = _decisionRow;
+    final choice = _decisionChoice;
+    if (row == null || choice == null) return;
+    final reviewed = row.reviewDecision(choice, _decisionReason.text);
+    if (reviewed != null) FocusScope.of(context).unfocus();
+    setState(() {
+      _reviewed = reviewed;
+      _invalidReason = reviewed == null;
+    });
+  }
+
+  void _cancelDecision() {
+    if (_decisionBusy) return;
+    setState(() {
+      _decisionRow = null;
+      _decisionChoice = null;
+      _reviewed = null;
+      _invalidReason = false;
+      _decisionReason.clear();
+      _latestRow = null;
+    });
+  }
+
+  Future<void> _confirmDecision() async {
+    final day = _selected;
+    final row = _decisionRow;
+    final review = _reviewed;
+    if (_decisionBusy ||
+        day == null ||
+        row == null ||
+        review == null ||
+        !identical(row, _latestRow) ||
+        _fenced(row)) {
+      return;
+    }
+    final school = widget.school;
+    final assigned = widget.assigned;
+    final runtime = widget.runtime;
+    final cancel = CancelToken();
+    setState(() {
+      _decisionBusy = true;
+      _decisionCancel = cancel;
+      // The directory synchronously claims the exact account-generation fence
+      // before any awaited proof or send.
+    });
+    AttendanceCorrectionReviewRow? result;
+    String notice;
+    try {
+      result = await runtime.directory.decideAssignedCorrection(
+        school,
+        assigned,
+        day,
+        review,
+        cancel: cancel,
+      );
+      notice = 'Recorded decision verified. This is not a current attendance mark.';
+    } on AttendanceReviewDecisionIssue catch (error) {
+      notice = switch (error) {
+        AttendanceReviewDecisionIssue.denied =>
+          'Current review access could not be verified. No decision was sent.',
+        AttendanceReviewDecisionIssue.stale =>
+          'The reviewed request changed. No decision was sent.',
+        AttendanceReviewDecisionIssue.notSent =>
+          'The request could not be reverified. No decision was sent.',
+        AttendanceReviewDecisionIssue.unconfirmed =>
+          'The decision could not be verified. Check the exact record; do not resend.',
+      };
+    } catch (_) {
+      notice = 'The decision could not be verified. Check the exact record; do not resend.';
+    }
+    if (!mounted ||
+        cancel.isCancelled ||
+        !identical(widget.runtime, runtime) ||
+        !identical(widget.school, school) ||
+        !identical(widget.assigned, assigned) ||
+        !identical(_selected, day) ||
+        !identical(_decisionRow, row)) {
+      return;
+    }
+    setState(() {
+      _decisionBusy = false;
+      _decisionCancel = null;
+      _decisionRow = null;
+      _decisionChoice = null;
+      _reviewed = null;
+      _decisionReason.clear();
+      _latestRow = result;
+      _decisionNotice = notice;
+    });
+  }
+
 
   void _returnToRecords() {
     setState(() {
       _selectedRow = null;
       _latestRow = null;
+      _decisionNotice = null;
     });
   }
 
   bool _returnToDayInput() {
     if (_selected == null) return false;
+    if (_decisionBusy) return true;
+    if (_decisionRow != null) {
+      _cancelDecision();
+      return true;
+    }
     if (_selectedRow != null) {
       _returnToRecords();
       return true;
@@ -62,6 +191,8 @@ class _AttendanceCorrectionReviewViewState
 
   @override
   void dispose() {
+    _decisionCancel?.cancel();
+    _decisionReason.dispose();
     _date.dispose();
     super.dispose();
   }
@@ -115,6 +246,76 @@ class _AttendanceCorrectionReviewViewState
 
     final selected = _selectedRow;
     if (selected != null) {
+      final notice = _decisionNotice;
+      if (notice != null) {
+        return _List(
+          count: 3,
+          item: (_, index) => switch (index) {
+            0 => Semantics(liveRegion: true, child: Text(notice)),
+            1 => OutlinedButton(
+              onPressed: () => setState(() => _decisionNotice = null),
+              child: const Text('Check exact correction'),
+            ),
+            _ => TextButton(
+              onPressed: _returnToRecords,
+              child: const Text('Back to correction records'),
+            ),
+          },
+        );
+      }
+      final decisionRow = _decisionRow;
+      final choice = _decisionChoice;
+      if (decisionRow != null && choice != null) {
+        final decision = choice == AttendanceReviewDecision.approve
+            ? 'Approve'
+            : 'Reject';
+        final reviewed = _reviewed;
+        final date = MaterialLocalizations.of(context).formatFullDate(day.date);
+        final details = <Widget>[
+          _Heading('Review attendance decision', '$scope\n$date · School date'),
+          Text(decisionRow.studentName ?? 'Student name unavailable'),
+          Text('Recorded at request: ${decisionRow.original.label}'),
+          Text('Requested change: ${decisionRow.requested.label}'),
+          Text('Request reason: ${decisionRow.reason}'),
+          Text('Proposed decision: $decision'),
+          const Text(
+            'An approved decision may change the recorded mark. A rejection does not change it.',
+          ),
+          if (reviewed == null) ...[
+            TextField(
+              controller: _decisionReason,
+              maxLength: 400,
+              decoration: InputDecoration(
+                labelText: 'Decision reason',
+                errorText: _invalidReason ? 'Enter a valid reason.' : null,
+              ),
+              minLines: 1,
+              maxLines: 3,
+            ),
+            OutlinedButton(
+              onPressed: _reviewDecision,
+              child: const Text('Review decision'),
+            ),
+          ] else ...[
+            Text('Decision reason: ${reviewed.reason}'),
+            if (_decisionBusy)
+              const _Busy()
+            else
+              FilledButton(
+                onPressed: _confirmDecision,
+                child: const Text('Confirm decision'),
+              ),
+          ],
+          TextButton(
+            onPressed: _decisionBusy ? null : _cancelDecision,
+            child: const Text('Cancel decision'),
+          ),
+        ];
+        return _List(
+          count: details.length,
+          item: (_, index) => details[index],
+        );
+      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -171,8 +372,30 @@ class _AttendanceCorrectionReviewViewState
                         : 'The server does not currently list this request as eligible for your review.',
                   ),
                   const Text(
-                    'Read only. This is not a current official attendance mark or a decision.',
+                    'This recorded correction is not the current official attendance mark.',
                   ),
+                  if (row.canReviewDecision &&
+                      row.studentName != null &&
+                      !_fenced(row)) ...[
+                    OutlinedButton(
+                      onPressed: () => _beginDecision(
+                        row,
+                        AttendanceReviewDecision.approve,
+                      ),
+                      child: const Text('Review approval'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _beginDecision(
+                        row,
+                        AttendanceReviewDecision.reject,
+                      ),
+                      child: const Text('Review rejection'),
+                    ),
+                  ],
+                  if (_fenced(row))
+                    const Text(
+                      'A decision was attempted in this account session. Review the recorded result; do not resend.',
+                    ),
                   OutlinedButton(
                     onPressed: refresh,
                     child: const Text('Refresh exact correction'),
@@ -273,6 +496,7 @@ class _AttendanceCorrectionReviewViewState
                               onPressed: () => setState(() {
                                 _selectedRow = row;
                                 _latestRow = null;
+                                _decisionNotice = null;
                               }),
                               child: const Text('Open exact correction'),
                             ),

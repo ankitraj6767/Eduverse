@@ -156,6 +156,18 @@ void main() {
     () {
       expect(validAttendanceCorrectionReason(_reason), isTrue);
       expect(validAttendanceCorrectionReason(' '), isFalse);
+      expect(
+        validAttendanceCorrectionReason('reason ${String.fromCharCode(0xd800)}'),
+        isFalse,
+      );
+      expect(
+        validAttendanceCorrectionReason('reason ${String.fromCharCode(0xdc00)}'),
+        isFalse,
+      );
+      expect(
+        validAttendanceCorrectionReason('reason ${String.fromCharCode(0x1f600)}'),
+        isTrue,
+      );
       expect(validAttendanceCorrectionReason('a' * 401), isFalse);
       expect(validAttendanceCorrectionReason('x\nline'), isFalse);
       expect(validAttendanceCorrectionReason('redacted\u202Etext'), isFalse);
