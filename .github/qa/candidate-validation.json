@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "9d0b0e437fa4fae5fbdedde8b4c718a157d65415",
-  "candidate": "3cdb53fa43fffa46715d414f9455451582ac8e0f",
-  "tree": "b9a6b126622cba5b5018d29973e8ca0dbc650c0f",
+  "base": "14d8119bff5a8d159b9c9cf90995d401e0fb3c83",
+  "candidate": "667e0e2bde188c3feaba553380141b6cb934e583",
+  "tree": "4da3ccbe163594147c06ecaf9742f5efcbdfee8c",
   "paths": [
     "apps/mobile/lib/features/workspace/data/admissions_cases.dart",
     "apps/mobile/lib/features/workspace/data/staff_admission_pipelines.dart",
