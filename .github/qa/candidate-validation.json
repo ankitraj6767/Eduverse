@@ -1,17 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "40843f29ae514d017cfc948918bea99b5ca09d8f",
-  "candidate": "f14af6a611fb5244d0ce236aaa061d6c621e2f23",
-  "tree": "634d2d37145e13d230f863f1b617b2e0dfcfb3db",
+  "lane": "flutter",
+  "base": "366d343a386db88faac39a809b530944fc340de5",
+  "candidate": "190609492c3f7f1917c5bf5b5fd743dfb7723d94",
+  "tree": "7fb8e90e3ebeec161f4866adcebf8af852add317",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Curriculum.java",
-    "apps/api/src/main/java/com/eduverse/ExamCalendars.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedAcademicTermCatalogueCopies.java",
-    "apps/api/src/test/java/com/eduverse/CustomPageFoundationTest.java",
-    "apps/api/src/test/java/com/eduverse/ExamStateLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicTermCatalogueCopyTest.java",
-    "contracts/openapi/reviewed-academic-term-catalogue-plan.yaml",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/workspace/data/staff_admission_pipelines.dart",
+    "apps/mobile/lib/features/workspace/data/staff_exam_schedule.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_admission_pipelines_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_exam_schedule_view.dart",
+    "apps/mobile/test/staff_admission_pipelines_test.dart",
+    "apps/mobile/test/staff_exam_schedule_test.dart"
   ]
 }
