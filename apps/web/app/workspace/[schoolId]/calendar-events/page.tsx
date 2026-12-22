@@ -5,6 +5,8 @@ import { academicView, signedSchool } from '../../../../lib/academic-view';
 import { getEventCapacityCapability } from '../../../../lib/event-capacity-api';
 import { EVENT_CAPACITY_GRANTS, eventCapacityGrants, eventCapacityPath } from '../../../../lib/event-capacity-contracts';
 import { ApiError } from '../../../../lib/api';
+import { sessionToken } from '../../../../lib/auth';
+import { calendarReplacementEnabled, currentCalendarManager } from '../../../../lib/reviewed-calendar-replacement-api';
 import { calendarEvents, IncompleteCalendarEventPage } from '../../../../lib/calendar-event-api';
 import { CALENDAR_EVENT_PAGE, CALENDAR_MANAGE, CALENDAR_READ, calendarAudience, calendarDay, calendarEventPublicationUrl, calendarEventUrl, calendarWindowSchema, defaultCalendarWindow } from '../../../../lib/calendar-event-contracts';
 import { staffCalendarMonth, staffCalendarMonthUrl } from '../../../../lib/staff-calendar-month';
@@ -45,6 +47,15 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
       Object.values(eventCapacityGrants(school.permissions, caps)).some(Boolean)).catch(() => false);
   const visible = rows?.slice(0, CALENDAR_EVENT_PAGE) ?? [];
   const last = visible.at(-1);
+  // The list exposes only a known-event review link, not an eligibility
+  // decision; native review needs the administrator's explicit target dates.
+  const mayReviewReplacement=(event:typeof visible[number])=>event.kind==='EVENT'&&event.classId!==null&&
+    ((event.state==='DRAFT'&&event.revision===0)||(event.state==='CANCELLED'&&event.revision===1));
+  let replacementLinks=false;
+  if(canManage&&calendarReplacementEnabled()&&visible.some(mayReviewReplacement)){
+    const current=await currentCalendarManager(token,school.id).catch(()=>null);
+    replacementLinks=!!current&&current.slug===school.slug&&await sessionToken()===token;
+  }
   const base = calendarEventUrl(school.id);
   const pageUrl = (after?: string) => month && parsed.success
     ? staffCalendarMonthUrl(base, month.month, after)
@@ -106,6 +117,10 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
           <p><a className="button secondary" href={eventCapacityPath(school.id, event.id) + '?' + new URLSearchParams({
             calendarFrom: view.from, calendarTo: view.to, ...(view.after ? { calendarAfter: view.after } : {}),
           })}>Seat capacity for {event.title}</a></p>}
+        {replacementLinks&&mayReviewReplacement(event)&&
+          <p><Link className="button secondary" href={base+'/'+event.id+'/replace'} prefetch={false}>
+            {event.state==='DRAFT'?'Review draft date replacement':'Check recorded draft replacement'}
+          </Link></p>}
         {canManage && <CalendarStateForm schoolId={school.id} event={event} view={view} />}
       </li>)}</ul> : <p className="hint">No calendar records overlap these dates.</p>}
       {(view.after || (last && rows.length > CALENDAR_EVENT_PAGE)) && <nav className="pagination" aria-label="Calendar event pages">
