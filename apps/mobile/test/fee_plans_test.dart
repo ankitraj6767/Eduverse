@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show Size;
 
 import 'package:dio/dio.dart';
@@ -44,6 +46,37 @@ Map<String, Object?> _plan(int index) => {
   'published': index > 1,
   'revision': index > 1 ? 1 : 0,
 };
+
+class _PublicationAdapter extends DirectoryAdapter {
+  _PublicationAdapter() : super((_) => (404, null));
+  Map<String, Object?> plan = _plan(1);
+  List<Map<String, Object?>> lines = [_line];
+  bool manage = true, lose = false, mutateReceipt = false;
+  final writes = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data, Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody response(Object? body, [int status = 200]) => ResponseBody.fromString(jsonEncode(body), status,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    Map<String, Object?> detail() => {
+      'plan': plan, 'lines': lines, 'totalMinor': lines.fold<int>(0, (sum, line) => sum + (line['amountMinor']! as int)),
+    };
+    if (request.path == _memberships) return response([manage ? _feeManage : _feeRead]);
+    if (request.path == _path) return response([plan]);
+    if (request.path == _planPath) return response(detail());
+    if (request.path == '$_planPath/publication' && request.method == 'PUT') {
+      writes.add(request);
+      final body = request.data as Map<String, Object?>;
+      expect(body['expectedRevision'], plan['revision']);
+      plan = {...plan, 'published': body['published'], 'revision': (plan['revision']! as int) + 1};
+      if (lose) return response(null, 503);
+      if (mutateReceipt) return response({...detail(), 'totalMinor': 102});
+      return response(detail());
+    }
+    return response(null, 404);
+  }
+}
 
 void main() {
   late WorkspaceSession session;
@@ -94,6 +127,102 @@ void main() {
     await tester.tap(entry);
     await tester.pumpAndSettle();
   }
+
+  test('exact publication and closure keep plan content unchanged, stale held review cannot send', () async {
+    final adapter = _PublicationAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_feeManage);
+    Future<FeePlanDetails> selected() async => directory.readFeePlan(manager, (await directory.feePlans(manager)).plans.single.link);
+    final basis = await selected();
+    final review = await directory.prepareFeePublication(manager, basis, cancel: CancelToken());
+    final held = await directory.prepareFeePublication(manager, basis, cancel: CancelToken());
+    expect(review.targetPublished, isTrue);
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.recorded);
+    expect(await directory.confirmFeePublication(manager, held, cancel: CancelToken()), FeePublicationOutcome.notSent);
+    final closure = await directory.prepareFeePublication(manager, await selected(), cancel: CancelToken());
+    expect(closure.targetPublished, isFalse);
+    expect(await directory.confirmFeePublication(manager, closure, cancel: CancelToken()), FeePublicationOutcome.recorded);
+    expect(adapter.writes.map((r) => r.data), [
+      {'published': true, 'expectedRevision': 0}, {'published': false, 'expectedRevision': 1},
+    ]);
+    expect((await selected()).formattedTotal, 'INR 1.01');
+  });
+
+  test('read-only grant, stale money or revoked manage prevent dispatch', () async {
+    final adapter = _PublicationAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_feeManage);
+    final basis = await directory.readFeePlan(manager, (await directory.feePlans(manager)).plans.single.link);
+    expect(directory.canReviewFeePublication(school, basis), isFalse);
+    final review = await directory.prepareFeePublication(manager, basis, cancel: CancelToken());
+    adapter.lines = [{..._line, 'amountMinor': 102}];
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.notSent);
+    adapter.lines = [_line];
+    adapter.manage = false;
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.notSent);
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('lost or contradictory receipt is uncertain; exact GET only can observe next revision without later evidence', () async {
+    final adapter = _PublicationAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_feeManage);
+    Future<FeePlanDetails> selected() async => directory.readFeePlan(manager, (await directory.feePlans(manager)).plans.single.link);
+    final review = await directory.prepareFeePublication(manager, await selected(), cancel: CancelToken());
+    adapter.mutateReceipt = true;
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    expect(directory.canReviewFeePublication(manager, await selected()), isFalse);
+    expect(await directory.checkFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.observed);
+    final next = await directory.prepareFeePublication(manager, await selected(), cancel: CancelToken());
+    adapter.lose = true;
+    expect(await directory.confirmFeePublication(manager, next, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(await directory.checkFeePublication(manager, next, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    expect(directory.canReviewFeePublication(manager, await selected()), isFalse);
+    expect(adapter.writes, hasLength(2));
+  });
+
+  test('later observed revision never clears uncertainty on regressed exact next revision', () async {
+    final adapter = _PublicationAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_feeManage);
+    Future<FeePlanDetails> selected() async => directory.readFeePlan(manager, (await directory.feePlans(manager)).plans.single.link);
+    final review = await directory.prepareFeePublication(manager, await selected(), cancel: CancelToken());
+    adapter.lose = true;
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    adapter.plan = {...adapter.plan, 'revision': 2};
+    expect(await directory.checkFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    adapter.plan = {...adapter.plan, 'revision': 1};
+    expect(await directory.checkFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.uncertain);
+    expect(directory.canReviewFeePublication(manager, await selected()), isFalse);
+    expect(await directory.confirmFeePublication(manager, review, cancel: CancelToken()), FeePublicationOutcome.notSent);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  testWidgets('manager reviews exact unchanged fee plan before publishing', (tester) async {
+    final adapter = _PublicationAdapter();
+    await openPlans(tester, adapter);
+    await tester.tap(find.text('School tuition plan 1'));
+    await tester.pumpAndSettle();
+    final review = find.text('Review exact fee plan publication change').hitTestable();
+    await tester.scrollUntilVisible(review, 100, maxScrolls: 30);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    expect(find.text('Requested status: Published'), findsOneWidget);
+    expect(find.text('Unchanged planned total: INR 1.01'), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+    final confirm = find.text('Confirm exact fee plan publication change').hitTestable();
+    await tester.scrollUntilVisible(confirm, 100, maxScrolls: 30);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('matching read-back were verified'), findsOneWidget);
+    expect(adapter.writes, hasLength(1));
+  });
 
   test('formats exact integer minor units with server-declared scales', () {
     expect(FeeCurrency.tryParse('INR', 2)!.formatMinor(1), 'INR 0.01');
