@@ -74,8 +74,11 @@ class CurriculumService {
             """).param("school",school).param("year",year).query(AcademicTerm.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AcademicTerm term(String actor,UUID school,UUID year,NewTerm body) {
+        loadYear(actor,school,year,"academics.manage");
+        // Common gate also serializes complete reviewed next-year term plans.
+        AcademicCatalogueLock.writer(db,school);
         var window=loadYear(actor,school,year,"academics.manage");
         if (body.startsOn().isBefore(window.startsOn()) || body.endsOn().isAfter(window.endsOn())
             || body.endsOn().isBefore(body.startsOn())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -86,6 +89,8 @@ class CurriculumService {
             """).param("school",school).param("year",year).param("id",result.id()).param("label",result.label())
             .param("start",result.startsOn()).param("end",result.endsOn()).update();
         audit(actor,school,year,result.id(),"academic.term.created");
+        var current=loadYear(actor,school,year,"academics.manage");
+        if(!window.equals(current))throw new ResponseStatusException(HttpStatus.CONFLICT);
         return result;
     }
 

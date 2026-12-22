@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -15,7 +16,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -38,6 +41,12 @@ class ExamCalendars {
         return exams.list(SchoolDirectory.subject(jwt),school,limit,after);
     }
 
+    @GetMapping("/exam-sessions/{id}")
+    ResponseEntity<ExamSession> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(exams.read(SchoolDirectory.subject(jwt),school,id));
+    }
+
     @PostMapping("/exam-sessions")
     @ResponseStatus(HttpStatus.CREATED)
     ExamSession create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewExam body) {
@@ -45,9 +54,9 @@ class ExamCalendars {
     }
 
     @PutMapping("/exam-sessions/{id}/state")
-    ExamSession change(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+    ResponseEntity<ExamSession> change(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
             @Valid @RequestBody ExamState body) {
-        return exams.change(SchoolDirectory.subject(jwt),school,id,body);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(exams.change(SchoolDirectory.subject(jwt),school,id,body));
     }
 
     @GetMapping("/my-exams")
@@ -96,6 +105,14 @@ class ExamCalendarService {
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query.query(ExamCalendarService::map).list();
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    ExamSession read(String actor,UUID school,UUID id) {
+        access(actor,school,false);
+        var exact=find(school,id);
+        authorize(actor,school,false);
+        return exact;
     }
 
     @Transactional
@@ -156,20 +173,45 @@ class ExamCalendarService {
         return new PreparedExam(start,end,room,canonical);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamSession change(String actor,UUID school,UUID id,ExamState body) {
         access(actor,school,true);
         var existing=find(school,id);
         if(existing.state().equals("CANCELLED")) throw new ResponseStatusException(HttpStatus.CONFLICT);
-        if(body.state().equals("PUBLISHED")&&SchoolCalendarService.closed(db,school,existing.yearId(),existing.classId(),existing.examOn()))
-            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks exam publication");
+        // Publication may wait on the existing shared calendar policy lock.
+        // Only the same current exams.manage authority can perform the CAS.
+        requirePublicationOpen(actor,school,existing,body.state());
         int count=db.sql("""
             update exam_session set state=:state,revision=revision+1
             where school_id=:school and id=:id and state<>'CANCELLED' and revision=:expected
             """).param("school",school).param("id",id).param("state",body.state()).param("expected",body.expectedRevision()).update();
+        authorize(actor,school,true);
         if(count==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        requirePublicationOpen(actor,school,existing,body.state());
         audit(actor,school,id,"exams.session."+body.state().toLowerCase(Locale.ROOT));
-        return find(school,id);
+        var current=find(school,id);
+        if(!sameExamScope(existing,current)||current.revision()!=body.expectedRevision()+1||!current.state().equals(body.state()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        // The audit can wait separately. Recheck the unchanged publish-only
+        // closure rule and current permission before committing state + audit.
+        requirePublicationOpen(actor,school,current,body.state());
+        return current;
+    }
+
+    private void requirePublicationOpen(String actor,UUID school,ExamSession exact,String state){
+        boolean closed=state.equals("PUBLISHED")&&SchoolCalendarService.closed(db,school,exact.yearId(),exact.classId(),exact.examOn());
+        // The closure predicate may wait. Never disclose it to a caller
+        // whose exact current management authority has since been lost.
+        authorize(actor,school,true);
+        if(closed)
+            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks exam publication");
+    }
+
+    private static boolean sameExamScope(ExamSession before,ExamSession after){
+        return before.id().equals(after.id())&&before.yearId().equals(after.yearId())&&before.termId().equals(after.termId())&&
+            before.classId().equals(after.classId())&&before.subjectId().equals(after.subjectId())&&before.title().equals(after.title())&&
+            before.examOn().equals(after.examOn())&&before.startsAt().equals(after.startsAt())&&before.endsAt().equals(after.endsAt())&&
+            java.util.Objects.equals(before.room(),after.room());
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

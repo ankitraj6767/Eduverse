@@ -1,0 +1,109 @@
+openapi: 3.1.0
+info:
+  title: Reviewed explicit next-year term plan
+  version: 1.0.0
+description: |
+  Default-off eduverse.academic-rollover.term-catalogue-plan-enabled. Requires current
+  academic_rollover module, preview, academics.read and academics.manage. No new grants,
+  deployment settings, migration or independent cohort approval. Every target date is
+  supplied by the administrator for an exact known source term. No automatic date shift,
+  inferred coverage, classes, new subjects or schedules. Target is empty, future,
+  immediate next year. Inclusive proposed target windows must be within target-year
+  bounds and nonoverlapping; gaps are allowed. The ordinary term API retains its existing
+  date and overlap semantics. Quiesce all old term writers that lack the common catalogue
+  gate before enabling; never downgrade to them while enabled. All writes are atomic.
+  Review is read-only despite POST. Confirm once; uncertainty means exact GET receipt only,
+  never automatically retry. Receipt proves the original stored rows, not current completeness.
+  No deletion, automatic reversal, staff, learner, grades or enrollment changes.
+paths:
+  /api/v1/schools/{school}/academic-years/{source}/term-catalogue-plan/{target}/options:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: source, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: target, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      responses:
+        '200': {description: Complete exact source IDs/labels/dates, source and target years and school-local day/zone, no inferred target dates}
+        '403': {description: Current authority unavailable}
+        '404': {description: Feature or scope unavailable}
+        '409': {description: No fresh plan; exact historical GET recovery only}
+        '422': {description: Exact catalogue exceeds bound}
+  /api/v1/schools/{school}/academic-years/{source}/term-catalogue-plan/{target}/review:
+    parameters: &scope
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: source, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: target, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [terms]
+              properties:
+                terms: {$ref: '#/components/schemas/Plan'}
+      responses:
+        '200': {description: Exact actor-bound review with school day and timezone; no writes}
+        '400': {description: Incomplete or invalid explicit dates or scope}
+        '403': {description: Current grants or module unavailable}
+        '404': {description: Feature or exact scope unavailable}
+        '409': {description: Target not empty or not future immediate next year}
+        '422': {description: Complete catalogue exceeds bound}
+  /api/v1/schools/{school}/academic-years/{source}/term-catalogue-plan/{target}/confirm:
+    parameters: *scope
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewedSchoolDay, reviewedTimezone, expectedFingerprint, operationId, terms]
+              properties:
+                reviewedSchoolDay: {type: string, format: date}
+                reviewedTimezone: {type: string, maxLength: 100}
+                expectedFingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+                operationId: {type: string, format: uuid}
+                terms: {$ref: '#/components/schemas/Plan'}
+      responses:
+        '201': {description: One atomic explicit term plan recorded}
+        '200': {description: Exact historical replay; no new writes}
+        '400': {description: Malformed body}
+        '403': {description: Current grants or module unavailable}
+        '404': {description: Exact scope or receipt unavailable}
+        '409': {description: Exact reviewed day, zone, source, target or plan changed}
+        '422': {description: Complete catalogue exceeds bound}
+  /api/v1/schools/{school}/academic-years/{source}/term-catalogue-plan/{target}/receipts/{operation}:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: source, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: target, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: operation, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      parameters:
+        - {name: reviewedSchoolDay, in: query, required: true, schema: {type: string, format: date}}
+        - {name: reviewedTimezone, in: query, required: true, schema: {type: string, maxLength: 100}}
+        - {name: expectedFingerprint, in: query, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      responses:
+        '200': {description: Current-authority exact historical receipt with source and target dates, generated IDs; no writes}
+        '403': {description: Current authority unavailable}
+        '404': {description: Exact historical receipt not verifiable, outcome unknown}
+        '409': {description: Current observation changed}
+        '422': {description: Complete catalogue exceeds bound}
+components:
+  schemas:
+    Plan:
+      type: array
+      minItems: 1
+      maxItems: 100
+      items:
+        type: object
+        additionalProperties: false
+        required: [sourceTermId, startsOn, endsOn]
+        properties:
+          sourceTermId: {type: string, format: uuid}
+          startsOn: {type: string, format: date}
+          endsOn: {type: string, format: date}

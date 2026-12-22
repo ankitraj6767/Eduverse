@@ -20,7 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @Import(CustomPageFoundationTest.ClaimsOnly.class)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class CustomPageFoundationTest {
-    private static final UUID A=id(1),B=id(2);
+    // School IDs are globally unique across the full integration suite.
+    // Reuse only the draft/publication fixture IDs within tenant scope.
+    private static final UUID A=UUID.randomUUID(),B=UUID.randomUUID();
     private static final String AUTHOR="synthetic-custom-page-author",REVIEWER="synthetic-custom-page-reviewer",
         PEER_AUTHOR="synthetic-custom-page-peer-author",PEER_REVIEWER="synthetic-custom-page-peer-reviewer";
     private static final String DRAFT="school_custom_page_draft",PUBLICATION="school_custom_page_publication";
@@ -159,7 +161,7 @@ class CustomPageFoundationTest {
     }
     private static void seed(Connection db,UUID school,String author,String reviewer)throws Exception{
         execute(db,"insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values (?,?,'Synthetic custom page school','#164E63','UTC','en-IN',false)",
-            school,"synthetic-custom-page-"+school.toString().substring(34));
+            school,"synthetic-cpf-"+school);
         execute(db,"insert into school_membership(school_id,subject) values (?,?),(?,?)",school,author,school,reviewer);
     }
     private static void draft(Connection db,UUID school,String key,long revision,Long prior,UUID id,String author,String doc)throws Exception{
