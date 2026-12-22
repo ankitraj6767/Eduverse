@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "lane": "api",
+  "base": "444f381793e4ebb291b12f033aedd250d60ec7e3",
+  "candidate": "b79ed437349f2765ce80f9f013112818a851f532",
+  "tree": "a499aa631dac9ae406eb32eb51ed7fd700edba3e",
+  "paths": [
+    "apps/api/src/main/java/com/eduverse/AcademicRolloverApplyFingerprint.java",
+    "apps/api/src/main/java/com/eduverse/ClassStaff.java",
+    "apps/api/src/main/java/com/eduverse/EnrollmentCutoverLock.java",
+    "apps/api/src/main/java/com/eduverse/SchoolAcademicRolloverReview.java",
+    "apps/api/src/main/java/com/eduverse/SchoolCampusAccess.java",
+    "apps/api/src/main/java/com/eduverse/SchoolDirectory.java",
+    "apps/api/src/main/java/com/eduverse/StudentRecords.java",
+    "apps/api/src/main/java/com/eduverse/TransportSupervisors.java",
+    "apps/api/src/test/java/com/eduverse/AcademicRolloverApplyFingerprintTest.java",
+    "apps/api/src/test/java/com/eduverse/CampusAccessTest.java",
+    "apps/api/src/test/java/com/eduverse/ClassStaffInspectionTest.java",
+    "apps/api/src/test/java/com/eduverse/EnrollmentCutoverLockPostgresTest.java",
+    "apps/api/src/test/java/com/eduverse/SchoolAcademicRolloverPreviewTest.java",
+    "apps/api/src/test/java/com/eduverse/SchoolDirectoryTest.java",
+    "apps/api/src/test/java/com/eduverse/TransportSupervisorGrantRaceTest.java",
+    "contracts/openapi/academic-rollover-preview.yaml",
+    "contracts/openapi/campus-access.yaml",
+    "contracts/openapi/school-directory.yaml"
+  ]
+}
