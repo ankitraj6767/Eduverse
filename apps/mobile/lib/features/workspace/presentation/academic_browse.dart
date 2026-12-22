@@ -37,11 +37,13 @@ class _SchoolTools extends StatelessWidget {
     required this.exactAssignedCampus,
     required this.exactCampusGrantReceipt,
     required this.exactTransportIssueReceipt,
+    required this.reviewedTransportIssue,
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
     required this.schoolModuleOverview,
     required this.schoolRoleCapabilities,
+    required this.schoolRoleDefinitions,
     required this.workspaceQuickLinkConfiguration,
     required this.hostel,
     required this.conferences,
@@ -109,11 +111,13 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback exactAssignedCampus;
   final VoidCallback exactCampusGrantReceipt;
   final VoidCallback exactTransportIssueReceipt;
+  final VoidCallback reviewedTransportIssue;
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback schoolModuleOverview;
   final VoidCallback schoolRoleCapabilities;
+  final VoidCallback schoolRoleDefinitions;
   final VoidCallback workspaceQuickLinkConfiguration;
   final VoidCallback hostel;
   final VoidCallback conferences;
@@ -244,6 +248,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read the default or saved setting for this school.',
           allowed: true,
           open: schoolModuleOverview,
+        ),
+      if (school.canReadSchoolRoleCapabilities)
+        _tool(
+          icon: Icons.admin_panel_settings_outlined,
+          label: 'School role definitions',
+          description: 'Read stored role permissions without viewing or changing assignments.',
+          allowed: true,
+          open: schoolRoleDefinitions,
         ),
       if (school.canReadSchoolRoleCapabilities)
         _tool(
@@ -673,6 +685,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check one campus reference provided by your school.',
           allowed: true,
           open: exactAssignedCampus,
+        ),
+      if (school.canReviewTransportIssue)
+        _tool(
+          icon: Icons.admin_panel_settings_outlined,
+          label: 'Review route supervisor issuance',
+          description: 'Explicitly review and confirm a known account for one published route.',
+          allowed: true,
+          open: reviewedTransportIssue,
         ),
       if (school.canReadTransportIssueReceipt)
         _tool(

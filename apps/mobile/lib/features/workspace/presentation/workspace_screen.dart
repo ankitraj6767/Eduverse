@@ -41,6 +41,7 @@ part 'staff_school_notice_draft_view.dart';
 part 'private_academic_programs_draft_view.dart';
 part 'school_module_overview_view.dart';
 part 'school_role_capabilities_view.dart';
+part 'school_role_definitions_view.dart';
 part 'assigned_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
@@ -96,6 +97,7 @@ part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
 part 'transport_issue_receipt_view.dart';
+part 'reviewed_transport_issue_view.dart';
 part 'assigned_trip_closure_view.dart';
 part 'campus_catalogue_view.dart';
 part 'member_transport_trips_view.dart';
@@ -123,6 +125,7 @@ part 'operational_checklists_view.dart';
 part 'operational_template_order_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
+part 'reviewed_learner_rollover_apply_view.dart';
 part 'curriculum_objectives_view.dart';
 part 'subject_groups_view.dart';
 part 'subject_group_order_view.dart';
@@ -185,11 +188,13 @@ enum _WorkspaceArea {
   exactAssignedCampus,
   exactCampusGrantReceipt,
   exactTransportIssueReceipt,
+  reviewedTransportIssue,
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
   schoolModuleOverview,
   schoolRoleCapabilities,
+  schoolRoleDefinitions,
   workspaceQuickLinkConfiguration,
   hostel,
   conferences,
@@ -935,6 +940,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.reviewedTransportIssue =>
+                  _ReviewedTransportIssueView(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.exactTransportIssueReceipt =>
                   _ExactTransportIssueReceiptView(
                     key: ValueKey(('transport-issue-receipt', school.id)),
@@ -978,6 +989,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                 _WorkspaceArea.schoolModuleOverview =>
                   _SchoolModuleOverviewView(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
+                _WorkspaceArea.schoolRoleDefinitions =>
+                  _SchoolRoleDefinitionsView(
                     key: ObjectKey(school),
                     school: school,
                     runtime: widget.runtime,
@@ -1320,6 +1337,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       );
                     }
                   },
+                  schoolRoleDefinitions: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadSchoolRoleCapabilities &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(
+                        () => _area = _WorkspaceArea.schoolRoleDefinitions,
+                      );
+                    }
+                  },
                   schoolRoleCapabilities: () {
                     if (identical(_school, school) &&
                         _area == null &&
@@ -1358,6 +1387,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.exactAssignedCampus),
                   exactCampusGrantReceipt: () => setState(
                     () => _area = _WorkspaceArea.exactCampusGrantReceipt,
+                  ),
+                  reviewedTransportIssue: () => setState(
+                    () => _area = _WorkspaceArea.reviewedTransportIssue,
                   ),
                   exactTransportIssueReceipt: () => setState(
                     () => _area = _WorkspaceArea.exactTransportIssueReceipt,

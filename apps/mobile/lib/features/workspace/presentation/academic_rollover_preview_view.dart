@@ -28,6 +28,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   RolloverSelection? _selection;
   ReviewedLearnerRollover? _reviewedLearner;
   RolloverSelection? _singleReadyReview;
+  RolloverSelection? _applyReadySelection;
 
   @override
   void initState() {
@@ -36,7 +37,9 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   }
 
   bool _back() {
-    if (_singleReadyReview != null) {
+    if (_applyReadySelection != null) {
+      setState(() => _applyReadySelection = null);
+    } else if (_singleReadyReview != null) {
       setState(() => _singleReadyReview = null);
     } else if (_reviewedLearner != null) {
       setState(() => _reviewedLearner = null);
@@ -64,10 +67,17 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
     _sourceYear = null;
     _reviewedLearner = null;
     _singleReadyReview = null;
+    _applyReadySelection = null;
   });
 
   @override
   Widget build(BuildContext context) {
+    if (_applyReadySelection case final selected?) {
+      return _ReviewedLearnerRolloverApplyView(
+        school: widget.school, runtime: widget.runtime,
+        placement: widget.knownPlacement!, selection: selected, close: _back,
+      );
+    }
     if (_singleReadyReview case final selected?) {
       return _readyLearnerReview(selected, widget.knownPlacement!);
     }
@@ -84,7 +94,8 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
       final source = _sourceClass!;
       final selection = RolloverSelection.review(source, target);
       return _List(
-        count: widget.knownPlacement == null ? 5 : 6,
+        count: widget.knownPlacement == null ? 5 :
+            widget.school.canApplyReviewedLearnerRollover ? 7 : 6,
         item: (context, index) => switch (index) {
           0 => _Heading('Review preview selection', widget.school.displayName),
           1 => _RolloverClassLabel(source, descriptor: 'Source class'),
@@ -105,11 +116,17 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
                   : 'Review this rollover context',
             ),
           ),
-          _ => OutlinedButton(
+          5 => OutlinedButton(
             onPressed: selection == null
                 ? null
                 : () => setState(() => _singleReadyReview = selection),
             child: const Text('Read exact single-learner review'),
+          ),
+          _ => OutlinedButton(
+            onPressed: selection == null
+                ? null
+                : () => setState(() => _applyReadySelection = selection),
+            child: const Text('Review exact single-learner apply'),
           ),
         },
       );
