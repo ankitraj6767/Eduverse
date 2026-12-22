@@ -1,0 +1,105 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact academic year configuration comparison
+  version: 0.1.0
+  description: Compare existing classes, subjects and terms in two distinct known years of one school.
+    Requires academics.read and academics.manage. This is read-only configuration evidence, not
+    a rollover policy, enrollment approval, copy, calendar shift, or readiness/eligibility assertion.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/academic-years/{source}/configuration-comparison:
+    get:
+      operationId: compareExactAcademicYearConfiguration
+      description: Takes one bounded database statement snapshot. Class identity is exact label and section;
+        subject identity is exact code; term identity is exact label. DIFFERENT compares existing labels/dates
+        without recommending changes. No learner, staff, fee, result, or allocation data. No pagination or
+        partial result. Exactly one targetYearId and no other query parameters.
+      parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: source, required: true, schema: {type: string, format: uuid}}
+      - {in: query, name: targetYearId, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Private complete comparison of up to 400 classes, 400 subjects and 100 terms per year.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comparison'
+        '400':
+          description: Malformed, duplicate or unexpected fields, or same source and target year.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Current exact school authority absent.
+        '404':
+          description: A requested year is absent from the exact school.
+        '422':
+          description: At least one exact year/kind exceeds its limit; no partial comparison.
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Year:
+      type: object
+      additionalProperties: false
+      required: [id, label, startsOn, endsOn]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string, maxLength: 100}
+        startsOn: {type: string, format: date}
+        endsOn: {type: string, format: date}
+    Class:
+      type: object
+      additionalProperties: false
+      required: [label, section, status]
+      properties:
+        label: {type: string, maxLength: 100}
+        section: {type: string, maxLength: 80}
+        status: {type: string, enum: [MATCHED, SOURCE_ONLY, TARGET_ONLY]}
+    Subject:
+      type: object
+      additionalProperties: false
+      required: [code, status]
+      properties:
+        code: {type: string, maxLength: 24}
+        sourceLabel: {type: [string, 'null'], maxLength: 100}
+        targetLabel: {type: [string, 'null'], maxLength: 100}
+        status: {type: string, enum: [MATCHED, SOURCE_ONLY, TARGET_ONLY, DIFFERENT]}
+    Term:
+      type: object
+      additionalProperties: false
+      required: [label, status]
+      properties:
+        label: {type: string, maxLength: 100}
+        sourceStartsOn: {type: [string, 'null'], format: date}
+        sourceEndsOn: {type: [string, 'null'], format: date}
+        targetStartsOn: {type: [string, 'null'], format: date}
+        targetEndsOn: {type: [string, 'null'], format: date}
+        status: {type: string, enum: [MATCHED, SOURCE_ONLY, TARGET_ONLY, DIFFERENT]}
+    Comparison:
+      type: object
+      additionalProperties: false
+      required: [schoolId, source, target, classes, subjects, terms]
+      properties:
+        schoolId: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/Year'}
+        target: {$ref: '#/components/schemas/Year'}
+        classes:
+          type: array
+          maxItems: 800
+          description: Exact label then section order.
+          items: {$ref: '#/components/schemas/Class'}
+        subjects:
+          type: array
+          maxItems: 800
+          description: Exact code order.
+          items: {$ref: '#/components/schemas/Subject'}
+        terms:
+          type: array
+          maxItems: 200
+          description: Exact label order; dates are the stored values, not shifted.
+          items: {$ref: '#/components/schemas/Term'}

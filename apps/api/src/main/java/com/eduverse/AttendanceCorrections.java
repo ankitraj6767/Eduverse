@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -160,8 +161,15 @@ class AttendanceCorrectionService {
         return view(actor,school,year,cls,date,id,permission.decide());
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AttendanceCorrectionView decide(String actor,UUID school,UUID year,UUID cls,LocalDate date,UUID id,DecideAttendanceCorrection input) {
+        // School role editors take the exclusive roles:<school> key. Keep
+        // role -> attendance module -> exact class/actor order; module/assignment
+        // editors use their existing conflicting keys, never a later role lock.
+        schools.scope(school);
+        schools.require(actor,school,DECIDE);
+        db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as correction_role_lock")
+            .param("key","roles:"+school).query(Integer.class).single();
         if(!allow(actor,school,year,cls,date,true).decide()) throw forbidden();
         String reason=plain(input.reason());
         var existing=scope("""
@@ -169,6 +177,9 @@ class AttendanceCorrectionService {
             where school_id=:school and year_id=:year and class_id=:class and session_date=:date and id=:id for update
             """,school,year,cls,date).param("id",id).query(AttendanceCorrectionRecord.class).optional()
             .orElseThrow(AttendanceCorrectionService::notFound);
+        // A locked correction can have waited. Never rely solely on a pre-wait
+        // authorization or date observation.
+        if(!allow(actor,school,year,cls,date,true).decide()) throw forbidden();
         if(existing.requestSubject().equals(actor)) throw forbidden();
         if(!existing.state().equals("PENDING")||input.expectedRevision()!=existing.revision()) throw conflict();
         boolean approved=input.decision().equals("APPROVE");
@@ -180,6 +191,17 @@ class AttendanceCorrectionService {
                 """,school,year,cls,date).param("student",existing.studentId()).param("record",existing.originalRevision())
                 .param("prior",existing.originalStatus()).param("wanted",existing.requestedStatus()).update();
             if(changed!=1) throw conflict();
+        }
+        // No audit or terminal decision yet. The mark update may have waited
+        // for another attendance transaction. Lock the current school's clock
+        // row AFTER domain row waits, and then reprove current authority and
+        // school-local date. Branding changes take the conflicting school row;
+        // role/module/class locks remain held. A denied reproof rolls back even
+        // a mark update already executed in this same transaction.
+        if(db.sql("select id from school where id=:school and active for share")
+            .param("school",school).query(UUID.class).optional().isEmpty())throw forbidden();
+        if(!allow(actor,school,year,cls,date,true).decide())throw forbidden();
+        if(approved) {
             db.sql("""
                 insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,
                     attendance_session_date,attendance_status,attendance_revision)
@@ -228,7 +250,7 @@ class AttendanceCorrectionService {
 
     private static String plain(String text) {
         String input=text.strip();
-        if(input.isBlank()||input.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT))
+        if(input.isBlank()||input.codePoints().anyMatch(ch->Character.isISOControl(ch)||Character.getType(ch)==Character.FORMAT||Character.getType(ch)==Character.SURROGATE))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return input;
     }
