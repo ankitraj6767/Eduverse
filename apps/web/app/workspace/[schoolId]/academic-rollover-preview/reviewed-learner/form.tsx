@@ -2,6 +2,7 @@
 import {useActionState,useState} from 'react';
 import {learnerReviewId,type LearnerReviewScope} from '../../../../../lib/academic-rollover-learner-review-contracts';
 import {reviewIndividualRollover,type IndividualRolloverResult} from './actions';
+import {ConfirmLearnerRollover,KnownPromotionTargetForm} from './apply-form';
 
 export function IndividualRolloverForm({scope}:{scope:LearnerReviewScope}){
   const [learner,setLearner]=useState(''),[confirmed,setConfirmed]=useState(false),[show,setShow]=useState(false);
@@ -33,9 +34,11 @@ export function IndividualRolloverForm({scope}:{scope:LearnerReviewScope}){
         <dt>Recorded observation</dt><dd>{proof.reason==='READY_NEW_PLACEMENT'?
           'No target placement is recorded.':'A matching target placement is already recorded.'}</dd>
         <dt>Freshness fingerprint</dt><dd style={{overflowWrap:'anywhere'}}><code>{proof.fingerprint}</code></dd>
-        <dt>Reviewed rollover action</dt><dd>Unavailable</dd>
+        <dt>Reviewed rollover action</dt><dd>{result.applyTicket?'Review confirmation available':'Unavailable'}</dd>
       </dl>
-      <p>This is a point-in-time review bound to this account, exact learner, classes and school date. It does not approve, reserve, promote or establish current enrollment. Nothing was changed.</p>
+      <p>This is a point-in-time review bound to this account, exact learner, classes and school date. It does not approve, reserve, promote or establish current enrollment. The review itself makes no changes.</p>
+      {result.applyTicket&&<ConfirmLearnerRollover key={result.applyTicket} scope={scope} ticket={result.applyTicket}/>}
     </section>}
+    <KnownPromotionTargetForm key={JSON.stringify(scope)} scope={scope}/>
   </section>;
 }

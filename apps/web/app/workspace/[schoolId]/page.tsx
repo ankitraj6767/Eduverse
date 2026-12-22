@@ -317,6 +317,7 @@ export default async function Directory({ params, searchParams }: {
         {hasCampusDirectory && <a className="button secondary" href={campusPath(school.id)}>Campus directory <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(ASSIGNED_CAMPUS_READ) && <a className="button secondary" href={assignedCampusPath(school.id)}>Check a known assigned campus <span aria-hidden="true">→</span></a>}
         {school.permissions.includes(CAMPUS_ACCESS_MANAGE) && <a className="button secondary" href={campusGrantReceiptPath(school.id)}>Check a campus grant receipt <span aria-hidden="true">→</span></a>}
+        {school.permissions.includes('campus_access.grants.manage') && <a className="button secondary" href={'/workspace/'+school.id+'/campus-grant-operations'}>Review known campus grants <span aria-hidden="true">→</span></a>}
         {['admissions.read', 'admissions.configure'].some((capability) => school.permissions.includes(capability)) &&
           <Link className="button secondary" href={base + '/admissions'}>Admissions <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(AUDIT_EVENTS_READ) && <Link className="button secondary" href={base + '/audit-events'} prefetch={false}>School audit timeline <span aria-hidden="true">→</span></Link>}

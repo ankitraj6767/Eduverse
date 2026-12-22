@@ -15,7 +15,7 @@ export const reviewedLearnerProof=z.strictObject({
   schoolDay:calendarDay,
   schoolTimezone:z.string().min(1).max(64).regex(/^[A-Za-z0-9_+.\/:\-]+$/),
   reason:z.enum(['READY_NEW_PLACEMENT','READY_EXISTING_TARGET_PLACEMENT']),
-  applyAvailable:z.literal(false),
+  applyAvailable:z.boolean(),
 });
 export type ReviewedLearnerProof=z.output<typeof reviewedLearnerProof>;
 

@@ -7,11 +7,11 @@ export class UnverifiedLearnerReview extends ApiError {
   constructor(){super(502);}
 }
 
-async function privateReviewJson(result:Response):Promise<unknown>{
+export async function privateReviewJson(result:Response,expectedStatus=200):Promise<unknown>{
   const fail=()=>new UnverifiedLearnerReview();
   const declared=result.headers.get('content-length'),age=result.headers.get('age');
   const encoding=result.headers.get('content-encoding');
-  if(result.status!==200||result.redirected||result.headers.has('content-range')||
+  if(result.status!==expectedStatus||result.redirected||result.headers.has('content-range')||
     result.headers.get('cache-control')?.trim().toLowerCase()!=='no-store'||
     (age!==null&&age!=='0')||(encoding!==null&&encoding.trim().toLowerCase()!=='identity')||
     !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(result.headers.get('content-type')?.trim()??'')||
