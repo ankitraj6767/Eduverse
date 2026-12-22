@@ -1,14 +1,21 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useState } from 'react';
+import { useActionState, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
 import type { brandConfigurationSchema } from '../../../../lib/contracts';
 import { schoolTimezoneChange } from '../../../../lib/school-timezone-review';
 import { BrandingDraftPreview } from './draft-preview';
 import { saveBranding, type SaveState } from './actions';
 
+// A reloaded server form cannot dispatch its client-only action until React
+// attaches the current controlled fields. Keep it inert during hydration.
+const subscribe = () => () => {};
+const hydratedSnapshot = () => true;
+const serverSnapshot = () => false;
+
 export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof brandConfigurationSchema>, schoolId: string }) {
+  const hydrated = useSyncExternalStore(subscribe, hydratedSnapshot, serverSnapshot);
   const [draft, setDraft] = useState(initial);
   const [current, setCurrent] = useState(initial);
   const [reviewedTimezone, setReviewedTimezone] = useState<string>();
@@ -24,7 +31,7 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
     return result;
   }, { kind: 'idle' });
   return <><form className="panel branding-form" action={action} aria-label="School branding">
-    <fieldset disabled={pending} className="branding-fields">
+    <fieldset disabled={!hydrated || pending} className="branding-fields">
       <legend className="branding-legend">Appearance and defaults</legend>
       <input type="hidden" name="expectedRevision" value={draft.brandRevision} />
       <div>
@@ -64,7 +71,7 @@ export function BrandingForm({ initial, schoolId }: { initial: z.infer<typeof br
       </div>
     </fieldset>
     <div className="branding-buttons">
-      <button className="button" disabled={pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || Boolean(timezoneChange && reviewedTimezone !== timezoneChange.confirmation)}>{pending ? 'Saving…' : 'Save branding'}</button>
+      <button className="button" disabled={!hydrated || pending || state.kind === 'conflict' || state.kind === 'unconfirmed' || Boolean(timezoneChange && reviewedTimezone !== timezoneChange.confirmation)}>{pending ? 'Saving…' : 'Save branding'}</button>
       {current.publicEnabled && <Link className="button secondary" href={'/schools/' + initial.slug} prefetch={false}>View public page</Link>}
       {(state.kind === 'conflict' || state.kind === 'unconfirmed') && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload latest settings</button>}
     </div>

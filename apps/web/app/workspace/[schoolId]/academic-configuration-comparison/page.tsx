@@ -13,6 +13,7 @@ import {canCopyClassCatalogue,catalogueCopyScope,matchesCatalogueComparison,type
 import {readCatalogueCopyReview} from '../../../../lib/academic-class-catalogue-copy-api';
 import {sealCatalogueCopy} from '../../../../lib/academic-class-catalogue-copy-ticket';
 import {ConfirmClassCatalogue,KnownClassCatalogueReceipt} from './class-copy-form';
+import {subjectCopyNavigation} from '../../../../lib/academic-subject-catalogue-copy-api';
 
 export const metadata:Metadata={title:'Academic year configuration comparison',robots:{index:false,follow:false},referrer:'same-origin'};
 export const dynamic='force-dynamic';
@@ -103,6 +104,10 @@ export default async function AcademicConfigurationComparisonPage({params,search
       if(cause instanceof ApiError&&[409,422].includes(cause.status))copyRecoveryAvailable=true;
     }
   }
+  let subjectMode:'review'|'receipt'|null=null;
+  if(copyScope?.success&&result?.kind==='ready'&&canCopyClassCatalogue(school.permissions)){
+    subjectMode=await subjectCopyNavigation(token,copyScope.data,result.value);
+  }
   // Do not return a fetched comparison or copy proof after losing grants
   // while requests were running. The exact same bearer must remain current.
   const current=await exactSchool(token,schoolId.data);
@@ -113,6 +118,7 @@ export default async function AcademicConfigurationComparisonPage({params,search
       try{copyTicket=await sealCatalogueCopy(key(),token,copyEnvelope);}catch{copyEnvelope=null;copyRecoveryAvailable=false;}
     }
   }
+  if(subjectMode&&(!canCopyClassCatalogue(current.permissions)||await sessionToken()!==token))subjectMode=null;
   const source=options?.find(year=>year.id===choice.data?.sourceYearId);
   const target=options?.find(year=>year.id===choice.data?.targetYearId);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Academic year configuration comparison">
@@ -141,6 +147,12 @@ export default async function AcademicConfigurationComparisonPage({params,search
       {hasQuery&&!choice.success&&<p role="alert">Choose two distinct exact year IDs. No comparison was requested.</p>}
     </section>
     {result?.kind==='ready'&&<Comparison value={result.value}/>}
+    {subjectMode&&choice.success&&<section className="panel" aria-label="Reviewed subject catalogue">
+      <h2>Reviewed subject catalogue</h2>
+      <p><a href={base+'/subject-copy?'+new URLSearchParams(choice.data)}>{subjectMode==='review'?
+        'Review exact subject catalogue generation':'Check exact historical subject catalogue receipt'}</a></p>
+      <p>Separate exact native review and current authority are required on that page. No dates, terms or assignments are copied.</p>
+    </section>}
     {copyEnvelope&&copyTicket&&<ConfirmClassCatalogue key={copyEnvelope.review.operationId} scope={copyEnvelope.scope}
       review={copyEnvelope.review} ticket={copyTicket}/>}
     {copyRecoveryAvailable&&copyScope?.success&&<KnownClassCatalogueReceipt key={JSON.stringify(copyScope.data)} scope={copyScope.data}/>}
