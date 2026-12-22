@@ -1,6 +1,7 @@
 // TEST ONLY: anonymous, synthetic public website projection.
 export function createPublicSchoolHomepageFixture() {
   const catalogue = createCatalogueFixture();
+  const programs = createProgramsFixture();
   const keyset = createKeysetFixture();
   const hindiKeyset = createKeysetFixture('catalogue-keyset-hi','hi-IN');
   let mode = 'published';
@@ -14,6 +15,7 @@ export function createPublicSchoolHomepageFixture() {
   ];
   return {
     async health(request, read, json) {
+      if (request.url === '/health/public-school-homepage?scope=programs') return programs.health(request,read,json);
       if (request.url === '/health/public-school-homepage?scope=catalogue') return catalogue.health(request,read,json);
       if (request.url === '/health/public-school-homepage?scope=keyset') return keyset.health(request,read,json);
       if (request.url === '/health/public-school-homepage?scope=keyset-hi') return hindiKeyset.health(request,read,json);
@@ -27,6 +29,7 @@ export function createPublicSchoolHomepageFixture() {
       return json(200, calls);
     },
     handle({path,request,json,orchard}) {
+      if (programs.handle({path,request,json})) return true;
       if (catalogue.handle({path,request,json}) || keyset.handle({path,request,json}) || hindiKeyset.handle({path,request,json})) return true;
       const match=path.pathname.match(/^\/api\/v1\/public\/schools\/(homepage-example|orchard|summit)(?:\/(homepage|admission-forms))?$/);
       if (!match || request.method !== 'GET') return false;
@@ -149,6 +152,60 @@ function createKeysetFixture(slug = 'catalogue-keyset', locale = 'en-IN') {
         if (fail) json(503,{detail:'Synthetic downstream error text must not be shown.'});
         else json(200,{items:[later],nextAfter:null});
       } else json(400,{});
+      return true;
+    },
+  };
+}
+
+function createProgramsFixture() {
+  const sites = {
+    'programs-hindi':{displayName:'Synthetic Hindi Programs School',locale:'hi-IN',title:'River Learning'},
+    'programs-english':{displayName:'Synthetic English Programs School',locale:'en-GB',title:'Sky Learning'},
+  };
+  let mode = 'published', calls = [];
+  return {
+    async health(request,read,json) {
+      if (request.method === 'POST') {
+        let body;
+        try { body = JSON.parse(await read(request)); } catch { return json(400,{}); }
+        if (!['published','updated','withdrawn','outage','mismatch','extra','partial','cacheable','oversized'].includes(body.mode))
+          return json(400,{});
+        mode = body.mode;
+        if (body.reset) calls = [];
+      }
+      return json(200,calls);
+    },
+    handle({path,request,json}) {
+      const hit = /^\/api\/v1\/public\/schools\/(programs-hindi|programs-english)(?:\/(homepage|admission-forms|academic-programs))?$/.exec(path.pathname);
+      if (!hit || request.method !== 'GET') return false;
+      const [,slug,resource] = hit;
+      const site = sites[slug];
+      if (!resource) json(200,{slug,displayName:site.displayName,locale:site.locale,timezone:'Asia/Kolkata',brandColor:'#245EA8'});
+      else if (resource === 'homepage') json(200,{slug,blocks:[]});
+      else if (resource === 'admission-forms') json(200,[]);
+      else {
+        calls.push({slug,query:path.search,credential:!!(request.headers.authorization || request.headers.cookie)});
+        const current = slug === 'programs-hindi' ? mode : 'published';
+        const headers = {'Cache-Control':'no-store'};
+        const snapshot = {
+          slug,title:site.title+(current==='updated'?' Revised':''),
+          blocks:[
+            {kind:'OVERVIEW',heading:'Learning first',body:'Fictional **plain** description https://school.example.test/program'},
+            {kind:'PROGRAMS',heading:'Program choices',items:[
+              {title:'First authored program',summary:'An authored learning summary.'},
+              {title:'Second authored program',summary:'A second authored learning summary.'},
+            ]},
+          ],
+        };
+        if (current === 'withdrawn') json(404,{},headers);
+        else if (current === 'outage') json(503,{detail:'Unpublished diagnostic marker'},headers);
+        else if (current === 'mismatch') json(200,{...snapshot,slug:'programs-english',title:'Foreign scope marker'},headers);
+        else if (current === 'extra') json(200,{...snapshot,author:'Unpublished metadata marker'},headers);
+        else if (current === 'partial') json(206,snapshot,{...headers,'Content-Range':'items 0-0/2'});
+        else if (current === 'cacheable') json(200,snapshot,{'Cache-Control':'public, max-age=900'});
+        else if (current === 'oversized') json(200,{...snapshot,title:'x'.repeat(35_000)},headers);
+        else json(200,snapshot,headers);
+      }
       return true;
     },
   };

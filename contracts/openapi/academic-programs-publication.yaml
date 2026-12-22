@@ -1,0 +1,99 @@
+openapi: 3.0.3
+info:
+  title: Eduverse reviewed Academic Programs publication
+  version: 1.0.0
+  description: >-
+    Independent website.pages.publish grant and enabled website module. A
+    different authorized publisher reviews the immutable latest V116 draft
+    before release for an exact active branded school. No navigation, domain,
+    homepage, admission or academic record changes.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/website/pages/academic-programs/publication:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+    get:
+      operationId: reviewAcademicProgramsPublication
+      responses:
+        '200':
+          description: Private exact current publication revision, latest draft and available actions.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [publicationRevision, canPublish, canWithdraw]
+                properties:
+                  publicationRevision: {type: integer, minimum: 0}
+                  publishedDraftRevision: {type: integer, nullable: true}
+                  draftRevision: {type: integer, nullable: true}
+                  draft:
+                    nullable: true
+                    allOf: [{$ref: './academic-programs-draft.yaml#/components/schemas/Draft'}]
+                  canPublish: {type: boolean}
+                  canWithdraw: {type: boolean}
+        '401': {description: Authentication required.}
+        '403': {description: Effective publisher authority unavailable.}
+  /api/v1/schools/{school}/website/pages/academic-programs/publication/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [publish, withdraw]}}
+    put:
+      operationId: changeAcademicProgramsPublication
+      description: >-
+        Publish refers to the latest separately authored draft and requires
+        public branding. Withdraw refers to the current published draft and
+        does not delete any draft. Both actions must bind the current exact
+        publication revision. A stale or same-author publication is rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedPublicationRevision, expectedDraftRevision]
+              properties:
+                expectedPublicationRevision: {type: integer, minimum: 0, maximum: 9007199254740991}
+                expectedDraftRevision: {type: integer, minimum: 1, maximum: 9007199254740991}
+      responses:
+        '200':
+          description: New publication revision and exact published draft revision, if any.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  publicationRevision: {type: integer}
+                  publishedDraftRevision: {type: integer, nullable: true}
+        '400': {description: Invalid action or exact request fields.}
+        '401': {description: Authentication required.}
+        '403': {description: Effective publisher authority unavailable.}
+        '409': {description: Stale or ineligible publication action.}
+  /api/v1/public/schools/{slug}/academic-programs:
+    parameters:
+      - {name: slug, in: path, required: true, schema: {type: string}}
+    get:
+      security: []
+      operationId: readPublishedAcademicPrograms
+      responses:
+        '200':
+          description: Published content only; no revisions, author, dates or staff metadata.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [slug, title, blocks]
+                properties:
+                  slug: {type: string, description: Exact canonical public school slug.}
+                  title: {type: string}
+                  blocks: {$ref: './academic-programs-draft.yaml#/components/schemas/Blocks'}
+        '404': {description: No exact currently available publication.}
+components:
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

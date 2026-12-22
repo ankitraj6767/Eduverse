@@ -14,6 +14,8 @@ const requireExternal = createRequire(import.meta.url);
 const base = '/api/v1/public/schools/';
 const brand = { slug: 'orchard-school', displayName: 'Orchard School', brandColor: '#385347', timezone: 'Asia/Kolkata', locale: 'en-IN' };
 const schoolPath = base + brand.slug;
+const programsPath = schoolPath+'/academic-programs';
+const homepageReads = [schoolPath,programsPath,schoolPath+'/admission-forms',schoolPath+'/homepage'];
 const forms = [{ formKey:'first-grade', title:'Grade one application' }];
 const about = { kind:'ABOUT', heading:'About Orchard', body:'A fictional local school.' };
 const admissions = { kind:'ADMISSIONS', heading:'Joining Orchard', body:'Contact reception for general guidance.' };
@@ -23,7 +25,7 @@ const shortcut = 'href="#school-open-applications"';
 const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
 
-function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; origin?: string; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
+function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; programs?: Response; origin?: string; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
   const received: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
   const fetchFixture: typeof fetch = async (input, init) => {
@@ -35,6 +37,10 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
     assert.equal(init.redirect, 'error');
     assert.equal(new Headers(init.headers).has('Authorization'), false);
     received.push(input.pathname+input.search);
+    if (input.pathname === programsPath) {
+      assert.equal(input.search,'');
+      return options.programs ?? new Response(null,{status:404});
+    }
     const value = input.pathname === schoolPath
       ? options.brand ?? brand
       : input.pathname === schoolPath + '/admission-forms'
@@ -87,6 +93,10 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
   };
   return {
     received,
+    readPrograms() {
+      const api = load(resolve(web,'lib/public-academic-programs-api.ts')) as typeof import('../lib/public-academic-programs-api.ts');
+      return api.publishedAcademicPrograms(brand.slug);
+    },
     metadata(slug = brand.slug) { return route.generateMetadata({params:Promise.resolve({slug})}); },
     async render(slug = brand.slug, query:Record<string,string|string[]|undefined> = {}) {
       return renderToStaticMarkup(await route.default({params:Promise.resolve({slug}),searchParams:Promise.resolve(query)}));
@@ -111,7 +121,28 @@ test('public route links to the exact school’s open forms once', async () => {
   assert.ok(html.indexOf(shortcut)<html.indexOf(target));
   assert.ok(html.indexOf(shortcut)<html.indexOf('Open school workspace'));
   assert.ok(!html.includes(notice));
-  assert.deepEqual(received,[schoolPath,schoolPath + '/admission-forms',schoolPath + '/homepage']);
+  assert.deepEqual(received,homepageReads);
+});
+
+test('optional published programs fetch is exact, unauthenticated and rejects inexact snapshots',async()=>{
+  const snapshot={slug:brand.slug,title:'School programs',blocks:[
+    {kind:'PROGRAMS',heading:'Options',items:[{title:'An exact program',summary:'School-authored summary.'}]},
+  ]};
+  const options={headers:{'Cache-Control':'no-store'}};
+  const good=fixture({programs:Response.json(snapshot,options)});
+  assert.deepEqual(await good.readPrograms(),{title:snapshot.title,blocks:snapshot.blocks});
+  assert.deepEqual(good.received,[programsPath]);
+  for (const programs of [
+    Response.json({...snapshot,slug:'foreign-school'},options),
+    Response.json({...snapshot,revision:4},options),
+    Response.json(snapshot,{...options,status:206}),
+    Response.json(snapshot),
+    new Response(null,{status:503}),
+  ]) {
+    const refused=fixture({programs});
+    assert.equal(await refused.readPrograms(),null);
+    assert.deepEqual(refused.received,[programsPath]);
+  }
 });
 
 test('successful empty list and its established 404 handling remain known empty', async () => {
@@ -192,7 +223,7 @@ test('the same jump target exists once when the school relies on the default sec
 });
 
 test('a native form-list timeout preserves verified school information without advertising an unverified application',async()=>{
-  const expected=[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage'];
+  const expected=homepageReads;
   for(const homepage of [[about,admissions,faq],[about,faq]]){
     const timeout=new DOMException('Synthetic fetch deadline','TimeoutError');
     const f=fixture({homepage,admission:timeout});
@@ -216,7 +247,7 @@ test('a native form-list timeout preserves verified school information without a
 
 
 test('only a complete synchronous public forms list can show links or assert no open forms',async()=>{
-  const expected=[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage'];
+  const expected=homepageReads;
   for(const homepage of [[about,admissions,faq],[about,faq]]){
     for(const admission of [
       Response.json(forms,{status:202}),
@@ -261,7 +292,7 @@ test('separately configured published forms with equivalent titles can be distin
     assert.equal(new Set(folded).size,folded.length);
     assert.equal(html.split(shortcut).length-1,1);
     assert.equal(html.split(target).length-1,1);
-    assert.deepEqual(f.received,[schoolPath,schoolPath+'/admission-forms',schoolPath+'/homepage']);
+    assert.deepEqual(f.received,homepageReads);
   }
   const unrelated=await fixture({admission:[offered[0],{formKey:'secondary',title:'Secondary application'}]}).render();
   assert.doesNotMatch(unrelated,/[(]form code /);

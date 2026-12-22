@@ -1,11 +1,12 @@
 import { publicHomepageLanguage, publicSchoolCopy } from '../../../lib/public-school-language';
-import { cache } from 'react';
+import { cache, Suspense } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../lib/api';
 import { publicSchoolUrl } from '../../../lib/public-school-url';
 import { publishedForms } from '../../../lib/applicant-api';
+import { publishedAcademicPrograms } from '../../../lib/public-academic-programs-api';
 import { publishedHomepage } from '../../../lib/school-homepage-api';
 import { SCHOOL_ADMISSION_LIST_ID, SchoolAdmissionLinks, SchoolHomepageBlocks } from '../school-homepage-blocks';
 import { slugSchema } from '../../../lib/contracts';
@@ -38,11 +39,17 @@ export async function generateMetadata({ params }: Pick<Props, 'params'>): Promi
     ...(canonical ? { alternates: { canonical } } : {}),
   };
 }
+async function ProgramsLink({programs,href,label}:{
+  programs:ReturnType<typeof publishedAcademicPrograms>; href:string; label:string;
+}) {
+  return await programs ? <Link className="button secondary" href={href} prefetch={false}>{label}</Link> : null;
+}
 export default async function SchoolPage({ params, searchParams }: Props) {
   const school = await loadSchool((await params).slug);
   const { canSwitch, englishOverride, copy } = publicHomepageLanguage(school.locale, (await searchParams).language);
   const schoolPath = '/schools/' + school.slug;
   const authoredLang = canSwitch ? '' : undefined;
+  const programs = publishedAcademicPrograms(school.slug);
   const [admissions, homepage] = await Promise.all([
     publishedForms(school.slug).catch((error: unknown) => {
       if ((error instanceof ApiError && error.status >= 500 && error.status < 600) ||
@@ -73,6 +80,9 @@ export default async function SchoolPage({ params, searchParams }: Props) {
           </nav>}
           <nav className="workspace-tools" aria-label={copy.actions}>
             {hasOpenApplications ? <a href={'#' + SCHOOL_ADMISSION_LIST_ID} className="button">{copy.viewApplications} <span aria-hidden="true">↓</span></a> : null}
+            <Suspense fallback={null}>
+              <ProgramsLink programs={programs} href={schoolPath+'/academic-programs'+(englishOverride?'?language=en':'')} label={copy.programs}/>
+            </Suspense>
             <Link href="/workspace" className={hasOpenApplications ? 'button secondary' : 'button'}>{copy.openWorkspace} <span aria-hidden="true">→</span></Link>
           </nav>
         </div>

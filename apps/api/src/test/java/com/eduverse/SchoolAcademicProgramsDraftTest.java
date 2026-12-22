@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class SchoolAcademicProgramsDraftTest {
     private static final UUID CEDAR=id(1),WILLOW=id(2),PRIVATE=id(3),OFF=id(4),INACTIVE=id(5),WAIT=id(6),
-        VALIDATION=id(7),CONCURRENT=id(8),DEGREES=id(9);
+        VALIDATION=id(7),CONCURRENT=id(8),DEGREES=id(9),RELEASE=id(10),PEER_RELEASE=id(11),REVOKE_RELEASE=id(12);
     private static final String AUTHOR="synthetic-v116-cedar-author",PEER="synthetic-v116-willow-author",
         LEGACY="synthetic-v116-homepage-author",MEMBER="synthetic-v116-no-draft",DEACTIVATED="synthetic-v116-deactivated";
     private static final String GRANT="website.pages.draft",SAVED="website.academic-programs.drafted";
@@ -62,7 +62,7 @@ class SchoolAcademicProgramsDraftTest {
     }
 
     @BeforeAll void seed()throws Exception{
-        for(UUID school:List.of(CEDAR,WILLOW,PRIVATE,OFF,INACTIVE,WAIT,VALIDATION,CONCURRENT,DEGREES)){
+        for(UUID school:List.of(CEDAR,WILLOW,PRIVATE,OFF,INACTIVE,WAIT,VALIDATION,CONCURRENT,DEGREES,RELEASE,PEER_RELEASE,REVOKE_RELEASE)){
             execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled,active) values ('%s','%s','Synthetic school','#123456','Asia/Kolkata','en-IN',%s,%s)"
                 .formatted(school,slug(school),!school.equals(PRIVATE),!school.equals(INACTIVE)));
             if(!school.equals(OFF))execute("insert into school_module_setting(school_id,module_key,enabled,revision) values ('%s','website',true,1)".formatted(school));
@@ -92,6 +92,129 @@ class SchoolAcademicProgramsDraftTest {
                 '[{"key":"program","label":"Program","required":true,"options":["One","Two"]}]',true)
                 """.formatted(school,id(52),id(51)));
         }
+    }
+
+    @Test void reviewedProgramsPublicationIsExactPrivateAndReversible()throws Exception{
+        String publisher="synthetic-programs-publisher", publishGrant="website.pages.publish";
+        grant(RELEASE,publisher,45,publishGrant);
+        grant(PEER_RELEASE,"synthetic-peer-publisher",45,publishGrant);
+        String path=path(RELEASE), publication=path.replace("/draft","/publication"), page=publicBase(RELEASE)+"/academic-programs";
+        var unchanged=publicState(CEDAR);
+        mvc.perform(get(page)).andExpect(status().isNotFound());
+        mvc.perform(put(path).with(jwt().jwt(j->j.subject(AUTHOR))).contentType(MediaType.APPLICATION_JSON)
+            .content(input(0,"First public caption",SIMPLE))).andExpect(status().isOk());
+        mvc.perform(get(page)).andExpect(status().isNotFound());
+        mvc.perform(get(publication).with(jwt().jwt(j->j.subject(LEGACY)))).andExpect(status().isForbidden());
+        mvc.perform(get(publication).with(jwt().jwt(j->j.subject(AUTHOR)))).andExpect(status().isForbidden());
+        mvc.perform(get(publication).with(jwt().jwt(j->j.subject(publisher)))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.draft.title").value("First public caption"))
+            .andExpect(jsonPath("$.draftRevision").value(1)).andExpect(jsonPath("$.publicationRevision").value(0));
+        execute("insert into role_permission values('%s','%s','%s')".formatted(RELEASE,id(40),publishGrant));
+        action(publication,"publish",AUTHOR,0,1).andExpect(status().isConflict());
+        action(publication,"publish",publisher,0,2).andExpect(status().isConflict());
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var first=pool.submit(()->action(publication,"publish",publisher,0,1).andReturn().getResponse().getStatus());
+            var second=pool.submit(()->action(publication,"publish",publisher,0,1).andReturn().getResponse().getStatus());
+            assertThat(List.of(first.get(15,TimeUnit.SECONDS),second.get(15,TimeUnit.SECONDS))).containsExactlyInAnyOrder(200,409);
+        }
+        mvc.perform(get(page)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.title").value("First public caption")).andExpect(jsonPath("$.length()").value(3));
+        mvc.perform(get(publicBase(WILLOW)+"/academic-programs")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/public/schools/unknown-programs/academic-programs")).andExpect(status().isNotFound());
+        String peerPath=path(PEER_RELEASE);
+        mvc.perform(put(peerPath).with(jwt().jwt(j->j.subject(AUTHOR))).contentType(MediaType.APPLICATION_JSON)
+            .content(input(0,"Second school caption",SIMPLE))).andExpect(status().isOk());
+        action(peerPath.replace("/draft","/publication"),"publish",publisher,0,1).andExpect(status().isForbidden());
+        action(peerPath.replace("/draft","/publication"),"publish","synthetic-peer-publisher",0,1).andExpect(status().isOk());
+        mvc.perform(get(publicBase(PEER_RELEASE)+"/academic-programs")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.slug").value(slug(PEER_RELEASE))).andExpect(jsonPath("$.title").value("Second school caption"));
+        mvc.perform(get(page)).andExpect(status().isOk()).andExpect(jsonPath("$.slug").value(slug(RELEASE)))
+            .andExpect(jsonPath("$.title").value("First public caption"));
+        mvc.perform(put(path).with(jwt().jwt(j->j.subject(AUTHOR))).contentType(MediaType.APPLICATION_JSON)
+            .content(input(1,"Second private caption",SIMPLE))).andExpect(status().isOk());
+        mvc.perform(get(page)).andExpect(status().isOk()).andExpect(jsonPath("$.title").value("First public caption"));
+        action(publication,"publish",publisher,0,2).andExpect(status().isConflict());
+        action(publication,"withdraw",publisher,1,2).andExpect(status().isConflict());
+        execute("update school set public_enabled=false where id='%s'".formatted(RELEASE));
+        mvc.perform(get(page)).andExpect(status().isNotFound());
+        action(publication,"publish",publisher,1,2).andExpect(status().isConflict());
+        action(publication,"withdraw",publisher,1,1).andExpect(status().isOk());
+        execute("update school set public_enabled=true where id='%s'".formatted(RELEASE));
+        mvc.perform(get(page)).andExpect(status().isNotFound());
+        action(publication,"publish",publisher,2,2).andExpect(status().isOk());
+        execute("update school_module_setting set enabled=false where school_id='%s' and module_key='website'".formatted(RELEASE));
+        mvc.perform(get(page)).andExpect(status().isNotFound());
+        mvc.perform(get(publication).with(jwt().jwt(j->j.subject(publisher)))).andExpect(status().isForbidden());
+        assertThat(scopedCount(RELEASE,"school_academic_programs_publication")).isEqualTo(3);
+        assertThat(number("""
+            select count(*) from audit_event a join school_academic_programs_draft d on a.school_id=d.school_id and a.resource_id=d.id
+            where a.school_id='%s' and a.actor_subject='%s'
+             and a.action in ('website.academic-programs.published','website.academic-programs.withdrawn')
+            """.formatted(RELEASE,publisher))).isEqualTo(3);
+        assertThat(publicState(CEDAR)).isEqualTo(unchanged);
+        assertPublicationDatabaseBoundary();
+    }
+
+    @Test void waitingPublisherLostGrantBeforeWrite()throws Exception{
+        var school=REVOKE_RELEASE;
+        String publisher="synthetic-revoked-programs-publisher";
+        grant(school,publisher,45,"website.pages.publish");
+        String draft=path(school);
+        mvc.perform(put(draft).with(jwt().jwt(j->j.subject(AUTHOR))).contentType(MediaType.APPLICATION_JSON)
+            .content(input(0,"Private review",SIMPLE))).andExpect(status().isOk());
+        try(var worker=Executors.newSingleThreadExecutor();var blocker=owner()){
+            blocker.setAutoCommit(false);
+            try(var lock=blocker.prepareStatement("select pg_advisory_xact_lock(hashtextextended(?,0))")){
+                lock.setString(1,"roles:"+school);lock.execute();
+            }
+            var result=worker.submit(()->action(draft.replace("/draft","/publication"),"publish",publisher,0,1)
+                .andReturn().getResponse().getStatus());
+            try(var pid=blocker.createStatement().executeQuery("select pg_backend_pid()")){
+                pid.next();
+                int blockerPid=pid.getInt(1);
+                var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+                long waiters;
+                do{
+                    waiters=number("""
+                        select count(*) from pg_stat_activity where %s=any(pg_blocking_pids(pid))
+                          and wait_event_type='Lock' and query like '%%as role_lock%%'
+                        """.formatted(blockerPid));
+                    if(waiters==0)Thread.sleep(30);
+                }while(waiters==0&&System.nanoTime()<deadline);
+                assertThat(waiters).isOne();
+                try(var revoke=blocker.createStatement()){
+                    revoke.executeUpdate("delete from role_permission where school_id='%s' and role_id='%s' and permission='website.pages.publish'"
+                        .formatted(school,id(45)));
+                }
+                blocker.commit();
+            }finally{blocker.rollback();}
+            assertThat(result.get(15,TimeUnit.SECONDS)).isEqualTo(403);
+        }
+        assertThat(scopedCount(school,"school_academic_programs_publication")).isZero();
+        assertThat(scopedCount(school,"audit_event")).isOne(); // only the pre-existing draft
+    }
+
+    private static void assertPublicationDatabaseBoundary()throws Exception{
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),System.getenv("EDU_DB_USER"),System.getenv("EDU_DB_PASSWORD"))){
+            c.setAutoCommit(false);
+            for(String denied:List.of(
+                "update school_academic_programs_publication set draft_revision=null",
+                "delete from school_academic_programs_publication",
+                "insert into school_academic_programs_publication(school_id,revision,draft_revision,id) values('%s',9,1,'%s')"
+                    .formatted(PEER_RELEASE,id(90)))){
+                try(var scope=c.prepareStatement("select set_config('eduverse.school_id',?,true)")){
+                    scope.setString(1,RELEASE.toString());scope.executeQuery().close();
+                }
+                try(var query=c.createStatement()){
+                    assertThat(assertThrows(SQLException.class,()->query.executeUpdate(denied)).getSQLState()).isEqualTo("42501");
+                }finally{c.rollback();}
+            }
+        }
+    }
+
+    private ResultActions action(String path,String action,String actor,long publication,long draft)throws Exception{
+        return mvc.perform(put(path+"/"+action).with(jwt().jwt(j->j.subject(actor))).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"expectedPublicationRevision\":"+publication+",\"expectedDraftRevision\":"+draft+"}"));
     }
 
     @Test void exactPrivateDraftsAreIndependentOfHomepageBrandingAndOtherTenants()throws Exception{
@@ -144,7 +267,7 @@ class SchoolAcademicProgramsDraftTest {
         act(put(path(CEDAR).replace("/draft","/publish")).contentType(MediaType.APPLICATION_JSON).content("{}"),AUTHOR)
             .andExpect(status().isNotFound());
         String nonexistentPublic=publicBase(CEDAR)+"/academic-programs";
-        mvc.perform(get(nonexistentPublic)).andExpect(status().isUnauthorized());
+        mvc.perform(get(nonexistentPublic)).andExpect(status().isNotFound());
         act(get(nonexistentPublic),AUTHOR).andExpect(status().isNotFound());
 
         assertThat(publicState(CEDAR)).isEqualTo(cedarPublic);

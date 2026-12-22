@@ -211,8 +211,7 @@ class AcademicProgramsDraftService {
         open(actor,school);
         // Domain-local serialization for revision 0 and all subsequent appends.
         // No other domain depends on this lock. Reprove authority after every wait.
-        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as programs_draft_lock")
-            .param("key","eduverse:website-programs-draft:"+school).query(Integer.class).single();
+        lock(db,school);
         schools.require(actor,school,DRAFT);
         UUID id=UUID.randomUUID();
         var inserted=readStatement("""
@@ -230,6 +229,11 @@ class AcademicProgramsDraftService {
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("resource",id).update();
         schools.require(actor,school,DRAFT);
         return new AcademicProgramsReceipt(revision);
+    }
+
+    static void lock(JdbcClient db,UUID school){
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as programs_draft_lock")
+            .param("key","eduverse:website-programs-draft:"+school).query(Integer.class).single();
     }
 
     private void open(String actor,UUID school){
