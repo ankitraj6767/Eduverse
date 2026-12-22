@@ -17,7 +17,7 @@ PINS = {
     "apps/web/qa-programs-guardian-browser-live/guardian-programs.spec.ts": "e3e28318c38caf806f15eaa2fced9250fb9a613c",
     "infra/postgres/live-programs-guardian-browser-owner.sql": "a36601701b7781b97c7b3ef1fe450caba99f267c",
     "infra/postgres/live-programs-guardian-browser.sql": "06a1af67eb656a3ed853636aa7298f74c1d62374",
-    "scripts/qa/run-signed-programs-browser.sh": "2c8426a4a754fb942d6f6331df560a2d1ab76bdd",
+    "scripts/qa/run-signed-programs-browser.sh": "e34a8e73e83cf7926a9aab3e7cc83fb48f41034c",
 }
 HEX = re.compile(r"[0-9a-f]{40}\Z")
 

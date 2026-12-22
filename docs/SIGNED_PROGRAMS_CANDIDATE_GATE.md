@@ -95,4 +95,15 @@ local signed readiness deadlines (Keycloak 180s, API/Web 120s), requires
 exact HTTP 200 over fixed local IPv4 routes without curlrc or proxy,
 checks the seeded public fixture separately and reports only a bounded
 phase/status category. No raw response, credentials, service logs, or
-network fallback. The subsequent signed result remains unverified.
+network fallback. During independent source review before submission,
+non-root uid 1000 with umask 077 reproduced archive extraction changing
+the two synthetic mode-100644 bind sources to mode 0600; the canonical
+signed fixture explicitly uses mode 0444 for these non-secret files so
+different container users can read their read-only file mounts. Revised
+runner `8a393b0a96e7741e8ebc5fa5febaf993acbadc22` explicitly validates
+regular non-symlink paths and chmods only the archived realm JSON and
+database-role script to 0444, retaining mode 0700 scratch directories,
+private generated credentials, and the same exact container topology.
+This is a reproduced prerequisite defect, not proof of which service
+failed in the previous hosted run. The subsequent signed result remains
+unverified.
