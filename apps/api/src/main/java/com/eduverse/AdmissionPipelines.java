@@ -94,10 +94,15 @@ class AdmissionPipelineService {
 
     @Transactional
     AdmissionPipelineView create(String actor,UUID school,NewAdmissionPipeline input) {
+        return createWithId(actor,school,input,UUID.randomUUID(),UUID.randomUUID(),null);
+    }
+
+    // Reuse the existing validated immutable graph creation in one outer
+    // transaction. Only the reviewed copy caller chooses deterministic IDs.
+    AdmissionPipelineView createWithId(String actor,UUID school,NewAdmissionPipeline input,UUID pipeline,UUID auditId,UUID source){
         schools.require(actor,school,"admissions.configure");
         validate(input);
         schools.scope(school);
-        UUID pipeline=UUID.randomUUID();
         var summary=db.sql("""
             insert into admission_pipeline(school_id,id,label) values(:school,:id,:label)
             returning id,label,created_at
@@ -118,11 +123,15 @@ class AdmissionPipelineService {
             """).param("school",school).param("pipeline",pipeline).param("origin",transition.fromStage())
             .param("destination",transition.toStage()).update();
         db.sql("""
-            insert into audit_event(id,school_id,actor_subject,action,resource_id)
-            values(:audit,:school,:actor,'admissions.pipeline.created',:pipeline)
-            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
-            .param("pipeline",pipeline).update();
-        return view(actor,school,summary.id());
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,'admissions.pipeline.created',:pipeline,:source)
+            """).param("audit",auditId).param("school",school).param("actor",actor)
+            .param("pipeline",pipeline).param("source",source,java.sql.Types.OTHER).update();
+        var recorded=view(actor,school,summary.id());
+        // Read access alone is not configure authority. A concurrent grant
+        // loss during the graph's FK or audit waits must roll back all writes.
+        schools.require(actor,school,"admissions.configure");
+        return recorded;
     }
 
     private void requireRead(String actor,UUID school) {
@@ -130,7 +139,7 @@ class AdmissionPipelineService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
-    private void validate(NewAdmissionPipeline input) {
+    void validate(NewAdmissionPipeline input) {
         var stages=new HashMap<String,AdmissionStage>();
         var terminal=new HashSet<String>();
         String entry=null;

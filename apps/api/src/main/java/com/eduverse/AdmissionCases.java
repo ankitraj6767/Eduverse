@@ -17,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -117,9 +118,17 @@ class AdmissionCaseService {
         return find(school,id);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AdmissionCase move(String actor,UUID school,UUID id,AdmissionMove body) {
-        authorize(actor,school,"admissions.transition");
+        moveAuthority(actor,school,false);
+        db.sql("select id from admission_case where school_id=:school and id=:id for update")
+            .param("school",school).param("id",id).query(UUID.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // The exact case may have waited behind enrollment, another move or a
+        // document action. Reprove current authority and read the joined stage
+        // in a NEW statement so a competing stage change is a stale revision,
+        // not a disappeared result from the locking query's old join.
+        moveAuthority(actor,school,false);
         var previous=find(school,id);
         if (previous.revision()!=body.expectedRevision()) conflict();
         String outcome=db.sql("""
@@ -129,16 +138,48 @@ class AdmissionCaseService {
             """).param("school",school).param("pipeline",previous.pipelineId()).param("origin",previous.stageKey())
             .param("target",body.targetStage()).query(String.class).optional()
             .orElseThrow(()->new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,"Transition not permitted"));
-        if (!outcome.equals("OPEN")) schools.require(actor,school,"admissions.decide");
+        boolean terminal=!outcome.equals("OPEN");
+        moveAuthority(actor,school,terminal);
         int updated=db.sql("""
             update admission_case set stage_key=:target,revision=revision+1
-            where school_id=:school and id=:id and revision=:expected
+            where school_id=:school and id=:id and pipeline_id=:pipeline and stage_key=:previous and revision=:expected
             """).param("school",school).param("id",id).param("target",body.targetStage())
+            .param("pipeline",previous.pipelineId()).param("previous",previous.stageKey())
             .param("expected",body.expectedRevision()).update();
         if (updated==0) conflict();
         record(actor,school,id,previous.revision()+1,previous.stageKey(),body.targetStage(),
-            outcome.equals("OPEN")?"admissions.case.moved":"admissions.case.decided");
-        return find(school,id);
+            terminal?"admissions.case.decided":"admissions.case.moved");
+        var current=find(school,id);
+        if(!current.id().equals(previous.id())||!current.pipelineId().equals(previous.pipelineId())||
+            !current.reference().equals(previous.reference())||!current.applicantName().equals(previous.applicantName())||
+            !current.stageKey().equals(body.targetStage())||!current.outcome().equals(outcome)||
+            current.revision()!=previous.revision()+1)conflict();
+        // UPDATE can wait on the exact target-stage FK; history and audit can
+        // wait independently. Denial here rolls back every row, not just the
+        // receipt. Do not authorize separate grants from different snapshots.
+        moveAuthority(actor,school,terminal);
+        return current;
+    }
+
+    private void moveAuthority(String actor,UUID school,boolean terminal){
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        schools.scope(school);
+        boolean allowed=db.sql("""
+            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                        and rp.permission in ('admissions.read','admissions.transition','admissions.decide')
+                        and (:terminal or rp.permission<>'admissions.decide')
+                        and coalesce(pref.enabled,mod.default_enabled,true)
+                )=:required)
+            """).param("school",school).param("actor",actor).param("terminal",terminal)
+            .param("required",terminal?3:2).query(Boolean.class).single();
+        if(!allowed)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private void authorize(String actor,UUID school,String permission) {

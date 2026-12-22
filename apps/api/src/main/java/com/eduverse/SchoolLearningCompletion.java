@@ -54,6 +54,8 @@ class SchoolLearningCompletionService {
     private final SchoolLearningService learning;
     @Value("${eduverse.withdrawal.learning-completion-guard-enabled:false}")
     private boolean withdrawalLearningGuardEnabled;
+    @Value("${eduverse.withdrawal.learning-continuation-guard-enabled:false}")
+    private boolean withdrawalContinuationGuardEnabled;
     @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
     private boolean withdrawalCrossDomainGatesApproved;
     SchoolLearningCompletionService(JdbcClient db,SchoolLearningService learning) {
@@ -75,9 +77,38 @@ class SchoolLearningCompletionService {
 
     @Transactional
     LearningContinuation firstUnmarked(String actor,UUID school,UUID course) {
+        ContinuationScope before=null;
+        if(withdrawalContinuationGuardEnabled){
+            before=continuationScope(actor,school,course);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         var basis=access(actor,school,null,course);
+        if(withdrawalContinuationGuardEnabled){
+            var fresh=continuationScope(actor,school,course);
+            requireContinuationBasis(before,fresh,basis);
+            guardContinuation(school,fresh);
+            before=fresh;
+        }
         // A missing lesson source is unavailable, not a completed course. Both conclusions use one lesson snapshot.
-        var read=db.sql("""
+        var read=firstMissing(school,course,basis.studentId());
+        // Course/link are held by access(); reread current placement, active school, and actor scope before disclosure.
+        if(!basis.equals(access(actor,school,null,course))) throw notFound();
+        if(withdrawalContinuationGuardEnabled){
+            var finalScope=continuationScope(actor,school,course);
+            requireContinuationBasis(before,finalScope,basis);
+            guardContinuation(school,finalScope);
+            if(!read.equals(firstMissing(school,course,basis.studentId())))throw notFound();
+            var last=continuationScope(actor,school,course);
+            requireContinuationBasis(before,last,basis);
+            guardContinuation(school,last);
+        }
+        return read.lessonId()==null
+            ? new LearningContinuation(LearningContinuationState.ALL_MARKED_COMPLETE,null,null)
+            : new LearningContinuation(LearningContinuationState.FIRST_NOT_MARKED,read.lessonId(),read.position());
+    }
+
+    private LearningFirstUnmarked firstMissing(UUID school,UUID course,UUID student){
+        return db.sql("""
             with course_lessons as (
                 select l.id,l.position from learning_lesson l where l.school_id=:school and l.course_id=:course
             ), first_unmarked as (
@@ -91,13 +122,59 @@ class SchoolLearningCompletionService {
             select next_lesson.id as lesson_id,next_lesson.position
             from (select 1 from course_lessons limit 1) available
             left join first_unmarked next_lesson on true
-            """).param("school",school).param("course",course).param("student",basis.studentId())
+            """).param("school",school).param("course",course).param("student",student)
             .query(LearningFirstUnmarked.class).optional().orElseThrow(SchoolLearningCompletionService::notFound);
-        // Course/link are held by access(); reread current placement, active school, and actor scope before disclosure.
-        if(!basis.equals(access(actor,school,null,course))) throw notFound();
-        return read.lessonId()==null
-            ? new LearningContinuation(LearningContinuationState.ALL_MARKED_COMPLETE,null,null)
-            : new LearningContinuation(LearningContinuationState.FIRST_NOT_MARKED,read.lessonId(),read.position());
+    }
+
+    // This is exact own prospective navigation, not completed-content
+    // history, actual participation, or a grant to open any new lesson.
+    // Progress and saved completion receipts remain separate.
+    private record ContinuationScope(UUID studentId,UUID yearId,UUID classId,OffsetDateTime linkedAt,
+            long courseRevision,LocalDate schoolToday,String timezone,OffsetDateTime observedAt){}
+    private ContinuationScope continuationScope(String actor,UUID school,UUID course){
+        // Establish initial tenant/current account scope WITHOUT the learning
+        // module/course locks; those follow the shared school cutover gate.
+        db.sql("select set_config('eduverse.school_id', :school, true)")
+            .param("school",school.toString()).query(String.class).single();
+        return db.sql("""
+            with wall as materialized(select clock_timestamp() observed_at)
+            select p.student_id,c.year_id,c.class_id,a.linked_at,c.revision as course_revision,
+                (wall.observed_at at time zone sc.timezone)::date school_today,sc.timezone,wall.observed_at
+            from learning_course c join school sc on sc.id=c.school_id and sc.active
+            join school_membership m on m.school_id=c.school_id and m.subject=:actor and m.active
+            join academic_year y on y.school_id=c.school_id and y.id=c.year_id
+            join student_placement p on p.school_id=c.school_id and p.year_id=c.year_id and p.class_id=c.class_id
+            join student_account a on a.school_id=p.school_id and a.student_id=p.student_id
+                and a.subject=m.subject and a.revoked_at is null
+            join school_module_catalog module on module.module_key='learning'
+            left join school_module_setting setting on setting.school_id=c.school_id and setting.module_key=module.module_key
+            cross join wall
+            where c.school_id=:school and c.id=:course and c.state='PUBLISHED'
+                and coalesce(setting.enabled,module.default_enabled)
+                and (wall.observed_at at time zone sc.timezone)::date between y.starts_on and y.ends_on
+            """).param("actor",actor).param("school",school).param("course",course)
+            .query(ContinuationScope.class).optional().orElseThrow(SchoolLearningCompletionService::notFound);
+    }
+
+    private void guardContinuation(UUID school,ContinuationScope scope){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        var exact=new WithdrawalParticipationEvidence.Scope(school,scope.studentId(),scope.yearId(),scope.classId());
+        switch(WithdrawalParticipationEvidence.atInstant(db,exact,scope.observedAt().toInstant())){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT,UNVERIFIED_RECORDED_EVIDENCE,EXCLUDED_BY_CUTOFF -> throw notFound();
+        }
+    }
+
+    private static void requireContinuationBasis(ContinuationScope before,ContinuationScope after,LearningProgressAccess legacy){
+        if(!before.studentId().equals(after.studentId())||!before.yearId().equals(after.yearId())
+                ||!before.classId().equals(after.classId())||!before.linkedAt().equals(after.linkedAt())
+                ||before.courseRevision()!=after.courseRevision()||!before.schoolToday().equals(after.schoolToday())
+                ||!before.timezone().equals(after.timezone())||!legacy.studentId().equals(after.studentId())
+                ||!legacy.schoolToday().equals(after.schoolToday()))throw notFound();
     }
 
     @Transactional

@@ -32,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class WithdrawalConferenceBookingGuardTest{
     private static final UUID A=id(1),B=id(2),RACE_BOOK=id(3),RACE_MOVE=id(4),YEAR=id(5),OTHER_YEAR=id(6),CLS=id(7),OTHER_CLS=id(8),
         CHILD=id(9),SIBLING=id(10),EXITED=id(11),SOURCE=id(12),PRE=id(13),ON=id(14),AFTER=id(15),PRE_ALT=id(16),
-        OTHER_YEAR_SLOT=id(17),SIBLING_SLOT=id(18),EXITED_SOURCE=id(19),EXITED_DEST=id(20),EXITED_NEW=id(21),EXITED_LEGACY=id(22),OLD=id(23),OTHER_YEAR_EXIT=id(24),CROSS_LATE=id(25),CROSS_EARLY=id(26);
-    private static final String GUARDIAN="synthetic-ptc-withdrawal-guardian",TEACHER="synthetic-ptc-withdrawal-educator";
+        OTHER_YEAR_SLOT=id(17),SIBLING_SLOT=id(18),EXITED_SOURCE=id(19),EXITED_DEST=id(20),EXITED_NEW=id(21),EXITED_LEGACY=id(22),OLD=id(23),OTHER_YEAR_EXIT=id(24),CROSS_LATE=id(25),CROSS_EARLY=id(26),CROSS_INTERVAL=id(27),END_EXACT=id(28);
+    private static final String GUARDIAN="synthetic-ptc-withdrawal-guardian",TEACHER="synthetic-ptc-withdrawal-educator",ALT_TEACHER="synthetic-ptc-withdrawal-alt-educator";
     private static final String TABLES="school_withdrawal_intent,school_withdrawal_intent_revision,school_withdrawal_approval_evidence";
     @TestConfiguration(proxyBeanMethods=false)
     static class ClaimsOnly{
@@ -82,6 +82,20 @@ class WithdrawalConferenceBookingGuardTest{
                     // in Tokyo can start before it. Compare actual instants.
                     expect(409,()->service.book(GUARDIAN,A,CHILD,CROSS_LATE));
                     assertThat(service.book(GUARDIAN,A,CHILD,CROSS_EARLY).created()).isTrue();
+                    // Tokyo same local date: 08:50-09:10 spans the frozen
+                    // reviewed UTC midnight. The half-open exact-end slot
+                    // 08:40-09:00 ends exactly at that instant and is valid.
+                    expect(409,()->service.book(GUARDIAN,A,CHILD,CROSS_INTERVAL));
+                    var crossingMove=service.reviewMove(GUARDIAN,A,CHILD,original.id(),CROSS_INTERVAL);
+                    expect(409,()->service.move(GUARDIAN,A,CHILD,original.id(),CROSS_INTERVAL,crossingMove.fingerprint()));
+                    assertThat(service.mine(GUARDIAN,A,CHILD,50,null)).anyMatch(row->row.id().equals(original.id())&&row.active());
+                    assertThat(service.book(GUARDIAN,A,CHILD,END_EXACT).created()).isTrue();
+                    var exactScope=new WithdrawalParticipationEvidence.Scope(A,CHILD,YEAR,CLS);
+                    var frozen=today.plusDays(3).atStartOfDay().atOffset(ZoneOffset.UTC).toInstant();
+                    assertThat(WithdrawalParticipationEvidence.onExclusiveIntervalEnd(db,exactScope,frozen))
+                        .isEqualTo(WithdrawalParticipationEvidence.Observation.BEFORE_RECORDED_CUTOFF);
+                    assertThat(WithdrawalParticipationEvidence.onExclusiveIntervalEnd(db,exactScope,frozen.plusNanos(1)))
+                        .isEqualTo(WithdrawalParticipationEvidence.Observation.EXCLUDED_BY_CUTOFF);
                     expect(409,()->service.book(GUARDIAN,A,CHILD,ON));
                     expect(409,()->service.book(GUARDIAN,A,CHILD,AFTER));
                     expect(409,()->service.move(GUARDIAN,A,CHILD,original.id(),ON,exitDayMove.fingerprint()));
@@ -100,7 +114,7 @@ class WithdrawalConferenceBookingGuardTest{
                     assertThat(service.move(GUARDIAN,A,EXITED,exited.id(),EXITED_DEST,exitedReview.fingerprint()).receipt().destinationCancelled()).isTrue();
                     assertThat(service.move(GUARDIAN,A,CHILD,original.id(),PRE_ALT,allowedReview.fingerprint()).receipt()).isEqualTo(allowed.receipt());
                     role(owner,false);
-                    assertThat(count(owner,"select count(*) from school_conference_booking where school_id=? and slot_id in (?,?,?,?,?)",A,ON,AFTER,EXITED_NEW,OTHER_YEAR_EXIT,CROSS_LATE)).isZero();
+                    assertThat(count(owner,"select count(*) from school_conference_booking where school_id=? and slot_id in (?,?,?,?,?,?)",A,ON,AFTER,EXITED_NEW,OTHER_YEAR_EXIT,CROSS_LATE,CROSS_INTERVAL)).isZero();
                     assertThat(count(owner,"select count(*) from audit_event where school_id=? and action='conferences.reservation.rescheduled'",A)).isEqualTo(2);
                     assertThat(count(owner,"select count(*) from school_conference_booking where school_id=? and slot_id=? and cancelled_at is null",A,PRE_ALT)).isEqualTo(1);
                     assertThat(count(owner,"select count(*) from school_conference_booking where school_id=? and id=? and cancelled_at is not null",A,original.id())).isEqualTo(1);
@@ -195,8 +209,8 @@ class WithdrawalConferenceBookingGuardTest{
         execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'conferences',true,1)",school);
         execute(db,"insert into academic_year(school_id,id,label,starts_on,ends_on) values (?,?,'Synthetic year',?,?),(?,?,'Synthetic other year',?,?)",school,YEAR,today.minusDays(20),today.plusDays(20),school,OTHER_YEAR,today.minusDays(15),today.plusDays(25));
         execute(db,"insert into academic_class(school_id,year_id,id,label,section) values (?,?,?,'Synthetic class','A'),(?,?,?,'Synthetic other class','B')",school,YEAR,CLS,school,OTHER_YEAR,OTHER_CLS);
-        execute(db,"insert into school_membership(school_id,subject) values (?,?),(?,?)",school,GUARDIAN,school,TEACHER);
-        execute(db,"insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance) values (?,?,?,?,false),(?,?,?,?,false)",school,YEAR,CLS,TEACHER,school,OTHER_YEAR,OTHER_CLS,TEACHER);
+        execute(db,"insert into school_membership(school_id,subject) values (?,?),(?,?),(?,?)",school,GUARDIAN,school,TEACHER,school,ALT_TEACHER);
+        execute(db,"insert into class_staff(school_id,year_id,class_id,subject,can_mark_attendance) values (?,?,?,?,false),(?,?,?,?,false),(?,?,?,?,false)",school,YEAR,CLS,TEACHER,school,OTHER_YEAR,OTHER_CLS,TEACHER,school,YEAR,CLS,ALT_TEACHER);
         for(UUID child:List.of(CHILD,SIBLING,EXITED)){
             execute(db,"insert into student(school_id,id,student_number,display_name) values (?,?,?,'Synthetic learner')",school,child,"SYN-"+child.toString().substring(30));
             execute(db,"insert into student_placement(school_id,year_id,student_id,class_id) values (?,?,?,?),(?,?,?,?)",school,YEAR,child,CLS,school,OTHER_YEAR,child,OTHER_CLS);
@@ -216,14 +230,22 @@ class WithdrawalConferenceBookingGuardTest{
         slot(db,school,EXITED_LEGACY,YEAR,CLS,today.plusDays(4),14);
         zonedSlot(db,school,CROSS_LATE,YEAR,CLS,today.plusDays(2),21,0,"America/New_York");
         zonedSlot(db,school,CROSS_EARLY,YEAR,CLS,today.plusDays(3),0,30,"Asia/Tokyo");
+        // Distinct assigned educators keep the fixtures compatible with
+        // native nonoverlapping educator planning despite these test slots
+        // straddling the same absolute cutoff.
+        zonedSlot(db,school,CROSS_INTERVAL,YEAR,CLS,today.plusDays(3),8,50,"Asia/Tokyo",TEACHER);
+        zonedSlot(db,school,END_EXACT,YEAR,CLS,today.plusDays(3),8,40,"Asia/Tokyo",ALT_TEACHER);
     }
     private static void slot(Connection db,UUID school,UUID id,UUID year,UUID cls,LocalDate day,int hour)throws Exception{
         zonedSlot(db,school,id,year,cls,day,hour,0,"UTC");
     }
     private static void zonedSlot(Connection db,UUID school,UUID id,UUID year,UUID cls,LocalDate day,int hour,int minute,String zone)throws Exception{
+        zonedSlot(db,school,id,year,cls,day,hour,minute,zone,TEACHER);
+    }
+    private static void zonedSlot(Connection db,UUID school,UUID id,UUID year,UUID cls,LocalDate day,int hour,int minute,String zone,String educator)throws Exception{
         var start=day.atTime(hour,minute).atZone(java.time.ZoneId.of(zone)).toOffsetDateTime();
         execute(db,"insert into school_conference_slot(school_id,year_id,class_id,id,facilitator_subject,facilitator_label,label,timezone,service_on,starts_at,ends_at) values (?,?,?,?,?,'Synthetic educator','Synthetic meeting',?,?,?,?)",
-            school,year,cls,id,TEACHER,zone,day,start,start.plusMinutes(20));
+            school,year,cls,id,educator,zone,day,start,start.plusMinutes(20));
     }
     private static void approved(Connection db,UUID school,UUID student,UUID intent,String kind,LocalDate effective,LocalDate reviewed)throws Exception{
         boolean placement=kind.equals("PLACEMENT");UUID key=placement?YEAR:student;

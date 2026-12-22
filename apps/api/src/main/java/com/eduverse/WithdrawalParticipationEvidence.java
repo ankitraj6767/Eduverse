@@ -93,6 +93,16 @@ final class WithdrawalParticipationEvidence {
     }
 
     /**
+     * Compare the exact exclusive end of a half-open scheduled interval.
+     * An interval ending at the frozen onset contains no excluded instant.
+     * Strict comparison, not truncation, rounding or calendar-day arithmetic.
+     */
+    static Observation onExclusiveIntervalEnd(JdbcClient db,Scope scope,Instant endExclusive){
+        Objects.requireNonNull(endExclusive);
+        return classify(read(db,scope),row->endExclusive.isAfter(row.effectiveOnset().toInstant()));
+    }
+
+    /**
      * Internal upcoming-session boundary for an already authorized exact
      * placement. Does not disclose evidence or establish an entitlement.
      * Both the earliest validated local cutoff and exclusion at the fixed

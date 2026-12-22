@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Reviewed never-published exam draft replacement
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/exam-sessions/{original}/replacement-review:
+    post:
+      operationId: reviewExactFutureDraftExamReplacement
+      description: >
+        Default-off reviewed surface (explicitly enabled only for a qualified school rollout).
+        Read-only review of one exact never-published DRAFT revision zero,
+        without a mark policy or any mark. Both original and proposed days
+        must be strictly future in the current school timezone. Same exact
+        school/year/term/class/subject/title/room. Native date, closure and
+        overlap checks apply, excluding the original draft. No marks, policies,
+        publications, reports or learner records are changed.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Original'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [targetDay, startsAt, endsAt]
+              properties:
+                targetDay: { type: string, format: date }
+                startsAt: { type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' }
+                endsAt: { type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' }
+      responses:
+        '200':
+          description: Exact reviewed source and target under current manager authority
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '400': { description: Invalid exact target }
+        '403': { description: Current exams.manage required }
+        '404': { description: Exact original unavailable }
+        '409': { description: Not never-published unconfigured future draft, no-op, overlap, or stale review }
+        '423': { description: Native published school closure blocks target }
+  /api/v1/schools/{school}/exam-sessions/{original}/reviewed-replacement:
+    post:
+      operationId: replaceReviewedFutureExamDraft
+      description: >
+        Atomically cancel exactly the original unconfigured revision-zero
+        future draft (terminal revision one) and create one new future DRAFT
+        revision zero using native validation and canonical creation/cancellation
+        audits. No automatic mark policy transfer or publication. Exact replay
+        returns the historical receipt without another write. No automatic retry.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Original'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [targetDay, startsAt, endsAt, reviewedTimezone, reviewedSchoolDay, expectedFingerprint, operationId]
+              properties:
+                targetDay: { type: string, format: date }
+                startsAt: { type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' }
+                endsAt: { type: string, pattern: '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$' }
+                reviewedTimezone: { type: string, maxLength: 64 }
+                reviewedSchoolDay: { type: string, format: date }
+                expectedFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                operationId: { type: string, format: uuid }
+      responses:
+        '201':
+          description: New recorded replacement
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '200':
+          description: Historical exact replacement already recorded
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact target }
+        '403': { description: Current exams.manage required }
+        '404': { description: Exact original unavailable }
+        '409': { description: Conflicting/stale/partial operation; no new write }
+        '423': { description: Native published school closure blocks target }
+  /api/v1/schools/{school}/exam-sessions/{original}/replacement-receipt/{operation}:
+    get:
+      operationId: readHistoricalExamDraftReplacementReceipt
+      description: >
+        Current manager and exact original actor scope. Requires exact prior
+        reviewed target, frozen reviewed school day and timezone, fingerprint
+        and operation. Historical original terminal state and two immutable
+        audit markers establish recorded replacement only, not current
+        destination state, current school timezone, mark policy or publication.
+        This route never writes.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Original'
+        - {name: operation, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: targetDay, in: query, required: true, schema: {type: string, format: date}}
+        - {name: startsAt, in: query, required: true, schema: {type: string}}
+        - {name: endsAt, in: query, required: true, schema: {type: string}}
+        - {name: reviewedTimezone, in: query, required: true, schema: {type: string}}
+        - {name: reviewedSchoolDay, in: query, required: true, schema: {type: string, format: date}}
+        - {name: expectedFingerprint, in: query, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      responses:
+        '200':
+          description: Recorded historical replacement only
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact request }
+        '403': { description: Current exams.manage required }
+        '404': { description: Exact recorded replacement unavailable }
+        '409': { description: Partial or inconsistent recorded evidence }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Original: {name: original, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [yearId, termId, classId, subjectId, title, room]
+      properties:
+        yearId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        title: {type: string, maxLength: 140}
+        room: {type: [string, 'null'], maxLength: 100}
+    Interval:
+      type: object
+      additionalProperties: false
+      required: [examOn, startsAt, endsAt]
+      properties:
+        examOn: {type: string, format: date}
+        startsAt: {type: string}
+        endsAt: {type: string}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, originalId, scope, source, target, reviewedTimezone, reviewedSchoolDay, fingerprint, operationId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        originalId: {type: string, format: uuid}
+        scope: {$ref: '#/components/schemas/Scope'}
+        source: {$ref: '#/components/schemas/Interval'}
+        target: {$ref: '#/components/schemas/Interval'}
+        reviewedTimezone: {type: string}
+        reviewedSchoolDay: {type: string, format: date}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        operationId: {type: string, format: uuid}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, originalId, replacementId, scope, source, target, reviewedTimezone, reviewedSchoolDay, fingerprint, operationId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        originalId: {type: string, format: uuid}
+        replacementId: {type: string, format: uuid}
+        scope: {$ref: '#/components/schemas/Scope'}
+        source: {$ref: '#/components/schemas/Interval'}
+        target: {$ref: '#/components/schemas/Interval'}
+        reviewedTimezone: {type: string}
+        reviewedSchoolDay: {type: string, format: date}
+        fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+        operationId: {type: string, format: uuid}

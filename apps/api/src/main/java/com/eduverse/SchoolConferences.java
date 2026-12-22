@@ -606,11 +606,14 @@ class SchoolConferenceService {
         // V55 retains an unambiguous scheduled instant as well as a local
         // date and original zone. When a later school timezone or the slot
         // zone differs from the withdrawal review zone, comparing unrelated
-        // local date labels would misclassify the cutoff. Compare the exact
-        // scheduled start and present action instant to the validated immutable
-        // approved onset instead. In the same zone this is the first excluded
-        // day boundary, including daylight-saving shifts.
+        // local date labels would misclassify the cutoff. New reservations
+        // are indivisible half-open intervals [start,end). Neither starting
+        // at/after the frozen onset nor extending beyond it is compatible;
+        // ending exactly there is allowed. Compare precise instants without
+        // rounding, and also recheck the present action instant. Existing
+        // recorded reservations/replays/cancellation remain independent.
         acceptConferenceCutoff(WithdrawalParticipationEvidence.atInstant(db,exact,basis.startsAt().toInstant()));
+        acceptConferenceCutoff(WithdrawalParticipationEvidence.onExclusiveIntervalEnd(db,exact,basis.endsAt().toInstant()));
         acceptConferenceCutoff(WithdrawalParticipationEvidence.atInstant(db,exact,basis.nowAt().toInstant()));
     }
     private static void acceptConferenceCutoff(WithdrawalParticipationEvidence.Observation observation){

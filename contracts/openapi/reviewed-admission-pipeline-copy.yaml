@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Reviewed admission pipeline copy-as-new
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/admission-pipelines/{source}/copy-review:
+    post:
+      operationId: reviewExactAdmissionPipelineCopy
+      description: >
+        Read-only review under current admissions.configure for one exact school
+        and immutable source pipeline. The proposed independent label must differ
+        from the source. Return the exact existing graph and deterministic
+        actor/school/source/graph/label-scoped operation. This creates no records.
+        No query parameters accepted.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Source'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label]
+              properties:
+                label: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '200':
+          description: Exact source and proposed new independently named pipeline
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source, newLabel, sourceFingerprint, operationId]
+                properties:
+                  source: { $ref: '#/components/schemas/Pipeline' }
+                  newLabel: { type: string, maxLength: 100 }
+                  sourceFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  operationId: { type: string, format: uuid }
+        '400': { description: Invalid exact input }
+        '401': { description: Authentication required }
+        '403': { description: Current configuration authority required }
+        '404': { description: Exact source unavailable }
+        '409': { description: Unreviewable or conflicting graph or label }
+  /api/v1/schools/{school}/admission-pipelines/{source}/reviewed-copy:
+    post:
+      operationId: copyReviewedAdmissionPipeline
+      description: >
+        Create one new immutable pipeline with the exact reviewed source
+        stages and transitions, under current admissions.configure. Uses native
+        graph validation, inserts and one canonical creation audit. A changed
+        graph, label, actor or operation conflicts. Exact replay returns the
+        recorded copy without another mutation. Existing source, forms, cases,
+        applicants, workflow references and permissions are unchanged. A new
+        pipeline is not automatically selected by a form or case. Never
+        automatically retry; use the exact independent historical receipt GET.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Source'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label, expectedFingerprint, operationId]
+              properties:
+                label: { type: string, minLength: 1, maxLength: 100 }
+                expectedFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+                operationId: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Newly recorded immutable copy
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '200':
+          description: Exact historical recorded copy, no new write
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact input }
+        '401': { description: Authentication required }
+        '403': { description: Current configuration authority required }
+        '404': { description: Exact source unavailable }
+        '409': { description: Changed review, partial or conflicting record }
+  /api/v1/schools/{school}/admission-pipelines/{source}/copy-receipt/{operation}:
+    get:
+      operationId: getExactRecordedAdmissionPipelineCopy
+      description: >
+        Same current authorized original actor, known exact source and operation.
+        A matching immutable target graph and redacted audit marker establish
+        only the recorded copy. No current form adoption, applicant data, or
+        broader discovery is exposed. Does not write.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Source'
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Verified historical recorded copy
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact input }
+        '401': { description: Authentication required }
+        '403': { description: Current configuration authority required }
+        '404': { description: Exact recorded copy unavailable }
+        '409': { description: Changed or inconsistent source evidence }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Source:
+      name: source
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Pipeline:
+      type: object
+      additionalProperties: false
+      required: [id, label, createdAt, stages, transitions]
+      properties:
+        id: { type: string, format: uuid }
+        label: { type: string, maxLength: 100 }
+        createdAt: { type: string, format: date-time }
+        stages:
+          type: array
+          minItems: 2
+          maxItems: 24
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, label, entryPoint, outcome]
+            properties:
+              key: { type: string, pattern: '^[a-z][a-z0-9-]{0,23}$' }
+              label: { type: string, maxLength: 100 }
+              entryPoint: { type: boolean }
+              outcome: { enum: [OPEN, ADMITTED, REJECTED, WITHDRAWN] }
+        transitions:
+          type: array
+          minItems: 1
+          maxItems: 96
+          items:
+            type: object
+            additionalProperties: false
+            required: [fromStage, toStage]
+            properties:
+              fromStage: { type: string, pattern: '^[a-z][a-z0-9-]{0,23}$' }
+              toStage: { type: string, pattern: '^[a-z][a-z0-9-]{0,23}$' }
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [sourcePipelineId, sourceFingerprint, operationId, pipeline]
+      properties:
+        sourcePipelineId: { type: string, format: uuid }
+        sourceFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+        operationId: { type: string, format: uuid }
+        pipeline: { $ref: '#/components/schemas/Pipeline' }

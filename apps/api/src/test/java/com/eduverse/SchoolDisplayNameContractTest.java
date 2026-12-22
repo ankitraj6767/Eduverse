@@ -53,7 +53,7 @@ final class SchoolDisplayNameContractTest {
     @Test void validLocalNameRetainsItsFullSurrogatePairAndExactBrandingControls() throws Exception {
         var edit=new Fixture();
         edit.request(true,"  शिक्षा \\uD83C\\uDFEB  ").andExpect(status().isOk());
-        assertEquals(List.of("require","scope","brand","audit"),edit.calls);
+        assertEquals(List.of("require","scope","brand","require","audit","require"),edit.calls);
         assertEquals(VALID_NAME,edit.savedName);
         assertEquals(true,edit.savedBrand.get("published"));
         assertEquals("hi-IN",edit.savedBrand.get("locale"));

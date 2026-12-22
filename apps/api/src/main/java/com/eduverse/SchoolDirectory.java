@@ -186,10 +186,16 @@ class SchoolService {
             .param("school",school).param("revision",body.expectedRevision())
             .query(BrandConfiguration.class).optional()
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Brand revision changed"));
+        // The school CAS may have waited on the exact row. Neither that
+        // lock nor the following audit stabilizes the actor's current grant.
+        require(subject, school, "schools.brand.configure");
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id)
             values(:id,:school,:actor,'school.branding.updated',:school)
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",subject).update();
+        // A late denial rolls back both the branding/publication setting
+        // and its audit. No additional role lock or policy is introduced.
+        require(subject, school, "schools.brand.configure");
         return changed;
     }
 
