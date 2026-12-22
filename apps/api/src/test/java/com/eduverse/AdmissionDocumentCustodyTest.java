@@ -161,6 +161,106 @@ class AdmissionDocumentCustodyTest {
         assertThat(List.of(custodyEvidence(document.doc()),custodyEvidence(peer),custodyEvidence(outside))).isEqualTo(quarantined);
     }
 
+    @Test
+    void exactRecordedCustodyEvidenceDistinguishesBoundVerdictsWithoutExposingOrMutatingContent()throws Exception{
+        var pending=intent("Synthetic private evidence label");
+        String doc=pending.path("id").asText(),key=pending.path("objectKey").asText();
+        String version="synthetic-evidence-version",digest="c".repeat(64);
+        assertCustodyEvidence(ROOT,doc,"PENDING","UNBOUND","NOT_BOUND","NO_LOCAL_RECORD");
+        execute("""
+            insert into admission_document_verdict(school_id,document_id,event_id,object_version,sha256,verdict)
+            values('%s','%s','legacy-evidence','%s','%s','CLEAN')
+            """.formatted(CEDAR,doc,version,digest));
+        assertCustodyEvidence(ROOT,doc,"PENDING","UNBOUND","NOT_BOUND","NO_LOCAL_RECORD");
+        mvc.perform(put(INTERNAL+doc+"/object").with(machine(INGEST,INGEST_ROLE)).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"objectKey":"%s","objectVersion":"%s","sha256":"%s","sizeBytes":12}
+                """.formatted(key,version,digest))).andExpect(status().isNoContent());
+        assertCustodyEvidence(ROOT,doc,"SCANNING","RECORDED","CLEAN_ONLY","NO_LOCAL_RECORD");
+        // A legacy verdict for different bytes is not evidence for the exact
+        // current binding, even if the old verdict was non-clean.
+        execute("""
+            insert into admission_document_verdict(school_id,document_id,event_id,object_version,sha256,verdict)
+            values('%s','%s','legacy-other-bytes','%s','%s','FAILED')
+            """.formatted(CEDAR,doc,version,"d".repeat(64)));
+        assertCustodyEvidence(ROOT,doc,"SCANNING","RECORDED","CLEAN_ONLY","NO_LOCAL_RECORD");
+        callback(doc,verdict("legacy-evidence",key,version,digest,"CLEAN")).andExpect(status().isNoContent());
+        assertCustodyEvidence(ROOT,doc,"CLEAN","RECORDED","CLEAN_ONLY","NO_LOCAL_RECORD");
+        callback(doc,verdict("later-unsafe-evidence",key,version,digest,"FAILED")).andExpect(status().isNoContent());
+        assertCustodyEvidence(ROOT,doc,"QUARANTINED","RECORDED","NON_CLEAN_PRESENT","NO_LOCAL_RECORD");
+
+        var newlyBound=intent("Synthetic no verdict");
+        String newDoc=newlyBound.path("id").asText();
+        mvc.perform(put(INTERNAL+newDoc+"/object").with(machine(INGEST,INGEST_ROLE)).contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"objectKey":"%s","objectVersion":"synthetic-no-verdict","sha256":"%s","sizeBytes":12}
+                """.formatted(newlyBound.path("objectKey").asText(),"e".repeat(64)))).andExpect(status().isNoContent());
+        assertCustodyEvidence(ROOT,newDoc,"SCANNING","RECORDED","NO_MATCHING_VERDICT","NO_LOCAL_RECORD");
+
+        var local=putAndClean("Synthetic encrypted metadata");
+        assertCustodyEvidence(ROOT,local.doc(),"CLEAN","RECORDED","CLEAN_ONLY","MATCHING_VERSION");
+        // Owner-only disposable mismatch, not a runtime content update:
+        // no decryption/delivery is attempted by the metadata view.
+        execute("update admission_document_blob set object_version='pblob:"+id(80)+"' where school_id='"+CEDAR+"' and document_id='"+local.doc()+"'");
+        try{
+            assertCustodyEvidence(ROOT,local.doc(),"CLEAN","RECORDED","CLEAN_ONLY","OTHER_VERSION");
+        }finally{
+            execute("update admission_document_blob set object_version='"+local.version()+"' where school_id='"+CEDAR+"' and document_id='"+local.doc()+"'");
+        }
+        callback(local.doc(),verdict("local-unsafe-evidence",local.key(),local.version(),local.digest(),"MALICIOUS")).andExpect(status().isNoContent());
+        assertCustodyEvidence(ROOT,local.doc(),"QUARANTINED","RECORDED","NON_CLEAN_PRESENT","MATCHING_VERSION");
+
+        String path=ROOT+"/documents/"+doc+"/custody-evidence";
+        var before=evidenceFingerprint(doc);
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).with(machine(SCAN,SCAN_ROLE))).andExpect(status().isForbidden());
+        mvc.perform(get(REGISTER_ROOT+"/documents/"+doc+"/custody-evidence").with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isNotFound());
+        mvc.perform(get(path.replace(CEDAR.toString(),id(90).toString())).with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isForbidden());
+        mvc.perform(get(path).param("unexpected","true").with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isBadRequest());
+        mvc.perform(get(ROOT+"/documents/00000000-0000-0000-0000-000000000000/custody-evidence")
+            .with(jwt().jwt(j->j.subject(STAFF)))).andExpect(status().isBadRequest());
+        execute("delete from role_permission where school_id='"+CEDAR+"' and role_id='"+ROLE+"' and permission='admissions.documents.manage'");
+        try{
+            mvc.perform(get(path).with(jwt().jwt(j->j.subject(STAFF)))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.recordedState").doesNotExist());
+        }finally{
+            execute("insert into role_permission values ('"+CEDAR+"','"+ROLE+"','admissions.documents.manage')");
+        }
+        assertThat(evidenceFingerprint(doc)).isEqualTo(before);
+    }
+
+    private void assertCustodyEvidence(String root,String doc,String state,String binding,String verdict,String synthetic)throws Exception{
+        var before=evidenceFingerprint(doc);
+        var response=mvc.perform(get(root+"/documents/"+doc+"/custody-evidence").with(jwt().jwt(j->j.subject(STAFF))))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().doesNotExist("Content-Disposition"));
+        var actual=parse(response);
+        assertThat(actual).isEqualTo(json.createObjectNode().put("recordedState",state).put("bindingEvidence",binding)
+            .put("matchingVerdictEvidence",verdict).put("syntheticMetadataEvidence",synthetic));
+        assertThat(evidenceFingerprint(doc)).isEqualTo(before);
+    }
+
+    private static List<String> evidenceFingerprint(String doc)throws Exception{
+        try(var c=db();var p=c.prepareStatement("""
+            select (select md5(to_jsonb(d)::text) from admission_document d where d.school_id=? and d.id=?),
+                (select coalesce(md5(string_agg(to_jsonb(v)::text,'|' order by event_id)),'-')
+                    from admission_document_verdict v where v.school_id=? and v.document_id=?),
+                (select coalesce(md5(string_agg(to_jsonb(b)::text,'|' order by document_id)),'-')
+                    from admission_document_blob b where b.school_id=? and b.document_id=?),
+                (select coalesce(md5(string_agg(to_jsonb(a)::text,'|' order by id)),'-')
+                    from audit_event a where a.school_id=? and a.resource_id=?)
+            """)){
+            for(int i=1;i<=7;i+=2){p.setObject(i,CEDAR);p.setObject(i+1,UUID.fromString(doc));}
+            try(var rows=p.executeQuery()){
+                if(!rows.next())throw new AssertionError("Missing synthetic evidence fingerprint");
+                return List.of(rows.getString(1),rows.getString(2),rows.getString(3),rows.getString(4));
+            }
+        }
+    }
+
     private void assertExactRegisterPages(String document,String label,String state,String peer,String peerLabel,
             String outside)throws Exception{
         var changed=json.createObjectNode().put("id",document).put("label",label).put("state",state);

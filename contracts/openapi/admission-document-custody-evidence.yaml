@@ -1,0 +1,73 @@
+openapi: 3.1.0
+info:
+  title: Eduverse private admission document custody evidence
+  version: 0.1.0
+  description: >
+    Exact recorded metadata only. This is not provider storage attestation,
+    proof of retrievable bytes, a new scan verdict, an admission review,
+    a retention/disposition policy or download authorization.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/schools/{school}/admission-cases/{caseId}/documents/{doc}/custody-evidence:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: caseId, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: doc, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactRecordedDocumentCustodyEvidence
+      summary: Inspect recorded binding and matching scan evidence of one known document
+      description: >
+        Requires current active school membership and both admissions.read
+        and admissions.documents.manage. One scoped database snapshot proves
+        permissions, exact case/document and recorded metadata. No query
+        parameters, identifiers, labels, object key/version/digest/size,
+        scanner identity, event count, bytes, audit mutation or new rights
+        are returned. The optional encrypted synthetic metadata indication
+        checks only the existence of a local record with an exact recorded
+        object version, not its ciphertext integrity or the presence of an
+        external object. With the synthetic store disabled, that metadata is
+        not inspected. An old exact verdict may coexist with PENDING or
+        SCANNING; no combination authorizes content or proves a new scan.
+      responses:
+        '200':
+          description: Recorded evidence only, no-store and no state change
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [recordedState, bindingEvidence, matchingVerdictEvidence, syntheticMetadataEvidence]
+                properties:
+                  recordedState:
+                    type: string
+                    enum: [PENDING, SCANNING, CLEAN, QUARANTINED]
+                    description: Stored document state, not an independent verification.
+                  bindingEvidence:
+                    type: string
+                    enum: [UNBOUND, RECORDED]
+                    description: A version/digest/size binding is recorded, not actual storage proof.
+                  matchingVerdictEvidence:
+                    type: string
+                    enum: [NOT_BOUND, NO_MATCHING_VERDICT, CLEAN_ONLY, NON_CLEAN_PRESENT]
+                    description: >
+                      Stored verdict observations matching the exact record version
+                      and digest, with non-clean dominance; independent of stored
+                      state; does not establish scanner identity or entitlement.
+                  syntheticMetadataEvidence:
+                    type: string
+                    enum: [NOT_INSPECTED, NO_LOCAL_RECORD, MATCHING_VERSION, OTHER_VERSION]
+                    description: >
+                      Local synthetic record version comparison only, not byte integrity
+                      or delivery. NOT_INSPECTED when synthetic storage is disabled.
+                      NO_LOCAL_RECORD says nothing about external provider storage.
+        '400': {description: Malformed or noncanonical reference, or unexpected query parameter}
+        '401': {description: Authentication required}
+        '403': {description: Required exact staff authority unavailable}
+        '404': {description: Exact document not found in the authorized case}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

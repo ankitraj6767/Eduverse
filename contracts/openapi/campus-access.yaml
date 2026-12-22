@@ -119,6 +119,44 @@ paths:
         '403': {$ref: '#/components/responses/Denied'}
         '404': {$ref: '#/components/responses/Absent'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}/access-grant-receipt:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+    post:
+      operationId: readExactReviewedCampusIssueReceipt
+      description: >-
+        Read-only proof for a known reviewed issuance intent. Requires current
+        campus_access.grants.manage, both school opt-ins, an ACTIVE exact campus
+        and independently eligible same-school target, never self-review.
+        The exact current-generation review fingerprint and stored grant must
+        match school, campus, subject, generation and operation UUID. No grant
+        is created, revoked or discovered by listing; no successful read audit.
+        Returns the recorded revoked flag, including terminal revocation in the
+        same currently eligible generation. Does not prove effective access or
+        identify who issued or revoked the grant. An inactive or ineligible
+        target cannot use this proof, and an old-generation or retired-campus
+        intent cannot confirm issuance. A separate known-grant GET can read the
+        recorded flag for authorized cleanup, not prove a prior issuance intent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subject, operationId, reviewFingerprint]
+              properties:
+                subject: {type: string, minLength: 1, maxLength: 255}
+                operationId: {$ref: '#/components/schemas/Uuid'}
+                reviewFingerprint: {$ref: '#/components/schemas/ReviewFingerprint'}
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /api/v1/schools/{school}/campuses/{campus}/access-grants/{grant}:
     parameters:
       - {$ref: '#/components/parameters/School'}

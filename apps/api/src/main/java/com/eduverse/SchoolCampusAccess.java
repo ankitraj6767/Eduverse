@@ -51,6 +51,12 @@ class SchoolCampusAccess {
         return result(reviewed.created()?HttpStatus.CREATED:HttpStatus.OK,reviewed.receipt());
     }
 
+    @PostMapping("/campuses/{campus}/access-grant-receipt")
+    ResponseEntity<CampusAccessReceipt> issueReceipt(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String campus,@RequestBody CampusAccessIssue input){
+        return result(HttpStatus.OK,service.issueReceipt(SchoolDirectory.subject(jwt),id(school),id(campus),input));
+    }
+
     @GetMapping(GRANTS+"/{grant}")
     ResponseEntity<CampusAccessReceipt> receipt(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
         @PathVariable String campus,@PathVariable String grant){
@@ -86,6 +92,7 @@ record StoredCampusAccessGrant(String subject,UUID membershipGeneration,boolean 
 record CampusAccessReview(String reviewFingerprint){}
 record CampusGrantJointAuthority(boolean manager,UUID membershipGeneration){}
 record CampusGrantReceiptObservation(boolean manager,UUID grantId,boolean revoked){}
+record CampusIssueReceiptObservation(boolean manager,UUID membershipGeneration,UUID grantId,boolean exactIntent,boolean revoked){}
 
 @JsonDeserialize(using=CampusAccessIntent.Input.class)
 record CampusAccessIntent(String subject,UUID operationId){
@@ -249,6 +256,32 @@ class SchoolCampusAccessService {
     private static void requireReviewed(CampusAccessIssue input,UUID school,UUID campus,UUID generation){
         byte[] expected=CampusGrantInput.fingerprint(school,campus,input.subject(),input.operationId(),generation);
         if(!MessageDigest.isEqual(expected,HexFormat.of().parseHex(input.reviewFingerprint())))throw conflict();
+    }
+
+    @Transactional
+    CampusAccessReceipt issueReceipt(String actor,UUID school,UUID campus,CampusAccessIssue input){
+        start(actor,school,MANAGE);
+        if(actor.equals(input.subject()))throw denied();
+        // The exact campus shared lock serializes this observation against
+        // issue, revocation and retirement. The same post-wait statement joins
+        // the eligible manager, current target generation and stored intent.
+        var state=lockCampus(school,campus,false);
+        var observed=jointProof(school,actor,input.subject(),"with candidate as ("+CURRENT_MEMBER+"), reviewer as ("+CURRENT_MANAGER+") "+"""
+            select exists(select 1 from reviewer) as manager,
+                (select campus_access_generation from candidate) as membership_generation,
+                g.id as grant_id,
+                coalesce(g.subject=:member and g.membership_generation=(select campus_access_generation from candidate),false) as exact_intent,
+                g.revoked_at is not null as revoked
+            from (select 1) basis
+            left join school_campus_access_grant g on g.school_id=:school and g.campus_id=:campus and g.id=:grant
+            """).param("campus",campus).param("grant",input.operationId()).query(CampusIssueReceiptObservation.class).single();
+        if(!observed.manager())throw denied();
+        if(observed.membershipGeneration()==null)throw absent();
+        activeCampus(state);
+        requireReviewed(input,school,campus,observed.membershipGeneration());
+        if(observed.grantId()==null)throw absent();
+        if(!observed.exactIntent())throw conflict();
+        return new CampusAccessReceipt(observed.grantId(),observed.revoked());
     }
 
     @Transactional

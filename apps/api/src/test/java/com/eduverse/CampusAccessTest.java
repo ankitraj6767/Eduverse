@@ -355,6 +355,96 @@ class CampusAccessTest {
         assertThat(number(fixture(),A,"select count(*) from audit_event where school_id=? and resource_id=?",A,op)).isEqualTo(2);
     }
 
+    @Test void exactIssueReceiptBindsReviewedTargetAndGenerationWithoutWritingOrReissuing()throws Exception{
+        var campus=id(50);var peer=id(51);var op=id(52);var unused=id(53);
+        String target="campus-access-fixture-issue-proof-target",other="campus-access-fixture-issue-proof-other";
+        String manager="campus-access-fixture-issue-proof-manager";
+        campus(A,campus,"Synthetic issue receipt campus");campus(A,peer,"Synthetic peer issue receipt campus");
+        campus(B,campus,"Synthetic same UUID issue receipt campus");
+        write("insert into school_membership(school_id,subject) values ('%s','%s'),('%s','%s'),('%s','%s');"
+            .formatted(A,target,A,other,A,manager)+"insert into membership_role values ('%s','%s','%s'),('%s','%s','%s'),('%s','%s','%s')"
+            .formatted(A,target,ROLE_READ,A,other,ROLE_READ,A,manager,ROLE_MANAGE),A);
+        write("insert into school_membership(school_id,subject) values ('%s','%s'); insert into membership_role values ('%s','%s','%s')"
+            .formatted(B,target,B,target,ROLE_READ),B);
+
+        String reviewed=reviewed(A,campus,target,op);
+        mvc.perform(post(issueReceipt(A,campus)).contentType(MediaType.APPLICATION_JSON).content(reviewed))
+            .andExpect(status().isUnauthorized());
+        req(post(issueReceipt(A,campus)),target,reviewed).andExpect(status().isForbidden());
+        req(post(issueReceipt(A,campus)),manager,issue(manager,op)).andExpect(status().isForbidden());
+        req(post(issueReceipt(A,campus)),manager,intent(target,op)).andExpect(status().isBadRequest());
+        req(post(issueReceipt(A,campus)),manager,reviewed+" {}").andExpect(status().isBadRequest());
+        req(post(issueReceipt(A,campus)),manager,issue(target,op)).andExpect(status().isConflict());
+        req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isNotFound());
+        assertThat(appCount(A,op)).isZero();
+        assertThat(audit(A,op,"campus.access.granted")).isZero();
+        receipt(req(post(grants(A,campus)),manager,reviewed).andExpect(status().isCreated()),op,false);
+        receipt(req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isOk()),op,false);
+        receipt(req(post(issueReceipt(A,campus)),ADMIN,reviewed).andExpect(status().isOk()),op,false);
+        req(post(issueReceipt(A,peer)),manager,reviewed).andExpect(status().isConflict());
+        req(post(issueReceipt(B,campus)),ADMIN,reviewed).andExpect(status().isConflict());
+        req(post(issueReceipt(A,peer)),manager,reviewed(A,peer,target,op)).andExpect(status().isNotFound());
+        req(post(issueReceipt(A,campus)),manager,reviewed(A,campus,other,op)).andExpect(status().isConflict());
+        req(post(issueReceipt(A,campus)),manager,reviewed(A,campus,target,unused)).andExpect(status().isNotFound());
+        assertThat(appCount(A,unused)).isZero();
+        assertThat(appCount(B,op)).isZero();
+
+        // Both exact authority checks must be current in the same post-wait
+        // observation; a lost target is not a proof of an absent recorded grant.
+        denyIssueReceiptAfterCampusWait(campus,manager,reviewed,manager,ROLE_MANAGE,403);
+        denyIssueReceiptAfterCampusWait(campus,manager,reviewed,target,ROLE_READ,404);
+        receipt(req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isOk()),op,false);
+        try{
+            module(A,"campus_access",false);
+            req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isForbidden());
+        }finally{module(A,"campus_access",true);}
+
+        receipt(req(put(revoke(A,campus,op)),manager).andExpect(status().isOk()),op,true);
+        receipt(req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isOk()),op,true);
+        write(activity(A,target,false),A);
+        req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isNotFound());
+        receipt(req(get(grant(A,campus,op)),manager).andExpect(status().isOk()),op,true);
+        write(activity(A,target,true),A);
+        req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isConflict());
+        req(post(issueReceipt(A,campus)),manager,reviewed(A,campus,target,op)).andExpect(status().isConflict());
+        req(put(detail(A,campus)+"/retirement"),ADMIN,"{\"expectedRevision\":0}").andExpect(status().isOk());
+        req(post(issueReceipt(A,campus)),manager,reviewed).andExpect(status().isConflict());
+        receipt(req(get(grant(A,campus,op)),manager).andExpect(status().isOk()),op,true);
+
+        assertThat(appCount(A,op)).isEqualTo(1);
+        assertThat(appCount(A,unused)).isZero();
+        assertThat(appCount(B,op)).isZero();
+        assertThat(audit(A,op,"campus.access.granted")).isEqualTo(1);
+        assertThat(audit(A,op,"campus.access.revoked")).isEqualTo(1);
+        assertThat(number(fixture(),A,"select count(*) from audit_event where school_id=? and resource_id=?",A,op)).isEqualTo(2);
+        assertThat(number(fixture(),A,"select count(*) from audit_event where school_id=? and resource_id=?",A,unused)).isZero();
+    }
+
+    private void denyIssueReceiptAfterCampusWait(UUID campus,String manager,String reviewed,String actor,UUID role,int expected)throws Exception{
+        try(var pool=Executors.newSingleThreadExecutor();var blocker=fixture()){
+            beginScope(blocker,A);
+            int pid=pid(blocker);
+            try(var p=blocker.prepareStatement("select id from school_campus where school_id=? and id=? for update")){
+                p.setObject(1,A);p.setObject(2,campus);p.executeQuery().close();
+            }
+            var pending=pool.submit(()->req(post(issueReceipt(A,campus)),manager,reviewed).andReturn().getResponse());
+            boolean removed=false;
+            try{
+                awaitLock(pid,"%school_campus%for share%");
+                write("delete from membership_role where school_id='%s' and subject='%s' and role_id='%s'"
+                    .formatted(A,actor,role),A);
+                removed=true;
+                blocker.rollback();
+                var denied=pending.get(10,TimeUnit.SECONDS);
+                assertThat(denied.getStatus()).isEqualTo(expected);
+                assertThat(denied.getContentAsString()).doesNotContain(actor,"reviewFingerprint");
+            }finally{
+                blocker.rollback();
+                if(removed)write("insert into membership_role values ('%s','%s','%s')".formatted(A,actor,role),A);
+            }
+        }
+    }
+
     private static UUID id(int n){return UUID.fromString("d114c05a-072e-4af5-a340-%012d".formatted(n));}
     private static String root(UUID school){return "/api/v1/schools/"+school;}
     private static String assigned(UUID school,UUID campus){return root(school)+"/my-campus-access/"+campus;}
@@ -363,6 +453,7 @@ class CampusAccessTest {
     private static String grant(UUID school,UUID campus,UUID grant){return grants(school,campus)+"/"+grant;}
     private static String revoke(UUID school,UUID campus,UUID grant){return grant(school,campus,grant)+"/revocation";}
     private static String review(UUID school,UUID campus){return detail(school,campus)+"/access-grant-review";}
+    private static String issueReceipt(UUID school,UUID campus){return detail(school,campus)+"/access-grant-receipt";}
     private static String intent(String subject,UUID op){return "{\"subject\":\""+subject+"\",\"operationId\":\""+op+"\"}";}
     private static String issue(String subject,UUID op){return issue(subject,op,"0".repeat(64));}
     private static String issue(String subject,UUID op,String fingerprint){
