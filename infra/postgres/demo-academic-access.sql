@@ -47,3 +47,8 @@ insert into role_permission(school_id,role_id,permission) values
  ('ab100000-0000-4000-8000-000000000001','ab200000-0000-4000-8000-000000000001','class_activities.read'),
  ('ab100000-0000-4000-8000-000000000001','ab200000-0000-4000-8000-000000000001','class_activities.record');
 commit;
+
+-- Canonical public-only locale fixture. No members, profiles, or admissions records.
+insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+values ('ab100000-0000-4000-8000-000000000003','hindi-demo-school',
+        'Synthetic Hindi School','#78350F','Asia/Kolkata','hi-IN',true);

@@ -39,11 +39,49 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       await expect(gradeFive).toHaveAttribute('href', cedarFormHref);
     }
 
-    // Stay in the same anonymous page so Willow is checked after loading Cedar's open form.
+    if (withAcademicFixtures) {
+      const hindi = '/schools/hindi-demo-school';
+      const variant = hindi + '?language=en';
+      const brand = page.getByRole('heading', {name:'Synthetic Hindi School',exact:true});
+      const hindiControl = page.getByRole('link', {name:'हिन्दी',exact:true});
+      const englishControl = page.getByRole('link', {name:'English',exact:true});
+      const root = page.locator('.page-shell');
+      const canonical = page.locator('link[rel="canonical"]');
+      expect((await page.goto(hindi))?.status()).toBe(200);
+      await expect(brand).toBeVisible();
+      await expect(root).toHaveAttribute('lang','hi');
+      await expect(page.getByText('स्कूल का आधिकारिक पृष्ठ',{exact:true})).toBeVisible();
+      await expect(hindiControl).toHaveAttribute('aria-current','true');
+      await expect(englishControl).toHaveAttribute('lang','en');
+      await expect(englishControl).toHaveAttribute('href',variant);
+      // The standard live runner intentionally has no configured public origin.
+      // With one configured (local differential rehearsal), neither variant is indexed separately.
+      const hrefs = await canonical.evaluateAll(nodes=>nodes.map(node=>node.getAttribute('href')));
+      expect(hrefs.length).toBeLessThanOrEqual(1);
+      if (hrefs.length) expect(new URL(hrefs[0]!).pathname + new URL(hrefs[0]!).search).toBe(hindi);
+      await englishControl.click();
+      await expect(page).toHaveURL(variant);
+      await expect(brand).toBeVisible();
+      await expect(root).toHaveAttribute('lang','en');
+      await expect(page.getByText('Official school page',{exact:true})).toBeVisible();
+      await expect(englishControl).toHaveAttribute('aria-current','true');
+      expect(await canonical.evaluateAll(nodes=>nodes.map(node=>node.getAttribute('href')))).toEqual(hrefs);
+      await expect(hindiControl).toHaveAttribute('lang','hi');
+      await expect(hindiControl).toHaveAttribute('href',hindi);
+      await hindiControl.click();
+      await expect(page).toHaveURL(hindi);
+      await expect(root).toHaveAttribute('lang','hi');
+    }
+
+    // Stay in the same anonymous page so Willow is checked after the other school pages.
     const willowPage = await page.goto('/schools/willow-school');
     await expect(page.getByRole('heading', { name: 'Willow School' })).toBeVisible();
     if (withAcademicFixtures) {
       expect(willowPage?.status()).toBe(200);
+      await expect(page.locator('.page-shell')).toHaveAttribute('lang','en');
+      await expect(page.getByRole('link',{name:'हिन्दी',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('link',{name:'English',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('heading',{name:'Synthetic Hindi School',exact:true})).toHaveCount(0);
       await expect(gradeFive).toHaveCount(0);
       await expect(page.locator('a[href="' + cedarFormHref + '"]')).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'View open applications', exact: true })).toHaveCount(0);
