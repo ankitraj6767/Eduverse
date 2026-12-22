@@ -1,16 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "0ad28e2fb8ebf73139f2b2355ddb92ca346dd53a",
-  "candidate": "2fba0ef33ed2ee5c6a2598705dfd12b31f35ed3f",
-  "tree": "128752f84d50d5c3dd20f58a54fec81116a8d895",
+  "lane": "flutter",
+  "base": "c5d4c4a55139c364766176d52a2dd87febcbc57e",
+  "candidate": "b5c9c4981bdc30cba037c3d3efd91477fd0d7483",
+  "tree": "633f44c5a8080eaab9787a8b4f0cbd6d5fc66c52",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AcademicYearConfigurationComparison.java",
-    "apps/api/src/main/java/com/eduverse/AttendanceCorrections.java",
-    "apps/api/src/main/resources/db/migration/V127__inert_withdrawal_evidence_foundation.sql",
-    "apps/api/src/test/java/com/eduverse/AcademicYearConfigurationComparisonTest.java",
-    "apps/api/src/test/java/com/eduverse/AttendanceCorrectionSafetyTest.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalFoundationTest.java",
-    "contracts/openapi/academic-year-configuration-comparison.yaml"
+    "apps/mobile/lib/features/workspace/data/attendance_correction_review.dart",
+    "apps/mobile/lib/features/workspace/data/attendance_corrections.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/attendance_correction_review_view.dart",
+    "apps/mobile/test/attendance_correction_review_test.dart",
+    "apps/mobile/test/attendance_corrections_test.dart"
   ]
 }
