@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable;
+    show AppLifecycleState, Scrollable, TextField;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -114,6 +114,60 @@ class _Raw extends DirectoryAdapter {
   }
 }
 
+const _intake = '$_detailA/staff-intake';
+final _intakeMember = {...activeMember, 'permissions': ['admissions.read', 'admissions.intake']};
+class _IntakeWire extends DirectoryAdapter {
+  _IntakeWire() : super((_) => (404, null));
+  bool available = true, granted = true, lose = false, wrongReceipt = false, foreignReview = false;
+  bool revokeAfterConfirm = false;
+  Map<String, List<String>>? availabilityHeaders, receiptHeaders;
+  int nonce = 0;
+  String? saved;
+  final confirms = <RequestOptions>[];
+  String get operation => '12345678-1111-4000-8000-${nonce.toString().padLeft(12, '0')}';
+  Map<String, Object?> receipt(String op) => {
+    'schoolId': schoolId, 'pipelineId': _idA, 'caseId': '12345678-1111-8000-8000-000000000001',
+    'recordedEntryStage': 'received', 'recordedRevision': 0, 'operationId': op,
+  };
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data, Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody response(Object? body, [int status = 200]) => ResponseBody.fromString(jsonEncode(body), status,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    if (request.path == membershipPath) return response([granted ? _intakeMember : {...activeMember, 'permissions': ['admissions.read']}]);
+    if (request.path == _listA) return response([_summary()]);
+    if (request.path == _detailA) return response(_detail());
+    if (request.path == '$_intake/availability') {
+      if (!available) return response(null, 404);
+      final body = {'schoolId': schoolId, 'pipelineId': _idA, 'entryStage': 'received', 'entryStageLabel': 'Received'};
+      return availabilityHeaders == null ? response(body) : ResponseBody.fromString(jsonEncode(body), 200, headers: availabilityHeaders!);
+    }
+    if (request.path == '$_intake/review' && request.method == 'POST') {
+      nonce++;
+      final input = request.data as Map<String, Object?>;
+      return response({
+        'schoolId': schoolId, 'pipelineId': foreignReview ? anotherSchoolId : _idA, 'pipelineLabel': 'Primary entry',
+        'entryStage': 'received', 'entryStageLabel': 'Received', 'reference': input['reference'], 'applicantName': input['applicantName'],
+        'expectedFingerprint': List.filled(64, 'a').join(), 'operationId': operation,
+      });
+    }
+    if (request.path == '$_intake/confirm' && request.method == 'POST') {
+      confirms.add(request);
+      final input = request.data as Map<String, Object?>;
+      saved = input['operationId']! as String;
+      if (revokeAfterConfirm) granted = false;
+      if (lose) return response(null, 503);
+      return response(wrongReceipt ? {...receipt(saved!), 'caseId': '12345678-1111-8000-8000-000000000002'} : receipt(saved!), 201);
+    }
+    if (request.path.startsWith('$_intake/receipts/')) {
+      if (request.path != '$_intake/receipts/$saved' || saved == null) return response(null, 404);
+      final body = receipt(saved!);
+      return receiptHeaders == null ? response(body) : ResponseBody.fromString(jsonEncode(body), 200, headers: receiptHeaders!);
+    }
+    return response(null, 404);
+  }
+}
+
 void main() {
   late Dio dio;
   late WorkspaceSession session;
@@ -164,6 +218,136 @@ void main() {
     await tester.tap(tile);
     await tester.pumpAndSettle();
   }
+
+
+  test('review normalizes exact synthetic intake and sends one confirmed operation then exact GET receipt', () async {
+    final wire = _IntakeWire();
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson(_intakeMember);
+    final link = (await directory.staffAdmissionPipelines(manager, cancel: CancelToken())).single.link;
+    final scope = await directory.openStaffIntake(manager, link, cancel: CancelToken());
+    final review = await directory.reviewStaffIntake(manager, scope, 'CASE-1', '  Synthetic Applicant  ', cancel: CancelToken());
+    final held = await directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken());
+    expect(review.applicantName, 'Synthetic Applicant');
+    expect(wire.confirms, isEmpty);
+    expect(await directory.confirmStaffIntake(manager, review, cancel: CancelToken()), StaffIntakeOutcome.recorded);
+    expect(await directory.confirmStaffIntake(manager, held, cancel: CancelToken()), StaffIntakeOutcome.notSent);
+    expect(wire.confirms.single.data, {'reference': 'CASE-1', 'applicantName': 'Synthetic Applicant',
+      'expectedFingerprint': List.filled(64, 'a').join(), 'operationId': review.operationId});
+    expect(review.applicantName, isEmpty);
+    expect(wire.requests.where((r) => r.path.contains('/receipts/')).single.method, 'GET');
+    expect(wire.requests.every((r) => !r.path.contains('CASE-1') && !r.path.contains('Synthetic Applicant')), isTrue);
+  });
+
+  test('default-off availability, malformed review or revoked intake blocks creation', () async {
+    final wire = _IntakeWire()..available = false;
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson(_intakeMember);
+    final link = (await directory.staffAdmissionPipelines(manager, cancel: CancelToken())).single.link;
+    await expectLater(directory.openStaffIntake(manager, link, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    wire.available = true;
+    final scope = await directory.openStaffIntake(manager, link, cancel: CancelToken());
+    wire.foreignReview = true;
+    await expectLater(directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    wire.foreignReview = false;
+    await expectLater(directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Bad\u0000name', cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    final review = await directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken());
+    wire.granted = false;
+    expect(await directory.confirmStaffIntake(manager, review, cancel: CancelToken()), StaffIntakeOutcome.notSent);
+    expect(wire.confirms, isEmpty);
+  });
+
+  test('lost confirmation blocks competing reference review across foreground relock; exact known GET only recovery', () async {
+    final wire = _IntakeWire()..lose = true;
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson(_intakeMember);
+    Future<StaffIntakeScope> openScope() async {
+      final link = (await directory.staffAdmissionPipelines(manager, cancel: CancelToken())).single.link;
+      return directory.openStaffIntake(manager, link, cancel: CancelToken());
+    }
+    final scope = await openScope();
+    final review = await directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken());
+    expect(await directory.confirmStaffIntake(manager, review, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    expect(review.applicantName, isEmpty);
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(await directory.checkStaffIntakeReceipt(manager, scope, review.operationId, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    final fresh = await openScope();
+    await expectLater(directory.reviewStaffIntake(manager, fresh, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    expect(await directory.checkStaffIntakeReceipt(manager, fresh, '12345678-1111-4000-8000-000000000099', cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    expect(await directory.checkStaffIntakeReceipt(manager, fresh, review.operationId, cancel: CancelToken()), StaffIntakeOutcome.observed);
+    expect(wire.confirms, hasLength(1));
+  });
+
+  test('contradictory POST case UUID and late authority loss never claim confirmed create', () async {
+    final wire = _IntakeWire()..wrongReceipt = true;
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson(_intakeMember);
+    final link = (await directory.staffAdmissionPipelines(manager, cancel: CancelToken())).single.link;
+    final scope = await directory.openStaffIntake(manager, link, cancel: CancelToken());
+    final review = await directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken());
+    expect(await directory.confirmStaffIntake(manager, review, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    expect(await directory.checkStaffIntakeReceipt(manager, scope, review.operationId, cancel: CancelToken()), StaffIntakeOutcome.observed);
+    final next = await directory.reviewStaffIntake(manager, scope, 'CASE-2', 'Synthetic Applicant', cancel: CancelToken());
+    wire.revokeAfterConfirm = true;
+    expect(await directory.confirmStaffIntake(manager, next, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    expect(await directory.checkStaffIntakeReceipt(manager, scope, next.operationId, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    expect(wire.confirms, hasLength(2));
+  });
+
+  test('availability and historical GET reject duplicate cache, age, identity length and unknown encoding', () async {
+    final wire = _IntakeWire();
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson(_intakeMember);
+    final link = (await directory.staffAdmissionPipelines(manager, cancel: CancelToken())).single.link;
+    final malformed = [
+      {'cache-control': ['no-store', 'no-store']},
+      {'age': ['10']},
+      {'content-length': ['1'], 'content-encoding': ['identity']},
+      {'content-encoding': ['br']},
+    ];
+    for (final headers in malformed) {
+      wire.availabilityHeaders = {'content-type': ['application/json'], 'cache-control': ['no-store'], ...headers};
+      await expectLater(directory.openStaffIntake(manager, link, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    }
+    wire.availabilityHeaders = null;
+    final scope = await directory.openStaffIntake(manager, link, cancel: CancelToken());
+    final review = await directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken());
+    wire.lose = true;
+    expect(await directory.confirmStaffIntake(manager, review, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    for (final headers in malformed) {
+      wire.receiptHeaders = {'content-type': ['application/json'], 'cache-control': ['no-store'], ...headers};
+      expect(await directory.checkStaffIntakeReceipt(manager, scope, review.operationId, cancel: CancelToken()), StaffIntakeOutcome.uncertain);
+    }
+    await expectLater(directory.reviewStaffIntake(manager, scope, 'CASE-1', 'Synthetic Applicant', cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    wire.receiptHeaders = null;
+    expect(await directory.checkStaffIntakeReceipt(manager, scope, review.operationId, cancel: CancelToken()), StaffIntakeOutcome.observed);
+    expect(wire.confirms, hasLength(1));
+  });
+
+  testWidgets('staff intake pane requires native availability and explicit normalized confirmation', (tester) async {
+    final wire = _IntakeWire();
+    await mount(tester, wire);
+    await open(tester, 'Oak Grove');
+    await tester.tap(find.text('Primary entry').hitTestable());
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final button = find.text(label).hitTestable();
+      await tester.scrollUntilVisible(button, 140, maxScrolls: 40, scrollable: find.byType(Scrollable).first);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+    await tap('Open reviewed staff admission intake');
+    await tester.enterText(find.byType(TextField).at(0), 'CASE-1');
+    await tester.enterText(find.byType(TextField).at(1), 'Synthetic Applicant');
+    await tap('Review normalized intake details');
+    expect(wire.confirms, isEmpty);
+    expect(find.text('Applicant name: Synthetic Applicant'), findsOneWidget);
+    await tap('Confirm one reviewed admission case');
+    expect(find.textContaining('original admission case creation receipt was verified'), findsOneWidget);
+    expect(find.text('Applicant name: Synthetic Applicant'), findsNothing);
+    expect(wire.confirms, hasLength(1));
+  });
 
   test('form publication binds exact current configure grant', () async {
     var allow = true;

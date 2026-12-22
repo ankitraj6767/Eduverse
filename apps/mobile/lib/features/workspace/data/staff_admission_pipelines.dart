@@ -525,3 +525,320 @@ final class _PipelineWire {
     if (_at != _wire.length) throw _invalid;
   }
 }
+
+extension StaffAdmissionIntakeGrant on SchoolMembership {
+  bool get canReviewStaffAdmissionIntake => permissions.contains('admissions.read') && permissions.contains('admissions.intake');
+}
+enum StaffIntakeOutcome { notSent, uncertain, recorded, observed }
+final class StaffIntakeScope {
+  const StaffIntakeScope._(this._selection, this._entry, this._entryLabel, this._token);
+  final StaffAdmissionPipelineLink _selection;
+  final String _entry, _entryLabel, _token;
+  String get pipelineLabel => _selection._label;
+  String get entryLabel => _entryLabel;
+}
+final class ReviewedStaffIntake {
+  ReviewedStaffIntake._(this._scope, this._input, this._fingerprint, this.operationId, this._epoch);
+  final StaffIntakeScope _scope;
+  (String, String)? _input;
+  String? _fingerprint;
+  final String operationId;
+  final Object _epoch;
+  bool _used = false;
+  Object? _owner;
+  String get reference => _input?.$1 ?? '';
+  String get applicantName => _input?.$2 ?? '';
+  void forget() { _input = null; _fingerprint = null; }
+}
+final class _StaffIntakeFence {
+  _StaffIntakeFence(this.generation);
+  final int generation;
+  final salt = (Random.secure().nextInt(1 << 30), Random.secure().nextInt(1 << 30));
+  final epochs = <int, Object>{};
+  final pending = <int, Object>{};
+  final ops = <(String, String, String), (int, Object)>{};
+  int key(String school, String reference) => Object.hash(salt, school, reference);
+  (String, String, String) opKey(String school, String pipeline, String operation) => (school, pipeline, operation);
+  Object? epoch(int key) {
+    if (epochs.containsKey(key)) return epochs[key];
+    if (epochs.length >= 2048) return null;
+    return epochs[key] = Object();
+  }
+  Object? claim(int key, Object before, (String, String, String) operation) {
+    if (!identical(epochs[key], before) || pending.containsKey(key) ||
+        ops.containsKey(operation) || ops.length >= 2048) {
+      return null;
+    }
+    final owner = Object();
+    pending[key] = owner;
+    epochs[key] = Object();
+    ops[operation] = (key, owner);
+    return owner;
+  }
+  void finish((String, String, String) operation, {Object? owner}) {
+    final item = ops[operation];
+    if (item == null || (owner != null && !identical(item.$2, owner))) return;
+    if (identical(pending[item.$1], item.$2)) pending.remove(item.$1);
+    ops.remove(operation);
+  }
+}
+final _staffIntakeFences = Expando<_StaffIntakeFence>();
+final _staffIntakeNonce = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+bool isStaffIntakeOperation(String value) => _staffIntakeNonce.stringMatch(value) == value;
+final _staffIntakeCase = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+final _staffIntakeFingerprint = RegExp(r'^[0-9a-f]{64}$');
+final _staffIntakeReference = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$');
+final _javaIntakeStrip = RegExp(r'^[\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$');
+String _staffIntakeName(String name) {
+  if (name.isEmpty || name.length > 160) throw _invalid;
+  final units = name.codeUnits;
+  for (var i = 0; i < units.length; i++) {
+    final cp = units[i];
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) throw _invalid;
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (i + 1 >= units.length || units[++i] < 0xdc00 || units[i] > 0xdfff) throw _invalid;
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      throw _invalid;
+    }
+  }
+  final stripped = name.replaceAll(_javaIntakeStrip, '');
+  if (stripped.isEmpty) throw _invalid;
+  return stripped;
+}
+bool _staffIntakePrivateReceipt(Headers headers) {
+  if (!_staffFollowupPrivateReceipt(headers)) return false;
+  List<String> values(String name) => headers.map.entries.where((e) => e.key.toLowerCase() == name)
+      .expand((e) => e.value).toList(growable: false);
+  final directives = values('cache-control').expand((v) => v.split(',')).map((v) => v.trim().toLowerCase()).toList(growable: false);
+  final age = values('age'), encoding = values('content-encoding'), length = values('content-length');
+  return values('cache-control').length == 1 && directives.toSet().length == directives.length &&
+      (age.isEmpty || (age.length == 1 && age.single.trim() == '0')) &&
+      (encoding.isEmpty || (encoding.length == 1 && const {'identity', 'gzip'}.contains(encoding.single.trim().toLowerCase()))) &&
+      (length.isEmpty || (length.length == 1 && RegExp(r'^(0|[1-9][0-9]{0,15})$').hasMatch(length.single.trim())));
+}
+
+extension ReviewedStaffIntakeDirectory on SchoolDirectory {
+  _StaffIntakeFence _intakeFence() {
+    var fence = _staffIntakeFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _StaffIntakeFence(_session.generation);
+      _staffIntakeFences[this] = fence;
+    }
+    return fence;
+  }
+  void _requireIntake(SchoolMembership school, StaffAdmissionPipelineLink link, CancelToken cancel) {
+    if (cancel.isCancelled) throw _unavailable;
+    if (!school.canReviewStaffAdmissionIntake || _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended || link._scope != _pipelineScope(school)) {
+      throw _forbidden;
+    }
+  }
+  Future<AccessLease> _intakeLease(SchoolMembership school, StaffAdmissionPipelineLink link, CancelToken cancel, String token) async {
+    _requireIntake(school, link, cancel);
+    final lease = await _session.access();
+    _requireIntake(school, link, cancel);
+    if (!_session.isCurrent(lease) || lease.token != token) throw _signedOut;
+    return lease;
+  }
+  Future<void> _proveIntake(SchoolMembership school, StaffAdmissionPipelineLink link, String token, CancelToken cancel) async {
+    await _intakeLease(school, link, cancel, token);
+    final rows = await _readMemberships(cancel: cancel, retryUnauthorized: false,
+        requireCompleteResponse: true, exactPrivateJson: true);
+    await _intakeLease(school, link, cancel, token);
+    final exact = rows.where((r) => r.id == school.id);
+    if (exact.length != 1 || !exact.single.canReviewStaffAdmissionIntake) throw _forbidden;
+  }
+  String _intakePath(SchoolMembership school, StaffAdmissionPipelineLink link) =>
+      '/api/v1/schools/${school.id}/admission-pipelines/${link._id}/staff-intake';
+
+  Future<T> _intakeGet<T>(SchoolMembership school, StaffIntakeScope scope, String path,
+      CancelToken cancel, T Function(_StaffCategoryWire) parse) async {
+    final link = scope._selection, lease = await _intakeLease(school, scope._selection, cancel, scope._token);
+    void live() {
+      _requireIntake(school, link, cancel);
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    live();
+    final Response<ResponseBody> response;
+    try {
+      response = await _dio.get<ResponseBody>(path, cancelToken: cancel,
+        options: Options(followRedirects: false, responseType: ResponseType.stream, receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+    } on DioException catch (error) {
+      live();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 => _forbidden,
+        _ => _unavailable,
+      };
+    }
+    live();
+    final body = response.data;
+    if (response.statusCode != 200 || body == null || !_staffIntakePrivateReceipt(response.headers)) {
+      cancel.cancel();
+      throw _invalid;
+    }
+    final raw = await readBoundedUtf8Body(body.stream, maxBytes: 8192, ensureCurrent: live, abort: cancel.cancel);
+    final length = response.headers.value('content-length'), encoding = response.headers.value('content-encoding')?.trim().toLowerCase();
+    if (length != null && (encoding == null || encoding == 'identity') && int.tryParse(length.trim()) != utf8.encode(raw).length) {
+      throw _invalid;
+    }
+    await _intakeLease(school, link, cancel, scope._token);
+    final wire = _StaffCategoryWire(raw), result = parse(wire);
+    wire._end();
+    return result;
+  }
+  Future<void> _intakeAvailable(SchoolMembership school, StaffIntakeScope scope, CancelToken cancel) async {
+    final link = scope._selection;
+    await _proveIntake(school, link, scope._token, cancel);
+    await _intakeGet<bool>(school, scope, '${_intakePath(school, link)}/availability', cancel, (wire) {
+      final row = wire._object(4, (_) => wire._string());
+      if (row['schoolId'] != school.id || row['pipelineId'] != link._id ||
+          row['entryStage'] != scope._entry || row['entryStageLabel'] != scope._entryLabel) {
+        throw _invalid;
+      }
+      return true;
+    });
+    await _proveIntake(school, link, scope._token, cancel);
+    _requireIntake(school, link, cancel);
+  }
+  Future<StaffIntakeScope> openStaffIntake(SchoolMembership school, StaffAdmissionPipelineLink link,
+      {required CancelToken cancel}) async {
+    _requireIntake(school, link, cancel);
+    final lease = await _session.access();
+    final token = lease.token;
+    await _proveIntake(school, link, token, cancel);
+    final pipeline = await _read<StaffAdmissionPipeline>('/api/v1/schools/${school.id}/admission-pipelines/${link._id}',
+      cancel: cancel, retryUnauthorized: false, requireCompleteResponse: true, requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true, rawJsonByteLimit: _pipelineWireLimit, parse: (raw) {
+        if (raw is! String) throw _invalid;
+        return _PipelineWire(raw).detail(link);
+      });
+    final entries = pipeline.stages.where((row) => row.entry);
+    if (entries.length != 1 || entries.single.outcome != AdmissionOutcome.open) throw _invalid;
+    final scope = StaffIntakeScope._(link, entries.single._key, entries.single.label, token);
+    await _intakeAvailable(school, scope, cancel);
+    await _intakeLease(school, link, cancel, token);
+    return scope;
+  }
+  Future<String> _intakePost(SchoolMembership school, StaffIntakeScope scope, CancelToken cancel, String suffix,
+      Map<String, Object?> payload, {required Set<int> statuses, void Function()? onSend}) async {
+    final link = scope._selection;
+    final lease = await _intakeLease(school, link, cancel, scope._token);
+    void live() {
+      _requireIntake(school, link, cancel);
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    live();
+    onSend?.call();
+    final response = await _dio.post<ResponseBody>('${_intakePath(school, link)}/$suffix',
+        data: payload, cancelToken: cancel,
+        options: Options(followRedirects: false, responseType: ResponseType.stream, receiveDataWhenStatusError: false,
+          validateStatus: (status) => statuses.contains(status), contentType: Headers.jsonContentType,
+          headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+    live();
+    final body = response.data;
+    if (body == null || !statuses.contains(response.statusCode) || !_staffIntakePrivateReceipt(response.headers)) {
+      cancel.cancel();
+      throw _invalid;
+    }
+    final raw = await readBoundedUtf8Body(body.stream, maxBytes: 8192, ensureCurrent: live, abort: cancel.cancel);
+    final length = response.headers.value('content-length'), encoding = response.headers.value('content-encoding')?.trim().toLowerCase();
+    if (length != null && (encoding == null || encoding == 'identity') && int.tryParse(length.trim()) != utf8.encode(raw).length) {
+      throw _invalid;
+    }
+    await _intakeLease(school, link, cancel, scope._token);
+    return raw;
+  }
+  Future<ReviewedStaffIntake> reviewStaffIntake(SchoolMembership school, StaffIntakeScope scope,
+      String reference, String applicant, {required CancelToken cancel}) async {
+    final ref = reference, name = _staffIntakeName(applicant), link = scope._selection;
+    if (_staffIntakeReference.stringMatch(ref) != ref) throw _invalid;
+    _requireIntake(school, link, cancel);
+    final fence = _intakeFence(), key = fence.key(school.id, ref), epoch = fence.epoch(key);
+    if (epoch == null || fence.pending.containsKey(key)) throw _forbidden;
+    return _withStaffFollowupTransport(cancel, (request) async {
+      await _intakeAvailable(school, scope, request);
+      final wire = _StaffCategoryWire(await _intakePost(school, scope, request, 'review',
+          {'reference': ref, 'applicantName': name}, statuses: {200}));
+      final row = wire._object(9, (_) => wire._string());
+      wire._end();
+      final fingerprint = row['expectedFingerprint'], operation = row['operationId'];
+      if (row['schoolId'] != school.id || row['pipelineId'] != link._id ||
+          row['pipelineLabel'] != link._label || row['entryStage'] != scope._entry || row['entryStageLabel'] != scope._entryLabel ||
+          row['reference'] != ref || row['applicantName'] != name || fingerprint is! String ||
+          _staffIntakeFingerprint.stringMatch(fingerprint) != fingerprint || operation is! String || _staffIntakeNonce.stringMatch(operation) != operation) {
+        throw _invalid;
+      }
+      await _intakeAvailable(school, scope, request);
+      await _intakeLease(school, link, cancel, scope._token);
+      if (!identical(fence.epoch(key), epoch) || fence.pending.containsKey(key)) throw _forbidden;
+      return ReviewedStaffIntake._(scope, (ref, name), fingerprint, operation, epoch);
+    });
+  }
+  String _parseIntakeReceipt(_StaffCategoryWire wire, SchoolMembership school, StaffIntakeScope scope, String operation) {
+    final row = wire._object(6, (key) => key == 'recordedRevision' ? wire._revision() : wire._string());
+    final caseId = row['caseId'];
+    if (row['schoolId'] != school.id || row['pipelineId'] != scope._selection._id || row['recordedEntryStage'] != scope._entry ||
+        row['recordedRevision'] != 0 || row['operationId'] != operation || caseId is! String || _staffIntakeCase.stringMatch(caseId) != caseId) {
+      throw _invalid;
+    }
+    return caseId;
+  }
+  Future<String> _intakeReceipt(SchoolMembership school, StaffIntakeScope scope, String operation, CancelToken request) async {
+    await _intakeAvailable(school, scope, request);
+    final caseId = await _intakeGet<String>(school, scope, '${_intakePath(school, scope._selection)}/receipts/$operation', request,
+        (wire) => _parseIntakeReceipt(wire, school, scope, operation));
+    await _intakeAvailable(school, scope, request);
+    return caseId;
+  }
+  Future<StaffIntakeOutcome> confirmStaffIntake(SchoolMembership school, ReviewedStaffIntake review,
+      {required CancelToken cancel}) async {
+    final input = review._input, fingerprint = review._fingerprint;
+    final scope = review._scope, link = scope._selection;
+    if (input == null || fingerprint == null || review._used) return StaffIntakeOutcome.notSent;
+    var sent = false;
+    try {
+      return await _withStaffFollowupTransport(cancel, (request) async {
+        await _intakeAvailable(school, scope, request);
+        final fence = _intakeFence(), key = fence.key(school.id, input.$1), op = fence.opKey(school.id, link._id, review.operationId);
+        final raw = await _intakePost(school, scope, request, 'confirm',
+          {'reference': input.$1, 'applicantName': input.$2, 'expectedFingerprint': fingerprint, 'operationId': review.operationId},
+          statuses: {200, 201}, onSend: () {
+            _requireIntake(school, link, cancel);
+            if (review._used || review._input != input || review._fingerprint != fingerprint) throw _forbidden;
+            final owner = fence.claim(key, review._epoch, op);
+            if (owner == null) throw _forbidden;
+            review._owner = owner;
+            review._used = true;
+            sent = true;
+          });
+        final wire = _StaffCategoryWire(raw), receipt = _parseIntakeReceipt(wire, school, scope, review.operationId);
+        wire._end();
+        final fresh = await _intakeReceipt(school, scope, review.operationId, request);
+        await _intakeLease(school, link, cancel, scope._token);
+        if (fresh != receipt) throw _invalid;
+        fence.finish(op, owner: review._owner);
+        return StaffIntakeOutcome.recorded;
+      });
+    } catch (_) {
+      return sent ? StaffIntakeOutcome.uncertain : StaffIntakeOutcome.notSent;
+    } finally {
+      if (sent) review.forget();
+    }
+  }
+  Future<StaffIntakeOutcome> checkStaffIntakeReceipt(SchoolMembership school, StaffIntakeScope scope, String operation,
+      {required CancelToken cancel}) async {
+    if (_staffIntakeNonce.stringMatch(operation) != operation) return StaffIntakeOutcome.uncertain;
+    try {
+      await _withStaffFollowupTransport(cancel, (request) => _intakeReceipt(school, scope, operation, request));
+      await _intakeLease(school, scope._selection, cancel, scope._token);
+      final fence = _intakeFence();
+      fence.finish(fence.opKey(school.id, scope._selection._id, operation));
+      return StaffIntakeOutcome.observed;
+    } catch (_) {
+      return StaffIntakeOutcome.uncertain;
+    }
+  }
+}

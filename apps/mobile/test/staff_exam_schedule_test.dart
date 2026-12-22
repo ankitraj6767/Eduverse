@@ -78,6 +78,33 @@ class _Raw extends DirectoryAdapter {
   }
 }
 
+class _ExamMutationWire extends DirectoryAdapter {
+  _ExamMutationWire() : super((_) => (404, null));
+  Map<String, Object?> row = _exam(1);
+  bool manage = true, routeAvailable = true, lose = false, changedReceipt = false;
+  final writes = <RequestOptions>[];
+  String get exact => '$_aList/${row['id']}';
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data, Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody response(Object? body, [int status = 200]) => ResponseBody.fromString(jsonEncode(body), status,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    if (request.path == membershipPath) return response([{...activeMember, 'permissions': [manage ? 'exams.manage' : 'exams.read']}]);
+    if (request.path == _aList) return response([row]);
+    if (request.path == exact) return routeAvailable ? response(row) : response(null, 404);
+    if (request.path == '$exact/state' && request.method == 'PUT') {
+      writes.add(request);
+      final body = request.data as Map<String, Object?>;
+      expect(body['expectedRevision'], row['revision']);
+      row = {...row, 'state': body['state'], 'revision': (row['revision']! as int) + 1};
+      if (lose) return response(null, 503);
+      if (changedReceipt) return response({...row, 'title': 'Contradictory session'});
+      return response(row);
+    }
+    return response(null, 404);
+  }
+}
+
 void main() {
   late Dio dio;
   late WorkspaceSession session;
@@ -331,6 +358,64 @@ void main() {
       expect(adapter.requests.last.cancelToken?.isCancelled, isTrue);
     },
   );
+
+
+  test('manager reviews exact schedule publication and cancellation, held old review cannot send', () async {
+    final wire = _ExamMutationWire();
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson({...activeMember, 'permissions': ['exams.manage']});
+    Future<StaffExamScheduleEntry> selected() async => (await directory.staffExamSchedule(manager, cancel: CancelToken())).rows.single;
+    final basis = await selected();
+    final review = await directory.prepareExamState(manager, basis, cancel: CancelToken());
+    final held = await directory.prepareExamState(manager, basis, cancel: CancelToken());
+    expect(review.target, StaffExamScheduleState.published);
+    expect(await directory.confirmExamState(manager, review, cancel: CancelToken()), ExamStateOutcome.recorded);
+    expect(await directory.confirmExamState(manager, held, cancel: CancelToken()), ExamStateOutcome.notSent);
+    final next = await directory.prepareExamState(manager, await selected(), cancel: CancelToken());
+    expect(next.target, StaffExamScheduleState.cancelled);
+    expect(await directory.confirmExamState(manager, next, cancel: CancelToken()), ExamStateOutcome.recorded);
+    expect(wire.writes.map((r) => r.data), [{'state': 'PUBLISHED', 'expectedRevision': 2}, {'state': 'CANCELLED', 'expectedRevision': 3}]);
+    expect(directory.canReviewExamState(manager, await selected()), isFalse);
+  });
+
+  test('missing route, revoked manager or changed exact interval suppresses any send', () async {
+    final wire = _ExamMutationWire();
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson({...activeMember, 'permissions': ['exams.manage']});
+    final basis = (await directory.staffExamSchedule(manager, cancel: CancelToken())).rows.single;
+    wire.routeAvailable = false;
+    await expectLater(directory.prepareExamState(manager, basis, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    wire.routeAvailable = true;
+    final review = await directory.prepareExamState(manager, basis, cancel: CancelToken());
+    wire.row = {...wire.row, 'endsAt': '02:00'};
+    expect(await directory.confirmExamState(manager, review, cancel: CancelToken()), ExamStateOutcome.notSent);
+    wire.row = _exam(1);
+    wire.manage = false;
+    expect(await directory.confirmExamState(manager, review, cancel: CancelToken()), ExamStateOutcome.notSent);
+    expect(wire.writes, isEmpty);
+  });
+
+  test('unknown receipt recovery uses only exact next revision and rejects later evidence permanently', () async {
+    final wire = _ExamMutationWire()..changedReceipt = true;
+    await signIn(wire);
+    final manager = SchoolMembership.fromJson({...activeMember, 'permissions': ['exams.manage']});
+    Future<StaffExamScheduleEntry> selected() async => (await directory.staffExamSchedule(manager, cancel: CancelToken())).rows.single;
+    final review = await directory.prepareExamState(manager, await selected(), cancel: CancelToken());
+    expect(await directory.confirmExamState(manager, review, cancel: CancelToken()), ExamStateOutcome.uncertain);
+    expect(directory.canReviewExamState(manager, await selected()), isFalse);
+    expect(await directory.checkExamState(manager, review, cancel: CancelToken()), ExamStateOutcome.observed);
+    final cancelReview = await directory.prepareExamState(manager, await selected(), cancel: CancelToken());
+    wire.lose = true;
+    expect(await directory.confirmExamState(manager, cancelReview, cancel: CancelToken()), ExamStateOutcome.uncertain);
+    wire.row = {...wire.row, 'revision': 5};
+    expect(await directory.checkExamState(manager, cancelReview, cancel: CancelToken()), ExamStateOutcome.uncertain);
+    wire.row = {...wire.row, 'revision': 4};
+    expect(await directory.checkExamState(manager, cancelReview, cancel: CancelToken()), ExamStateOutcome.uncertain);
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(await directory.checkExamState(manager, cancelReview, cancel: CancelToken()), ExamStateOutcome.uncertain);
+    expect(wire.writes, hasLength(2));
+  });
 
   testWidgets(
     'staff-only schedule shows school wall time and clears on fresh role denial',
