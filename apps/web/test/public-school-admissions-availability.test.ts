@@ -362,6 +362,8 @@ test('verified catalogue adds only the exact published programs link and keeps i
   const page=()=>({items:forms,nextAfter:null});
   const f=fixture({page,programs:Response.json(snapshot,publicHeaders)});
   const html=await f.renderPage();
+  assert.match(html,/<main id="content" tabindex="-1" class="page-shell" lang="en">/);
+  assert.match(html,/<h1>Published admission forms<\/h1>/);
   assert.match(html,new RegExp('href="'+programsHref+'">Academic programs'));
   assert.match(html,/href="\/schools\/orchard-school\/apply\/first-grade"/);
   assert.doesNotMatch(html,/An exact program|School-authored summary/);
@@ -373,6 +375,7 @@ test('verified catalogue adds only the exact published programs link and keeps i
     const branded=fixture({brand:{...brand,locale},page,programs:Response.json(snapshot,publicHeaders)});
     const input=typeof language==='string'?language:[...language];
     const body=await branded.renderPage({language:input,after:'earlier-grade'});
+    assert.match(body,/<main id="content" tabindex="-1" class="page-shell" lang="(?:hi|en)">/);
     assert.ok(body.includes('href="'+programsHref+flag+'"'));
     assert.deepEqual(branded.received,[schoolPath,catalogueRead+'&after=earlier-grade',programsPath]);
   }

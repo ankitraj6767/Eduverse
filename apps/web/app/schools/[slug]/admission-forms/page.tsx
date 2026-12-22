@@ -46,7 +46,7 @@ export default async function PublicAdmissionCatalogue({ params, searchParams }:
     return null;
   });
 
-  return <main className="page-shell" lang={copy.lang}>
+  return <main id="content" tabIndex={-1} className="page-shell" lang={copy.lang}>
     <p><a href={home + (englishOverride ? '?language=en' : '')}>{copy.backHome}</a></p>
     <h1>{copy.catalogueTitle}</h1>
     <p lang={authoredLang}>{school.displayName}</p>
