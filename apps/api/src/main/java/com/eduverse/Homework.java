@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -9,11 +10,14 @@ import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -43,10 +47,22 @@ class Homework {
         return homework.create(SchoolDirectory.subject(jwt),school,year,cls,body);
     }
 
+    @GetMapping("/academic-years/{year}/classes/{cls}/homework/{id}")
+    ResponseEntity<HomeworkView> item(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
+            @PathVariable UUID id,HttpServletRequest request) {
+        noQuery(request);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(homework.item(SchoolDirectory.subject(jwt),school,year,cls,id));
+    }
+
     @PutMapping("/academic-years/{year}/classes/{cls}/homework/{id}/publication")
-    HomeworkView publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
-            @PathVariable UUID id,@Valid @RequestBody HomeworkPublication body) {
-        return homework.publish(SchoolDirectory.subject(jwt),school,year,cls,id,body);
+    ResponseEntity<HomeworkView> publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
+            @PathVariable UUID id,@Valid @RequestBody HomeworkPublication body,HttpServletRequest request) {
+        noQuery(request);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(homework.publish(SchoolDirectory.subject(jwt),school,year,cls,id,body));
+    }
+
+    private static void noQuery(HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
     }
 
     @GetMapping("/my-homework")
@@ -126,17 +142,37 @@ class HomeworkService {
         return find(school,year,cls,item);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    HomeworkView item(String actor,UUID school,UUID year,UUID cls,UUID id){
+        boolean manage=access(actor,school,year,cls,false);
+        var initial=findVisible(school,year,cls,id,manage);
+        boolean currentManage=observeAccess(actor,school,year,cls,false);
+        var current=findVisible(school,year,cls,id,currentManage);
+        boolean finalManage=observeAccess(actor,school,year,cls,false);
+        if(!finalManage&&!current.published())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(!initial.equals(current))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return current;
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkView publish(String actor,UUID school,UUID year,UUID cls,UUID id,HomeworkPublication body) {
         access(actor,school,year,cls,true);
         int count=scope("""
             update class_homework set published=:published,revision=revision+1
             where school_id=:school and year_id=:year and class_id=:class and id=:id and revision=:revision
             """,school,year,cls).param("id",id).param("published",body.published()).param("revision",body.expectedRevision()).update();
+        observeAccess(actor,school,year,cls,true);
         var view=find(school,year,cls,id);
         if(count==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
         audit(actor,school,cls,id,body.published()?"academic.homework.published":"academic.homework.unpublished");
-        return view;
+        // The row update and audit may wait separately. Reprove the exact
+        // current management scope and read back the unchanged content.
+        observeAccess(actor,school,year,cls,true);
+        var current=find(school,year,cls,id);
+        observeAccess(actor,school,year,cls,true);
+        if(!view.equals(current)||current.revision()!=body.expectedRevision()+1||current.published()!=body.published())
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return current;
     }
 
     @Transactional
@@ -171,30 +207,64 @@ class HomeworkService {
         return rows.getFirst().id()==null?List.of():rows;
     }
 
+    private record AccessBasis(boolean wideManage,boolean broadRead,boolean mayManage,boolean mayRead,boolean assigned,boolean classExists){}
     boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
         schools.scope(school);
-        boolean wideManage=schools.hasPermission(actor,school,"academics.manage");
-        boolean broadRead=wideManage||schools.hasPermission(actor,school,"academics.read");
-        boolean mayManage=schools.hasPermission(actor,school,MANAGE);
-        boolean mayRead=mayManage||schools.hasPermission(actor,school,READ);
-        boolean assigned=false;
-        if((write&&!wideManage)||(!write&&!broadRead)||(mayManage&&!wideManage)) {
-            if(staff.assigned(actor,school,year,cls,false)) {
-                ClassStaffService.scopedLock(db,school,year,cls,actor,true);
-                assigned=staff.assigned(actor,school,year,cls,false);
-            }
+        var basis=accessBasis(actor,school,year,cls);
+        // Preserve the existing initial conditional class-staff gate. Its
+        // acquisition may wait; all grants and assignment are re-read once
+        // together afterwards, rather than combining separate observations.
+        if(((write&&!basis.wideManage())||(!write&&!basis.broadRead())||(basis.mayManage()&&!basis.wideManage()))&&basis.assigned()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            basis=accessBasis(actor,school,year,cls);
         }
-        boolean manager=mayManage&&(wideManage||assigned);
-        if((write&&!manager)||(!write&&(!mayRead||(!broadRead&&!assigned))))
+        return requireBasis(basis,write);
+    }
+    private boolean observeAccess(String actor,UUID school,UUID year,UUID cls,boolean write){
+        // Rows may already be locked by the mutation. Never acquire a new
+        // class advisory lock while re-proving current alternative scope.
+        return requireBasis(accessBasis(actor,school,year,cls),write);
+    }
+    private static boolean requireBasis(AccessBasis basis,boolean write){
+        boolean manager=basis.mayManage()&&(basis.wideManage()||basis.assigned());
+        if((write&&!manager)||(!write&&(!basis.mayRead()||(!basis.broadRead()&&!basis.assigned()))))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        if(!scope("""
-            select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
-            """,school,year,cls).query(Boolean.class).single()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(!basis.classExists())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         return manager;
+    }
+    private AccessBasis accessBasis(String actor,UUID school,UUID year,UUID cls){
+        return scope("""
+            with effective as (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select exists(select 1 from effective where permission='academics.manage') as wide_manage,
+                   exists(select 1 from effective where permission in ('academics.manage','academics.read')) as broad_read,
+                   exists(select 1 from effective where permission='academics.assignments.manage') as may_manage,
+                   exists(select 1 from effective where permission in ('academics.assignments.manage','academics.assignments.read')) as may_read,
+                   exists(select 1 from class_staff a
+                     join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                     join school s on s.id=a.school_id and s.active
+                     where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor) as assigned,
+                   exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class) as class_exists
+            """,school,year,cls).param("actor",actor).query(AccessBasis.class).single();
     }
 
     private JdbcClient.StatementSpec scope(String sql,UUID school,UUID year,UUID cls) {
         return db.sql(sql).param("school",school).param("year",year).param("class",cls);
+    }
+
+    private HomeworkView findVisible(UUID school,UUID year,UUID cls,UUID id,boolean manage){
+        return scope(SELECT+" and h.id=:id and (:canManage or h.published)",school,year,cls)
+            .param("id",id).param("canManage",manage).query(HomeworkView.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
     private HomeworkView find(UUID school,UUID year,UUID cls,UUID id) {

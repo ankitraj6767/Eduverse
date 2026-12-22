@@ -1769,6 +1769,28 @@ paths:
         '400': {description: Invalid input or due date outside the term}
         '403': {description: Class homework management required}
         '404': {description: Class term or subject not found}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: cls, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getExactClassHomework
+      description: Current known homework in an authorized exact class. Existing managers can view drafts; read-only staff can view published homework only. No learner submissions or historical operation receipt.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact current homework observation
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HomeworkView'}
+        '400': {description: Query parameters are not accepted}
+        '403': {description: Current class homework access required}
+        '404': {description: Exact class or homework unavailable in current scope}
+        '409': {description: Exact homework changed during observation}
   /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/{id}/publication:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
@@ -1777,7 +1799,7 @@ paths:
       - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
     put:
       operationId: changeHomeworkPublication
-      description: Publishes or withdraws the draft for eligible families. No notifications are sent.
+      description: Publishes or withdraws the draft for eligible families with the existing revision CAS and current class management authority rechecked after waits. No notifications are sent. A later exact GET confirms only current state, not which request caused it.
       security: [{bearerAuth: []}]
       requestBody:
         required: true
@@ -1787,10 +1809,13 @@ paths:
       responses:
         '200':
           description: Updated homework
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/HomeworkView'}
-        '403': {description: Class homework management required}
+        '400': {description: Query parameters are not accepted or body invalid}
+        '403': {description: Current class homework management required}
         '404': {description: Homework not found in the selected class}
         '409': {description: Homework revision changed}
   /api/v1/schools/{school}/my-homework:
