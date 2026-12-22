@@ -1,12 +1,12 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "532863f2359055f3c26b0abdb897b329d3634d4b",
-  "candidate": "fa77a8548c36f3d0a4e1c69b5a6002c1ddd1ba10",
-  "tree": "0255b08f22ae51308b963e2ed47b3f1590284964",
+  "base": "2cd4d333e447c727cb5065bd8737decc9bd7ebf2",
+  "candidate": "f92a136aef3fc6ae95bcf946d28feb9b43325561",
+  "tree": "245884569b04449ca45e9d442186f7ffa1373271",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/StaffHomeworkAgenda.java",
-    "apps/api/src/test/java/com/eduverse/StaffHomeworkAgendaTest.java",
-    "contracts/openapi/staff-homework-agenda.yaml"
+    "apps/api/src/main/java/com/eduverse/RecordedStockSummaries.java",
+    "apps/api/src/test/java/com/eduverse/RecordedStockSummaryTest.java",
+    "contracts/openapi/recorded-stock-summary.yaml"
   ]
 }
