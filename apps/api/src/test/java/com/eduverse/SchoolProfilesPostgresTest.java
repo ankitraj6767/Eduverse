@@ -122,6 +122,7 @@ class SchoolProfilesPostgresTest {
         assertModules(river,Map.of("transport",true,"hostel",false,"exams",false),2);
         for(var peer:PROFILES.subList(1,3)) assertModules(peer,peer.modules(),1);
         verifyAssignedGroupActivities();
+        verifyReviewedProgramsPublication();
         try(var db=owner();var audit=db.prepareStatement("""
             select school_id,actor_subject,action from audit_event
             where school_id in (?,?,?) and action like 'school.module.%'
@@ -189,6 +190,91 @@ class SchoolProfilesPostgresTest {
                 }
                 assertThat(saved).containsExactlyInAnyOrderElementsOf(campuses.values());
             }
+        }
+    }
+
+    private void verifyReviewedProgramsPublication()throws Exception{
+        var river=PROFILES.getFirst();
+        var sky=PROFILES.get(1);
+        var grove=PROFILES.get(2);
+        String riverPublisher=subject(REVIEWER,4),skyPublisher=subject(grove);
+        var riverPrincipal=identity(REVIEWER,riverPublisher);
+        var skyPrincipal=identity(grove);
+        try(var db=owner()){
+            db.setAutoCommit(false);
+            for(var p:List.of(river,sky)){
+                String publisher=p==river?riverPublisher:skyPublisher;
+                UUID publishingRole=resource(0x370+p.n()), authorRole=resource(0x50+p.n());
+                execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'website',true,1)",p.school());
+                execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,'website.pages.draft')",p.school(),authorRole);
+                if(p==river)
+                    execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,'website.pages.publish')",p.school(),authorRole);
+                execute(db,"insert into school_membership(school_id,subject) values (?,?) on conflict do nothing",p.school(),publisher);
+                execute(db,"insert into school_role(school_id,id,label) values (?,?,'Synthetic programs publisher')",p.school(),publishingRole);
+                execute(db,"insert into role_permission(school_id,role_id,permission) values (?,?,'website.pages.publish')",p.school(),publishingRole);
+                execute(db,"insert into membership_role(school_id,subject,role_id) values (?,?,?)",p.school(),publisher,publishingRole);
+            }
+            db.commit();
+        }
+        for(var p:List.of(river,sky)){
+            var publication=p.route()+"/website/pages/academic-programs/publication";
+            var draft=p.route()+"/website/pages/academic-programs/draft";
+            var page="/api/v1/public/schools/"+p.slug()+"/academic-programs";
+            var publisher=p==river?riverPrincipal:skyPrincipal;
+            var foreign=p==river?skyPrincipal:riverPrincipal;
+            var title="Synthetic "+p.key()+" programs";
+            mvc.perform(get(publication)).andExpect(status().isUnauthorized());
+            mvc.perform(get(page)).andExpect(status().isNotFound());
+            mvc.perform(put(draft).with(identity(p)).contentType(MediaType.APPLICATION_JSON).content("""
+                {"expectedRevision":0,"title":"%s","blocks":[{"kind":"PROGRAMS","heading":"Program summaries",
+                    "items":[{"title":"Synthetic course","summary":"Neutral educational overview"}]}]}
+                """.formatted(title))).andExpect(status().isOk());
+            mvc.perform(get(page)).andExpect(status().isNotFound());
+            // Reviewer also has the unrelated Sky curriculum grant, not Sky Programs publication.
+            mvc.perform(get(publication).with(foreign)).andExpect(status().isForbidden());
+            mvc.perform(get(publication).with(publisher)).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.draft.title").value(title))
+                .andExpect(jsonPath("$.draftRevision").value(1)).andExpect(jsonPath("$.publicationRevision").value(0));
+            String publish="{\"expectedPublicationRevision\":0,\"expectedDraftRevision\":1}";
+            mvc.perform(put(publication+"/publish").with(foreign).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().isForbidden());
+            mvc.perform(put(publication+"/publish").with(identity(p)).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().is(p==river?409:403));
+            mvc.perform(put(publication+"/publish").with(publisher).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"expectedPublicationRevision\":0,\"expectedDraftRevision\":2}")).andExpect(status().isConflict());
+            mvc.perform(put(publication+"/publish").with(publisher).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.publicationRevision").value(1));
+            mvc.perform(put(publication+"/publish").with(publisher).contentType(MediaType.APPLICATION_JSON).content(publish))
+                .andExpect(status().isConflict());
+            mvc.perform(get(page)).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.length()").value(3)).andExpect(jsonPath("$.slug").value(p.slug()))
+                .andExpect(jsonPath("$.title").value(title)).andExpect(jsonPath("$.blocks[0].kind").value("PROGRAMS"));
+        }
+        String riverPage="/api/v1/public/schools/"+river.slug()+"/academic-programs";
+        String skyPage="/api/v1/public/schools/"+sky.slug()+"/academic-programs";
+        String withdraw=river.route()+"/website/pages/academic-programs/publication/withdraw";
+        String reviewedWithdrawal="{\"expectedPublicationRevision\":1,\"expectedDraftRevision\":1}";
+        mvc.perform(put(withdraw).with(skyPrincipal).contentType(MediaType.APPLICATION_JSON).content(reviewedWithdrawal))
+            .andExpect(status().isForbidden());
+        mvc.perform(put(withdraw).with(riverPrincipal).contentType(MediaType.APPLICATION_JSON).content(reviewedWithdrawal))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.publicationRevision").value(2));
+        mvc.perform(get(riverPage)).andExpect(status().isNotFound());
+        mvc.perform(get(skyPage)).andExpect(status().isOk()).andExpect(jsonPath("$.slug").value(sky.slug()))
+            .andExpect(jsonPath("$.title").value("Synthetic sky programs"));
+        try(var db=owner();var audit=db.prepareStatement("""
+            select a.school_id,a.actor_subject,a.action from audit_event a join school_academic_programs_draft d
+              on d.school_id=a.school_id and d.id=a.resource_id and d.revision=1
+            where a.school_id in (?,?) and a.action in ('website.academic-programs.published','website.academic-programs.withdrawn')
+            """)){
+            audit.setObject(1,river.school());audit.setObject(2,sky.school());
+            var rows=new java.util.ArrayList<List<String>>();
+            try(var r=audit.executeQuery()){
+                while(r.next())rows.add(List.of(r.getString(1),r.getString(2),r.getString(3)));
+            }
+            assertThat(rows).containsExactlyInAnyOrder(
+                List.of(river.school().toString(),riverPublisher,"website.academic-programs.published"),
+                List.of(sky.school().toString(),skyPublisher,"website.academic-programs.published"),
+                List.of(river.school().toString(),riverPublisher,"website.academic-programs.withdrawn"));
         }
     }
 
