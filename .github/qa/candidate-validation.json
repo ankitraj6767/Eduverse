@@ -1,22 +1,17 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "ef9bf03ac4453918f57390c90b61294e9f3c1784",
-  "candidate": "472e6aac8341cb6395d112fcbb9ceb8703831d31",
-  "tree": "28abff9066a37872c76fa46bba09fc37fcdc453e",
+  "lane": "flutter",
+  "base": "5d76c4357eca816b10379d8595b083371182287a",
+  "candidate": "6aa69d12bf488d4d64b5594380b14821bae14a0b",
+  "tree": "891b2b1b3f5e4014284ae310a8bdef31f5fa63c9",
   "paths": [
-    "apps/web/app/schools/[slug]/pages/[pageKey]/page.tsx",
-    "apps/web/app/workspace/[schoolId]/calendar-events/[eventId]/replace/actions.ts",
-    "apps/web/app/workspace/[schoolId]/calendar-events/[eventId]/replace/form.tsx",
-    "apps/web/app/workspace/[schoolId]/calendar-events/[eventId]/replace/page.tsx",
-    "apps/web/app/workspace/[schoolId]/calendar-events/page.tsx",
-    "apps/web/lib/custom-public-page-api.ts",
-    "apps/web/lib/reviewed-calendar-replacement-api.ts",
-    "apps/web/lib/reviewed-calendar-replacement-contracts.ts",
-    "apps/web/lib/reviewed-calendar-replacement-ticket.ts",
-    "apps/web/lib/reviewed-calendar-replacement-wire.ts",
-    "apps/web/test/custom-public-page-route.test.ts",
-    "apps/web/test/reviewed-calendar-replacement-page.test.ts",
-    "apps/web/test/reviewed-calendar-replacement.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_subject_catalogue_copy.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_subject_catalogue_proof.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_configuration_comparison_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_subject_catalogue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_subject_catalogue_copy_test.dart",
+    "apps/mobile/test/reviewed_subject_catalogue_proof_test.dart"
   ]
 }
