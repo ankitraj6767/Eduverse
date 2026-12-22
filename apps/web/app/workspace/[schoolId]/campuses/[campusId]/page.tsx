@@ -2,6 +2,7 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView} from '../../../../../lib/academic-view';
 import {getSchoolCampus} from '../../../../../lib/campus-directory-api';
+import {CAMPUS_ACCESS_MANAGE,campusGrantReceiptPath} from '../../../../../lib/campus-grant-receipt-api';
 import {campusBrowsePath,campusId,campusSearch,canEditCampus} from '../../../../../lib/campus-directory-contracts';
 import {HomeworkFrame} from '../../homework/frame';
 import {campusAccess,campusReviewTicket} from '../access';
@@ -28,6 +29,7 @@ export default async function CampusDetail({params,searchParams}:{params:Promise
         <div><dt>Revision</dt><dd>{row.revision}</dd></div>
       </dl>
       {row.state==='RETIRED'&&<p>Retirement is permanent. This code remains reserved and the campus cannot be edited or reactivated.</p>}
+      {school.permissions.includes(CAMPUS_ACCESS_MANAGE)&&<p><a className="button secondary" href={campusGrantReceiptPath(school.id,row.id)}>Check a known grant receipt for this campus</a></p>}
     </section>
     {ticket&&<section className="panel" aria-labelledby="change-campus">
       <h2 id="change-campus">Change this campus entry</h2>

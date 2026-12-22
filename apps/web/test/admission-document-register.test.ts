@@ -54,12 +54,33 @@ function fixture(reply:(path:string)=>Response, canManage = true, admitted = tru
     '../../access':{
       async schoolForAdmissions(requested:string){
         if(!admitted||requested!==activeSchool)throw denial;
-        return {school:{id:activeSchool,displayName:'Synthetic school',permissions:canManage?['admissions.documents.manage']:[]},token:actor};
+        return {school:{id:activeSchool,displayName:'Synthetic school',permissions:canManage?['admissions.read','admissions.documents.manage']:['admissions.read']},token:actor};
       },
       onAdmissionError(error:unknown):never{throw error;},
     },
   }).default;
-  return {trace,lib,selection:(idValue:string) => lib.sealDocumentStatusSelection(staffKey,actor,activeSchool,activeCase,idValue),
+  const renderCustody=async(searchParams:Record<string,string|string[]|undefined>)=>{
+    const custody=load<typeof import('../app/workspace/[schoolId]/admissions/[caseId]/documents/custody/page')>(
+      '../app/workspace/[schoolId]/admissions/[caseId]/documents/custody/page.tsx',{
+        'next/navigation':{notFound(){throw denial;}},
+        '../../../../../../../lib/api':api,'../../../../../../../lib/contracts':common,
+        '../../../../../../../lib/auth':{key:()=>staffKey},
+        '../../../../../../../lib/admission-document-register':lib,
+        '../../../../homework/frame':{HomeworkFrame:({children}:{children:unknown})=>children},
+        '../../../../my-report-cards/print-controls':{RevalidatePrivatePage:()=>null},
+        '../../../access':{
+          async schoolForAdmissions(requested:string){
+            if(!admitted||requested!==activeSchool)throw denial;
+            return {school:{id:activeSchool,displayName:'Synthetic school',permissions:canManage?['admissions.read','admissions.documents.manage']:['admissions.read']},token:actor};
+          },
+          onAdmissionError(error:unknown):never{throw error;},
+        },
+      }).default;
+    return renderToStaticMarkup(await custody({params:Promise.resolve({schoolId:activeSchool,caseId:activeCase}),
+      searchParams:Promise.resolve(searchParams)}));
+  };
+  return {trace,lib,renderCustody,selection:(idValue:string) => lib.sealDocumentStatusSelection(staffKey,actor,activeSchool,activeCase,idValue),
+    custodySelection:(idValue:string)=>lib.sealDocumentCustodySelection(staffKey,actor,activeSchool,activeCase,idValue),
     render:async (searchParams:Record<string,string|string[]|undefined>=ctx)=>{
     const view=await route({params:Promise.resolve({schoolId:activeSchool,caseId:activeCase}),searchParams:Promise.resolve(searchParams)});
     return renderToStaticMarkup(view);
@@ -394,3 +415,109 @@ for(const [failure,error] of [
       assert.deepEqual(f.trace,[request,request]);
   });
 }
+
+const custodySlot=id(14),custodyNative=native+'/'+custodySlot+'/custody-evidence';
+const evidence={recordedState:'SCANNING',bindingEvidence:'RECORDED',matchingVerdictEvidence:'CLEAN_ONLY',syntheticMetadataEvidence:'NOT_INSPECTED'};
+const privateEvidence=(body:unknown=evidence)=>Response.json(body,{headers:{'Cache-Control':'no-store'}});
+test('one deliberate slot status opens an opaque purpose-specific custody selection without prefetching or exposing its identity',async()=>{
+  const cursor=id(13);
+  const f=fixture(path=>{
+    if(path===custodyNative)return privateEvidence();
+    assert.ok(path===native+'?limit=17&after='+cursor||path===native+'?limit=1&after='+cursor);
+    return Response.json([{...row(14,'SCANNING'),label:'Synthetic private label'}]);
+  });
+  const list=await f.render({...ctx,after:cursor});
+  assert.doesNotMatch(list,/Inspect recorded custody evidence|\/custody-evidence/);
+  const check=href(list,'Check current status');
+  const status=await f.render(Object.fromEntries(check.searchParams));
+  const link=href(status,'Inspect recorded custody evidence');
+  assert.equal(link.pathname,caseUrl+'/documents/custody');
+  const ticket=link.searchParams.get('selection');
+  assert.ok(ticket&&!ticket.includes(custodySlot));
+  assert.notEqual(ticket,check.searchParams.get('slot'));
+  assert.deepEqual(Object.fromEntries(link.searchParams),{...ctx,after:cursor,selection:ticket});
+  assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=1&after='+cursor]);
+
+  const body=await f.renderCustody(Object.fromEntries(link.searchParams));
+  assert.match(body,/Awaiting scan result/);
+  assert.match(body,/Version binding recorded/);
+  assert.match(body,/Only matching clean verdict records/);
+  assert.match(body,/Synthetic metadata not inspected/);
+  assert.match(body,/do not attest to provider storage/);
+  assert.doesNotMatch(body,/Synthetic private label|Download|review-ready|data:|\/content\/|<form/);
+  assert.ok(!body.includes(custodySlot));
+  assert.deepEqual(Object.fromEntries(href(body,'Back to the document status page').searchParams),{...ctx,after:cursor});
+  assert.deepEqual(Object.fromEntries(href(body,'Check this evidence again').searchParams),{...ctx,after:cursor,selection:ticket});
+  assert.deepEqual(f.trace,[native+'?limit=17&after='+cursor,native+'?limit=1&after='+cursor,custodyNative]);
+});
+
+test('custody evidence requires the separate current session and exact school/case selection before any native evidence call',async()=>{
+  const make=fixture(()=>{throw new Error('No custody read');});
+  const ticket=await make.custodySelection(custodySlot);
+  assert.ok(ticket);
+  const status=await make.selection(custodySlot);
+  const parts=ticket.split('.');
+  parts[3]=(parts[3][0]==='a'?'b':'a')+parts[3].slice(1);
+  const now=Math.floor(Date.now()/1000);
+  const expired=await new EncryptJWT({school,caseId,slot:custodySlot,viewer:createHash('sha256').update(staffActor).digest('hex')})
+    .setProtectedHeader({alg:'dir',enc:'A256GCM'}).setIssuer('eduverse-web').setAudience('eduverse-admission-document-custody-evidence-v1')
+    .setIssuedAt(now-600).setExpirationTime(now-300).encrypt(staffKey);
+  for(const [f,selection] of [
+    [make,status],[make,parts.join('.')],[make,expired],
+    [fixture(()=>{throw denial;},true,true,'other actor'),ticket],
+    [fixture(()=>{throw denial;},true,true,staffActor,id(90)),ticket],
+    [fixture(()=>{throw denial;},true,true,staffActor,school,id(91)),ticket],
+  ] as const){
+    const body=await f.renderCustody({selection});
+    assert.match(body,/No evidence is shown/);
+    assert.doesNotMatch(body,/Only matching clean verdict records|Check this evidence again/);
+    assert.deepEqual(f.trace,[]);
+  }
+  for(const f of [fixture(()=>{throw denial;},false),fixture(()=>{throw denial;},true,false)]){
+    await assert.rejects(f.renderCustody({selection:ticket}),error=>error===denial);
+    assert.deepEqual(f.trace,[]);
+  }
+  await assert.rejects(make.renderCustody({selection:ticket,slot:status}),error=>error===denial);
+  assert.deepEqual(make.trace,[]);
+});
+
+test('custody reads fail closed for malformed, cacheable, partial or oversized evidence and retry only the same slot',async()=>{
+  const headers={'Cache-Control':'no-store','Content-Type':'application/json'};
+  let response:()=>Response=()=>privateEvidence();
+  const f=fixture(path=>{assert.equal(path,custodyNative);return response();});
+  const ticket=await f.custodySelection(custodySlot);
+  assert.ok(ticket);
+  const query={...ctx,after:id(13),selection:ticket};
+  for(const rejected of [
+    ()=>Response.json(evidence,{status:202,headers}),
+    ()=>Response.json(evidence,{status:206,headers}),
+    ()=>Response.json(evidence,{headers:{...headers,'Content-Range':'bytes 0-100/500'}}),
+    ()=>Response.json(evidence),
+    ()=>Response.json(evidence,{headers:{...headers,'Cache-Control':'public, no-store'}}),
+    ()=>Response.json(evidence,{headers:{...headers,'Cache-Control':'no-store, NO-STORE'}}),
+    ()=>Response.json(evidence,{headers:{...headers,'Cache-Control':'private="one,no-store,two"'}}),
+    ()=>new Response(JSON.stringify(evidence),{headers:{...headers,'Content-Type':'text/plain'}}),
+    ()=>new Response(JSON.stringify({...evidence,digest:'private-fixture-digest'}),{headers}),
+    ()=>new Response('{"recordedState":"PENDING",'+JSON.stringify(evidence).slice(1),{headers}),
+    ()=>privateEvidence({...evidence,bindingEvidence:'UNBOUND'}),
+    ()=>privateEvidence({...evidence,matchingVerdictEvidence:'UNKNOWN'}),
+    ()=>new Response(JSON.stringify(evidence)+' '.repeat(1025),{headers}),
+    ()=>new Response(new Uint8Array([0xff,0xfe]),{headers}),
+  ]){
+    response=rejected;
+    f.trace.length=0;
+    const body=await f.renderCustody(query);
+    assert.match(body,/No evidence is shown/);
+    assert.doesNotMatch(body,/Version binding recorded|Only matching clean verdict records|private-fixture/);
+    assert.deepEqual(Object.fromEntries(href(body,'Check this evidence again').searchParams),query);
+    assert.deepEqual(f.trace,[custodyNative]);
+  }
+  response=()=>privateEvidence({...evidence,recordedState:'PENDING',bindingEvidence:'UNBOUND',matchingVerdictEvidence:'NOT_BOUND',syntheticMetadataEvidence:'OTHER_VERSION'});
+  assert.match(await f.renderCustody(query),/No recorded binding to compare/);
+  response=()=>privateEvidence({...evidence,recordedState:'QUARANTINED',matchingVerdictEvidence:'NON_CLEAN_PRESENT',syntheticMetadataEvidence:'MATCHING_VERSION'});
+  assert.match(await f.renderCustody(query),/Matching non-clean verdict record present/);
+  for(const status of [401,403,404]){
+    response=()=>{throw new ApiError(status);};
+    await assert.rejects(f.renderCustody(query),error=>error instanceof ApiError&&error.status===status);
+  }
+});

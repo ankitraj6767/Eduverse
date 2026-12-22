@@ -93,6 +93,9 @@ function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatu
   const academic=load('../lib/academic-view.ts',{'server-only':{},'next/navigation':navigate,'./api':api,
     './auth':auth,'./contracts':{schoolIdSchema}});
   const campusApi=load('../lib/campus-directory-api.ts',{'server-only':{},'./api':api,'./campus-directory-contracts':campus});
+  const receiptHelper=load<typeof import('../lib/campus-grant-receipt-api.ts')>('../lib/campus-grant-receipt-api.ts',{
+    'server-only':{},zod:external('zod'),'./api':api,'./campus-directory-contracts':campus,
+  });
   const access=load<typeof import('../app/workspace/[schoolId]/campuses/access.ts')>(root+'access.ts',{
     'server-only':{},'next/navigation':navigate,'next/headers':{cookies:async()=>({get:()=>({value:'fixture-cookie'})})},
     '../../../../lib/academic-view':academic,'../../../../lib/api':api,'../../../../lib/auth':auth,
@@ -108,6 +111,7 @@ function fixture({grants,caps={canRead:true,canManage:true},rangedRows,listStatu
       root+(selected?'[campusId]/page.tsx':'page.tsx'),{
         'next/navigation':navigate,'react/jsx-runtime':external('react/jsx-runtime'),
         [lib+'academic-view']:academic,[lib+'campus-directory-api']:campusApi,[lib+'campus-directory-contracts']:campus,
+        [lib+'campus-grant-receipt-api']:receiptHelper,
         [local+'access']:access,
         [local+'campus-controls']:{ReviewedCampusEditor:({returnPath}:{returnPath:string})=>
           createElement('a',{href:returnPath},'Fixture editor return')},
@@ -185,7 +189,7 @@ test('reader detail opens only the exact record and returns to the same validate
   assert.deepEqual(filterOf(urlByLabel(all,'All statuses')),{after:earliestEnd});
   const page=await f.page(filterOf(detail),retired.id);
   assert.match(page,new RegExp(retired.label));
-  assert.doesNotMatch(page,/Change this campus entry|Fixture editor return/);
+  assert.doesNotMatch(page,/Change this campus entry|Fixture editor return|Check a known grant receipt/);
   const back=urlByLabel(page,'Back to campus directory');
   assert.equal(back.pathname,campus.campusPath(schoolId));
   assert.deepEqual(filterOf(back),query);
@@ -207,6 +211,7 @@ test('manage-only creation does not read or expose filters and existing both-gra
   const query={after:earliestEnd,state:'active'};
   const edit=await dual.page(query,active.id);
   assert.match(edit,/Change this campus entry/);
+  assert.doesNotMatch(edit,/Check a known grant receipt/);
   const reload=urlByLabel(edit,'Fixture editor return');
   assert.equal(reload.pathname,campus.campusPath(schoolId,active.id));
   assert.deepEqual(filterOf(reload),query);
@@ -300,4 +305,16 @@ test('incomplete, mismatched or pending create response provides no created camp
     assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint]);
     assert.deepEqual(f.writes,['POST']);
   }
+});
+
+test('exact campus receipt link requires separate grant manager authority without a receipt or discovery request',async()=>{
+  const f=fixture({grants:[...reader,'campus_access.grants.manage']});
+  for(const row of [active,retired]){
+    const detail=await f.page({},row.id);
+    const target=urlByLabel(detail,'Check a known grant receipt for this campus');
+    assert.equal(target.pathname,'/workspace/'+schoolId+'/campus-grant-receipt');
+    assert.deepEqual(filterOf(target),{campus:row.id});
+  }
+  assert.deepEqual(f.calls,[endpoint+'/capabilities',endpoint+'/'+active.id,endpoint+'/capabilities',endpoint+'/'+retired.id]);
+  assert.deepEqual(f.reviews,[]);assert.deepEqual(f.writes,[]);
 });

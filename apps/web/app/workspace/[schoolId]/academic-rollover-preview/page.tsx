@@ -6,6 +6,7 @@ import {ACADEMICS_READ} from '../../../../lib/contracts';
 import {getRolloverPreview} from '../../../../lib/academic-rollover-api';
 import {academicRolloverPath,rolloverChoice,rolloverYears,ROLLOVER_REASON_KEYS,ROLLOVER_REASON_LABELS,type RolloverOffering}
   from '../../../../lib/academic-rollover-contracts';
+import {individualRolloverPath,learnerReviewScope} from '../../../../lib/academic-rollover-learner-review-contracts';
 import {HomeworkFrame} from '../homework/frame';
 import styles from '../homework/homework.module.css';
 import {academicRolloverAccess} from './access';
@@ -108,6 +109,11 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
     {result?.kind==='unavailable'&&<section className="panel" aria-labelledby="rollover-temporary-error">
       <h2 id="rollover-temporary-error">Preview temporarily unavailable</h2>
       <p role="alert">Submit the same exact class IDs again to retry. No counts or learner diagnostics are shown.</p>
+    </section>}
+    {scope&&learnerReviewScope.safeParse(scope).success&&<section className="panel" aria-labelledby="individual-rollover-entry">
+      <h2 id="individual-rollover-entry">Individual read-only review</h2>
+      <p>Inspect a known learner in these exact classes without relying on aggregate counts. Reviewed rollover actions are not available.</p>
+      <a className="button secondary" href={individualRolloverPath(scope)}>Open individual rollover review</a>
     </section>}
     {preview&&scope&&<>
       <section className="panel" aria-labelledby="rollover-counts">

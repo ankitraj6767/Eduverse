@@ -6,7 +6,7 @@ import { schoolIdSchema } from '../../../../../../lib/contracts';
 import {
   ADMISSION_DOCUMENTS_MANAGE, DOCUMENT_STATUS_PAGE, UnverifiedAdmissionDocumentRegister,
   admissionDocumentRegister, documentRegisterPaths, documentRegisterQuery, exactAdmissionDocumentStatus,
-  openDocumentStatusSelection, sealDocumentStatusSelection,
+  openDocumentStatusSelection, sealDocumentStatusSelection, sealDocumentCustodySelection,
 } from '../../../../../../lib/admission-document-register';
 import { HomeworkFrame } from '../../../homework/frame';
 import { RevalidatePrivatePage } from '../../../my-report-cards/print-controls';
@@ -44,10 +44,13 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
         (error instanceof DOMException && (error.name==='TimeoutError' || error.name==='AbortError'))) return null;
     return onAdmissionError(error);
   };
-  const {caseReturnPath,documentPage}=documentRegisterPaths(school.id,caseId.data,query.data);
+  const {caseReturnPath,documentPage,custodyPage}=documentRegisterPaths(school.id,caseId.data,query.data);
   const selection=slot ? await openDocumentStatusSelection(key(),token,school.id,caseId.data,slot) : null;
   const exact=selection ? await exactAdmissionDocumentStatus(token,school.id,caseId.data,selection).catch(recover) : null;
   const result=slot ? null : await admissionDocumentRegister(token,school.id,caseId.data,after).catch(recover);
+  // Only a deliberately opened, exact verified status gets a separate
+  // opaque custody selection. Neither the list nor a failed status probes it.
+  const custodySelection=exact ? await sealDocumentCustodySelection(key(),token,school.id,caseId.data,exact.id) : null;
   // Return only an ordinary page position from a verified read, never the slot selection.
   const casePath=caseReturnPath(result!==null || exact ? after : undefined);
   const page=result?.slice(0,DOCUMENT_STATUS_PAGE)??[];
@@ -76,6 +79,8 @@ export default async function AdmissionDocumentRegisterPage({params, searchParam
         <h3>Recorded upload and scan status</h3>
         {exact ? <p><strong>{exact.label}</strong>: {labels[exact.state]}</p>
           : <p role="alert">The selected document slot could not be verified. No status is shown.</p>}
+        {custodySelection&&<p><a className="text-link" href={custodyPage(after,custodySelection)}>
+          Inspect recorded custody evidence</a></p>}
         <p>{selection && <><a className="button secondary" href={documentPage(after,slot)}>Check this slot again</a>{' '}</>}
           <a className={selection ? 'text-link' : 'button secondary'} href={documentPage(after)}>Back to the document status page</a></p>
       </> : result===null ? <>
