@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "0681adfa96410c55440f6d8aebe694794eeeeb51",
-  "candidate": "5f9ba0ab57b9e4fb5bc2b14151d519b1d1ee594f",
-  "tree": "e8b488c8cdf44f9c11efe162c68830edf6997982",
+  "lane": "flutter",
+  "base": "0f6ea8421a3f8fd0543b44953debd907142d2b1c",
+  "candidate": "b4a72e37d22a63297b1103bc8728102d0987794a",
+  "tree": "b352627768f571c40dc8bb5e20161105b5b8ab1a",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AdmissionDocumentCustodyEvidence.java",
-    "apps/api/src/main/java/com/eduverse/SchoolCampusAccess.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionDocumentCustodyTest.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionDocumentEvidenceDisabledTest.java",
-    "apps/api/src/test/java/com/eduverse/CampusAccessTest.java",
-    "contracts/openapi/admission-document-custody-evidence.yaml",
-    "contracts/openapi/campus-access.yaml"
+    "apps/mobile/lib/features/workspace/data/academic_rollover_preview.dart",
+    "apps/mobile/lib/features/workspace/data/campus_catalogue.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/campus_catalogue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/academic_rollover_preview_test.dart",
+    "apps/mobile/test/exact_campus_grant_receipt_test.dart"
   ]
 }
