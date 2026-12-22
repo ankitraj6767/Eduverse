@@ -1,0 +1,140 @@
+openapi: 3.1.0
+info:
+  title: Reviewed initial owner invite rotation
+  version: 1.0.0
+paths:
+  /api/v1/platform/schools/{school}/owner-invites/{prior}/rotation-review:
+    get:
+      operationId: reviewExactBootstrapRotation
+      description: >
+        Only the existing allowlisted platform provisioner with the trusted
+        realm role may review a known active school's exact unclaimed bootstrap
+        invitation. No invitation discovery or recipient/owner identity disclosure.
+        Expired but unclaimed invitations remain eligible. Claimed or retired
+        invitations conflict. No query parameters accepted.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Prior'
+      responses:
+        '200':
+          description: Exact redacted review
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [priorInvitationId, expiresAt, state]
+                properties:
+                  priorInvitationId: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  state: { enum: [PENDING, EXPIRED] }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Operator not authorized }
+        '404': { description: Exact school or invitation unavailable }
+        '409': { description: Prior no longer unclaimed }
+  /api/v1/platform/schools/{school}/owner-invites/{prior}/reviewed-rotation:
+    post:
+      operationId: rotateExactReviewedBootstrapInvite
+      description: >
+        After explicit review and new recipient confirmation, atomically invalidate
+        the exact reviewed prior code and issue one fresh code for the same protected
+        owner role. Never use automatic retry. Returns plaintext only for the new
+        successful issuance, never for prior operations. A repeated/stale request
+        conflicts without invalidating the replacement. Use separate exact receipt
+        GET to check recorded operation if the response was lost; it cannot recover
+        plaintext or recipient identity. Any replacement of the current code requires
+        a fresh deliberate review. Existing legacy rotate endpoint behavior is unchanged.
+        No query parameters accepted.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Prior'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedExpiresAt, expectedState, email]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedExpiresAt: { type: string, format: date-time }
+                expectedState: { enum: [PENDING, EXPIRED] }
+                email: { type: string, format: email, maxLength: 254 }
+      responses:
+        '201':
+          description: Newly issued code, not sent externally
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, expiresAt, token]
+                properties:
+                  id: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Operator not authorized }
+        '404': { description: Exact school or invitation unavailable }
+        '409': { description: Stale, claimed, retired or conflicting operation; no code returned }
+  /api/v1/platform/schools/{school}/owner-invites/{prior}/rotation-receipt/{operation}:
+    get:
+      operationId: getExactRecordedBootstrapRotation
+      description: >
+        Same currently authorized original operator only. Exact historical operation
+        proof via immutable audit marker and replacement invitation linked to the prior
+        role. The replacement's present lifecycle state is not proof of completed
+        owner onboarding or a recoverable secret. No token, hash, recipient email,
+        owner identity or broad discovery. No query parameters accepted.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Prior'
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Recorded historical exact rotation, no secret
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [priorInvitationId, operationId, replacementInvitationId, expiresAt, replacementState]
+                properties:
+                  priorInvitationId: { type: string, format: uuid }
+                  operationId: { type: string, format: uuid }
+                  replacementInvitationId: { type: string, format: uuid }
+                  expiresAt: { type: string, format: date-time }
+                  replacementState: { enum: [PENDING, EXPIRED, RETIRED, CLAIMED] }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Operator not authorized }
+        '404': { description: Exact recorded operation unavailable }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Prior:
+      name: prior
+      in: path
+      required: true
+      schema: { type: string, format: uuid }

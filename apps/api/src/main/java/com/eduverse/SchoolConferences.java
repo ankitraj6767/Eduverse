@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -143,6 +144,10 @@ class SchoolConferenceService {
         join school sc on sc.id=b.school_id and sc.active
         where b.school_id=:school and b.guardian_subject=:actor and b.student_id=:child
         """;
+    @Value("${eduverse.withdrawal.conference-booking-guard-enabled:false}")
+    private boolean withdrawalConferenceBookingGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     private final JdbcClient db;
     private final SchoolService schools;
     private final ClassStaffService staff;
@@ -264,9 +269,11 @@ class SchoolConferenceService {
         if(after!=null) q.param("after",after);
         return q.query(MemberConferenceBooking.class).list();
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     ConferenceBookResult book(String actor,UUID school,UUID child,UUID slot) {
+        var initialLink=prospectiveConferenceGate(actor,school,child);
         guardian(actor,school,child);
+        if(withdrawalConferenceBookingGuardEnabled&&!initialLink.equals(guardianStamp(actor,school,child)))throw notFound();
         advisory("guardian",school,actor);
         advisory("learner",school,child.toString());
         var facilitator=db.sql("""
@@ -296,6 +303,7 @@ class SchoolConferenceService {
         var prior=scopeBooking(BOOKING+" and b.slot_id=:slot and b.cancelled_at is null",actor,school,child)
             .param("slot",slot).query(MemberConferenceBooking.class).optional();
         if(prior.isPresent())return new ConferenceBookResult(prior.get(),false);
+        if(withdrawalConferenceBookingGuardEnabled)guardProspectiveConference(actor,school,child,slot,facilitator,initialLink);
         if(db.sql("""
             select exists(select 1 from school_conference_booking b
               join school_conference_slot c on c.school_id=b.school_id and c.id=b.slot_id
@@ -305,6 +313,7 @@ class SchoolConferenceService {
             .query(Boolean.class).single()) throw conflict();
         UUID id=UUID.randomUUID();
         createBookingRow(actor,school,child,slot,id);
+        if(withdrawalConferenceBookingGuardEnabled)guardProspectiveConference(actor,school,child,slot,facilitator,initialLink);
         return new ConferenceBookResult(booking(actor,school,child,id),true);
     }
     @Transactional
@@ -363,7 +372,9 @@ class SchoolConferenceService {
     }
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     ConferenceMoveResult move(String actor,UUID school,UUID child,UUID original,UUID target,String fingerprint){
+        var initialLink=prospectiveConferenceGate(actor,school,child);
         guardian(actor,school,child);
+        if(withdrawalConferenceBookingGuardEnabled&&!initialLink.equals(guardianStamp(actor,school,child)))throw notFound();
         advisory("guardian",school,actor);
         advisory("learner",school,child.toString());
         var initial=moveBasis(actor,school,child,original,target);
@@ -385,6 +396,8 @@ class SchoolConferenceService {
             return new ConferenceMoveResult(false,prior);
         }
         requireNewMove(actor,school,child,basis);
+        var facilitator=new ConferenceFacilitator(basis.year(),basis.cls(),basis.facilitator());
+        if(withdrawalConferenceBookingGuardEnabled)guardProspectiveConference(actor,school,child,target,facilitator,initialLink);
         UUID next=moveDestinationId(fingerprint);
         if(!cancelBookingRow(actor,school,child,basis.source().id(),original))throw conflict();
         createBookingRow(actor,school,child,target,next);
@@ -399,6 +412,7 @@ class SchoolConferenceService {
         var finalBasis=moveBasis(actor,school,child,original,target);
         if(!moveFingerprint(school,child,finalBasis).equals(fingerprint)||!finalBasis.eligible()||
             finalBasis.sourceActive()||!actor.equals(finalBasis.cancelledBy())||!finalBasis.targetReserved())throw conflict();
+        if(withdrawalConferenceBookingGuardEnabled)guardProspectiveConference(actor,school,child,target,facilitator,initialLink);
         return new ConferenceMoveResult(true,receipt);
     }
     private void requireNewMove(String actor,UUID school,UUID child,MoveBasis basis){
@@ -530,6 +544,82 @@ class SchoolConferenceService {
         if(!classQuery("select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)",school,year,cls)
             .query(Boolean.class).single()) throw notFound();
         return broad;
+    }
+    // Only the existing placement-dependent new booking/replacement path
+    // receives this staged guard. A separate post-exit transition consultation
+    // would need its own policy/authority. No current appointment is pruned.
+    private OffsetDateTime prospectiveConferenceGate(String actor,UUID school,UUID child){
+        if(!withdrawalConferenceBookingGuardEnabled)return null;
+        schools.scope(school);
+        if(!enabled(school))throw forbidden();
+        var initial=guardianStamp(actor,school,child); // no module, link or domain row locks
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+        return initial;
+    }
+    private OffsetDateTime guardianStamp(String actor,UUID school,UUID child){
+        return db.sql("""
+            select g.verified_at from guardian_relationship g
+            join school_membership m on m.school_id=g.school_id and m.subject=g.subject and m.active
+            join school sc on sc.id=g.school_id and sc.active
+            where g.school_id=:school and g.subject=:actor and g.student_id=:child and g.revoked_at is null
+            """).param("school",school).param("actor",actor).param("child",child).query(OffsetDateTime.class)
+            .optional().orElseThrow(SchoolConferenceService::notFound);
+    }
+    private record ProspectiveConferenceDate(LocalDate serviceOn,String timezone,OffsetDateTime startsAt,OffsetDateTime endsAt,OffsetDateTime nowAt,OffsetDateTime verifiedAt){}
+    private void guardProspectiveConference(String actor,UUID school,UUID child,UUID slot,ConferenceFacilitator facilitator,OffsetDateTime stamp){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // Joint current exact authority, stored slot date and fresh wall clock
+        // after all domain waits. V55 stores service_on and its original zone;
+        // do not recast a meeting using the school's later timezone.
+        var basis=db.sql("""
+            with tick as materialized(select clock_timestamp() as now_at)
+            select c.service_on,c.timezone,c.starts_at,c.ends_at,tick.now_at,g.verified_at
+            from school_conference_slot c
+            join school sc on sc.id=c.school_id and sc.active
+            join guardian_relationship g on g.school_id=c.school_id and g.student_id=:child and g.subject=:actor and g.revoked_at is null
+            join school_membership gm on gm.school_id=g.school_id and gm.subject=g.subject and gm.active
+            join school_membership fm on fm.school_id=c.school_id and fm.subject=c.facilitator_subject and fm.active
+            join class_staff cs on cs.school_id=c.school_id and cs.year_id=c.year_id and cs.class_id=c.class_id and cs.subject=fm.subject
+            join student_placement p on p.school_id=c.school_id and p.year_id=c.year_id and p.class_id=c.class_id and p.student_id=g.student_id
+            join academic_year y on y.school_id=c.school_id and y.id=c.year_id and c.service_on between y.starts_on and y.ends_on
+            join school_module_catalog mod on mod.module_key='conferences'
+            left join school_module_setting setting on setting.school_id=c.school_id and setting.module_key=mod.module_key
+            cross join tick
+            where c.school_id=:school and c.id=:slot and c.year_id=:year and c.class_id=:class
+                and c.facilitator_subject=:facilitator and c.state='OPEN' and c.starts_at>tick.now_at
+                and coalesce(setting.enabled,mod.default_enabled)
+            """).param("school",school).param("actor",actor).param("child",child).param("slot",slot)
+            .param("year",facilitator.yearId()).param("class",facilitator.classId()).param("facilitator",facilitator.facilitatorSubject())
+            .query(ProspectiveConferenceDate.class).optional().orElseThrow(SchoolConferenceService::notFound);
+        if(!stamp.equals(basis.verifiedAt()))throw notFound();
+        try{
+            var zone=ZoneId.of(basis.timezone());
+            if(!basis.startsAt().toInstant().atZone(zone).toLocalDate().equals(basis.serviceOn())||
+                !basis.endsAt().toInstant().atZone(zone).toLocalDate().equals(basis.serviceOn()))
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }catch(java.time.DateTimeException invalid){throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);}
+        var exact=new WithdrawalParticipationEvidence.Scope(school,child,facilitator.yearId(),facilitator.classId());
+        // V55 retains an unambiguous scheduled instant as well as a local
+        // date and original zone. When a later school timezone or the slot
+        // zone differs from the withdrawal review zone, comparing unrelated
+        // local date labels would misclassify the cutoff. Compare the exact
+        // scheduled start and present action instant to the validated immutable
+        // approved onset instead. In the same zone this is the first excluded
+        // day boundary, including daylight-saving shifts.
+        acceptConferenceCutoff(WithdrawalParticipationEvidence.atInstant(db,exact,basis.startsAt().toInstant()));
+        acceptConferenceCutoff(WithdrawalParticipationEvidence.atInstant(db,exact,basis.nowAt().toInstant()));
+    }
+    private static void acceptConferenceCutoff(WithdrawalParticipationEvidence.Observation observation){
+        switch(observation){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case EXCLUDED_BY_CUTOFF -> throw conflict();
+            case SCOPE_ABSENT -> throw notFound();
+            case UNVERIFIED_RECORDED_EVIDENCE -> throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
     }
     private void guardian(String actor,UUID school,UUID child) {
         on(school);

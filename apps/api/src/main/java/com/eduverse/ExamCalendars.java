@@ -9,6 +9,8 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -19,6 +21,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -78,6 +82,11 @@ class ExamCalendarService {
         """;
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.personal-exam-schedule-guard-enabled:false}")
+    private boolean withdrawalPersonalExamScheduleGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
+    private static final int MAX_FEED_SCOPES=128;
     ExamCalendarService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
     @Transactional
@@ -147,7 +156,7 @@ class ExamCalendarService {
         return find(school,id);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<PersonalExam> mine(String actor,UUID school,int limit,UUID after) {
         schools.scope(school);
         boolean member=db.sql("""
@@ -155,6 +164,7 @@ class ExamCalendarService {
                 where m.school_id=:school and m.subject=:actor and m.active)
             """).param("school",school).param("actor",actor).query(Boolean.class).single();
         if(!member) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(withdrawalPersonalExamScheduleGuardEnabled)EnrollmentCutoverLock.prospectiveWriter(db,school);
         SchoolModuleService.lock(db,school,"exams",true);
         boolean enabled=db.sql("""
             select coalesce(overrides.enabled,catalog.default_enabled)
@@ -162,6 +172,7 @@ class ExamCalendarService {
                 and overrides.module_key=catalog.module_key where catalog.module_key='exams'
             """).param("school",school).query(Boolean.class).single();
         if(!enabled) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(withdrawalPersonalExamScheduleGuardEnabled)return guardedMine(actor,school,limit,after);
         var sql=COLUMNS+"""
             and e.state='PUBLISHED' and exists (
                 select 1 from student_placement p
@@ -179,6 +190,156 @@ class ExamCalendarService {
             result.getObject("exam_on",LocalDate.class),clock(result.getInt("starts_minute")),
             clock(result.getInt("ends_minute")),result.getString("room"))).list();
     }
+
+    // Personal examination schedule includes arbitrary historical dates.
+    // Only exam_on >= current school day is prospective here; exact released
+    // results, PDFs, past schedule rows and staff flows remain independent.
+    // The current actor can have multiple linked learners. Filter authorized
+    // scopes before UUID keyset pagination, never after the returned limit.
+    private record PersonalFeedClock(LocalDate schoolDay,String timezone,OffsetDateTime observedAt){}
+    private record PersonalFeedLink(UUID studentId,String linkKind,OffsetDateTime linkedAt){}
+    private record PersonalFeedScope(UUID studentId,UUID yearId,UUID classId,String linkKind,OffsetDateTime linkedAt){}
+    private record PersonalFeedEvidence(PersonalFeedScope scope,WithdrawalParticipationEvidence.ScheduleWindow window){}
+    private record PersonalFeedProof(PersonalFeedClock clock,List<PersonalFeedLink> links,List<PersonalFeedEvidence> evidence){
+        boolean sameBasis(PersonalFeedProof other){
+            return clock.schoolDay().equals(other.clock.schoolDay())&&clock.timezone().equals(other.clock.timezone())&&
+                links.equals(other.links)&&evidence.equals(other.evidence);
+        }
+    }
+
+    private List<PersonalExam> guardedMine(String actor,UUID school,int limit,UUID after){
+        var proof=personalFeedProof(actor,school);
+        var allowed=proof.evidence().stream().filter(row->row.window().observation()!=WithdrawalParticipationEvidence.Observation.EXCLUDED_BY_CUTOFF).toList();
+        // Every row below has verified exact placement and immutable date
+        // cutoff observation. Distinct learner/scope/link-generation values
+        // are parameters, never SQL fragments from the request or database.
+        StringBuilder values=new StringBuilder("with allowed(student_id,year_id,class_id,link_kind,linked_at,cutoff) as (");
+        if(allowed.isEmpty())values.append("select null::uuid,null::uuid,null::uuid,null::text,null::timestamptz,null::date where false");
+        else{
+            values.append("values ");
+            for(int i=0;i<allowed.size();i++){
+                if(i!=0)values.append(",");
+                values.append("(cast(:s").append(i).append(" as uuid),cast(:y").append(i).append(" as uuid),cast(:c").append(i)
+                    .append(" as uuid),cast(:k").append(i).append(" as text),cast(:l").append(i)
+                    .append(" as timestamptz),cast(:d").append(i).append(" as date))");
+            }
+        }
+        values.append(") ");
+        var query=db.sql(values+COLUMNS+"""
+            and e.state='PUBLISHED'
+            and exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and s.timezone=:zone
+                  and (statement_timestamp() at time zone s.timezone)::date=:day)
+            and exists(select 1 from school_module_catalog c
+                left join school_module_setting pref on pref.school_id=:school and pref.module_key=c.module_key
+                where c.module_key='exams' and coalesce(pref.enabled,c.default_enabled))
+            and exists(
+                select 1 from student_placement p
+                where p.school_id=e.school_id and p.year_id=e.year_id and p.class_id=e.class_id
+                  and (
+                    (e.exam_on<:day and (
+                        exists(select 1 from student_account a where a.school_id=p.school_id and a.student_id=p.student_id
+                            and a.subject=:actor and a.revoked_at is null)
+                        or exists(select 1 from guardian_relationship g where g.school_id=p.school_id and g.student_id=p.student_id
+                            and g.subject=:actor and g.revoked_at is null)
+                    ))
+                    or (e.exam_on>=:day and exists(
+                        select 1 from allowed f
+                        where f.student_id=p.student_id and f.year_id=p.year_id and f.class_id=p.class_id
+                          and (f.cutoff is null or e.exam_on<f.cutoff)
+                          and (
+                            (f.link_kind='OWN' and exists(select 1 from student_account a
+                                where a.school_id=p.school_id and a.student_id=p.student_id and a.subject=:actor
+                                    and a.revoked_at is null and a.linked_at=f.linked_at))
+                            or (f.link_kind='GUARDIAN' and exists(select 1 from guardian_relationship g
+                                where g.school_id=p.school_id and g.student_id=p.student_id and g.subject=:actor
+                                    and g.revoked_at is null and g.verified_at=f.linked_at))
+                          )
+                    ))
+                  )
+            )
+            """+(after==null?"":" and e.id>:after")+" order by e.id limit :limit")
+            .param("school",school).param("actor",actor).param("zone",proof.clock().timezone())
+            .param("day",proof.clock().schoolDay()).param("limit",limit);
+        if(after!=null)query.param("after",after);
+        for(int i=0;i<allowed.size();i++){
+            var row=allowed.get(i);var scope=row.scope();
+            query.param("s"+i,scope.studentId()).param("y"+i,scope.yearId()).param("c"+i,scope.classId())
+                .param("k"+i,scope.linkKind()).param("l"+i,scope.linkedAt())
+                .param("d"+i,row.window().firstExcludedDay(),java.sql.Types.DATE);
+        }
+        var result=query.query((row,index)->new PersonalExam(row.getObject("id",UUID.class),row.getString("class_label"),
+            row.getString("section"),row.getString("subject_label"),row.getString("title"),
+            row.getObject("exam_on",LocalDate.class),clock(row.getInt("starts_minute")),
+            clock(row.getInt("ends_minute")),row.getString("room"))).list();
+        // Current authority, school date and full bounded exact-scope proof
+        // must still hold after the query; a crossed onset/date, relink or
+        // changed prospective scope never returns a stale page.
+        if(!proof.sameBasis(personalFeedProof(actor,school)))throw feedUnavailable();
+        return result;
+    }
+
+    private PersonalFeedProof personalFeedProof(String actor,UUID school){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw feedUnavailable();
+        var observed=db.sql("""
+            with wall as materialized(select clock_timestamp() observed_at)
+            select (wall.observed_at at time zone s.timezone)::date school_day,s.timezone,wall.observed_at
+            from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+            cross join wall
+            where s.id=:school and s.active and exists(
+                select 1 from school_module_catalog c
+                left join school_module_setting pref on pref.school_id=s.id and pref.module_key=c.module_key
+                where c.module_key='exams' and coalesce(pref.enabled,c.default_enabled))
+            """).param("school",school).param("actor",actor).query(PersonalFeedClock.class).optional()
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN));
+        // Reprove every active link, including those contributing only to a
+        // past schedule row. The new future filtering must not extend the
+        // time during which a revoked historical link can disclose data.
+        var links=db.sql("""
+            select * from (
+                select a.student_id,'OWN'::text link_kind,a.linked_at from student_account a
+                where a.school_id=:school and a.subject=:actor and a.revoked_at is null
+                union all
+                select g.student_id,'GUARDIAN'::text,g.verified_at from guardian_relationship g
+                where g.school_id=:school and g.subject=:actor and g.revoked_at is null
+            ) linked order by student_id,link_kind,linked_at limit :bound
+            """).param("school",school).param("actor",actor).param("bound",MAX_FEED_SCOPES+1)
+            .query(PersonalFeedLink.class).list();
+        if(links.size()>MAX_FEED_SCOPES)throw feedUnavailable();
+        // Use only the exact placements linked to this actor that can
+        // contribute to any current/future published exam. A bound protects
+        // the shared school gate; never choose arbitrary leading scopes.
+        var scopes=db.sql("""
+            with linked as materialized (
+                select a.school_id,a.student_id,'OWN'::text link_kind,a.linked_at
+                from student_account a where a.school_id=:school and a.subject=:actor and a.revoked_at is null
+                union all
+                select g.school_id,g.student_id,'GUARDIAN'::text,g.verified_at
+                from guardian_relationship g where g.school_id=:school and g.subject=:actor and g.revoked_at is null
+            )
+            select distinct p.student_id,p.year_id,p.class_id,l.link_kind,l.linked_at
+            from linked l join student_placement p on p.school_id=l.school_id and p.student_id=l.student_id
+            where exists(select 1 from exam_session e where e.school_id=p.school_id and e.year_id=p.year_id
+                and e.class_id=p.class_id and e.state='PUBLISHED' and e.exam_on>=:day)
+            order by p.student_id,p.year_id,p.class_id,l.link_kind,l.linked_at limit :bound
+            """).param("school",school).param("actor",actor).param("day",observed.schoolDay())
+            .param("bound",MAX_FEED_SCOPES+1).query(PersonalFeedScope.class).list();
+        if(scopes.size()>MAX_FEED_SCOPES)throw feedUnavailable();
+        var proof=new ArrayList<PersonalFeedEvidence>();
+        for(var scope:scopes){
+            var exact=new WithdrawalParticipationEvidence.Scope(school,scope.studentId(),scope.yearId(),scope.classId());
+            var window=WithdrawalParticipationEvidence.scheduleWindow(db,exact,observed.observedAt().toInstant());
+            if(window.observation()==WithdrawalParticipationEvidence.Observation.SCOPE_ABSENT||
+                window.observation()==WithdrawalParticipationEvidence.Observation.UNVERIFIED_RECORDED_EVIDENCE)throw feedUnavailable();
+            proof.add(new PersonalFeedEvidence(scope,window));
+        }
+        return new PersonalFeedProof(observed,links,List.copyOf(proof));
+    }
+    private static ResponseStatusException feedUnavailable(){return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);}
 
     Optional<List<AgendaExamItem>> classAgenda(String actor,ClassAgendaScope key,int lookahead) {
         schools.scope(key.school());

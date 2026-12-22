@@ -24,6 +24,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -93,7 +95,7 @@ record MemberEventRegistration(boolean enabled,boolean accepting,boolean seatAva
 record EventSeatReceipt(UUID id,String state,long revision) {}
 record EventSeatWrite(EventSeatReceipt receipt,boolean created) {}
 record EventSeatConfig(int capacity,LocalDate opensOn,LocalDate closesOn,boolean enabled,long revision) {}
-record EventEdition(UUID yearId,UUID classId,LocalDate startsOn,String state,String kind,String title) {}
+record EventEdition(UUID yearId,UUID classId,LocalDate startsOn,LocalDate endsOn,String state,String kind,String title,long revision) {}
 record EventRegistrationLink(UUID studentId,OffsetDateTime linkedAt) {}
 record EventRegistrationClock(OffsetDateTime clockAt,LocalDate schoolToday) {}
 record EventSeatReplay(UUID id,boolean matches) {}
@@ -146,6 +148,10 @@ class SchoolEventRegistrationService {
     private static final String RECEIPT="id,state,revision";
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.class-event-registration-guard-enabled:false}")
+    private boolean withdrawalClassEventGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
     SchoolEventRegistrationService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
     @Transactional
@@ -206,8 +212,9 @@ class SchoolEventRegistrationService {
         audit(actor,school,eventId,null,"calendar.registration.capacity_configured");
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     MemberEventRegistration member(String actor,UUID school,UUID eventId,UUID child) {
+        var initial=child==null?prospectiveGate(actor,school):null;
         scope(school);link(actor,school,child);
         var event=event(school,eventId,false);
         var proved=link(actor,school,child);
@@ -231,11 +238,18 @@ class SchoolEventRegistrationService {
         boolean mayRegister=child==null&&available&&!reserved&&!hasSeat(school,eventId,proved.studentId());
         if(!proved.equals(link(actor,school,child)))throw notFound();
         eligible(school,event,proved.studentId());
+        if(mayRegister&&guardedClass(event)){
+            if(!proved.equals(initial))throw notFound();
+            mayRegister=mayRegisterForClass(actor,school,eventId,proved,event,config,today);
+            if(!proved.equals(link(actor,school,child)))throw notFound();
+            eligible(school,event,proved.studentId());
+        }
         return new MemberEventRegistration(config.enabled(),accepting,available,mayRegister,
             child==null&&reserved&&today.isBefore(event.startsOn()),config.opensOn(),config.closesOn(),today,query);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     EventSeatWrite register(String actor,UUID school,UUID eventId,UUID operation) {
+        var initial=prospectiveGate(actor,school);
         scope(school);link(actor,school,null);
         var event=event(school,eventId,true);
         var proved=link(actor,school,null);
@@ -247,11 +261,14 @@ class SchoolEventRegistrationService {
             if(!prior.get().matches())throw conflict();
             return new EventSeatWrite(new EventSeatReceipt(prior.get().id(),"REGISTERED",0),false);
         }
+        if(guardedClass(event)&&!proved.equals(initial))throw notFound();
         var time=time(school);var config=config(school,eventId);
         // No eligibility-based discount: a seat belongs to its learner until
         // exact cancellation or authoritative event cancellation, even on rollover.
         if(config==null||!accepting(config,event,time.schoolToday())||count(school,eventId)>=config.capacity()
             ||hasSeat(school,eventId,proved.studentId()))throw conflict();
+        String assertionZone=guardedClass(event)?
+            guardClassRegistration(actor,school,eventId,proved,event,config,time.schoolToday(),null):null;
         var saved=exact(db.sql("""
             insert into school_event_registration_seat(school_id,event_id,id,student_id,actor_subject,linked_at,operation_id,registered_at)
             values(:school,:event,:id,:student,:actor,:link,:operation,:clock) returning id,state,revision
@@ -260,6 +277,8 @@ class SchoolEventRegistrationService {
         if(!proved.equals(link(actor,school,null)))throw notFound();
         eligible(school,event,proved.studentId());
         audit(actor,school,saved.id(),eventId,"calendar.registration.created");
+        if(guardedClass(event))
+            guardClassRegistration(actor,school,eventId,proved,event,config,time.schoolToday(),assertionZone);
         return new EventSeatWrite(saved,true);
     }
     @Transactional
@@ -282,13 +301,101 @@ class SchoolEventRegistrationService {
         audit(actor,school,saved.id(),eventId,"calendar.registration.cancelled");
         return saved;
     }
+    private EventRegistrationLink prospectiveGate(String actor,UUID school){
+        if(!withdrawalClassEventGuardEnabled)return null;
+        schools.scope(school);
+        // Preserve the exact prewait link stamp for a new class-bound action.
+        // Current V28 prevents subject reissue; binding the original proven
+        // identity is conservative and avoids changing legacy receipt replay.
+        var initial=link(actor,school,null);
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+        return initial;
+    }
+    private boolean guardedClass(EventEdition event){
+        // V40 class-null means school-wide event in a configured year, not
+        // a purpose/audience classification. Public, transition and broader
+        // school events require their own reviewed policy. Do not infer it
+        // here. The class-bound seat is explicitly placement-dependent.
+        return withdrawalClassEventGuardEnabled&&event.classId()!=null;
+    }
+    private boolean mayRegisterForClass(String actor,UUID school,UUID eventId,EventRegistrationLink link,
+            EventEdition event,EventSeatConfig config,LocalDate day){
+        try{guardClassRegistration(actor,school,eventId,link,event,config,day,null);return true;}
+        catch(ResponseStatusException denied){
+            if(Set.of(HttpStatus.FORBIDDEN,HttpStatus.NOT_FOUND,HttpStatus.CONFLICT,HttpStatus.SERVICE_UNAVAILABLE)
+                .contains(denied.getStatusCode()))return false;
+            throw denied;
+        }
+    }
+    private record ParticipationSnapshot(UUID studentId,OffsetDateTime linkedAt,UUID yearId,UUID classId,
+            LocalDate startsOn,LocalDate endsOn,String state,String kind,String title,long eventRevision,
+            Integer capacity,LocalDate opensOn,LocalDate closesOn,Boolean enabled,Long configRevision,
+            String timezone,OffsetDateTime clockAt,LocalDate schoolToday,boolean scheduleInYear){}
+    private String guardClassRegistration(String actor,UUID school,UUID eventId,EventRegistrationLink proved,
+            EventEdition expected,EventSeatConfig expectedConfig,LocalDate expectedDay,String expectedZone){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // The original event row lock protects the published edition and
+        // capacity configuration. Prove both modules, exact active learner
+        // link generation and actual placement in one fresh observation.
+        var row=db.sql("""
+            with permitted as materialized (
+                select s.id,s.timezone,a.student_id,a.linked_at
+                from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+                join student_account a on a.school_id=m.school_id and a.subject=m.subject and a.revoked_at is null
+                where s.id=:school and s.active and (
+                    select count(*) from school_module_catalog c
+                    left join school_module_setting pref on pref.school_id=s.id and pref.module_key=c.module_key
+                    where c.module_key in ('calendar','event_registration') and coalesce(pref.enabled,c.default_enabled)
+                )=2
+            ), wall as materialized(select clock_timestamp() clock_at)
+            select a.student_id,a.linked_at,e.year_id,e.class_id,e.starts_on,e.ends_on,e.state,e.event_kind kind,e.title,
+                e.revision event_revision,c.capacity,c.opens_on,c.closes_on,c.enabled,c.revision config_revision,
+                a.timezone,wall.clock_at,(wall.clock_at at time zone a.timezone)::date school_today,
+                (e.starts_on>=y.starts_on and e.ends_on<=y.ends_on) schedule_in_year
+            from permitted a cross join wall
+            join school_calendar_event e on e.school_id=a.id and e.id=:event and e.class_id is not null
+            join academic_year y on y.school_id=e.school_id and y.id=e.year_id
+            join academic_class cl on cl.school_id=e.school_id and cl.year_id=e.year_id and cl.id=e.class_id
+            join student_placement p on p.school_id=e.school_id and p.student_id=a.student_id
+                and p.year_id=e.year_id and p.class_id=e.class_id
+            left join school_event_seat_config c on c.school_id=e.school_id and c.event_id=e.id
+            """).param("actor",actor).param("school",school).param("event",eventId)
+            .query(ParticipationSnapshot.class).optional().orElseThrow(SchoolEventRegistrationService::notFound);
+        var edition=new EventEdition(row.yearId(),row.classId(),row.startsOn(),row.endsOn(),row.state(),row.kind(),row.title(),row.eventRevision());
+        if(!proved.equals(new EventRegistrationLink(row.studentId(),row.linkedAt()))||!expected.equals(edition)||
+            !row.scheduleInYear()||!expectedDay.equals(row.schoolToday())||
+            (expectedZone!=null&&!expectedZone.equals(row.timezone()))||
+            row.capacity()==null||row.enabled()==null||row.configRevision()==null||
+            !expectedConfig.equals(new EventSeatConfig(row.capacity(),row.opensOn(),row.closesOn(),row.enabled(),row.configRevision()))||
+            !accepting(expectedConfig,edition,row.schoolToday()))throw conflict();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,row.studentId(),row.yearId(),row.classId());
+        acceptClassParticipation(WithdrawalParticipationEvidence.atInstant(db,exact,row.clockAt().toInstant()));
+        acceptClassParticipation(WithdrawalParticipationEvidence.onSchoolDate(db,exact,row.schoolToday()));
+        // One indivisible seat covers the whole published event, not merely
+        // the day of registration. A future cutoff within that calendar
+        // interval disallows a new class-bound seat; no partial bookings.
+        acceptClassParticipation(WithdrawalParticipationEvidence.onSchoolDate(db,exact,row.endsOn()));
+        return row.timezone();
+    }
+    private static void acceptClassParticipation(WithdrawalParticipationEvidence.Observation observation){
+        switch(observation){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
+        }
+    }
+
     private static boolean accepting(EventSeatConfig config,EventEdition event,LocalDate today) {
         return config.enabled()&&today.isBefore(event.startsOn())&&!today.isBefore(config.opensOn())&&!today.isAfter(config.closesOn());
     }
     private EventEdition event(UUID school,UUID event,boolean writing) {
         // Module locks, then exact original V40 row. Calendar publication
         // cancellation already takes the same row and requires no V40 edit.
-        var row=exact(db.sql("select year_id,class_id,starts_on,state,event_kind kind,title from school_calendar_event"+
+        var row=exact(db.sql("select year_id,class_id,starts_on,ends_on,state,event_kind kind,title,revision from school_calendar_event"+
             " where school_id=:school and id=:event"+(writing?" for update":" for share")),school,event)
             .query(EventEdition.class).optional().orElseThrow(SchoolEventRegistrationService::notFound);
         if(!row.state().equals("PUBLISHED")||!row.kind().equals("EVENT"))throw notFound();

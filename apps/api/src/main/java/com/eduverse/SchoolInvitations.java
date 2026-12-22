@@ -124,13 +124,20 @@ class SchoolInvitationService {
         return create(actor,school,email,null,role,null);
     }
 
+    IssuedInvite issueReviewedInitialOwner(String actor,UUID school,UUID role,String email,UUID id) {
+        return createWithId(actor,school,email,null,role,null,id);
+    }
+
     private IssuedInvite create(String actor,UUID school,String email,UUID guardianStudent,UUID ownerRole,UUID studentAccount) {
+        return createWithId(actor,school,email,guardianStudent,ownerRole,studentAccount,UUID.randomUUID());
+    }
+
+    private IssuedInvite createWithId(String actor,UUID school,String email,UUID guardianStudent,UUID ownerRole,UUID studentAccount,UUID invite) {
         schools.scope(school);
         String recipient=normalizedEmail(email);
         byte[] bytes=new byte[32];
         RANDOM.nextBytes(bytes);
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        UUID invite=UUID.randomUUID();
         OffsetDateTime expiry=db.sql("""
             insert into school_member_invite(school_id,id,email,token_hash,guardian_student_id,bootstrap_owner_role_id,student_account_student_id)
             values(:school,:id,:email,:hash,:guardian,:owner,:student_account) returning expires_at

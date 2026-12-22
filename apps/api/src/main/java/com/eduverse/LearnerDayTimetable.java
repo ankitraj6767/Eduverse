@@ -3,11 +3,14 @@ package com.eduverse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -42,8 +45,10 @@ class LearnerDayTimetable {
             return badDate();
         }
         if(day.getYear()<1900) return badDate();
-        return service.read(SchoolDirectory.subject(jwt),school,day)
-            .map(result->ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result))
+        var actor=SchoolDirectory.subject(jwt);
+        var result=service.withdrawalGuardEnabled()?service.readGuarded(actor,school,day):service.read(actor,school,day);
+        return result
+            .map(value->ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value))
             .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
     }
 
@@ -88,6 +93,12 @@ class LearnerDayTimetableService {
 
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.learner-day-timetable-guard-enabled:false}")
+    private boolean withdrawalLearnerDayGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
+
+    boolean withdrawalGuardEnabled(){return withdrawalLearnerDayGuardEnabled;}
 
     LearnerDayTimetableService(JdbcClient db,SchoolService schools) { this.db=db;this.schools=schools; }
 
@@ -98,7 +109,11 @@ class LearnerDayTimetableService {
         // A placement window is not an enrollment or publication decision.
         var initial=ownScope(actor,school,day);
         if(initial.isEmpty()) return Optional.empty();
-        var selected=initial.get();
+        return readPeriods(actor,school,day,initial);
+    }
+
+    private Optional<RecordedLearnerDay> readPeriods(String actor,UUID school,LocalDate day,Optional<DayScope> initial){
+        var selected=initial.orElseThrow();
         var rows=bound(OWN_SCOPE+"""
             select slot.id,slot.code,slot.label,slot.starts_minute,slot.ends_minute
             from own_scope q
@@ -129,6 +144,94 @@ class LearnerDayTimetableService {
         var periods=rows.getFirst().period()==null?List.<RecordedLearnerPeriod>of():
             rows.stream().map(PeriodRow::period).toList();
         return Optional.of(new RecordedLearnerDay(school,day,selected.yearId(),selected.classId(),selected.termId(),periods));
+    }
+
+    // Only the explicitly selected current/future school-local date is
+    // prospective data access. The returned weekly pattern is still a
+    // recorded projection, not delivered lessons or enrollment status.
+    // Keep the default-off controller branch on the original read-only
+    // transaction; only the guarded branch needs the school cutover lock.
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    Optional<RecordedLearnerDay> readGuarded(String actor,UUID school,LocalDate day){
+        try{return readGuardedScoped(actor,school,day);}
+        catch(DataAccessException unavailable){return Optional.empty();}
+    }
+    private Optional<RecordedLearnerDay> readGuardedScoped(String actor,UUID school,LocalDate day){
+        schools.scope(school);
+        var original=guardedScope(actor,school,day);
+        if(original.isEmpty())return Optional.empty();
+        var initial=original.get();
+        if(day.isBefore(initial.schoolToday())){
+            var result=readPeriods(actor,school,day,Optional.of(initial.scope()));
+            var fresh=guardedScope(actor,school,day);
+            // Past patterns require no withdrawal evidence ACL. A concurrent
+            // date/zone change must not turn this past-only read prospective.
+            if(fresh.isEmpty()||!initial.sameLinkAndScope(fresh.get())||!day.isBefore(fresh.get().schoolToday()))
+                return Optional.empty();
+            return result;
+        }
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+        var fresh=guardedScope(actor,school,day);
+        if(fresh.isEmpty()||!initial.sameBasis(fresh.get()))return Optional.empty();
+        var selected=fresh.get();
+        var window=withdrawalWindow(school,selected);
+        if(window.isEmpty()||!futureDateAvailable(window.get(),day))return Optional.empty();
+        var result=readPeriods(actor,school,day,Optional.of(selected.scope()));
+        if(result.isEmpty())return Optional.empty();
+        // A period SELECT can really wait. Reprove the original exact link,
+        // one covering placement and one term, current school clock and the
+        // immutable reviewed cutoff after the wait, before disclosing rows.
+        var finalScope=guardedScope(actor,school,day);
+        if(finalScope.isEmpty()||!selected.sameBasis(finalScope.get()))return Optional.empty();
+        var finalWindow=withdrawalWindow(school,finalScope.get());
+        if(finalWindow.isEmpty()||!window.equals(finalWindow)||!futureDateAvailable(finalWindow.get(),day))
+            return Optional.empty();
+        return result;
+    }
+
+    private record GuardedDayScope(DayScope scope,OffsetDateTime linkedAt,LocalDate schoolToday,String timezone,OffsetDateTime observedAt){
+        boolean sameLinkAndScope(GuardedDayScope other){
+            return scope.equals(other.scope)&&linkedAt.equals(other.linkedAt);
+        }
+        boolean sameBasis(GuardedDayScope other){
+            return sameLinkAndScope(other)&&schoolToday.equals(other.schoolToday)&&timezone.equals(other.timezone);
+        }
+    }
+
+    private Optional<GuardedDayScope> guardedScope(String actor,UUID school,LocalDate day){
+        return bound(OWN_SCOPE+"""
+            , wall as materialized(select clock_timestamp() observed_at)
+            select q.student_id,q.year_id,q.class_id,q.term_id,a.linked_at,
+                (wall.observed_at at time zone s.timezone)::date school_today,s.timezone,wall.observed_at
+            from own_scope q
+            join student_account a on a.school_id=:school and a.student_id=q.student_id and a.subject=:actor and a.revoked_at is null
+            join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+            join school s on s.id=a.school_id and s.active
+            cross join wall
+            """,actor,school,day).query((row,n)->new GuardedDayScope(
+                new DayScope(row.getObject("student_id",UUID.class),row.getObject("year_id",UUID.class),
+                    row.getObject("class_id",UUID.class),row.getObject("term_id",UUID.class)),
+                row.getObject("linked_at",OffsetDateTime.class),row.getObject("school_today",LocalDate.class),
+                row.getString("timezone"),row.getObject("observed_at",OffsetDateTime.class))).optional();
+    }
+
+    private Optional<WithdrawalParticipationEvidence.ScheduleWindow> withdrawalWindow(UUID school,GuardedDayScope selected){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())return Optional.empty();
+        var scope=selected.scope();
+        var exact=new WithdrawalParticipationEvidence.Scope(school,scope.studentId(),scope.yearId(),scope.classId());
+        var window=WithdrawalParticipationEvidence.scheduleWindow(db,exact,selected.observedAt().toInstant());
+        if(window.observation()==WithdrawalParticipationEvidence.Observation.SCOPE_ABSENT||
+            window.observation()==WithdrawalParticipationEvidence.Observation.UNVERIFIED_RECORDED_EVIDENCE)
+            return Optional.empty();
+        return Optional.of(window);
+    }
+    private static boolean futureDateAvailable(WithdrawalParticipationEvidence.ScheduleWindow window,LocalDate day){
+        return window.observation()!=WithdrawalParticipationEvidence.Observation.EXCLUDED_BY_CUTOFF&&
+            (window.firstExcludedDay()==null||day.isBefore(window.firstExcludedDay()));
     }
 
     private Optional<DayScope> ownScope(String actor,UUID school,LocalDate day) {

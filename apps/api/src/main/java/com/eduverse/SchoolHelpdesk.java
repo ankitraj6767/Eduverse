@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.OffsetDateTime;
@@ -127,6 +132,51 @@ class SchoolHelpdesk {
         return ok(service.returnToQueue(SchoolDirectory.subject(jwt),school,ticket,input.expectedRevision()));
     }
 
+    @GetMapping(QUEUE+"/{ticket}/own-claim-release")
+    ResponseEntity<HelpdeskOwnClaimReview> ownClaimReleaseReview(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String ticket,HttpServletRequest request) {
+        noQuery(request);
+        return ok(service.ownClaimReleaseReview(ownClaimActor(jwt),exactId(school),exactId(ticket)));
+    }
+    @PostMapping(QUEUE+"/{ticket}/own-claim-release")
+    ResponseEntity<HelpdeskOwnClaimReceipt> ownClaimRelease(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String ticket,@RequestBody HelpdeskRecoveryRevision input,HttpServletRequest request) {
+        noQuery(request);
+        var result=service.releaseOwnClaim(ownClaimActor(jwt),exactId(school),exactId(ticket),input.expectedRevision());
+        return reply(result.created()?HttpStatus.CREATED:HttpStatus.OK,result.receipt());
+    }
+    @GetMapping(QUEUE+"/{ticket}/own-claim-release/receipt/{revision}")
+    ResponseEntity<HelpdeskOwnClaimReceipt> ownClaimReleaseReceipt(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String ticket,@PathVariable String revision,HttpServletRequest request) {
+        noQuery(request);
+        return ok(service.ownClaimReleaseReceipt(ownClaimActor(jwt),exactId(school),exactId(ticket),exactRevision(revision)));
+    }
+    private static void noQuery(HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw badRequest();
+    }
+    private static UUID exactId(String raw){
+        if(raw==null||raw.length()!=36)throw badRequest();
+        try{
+            UUID id=UUID.fromString(raw);
+            if(!id.toString().equals(raw)||(id.getMostSignificantBits()==0&&id.getLeastSignificantBits()==0))throw badRequest();
+            return id;
+        }catch(IllegalArgumentException invalid){throw badRequest();}
+    }
+    private static long exactRevision(String raw){
+        if(raw==null||!raw.matches("0|[1-9][0-9]{0,15}"))throw badRequest();
+        try{
+            long revision=Long.parseLong(raw);
+            if(revision>HelpdeskService.MAX_RECOVERY_REVISION)throw badRequest();
+            return revision;
+        }catch(NumberFormatException bad){throw badRequest();}
+    }
+    private static String ownClaimActor(Jwt jwt){
+        String actor=SchoolDirectory.subject(jwt);
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        return actor;
+    }
+    private static ResponseStatusException badRequest(){return new ResponseStatusException(HttpStatus.BAD_REQUEST);}
     private static <T> ResponseEntity<T> ok(T body) { return reply(HttpStatus.OK,body); }
     private static <T> ResponseEntity<T> reply(HttpStatus status,T body) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
@@ -162,6 +212,9 @@ record HelpdeskRecoveryRevision(long expectedRevision) {
 record HelpdeskRecoveryContext(long revision,boolean canReturnToQueue) {}
 record HelpdeskRecoveryReceipt(UUID id,String state,long revision) {}
 record HelpdeskActionReceipt(UUID id,String state,long revision,boolean assignedToMe) {}
+record HelpdeskOwnClaimReview(UUID ticketId,long reviewedRevision) {}
+record HelpdeskOwnClaimReceipt(UUID ticketId,long reviewedRevision,long recordedOpenRevision) {}
+record HelpdeskOwnClaimResult(boolean created,HelpdeskOwnClaimReceipt receipt) {}
 record OpenHelpdeskResult(MemberHelpdeskTicket ticket,boolean created) {}
 record HelpdeskReplay(UUID id,boolean matches) {}
 record HelpdeskTicketState(String state,long revision,String assignedSubject) {}
@@ -392,6 +445,86 @@ class HelpdeskService {
         return result;
     }
 
+    private static final String OWN_RELEASE_ACTION="helpdesk.ticket.own-claim-released";
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    HelpdeskOwnClaimReview ownClaimReleaseReview(String actor,UUID school,UUID id){
+        module(school);
+        schools.require(actor,school,MANAGE);
+        // No broader discovery than an exact known ticket currently assigned
+        // to this actor. No ticket text or assignee identity is returned.
+        var item=exact(db.sql("select state,revision,assigned_subject"+TICKET+" and id=:id and assigned_subject=:actor for share"),school,id)
+            .param("actor",actor).query(HelpdeskTicketState.class).optional().orElseThrow(HelpdeskService::notFound);
+        schools.require(actor,school,MANAGE);
+        if(!item.state().equals("IN_PROGRESS")||item.revision()>MAX_RECOVERY_REVISION)throw conflict();
+        return new HelpdeskOwnClaimReview(id,item.revision());
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    HelpdeskOwnClaimResult releaseOwnClaim(String actor,UUID school,UUID id,long expected){
+        if(expected<0||expected>MAX_RECOVERY_REVISION)throw invalid();
+        module(school);
+        schools.require(actor,school,MANAGE);
+        // Existing module -> exact ticket row ordering serializes claim,
+        // resolution, orphan recovery, owner cancellation and message append.
+        var item=lock(actor,school,id,false);
+        schools.require(actor,school,MANAGE);
+        UUID event=ownClaimReleaseAuditId(school,actor,id,expected);
+        var recorded=ownClaimMarker(school,event);
+        if(recorded.isPresent()){
+            if(!recorded.get().equals(OWN_RELEASE_ACTION)||item.revision()<expected+1)throw conflict();
+            schools.require(actor,school,MANAGE);
+            return new HelpdeskOwnClaimResult(false,new HelpdeskOwnClaimReceipt(id,expected,expected+1));
+        }
+        if(!actor.equals(item.assignedSubject()))throw notFound();
+        if(!item.state().equals("IN_PROGRESS")||item.revision()!=expected)throw conflict();
+        if(exact(db.sql("""
+            update helpdesk_ticket set state='OPEN',assigned_subject=null,revision=revision+1
+            where school_id=:school and id=:id and state='IN_PROGRESS' and revision=:expected and assigned_subject=:actor
+            """),school,id).param("expected",expected).param("actor",actor).update()!=1)throw conflict();
+        // Preserve immutable requester, category, report and message history.
+        // A separate deliberate claim by another existing manager is required.
+        try{
+            db.sql("""
+                insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
+                values(:event,:school,:actor,:action,:ticket,clock_timestamp())
+                """).param("event",event).param("school",school).param("actor",actor).param("action",OWN_RELEASE_ACTION)
+                .param("ticket",id).update();
+        }catch(org.springframework.dao.DuplicateKeyException collision){throw conflict();}
+        // A late audit unique/FK wait may have outlived the caller's grant.
+        // Reprove after all mutations so any denial rolls back both rows.
+        schools.require(actor,school,MANAGE);
+        return new HelpdeskOwnClaimResult(true,new HelpdeskOwnClaimReceipt(id,expected,expected+1));
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    HelpdeskOwnClaimReceipt ownClaimReleaseReceipt(String actor,UUID school,UUID id,long expected){
+        if(expected<0||expected>MAX_RECOVERY_REVISION)throw invalid();
+        module(school);
+        schools.require(actor,school,MANAGE);
+        UUID event=ownClaimReleaseAuditId(school,actor,id,expected);
+        // V43 redacted audit columns only; no private resource or actor
+        // lookup grants. The action ID binds exact school/actor/ticket/revision
+        // and records a transition, never the ticket's current state.
+        boolean exact=db.sql("""
+            select exists(select 1 from audit_event a join helpdesk_ticket t on t.school_id=a.school_id and t.id=:ticket
+                where a.school_id=:school and a.id=:event and a.action=:action and t.revision>=:after)
+            """).param("ticket",id).param("school",school).param("event",event).param("action",OWN_RELEASE_ACTION)
+            .param("after",expected+1).query(Boolean.class).single();
+        schools.require(actor,school,MANAGE);
+        if(!exact)throw notFound();
+        return new HelpdeskOwnClaimReceipt(id,expected,expected+1);
+    }
+    private Optional<String> ownClaimMarker(UUID school,UUID event){
+        return db.sql("select action from audit_event where school_id=:school and id=:event")
+            .param("school",school).param("event",event).query(String.class).optional();
+    }
+    private static UUID ownClaimReleaseAuditId(UUID school,String actor,UUID ticket,long revision){
+        try(var bytes=new ByteArrayOutputStream();var out=new DataOutputStream(bytes)){
+            out.writeUTF("eduverse-helpdesk-own-claim-release-v1");out.writeUTF(school.toString());
+            out.writeUTF(actor);out.writeUTF(ticket.toString());out.writeLong(revision);out.flush();
+            byte[] digest=MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray());
+            digest[6]=(byte)((digest[6]&15)|128);digest[8]=(byte)((digest[8]&63)|128);
+            var b=ByteBuffer.wrap(digest);return new UUID(b.getLong(),b.getLong());
+        }catch(IOException|java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+    }
     private boolean orphaned(UUID school,HelpdeskTicketState ticket) {
         return ticket.state().equals("IN_PROGRESS")&&ticket.assignedSubject()!=null
             &&ticket.revision()<=MAX_RECOVERY_REVISION&&!schools.hasPermission(ticket.assignedSubject(),school,MANAGE);

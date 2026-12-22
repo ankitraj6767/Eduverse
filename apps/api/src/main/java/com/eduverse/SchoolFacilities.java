@@ -9,6 +9,13 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -141,6 +148,34 @@ class SchoolFacilities {
         body.exact("expectedRevision");
         return ok(service.cancel(SchoolDirectory.subject(jwt),school,category,facility,reservation,body.revision()));
     }
+    @GetMapping(BOOKINGS+"/{reservation}/reschedule-review")
+    ResponseEntity<FacilityMoveReview> reviewMove(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String category,@PathVariable String facility,@PathVariable String reservation,
+        @RequestParam MultiValueMap<String,String> query){
+        if(!query.keySet().equals(Set.of("startsAt","endsAt")))throw SchoolFacilityService.invalid();
+        return ok(service.reviewMove(FacilityMoveInput.actor(jwt),FacilityMoveInput.id(school),FacilityMoveInput.id(category),
+            FacilityMoveInput.id(facility),FacilityMoveInput.id(reservation),FacilityInput.parseOffset(FacilityMoveInput.one(query,"startsAt")),
+            FacilityInput.parseOffset(FacilityMoveInput.one(query,"endsAt"))));
+    }
+    @PostMapping(BOOKINGS+"/{reservation}/reschedule")
+    ResponseEntity<FacilityMoveReceipt> move(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String category,@PathVariable String facility,@PathVariable String reservation,
+        @RequestBody FacilityMoveInput body,HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw SchoolFacilityService.invalid();
+        var moved=service.move(FacilityMoveInput.actor(jwt),FacilityMoveInput.id(school),FacilityMoveInput.id(category),
+            FacilityMoveInput.id(facility),FacilityMoveInput.id(reservation),body);
+        return result(moved.created()?HttpStatus.CREATED:HttpStatus.OK,moved.receipt());
+    }
+    @GetMapping(BOOKINGS+"/{reservation}/reschedule-receipt")
+    ResponseEntity<FacilityMoveReceipt> moveReceipt(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String category,@PathVariable String facility,@PathVariable String reservation,
+        @RequestParam MultiValueMap<String,String> query){
+        if(!query.keySet().equals(Set.of("startsAt","endsAt","timezone","expectedFingerprint")))throw SchoolFacilityService.invalid();
+        var input=FacilityMoveInput.parse(FacilityMoveInput.one(query,"startsAt"),FacilityMoveInput.one(query,"endsAt"),
+            FacilityMoveInput.one(query,"timezone"),FacilityMoveInput.one(query,"expectedFingerprint"));
+        return ok(service.moveReceipt(FacilityMoveInput.actor(jwt),FacilityMoveInput.id(school),FacilityMoveInput.id(category),
+            FacilityMoveInput.id(facility),FacilityMoveInput.id(reservation),input));
+    }
     private static <T> ResponseEntity<T> ok(T data){return result(HttpStatus.OK,data);}
     private static <T> ResponseEntity<T> result(HttpStatus status,T data) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(data);
@@ -211,8 +246,8 @@ record FacilityInput(Map<String,JsonNode> fields) {
         if(!Set.of("AVAILABLE","UNAVAILABLE","RETIRED").contains(value))throw SchoolFacilityService.invalid();
         return value;
     }
-    OffsetDateTime offset(String key) {
-        var value=string(key);
+    OffsetDateTime offset(String key) {return parseOffset(string(key));}
+    static OffsetDateTime parseOffset(String value) {
         if(!value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00(?:Z|[+-][0-9]{2}:[0-9]{2})"))
             throw SchoolFacilityService.invalid();
         try{return OffsetDateTime.parse(value);}
@@ -405,17 +440,7 @@ class SchoolFacilityService {
             " and state='BOOKED' and starts_at>cast(:start as timestamptz)-interval '8 hours' and starts_at<:end and ends_at>:start)"),school,category,facility)
             .param("start",start).param("end",end).query(Boolean.class).single();
         if(overlap)throw conflict();
-        var saved=roomQ(db.sql("""
-            insert into school_facility_reservation(school_id,category_id,facility_id,id,owner_subject,operation_id,starts_at,ends_at,
-                timezone,starts_offset_seconds,ends_offset_seconds)
-            values(:school,:category,:facility,:reservation,:actor,:operation,:start,:end,:zone,:startOffset,:endOffset)
-            returning id,revision
-            """),school,category,facility).param("reservation",UUID.randomUUID()).param("actor",actor).param("operation",operation)
-            .param("start",start).param("end",end).param("zone",zone.getId())
-            .param("startOffset",start.getOffset().getTotalSeconds()).param("endOffset",end.getOffset().getTotalSeconds())
-            .query(FacilityReceipt.class).single();
-        audit(actor,school,saved.id(),facility,"facility.reservation.booked");
-        return new FacilityBookResult(saved,true);
+        return new FacilityBookResult(createBookingRow(actor,school,category,facility,UUID.randomUUID(),operation,start,end,zone),true);
     }
     @Transactional
     FacilityReceipt cancel(String actor,UUID school,UUID category,UUID facility,UUID reservation,long expected) {
@@ -431,6 +456,23 @@ class SchoolFacilityService {
             .query(StoredFacilityBooking.class).optional().orElseThrow(SchoolFacilityService::notFound);
         if(!schools.hasPermission(actor,school,MANAGE)&&!(target.owned()&&schools.hasPermission(actor,school,BOOK)))throw forbidden();
         if(target.revision()!=expected||!target.state().equals("BOOKED")||!target.startsAt().isAfter(now()))throw conflict();
+        return cancelBookingRow(actor,school,category,facility,reservation);
+    }
+    private FacilityReceipt createBookingRow(String actor,UUID school,UUID category,UUID facility,UUID reservation,
+        UUID operation,OffsetDateTime start,OffsetDateTime end,ZoneId zone){
+        var saved=roomQ(db.sql("""
+            insert into school_facility_reservation(school_id,category_id,facility_id,id,owner_subject,operation_id,starts_at,ends_at,
+                timezone,starts_offset_seconds,ends_offset_seconds)
+            values(:school,:category,:facility,:reservation,:actor,:operation,:start,:end,:zone,:startOffset,:endOffset)
+            returning id,revision
+            """),school,category,facility).param("reservation",reservation).param("actor",actor).param("operation",operation)
+            .param("start",start).param("end",end).param("zone",zone.getId())
+            .param("startOffset",start.getOffset().getTotalSeconds()).param("endOffset",end.getOffset().getTotalSeconds())
+            .query(FacilityReceipt.class).single();
+        audit(actor,school,saved.id(),facility,"facility.reservation.booked");
+        return saved;
+    }
+    private FacilityReceipt cancelBookingRow(String actor,UUID school,UUID category,UUID facility,UUID reservation){
         var saved=roomQ(db.sql("""
             update school_facility_reservation set state='CANCELLED',revision=revision+1
             where school_id=:school and category_id=:category and facility_id=:facility and id=:reservation returning id,revision
@@ -438,6 +480,149 @@ class SchoolFacilityService {
         audit(actor,school,saved.id(),facility,"facility.reservation.cancelled");
         return saved;
     }
+
+    private static final String MOVE_ACTION="facility.reservation.rescheduled";
+    private static final String MOVE_FIELDS="id,operation_id,starts_at,ends_at,timezone,state,revision,starts_offset_seconds,ends_offset_seconds";
+    private record MoveReservation(UUID id,UUID operationId,OffsetDateTime starts,OffsetDateTime ends,String timezone,String state,long revision,
+        int startOffset,int endOffset,boolean owned){
+        FacilityMoveInterval interval(){
+            var stored=PrivateFacilityBooking.fromStored(id,starts,ends,startOffset,endOffset,timezone,state,revision);
+            return new FacilityMoveInterval(stored.startsAt(),stored.endsAt(),stored.timezone());
+        }
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    FacilityMoveReview reviewMove(String actor,UUID school,UUID category,UUID facility,UUID original,OffsetDateTime start,OffsetDateTime end){
+        access(actor,school,BOOK);
+        var zone=zone(school,true);
+        var place=room(school,category,facility," for share");
+        schools.require(actor,school,BOOK);
+        var source=ownMoveSource(actor,school,category,facility,original);
+        var target=moveInterval(start,end,zone.getId());
+        requireNewMove(school,category,facility,place,source,start,end,zone);
+        schools.require(actor,school,BOOK);
+        return new FacilityMoveReview(original,0,source.interval(),target,moveFingerprint(actor,school,category,facility,source,target));
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    FacilityMoveResult move(String actor,UUID school,UUID category,UUID facility,UUID original,FacilityMoveInput input){
+        access(actor,school,BOOK);
+        var zone=zone(school,true); // same module -> school -> room as native booking
+        var place=room(school,category,facility," for update");
+        schools.require(actor,school,BOOK);
+        var source=ownMoveSource(actor,school,category,facility,original);
+        var target=moveInterval(input.startsAt(),input.endsAt(),input.timezone());
+        String fingerprint=moveFingerprint(actor,school,category,facility,source,target);
+        if(!fingerprint.equals(input.expectedFingerprint()))throw conflict();
+        var recorded=recordedMove(actor,school,category,facility,source,target,fingerprint);
+        if(recorded.isPresent()){
+            schools.require(actor,school,BOOK);
+            return new FacilityMoveResult(false,recorded.get());
+        }
+        if(!zone.getId().equals(input.timezone()))throw conflict();
+        requireNewMove(school,category,facility,place,source,input.startsAt(),input.endsAt(),zone);
+        UUID destination=moveId("eduverse-facility-move-reservation-v1:",fingerprint);
+        UUID operation=moveId("eduverse-facility-move-operation-v1:",fingerprint);
+        cancelBookingRow(actor,school,category,facility,original);
+        try{
+            createBookingRow(actor,school,category,facility,destination,operation,input.startsAt(),input.endsAt(),zone);
+            auditMove(actor,school,original,destination,fingerprint);
+        }catch(org.springframework.dao.DuplicateKeyException collision){throw conflict();}
+        var changed=ownMoveSource(actor,school,category,facility,original);
+        var receipt=recordedMove(actor,school,category,facility,changed,target,fingerprint).orElseThrow(SchoolFacilityService::conflict);
+        // Current BOOK authority is not stabilized by a room lock. Native
+        // cancellation/booking and linkage audit must all roll back if it or
+        // the reviewed future interval expires during any late FK/audit wait.
+        schools.require(actor,school,BOOK);
+        var observed=now();
+        if(!source.starts().isAfter(observed)||!input.startsAt().isAfter(observed)||receipt.destinationCancelled())throw conflict();
+        validateTime(input.startsAt(),input.endsAt(),zone,observed.atZoneSameInstant(zone).toLocalDate());
+        return new FacilityMoveResult(true,receipt);
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    FacilityMoveReceipt moveReceipt(String actor,UUID school,UUID category,UUID facility,UUID original,FacilityMoveInput input){
+        access(actor,school,BOOK);
+        room(school,category,facility," for share");
+        schools.require(actor,school,BOOK);
+        var source=ownMoveSource(actor,school,category,facility,original);
+        var target=moveInterval(input.startsAt(),input.endsAt(),input.timezone());
+        String fingerprint=moveFingerprint(actor,school,category,facility,source,target);
+        if(!fingerprint.equals(input.expectedFingerprint()))throw conflict();
+        var receipt=recordedMove(actor,school,category,facility,source,target,fingerprint).orElseThrow(SchoolFacilityService::notFound);
+        schools.require(actor,school,BOOK);
+        return receipt;
+    }
+    private MoveReservation ownMoveSource(String actor,UUID school,UUID category,UUID facility,UUID original){
+        return roomQ(db.sql("select "+MOVE_FIELDS+",true as owned"+BOOKINGS+" and id=:reservation and owner_subject=:actor"),
+            school,category,facility).param("reservation",original).param("actor",actor)
+            .query((rs,n)->moveRow(rs)).optional().orElseThrow(SchoolFacilityService::notFound);
+    }
+    private static MoveReservation moveRow(java.sql.ResultSet rs)throws java.sql.SQLException{
+        return new MoveReservation(rs.getObject("id",UUID.class),rs.getObject("operation_id",UUID.class),
+            rs.getObject("starts_at",OffsetDateTime.class),rs.getObject("ends_at",OffsetDateTime.class),rs.getString("timezone"),
+            rs.getString("state"),rs.getLong("revision"),rs.getInt("starts_offset_seconds"),rs.getInt("ends_offset_seconds"),rs.getBoolean("owned"));
+    }
+    private void requireNewMove(UUID school,UUID category,UUID facility,PrivateFacility place,MoveReservation source,
+        OffsetDateTime start,OffsetDateTime end,ZoneId zone){
+        var observed=now();
+        if(!place.state().equals("AVAILABLE")||!source.state().equals("BOOKED")||source.revision()!=0||
+            !source.starts().isAfter(observed)||!start.isAfter(observed))throw conflict();
+        validateTime(start,end,zone,observed.atZoneSameInstant(zone).toLocalDate());
+        if(source.starts().isEqual(start)&&source.ends().isEqual(end))throw conflict();
+        if(roomQ(db.sql("select exists(select 1"+BOOKINGS+
+            " and state='BOOKED' and id<>:source and starts_at>cast(:start as timestamptz)-interval '8 hours' and starts_at<:end and ends_at>:start)"),school,category,facility)
+            .param("source",source.id()).param("start",start).param("end",end).query(Boolean.class).single())throw conflict();
+    }
+    private java.util.Optional<FacilityMoveReceipt> recordedMove(String actor,UUID school,UUID category,UUID facility,
+        MoveReservation source,FacilityMoveInterval target,String fingerprint){
+        UUID destination=moveId("eduverse-facility-move-reservation-v1:",fingerprint);
+        UUID operation=moveId("eduverse-facility-move-operation-v1:",fingerprint);
+        UUID marker=moveId("eduverse-facility-move-audit-v1:",fingerprint);
+        var rows=roomQ(db.sql("select "+MOVE_FIELDS+",(owner_subject=:actor) owned"+BOOKINGS+
+            " and (id=:destination or operation_id=:operation)"),school,category,facility)
+            .param("actor",actor).param("destination",destination).param("operation",operation).query((rs,n)->moveRow(rs)).list();
+        // V43 grants only redacted audit ID/school/action, not resource/actor.
+        // A caller may choose any legacy operation UUID, so require the
+        // independently deterministic destination ID AND linkage audit too.
+        var event=db.sql("select action from audit_event where school_id=:school and id=:id")
+            .param("school",school).param("id",marker).query(String.class).optional();
+        if(rows.isEmpty()&&event.isEmpty())return java.util.Optional.empty();
+        if(rows.size()!=1||event.isEmpty()||!MOVE_ACTION.equals(event.get())||
+            !source.state().equals("CANCELLED")||source.revision()!=1)throw conflict();
+        var row=rows.getFirst();
+        if(!row.owned()||!row.id().equals(destination)||!row.operationId().equals(operation)||!row.interval().equals(target))throw conflict();
+        return java.util.Optional.of(new FacilityMoveReceipt(source.id(),destination,source.interval(),target,row.state().equals("CANCELLED")));
+    }
+    private void auditMove(String actor,UUID school,UUID source,UUID destination,String fingerprint){
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id,occurred_at)
+            values(:id,:school,:actor,:action,:destination,:source,clock_timestamp())
+            """).param("id",moveId("eduverse-facility-move-audit-v1:",fingerprint)).param("school",school).param("actor",actor)
+            .param("action",MOVE_ACTION).param("destination",destination).param("source",source).update();
+    }
+    private static FacilityMoveInterval moveInterval(OffsetDateTime start,OffsetDateTime end,String zone){
+        var format=DateTimeFormatter.ISO_OFFSET_DATE_TIME;
+        return new FacilityMoveInterval(format.format(start),format.format(end),zone);
+    }
+    private static String moveFingerprint(String actor,UUID school,UUID category,UUID facility,MoveReservation source,FacilityMoveInterval target){
+        try(var bytes=new ByteArrayOutputStream();var out=new DataOutputStream(bytes)){
+            out.writeUTF("eduverse-facility-own-reschedule-v1");out.writeUTF(actor);out.writeUTF(school.toString());
+            out.writeUTF(category.toString());out.writeUTF(facility.toString());out.writeUTF(source.id().toString());
+            out.writeUTF(source.operationId().toString());out.writeLong(0);
+            for(var interval:List.of(source.interval(),target)){
+                out.writeUTF(interval.startsAt());out.writeUTF(interval.endsAt());out.writeUTF(interval.timezone());
+            }
+            out.flush();return HexFormat.of().formatHex(moveHash(bytes.toByteArray()));
+        }catch(IOException impossible){throw new IllegalStateException(impossible);}
+    }
+    private static UUID moveId(String namespace,String fingerprint){
+        byte[] digest=moveHash((namespace+fingerprint).getBytes(StandardCharsets.US_ASCII));
+        digest[6]=(byte)((digest[6]&15)|128);digest[8]=(byte)((digest[8]&63)|128);
+        var b=ByteBuffer.wrap(digest);return new UUID(b.getLong(),b.getLong());
+    }
+    private static byte[] moveHash(byte[] input){
+        try{return MessageDigest.getInstance("SHA-256").digest(input);}
+        catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+    }
+
     @Transactional
     OwnUpcomingFacilityReservations ownUpcoming(String actor,UUID school,UUID category,UUID facility,LocalDate from,LocalDate to) {
         access(actor,school,BOOK);

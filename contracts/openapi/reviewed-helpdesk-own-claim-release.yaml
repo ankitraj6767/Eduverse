@@ -1,0 +1,89 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed voluntary own helpdesk claim release
+  version: 0.1.0
+  description: >
+    Current exact queue manager may explicitly return their own reviewed IN_PROGRESS
+    claim to OPEN. No target assignment, ownership change, resolution or message edits.
+    Existing orphan-recovery and ordinary claim remain separate.
+paths:
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/own-claim-release:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: ticket, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Review the exact currently assigned own claim revision without ticket content.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Current exact own claim review, not a change.
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ticketId, reviewedRevision]
+                properties:
+                  ticketId: {type: string, format: uuid}
+                  reviewedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Current module or queue management permission unavailable}
+        '404': {description: Exact current own claim unavailable}
+        '409': {description: Claim cannot be released at current revision}
+    post:
+      summary: Voluntarily release exactly the reviewed own claim, or recover its exact historical receipt.
+      description: A new release increments the revision once and appends one deterministic scoped audit. Another authorized actor must separately claim the open ticket. Exact replay never releases a later claim.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Current module or queue management permission unavailable}
+        '404': {description: Exact own claim unavailable}
+        '409': {description: Stale revision, invalid state or incompatible recorded evidence}
+  /api/v1/schools/{school}/helpdesk/queue/{ticket}/own-claim-release/receipt/{revision}:
+    parameters:
+      - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: ticket, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: revision, in: path, required: true, schema: {type: integer, minimum: 0, maximum: 9007199254740990}}
+    get:
+      summary: Read exact historical own release evidence under current queue manager authority, without mutation.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Current module or queue management permission unavailable}
+        '404': {description: Exact historical own release not verified; does not establish current ticket state}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  responses:
+    Receipt:
+      description: Recorded exact own release only, not proof that the ticket remains OPEN or is assigned to any actor now.
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ticketId, reviewedRevision, recordedOpenRevision]
+            properties:
+              ticketId: {type: string, format: uuid}
+              reviewedRevision: {type: integer, minimum: 0, maximum: 9007199254740990}
+              recordedOpenRevision: {type: integer, minimum: 1, maximum: 9007199254740991}

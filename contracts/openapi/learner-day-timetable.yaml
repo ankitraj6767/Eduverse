@@ -12,6 +12,10 @@ paths:
         Staff permission and guardian relationships do not authorize this route. This is a
         weekly-pattern projection only, not an enrollment, publication, holiday, exam,
         substitution, cancellation, or attendance determination. No date defaults apply.
+        Separately default-off prospective data-access protection may suppress only an explicitly
+        selected current or future school-local date for an excluded exact placement. Past
+        pattern projections remain independently authorized; unavailable is not a claim that no
+        periods were recorded. The guard never adds guardian access or determines enrollment.
       security:
         - bearer: []
       parameters:

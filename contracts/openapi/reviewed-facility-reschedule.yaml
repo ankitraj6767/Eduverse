@@ -1,0 +1,130 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed own same-facility reservation reschedule
+  version: 0.1.0
+  description: >
+    Explicit own upcoming reservation replacement in the same exact room, under existing book permission,
+    with the native school-local offset, duration, room-state and overlap rules. No capacity/room transfer,
+    third-party scheduler action, automatic retry or provider notification.
+paths:
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/{reservation}/reschedule-review:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Category'}
+      - {$ref: '#/components/parameters/Facility'}
+      - {$ref: '#/components/parameters/Reservation'}
+      - {$ref: '#/components/parameters/Starts'}
+      - {$ref: '#/components/parameters/Ends'}
+    get:
+      summary: Review exact current own upcoming reservation and proposed same-room interval.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact no-store review; not a hold or mutation.
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [originalReservationId, reviewedOriginalRevision, source, target, fingerprint]
+                properties:
+                  originalReservationId: {type: string, format: uuid}
+                  reviewedOriginalRevision: {const: 0}
+                  source: {$ref: '#/components/schemas/Interval'}
+                  target: {$ref: '#/components/schemas/Interval'}
+                  fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        '400': {description: Invalid exact request, local offset, horizon or interval duration}
+        '401': {description: Authentication required}
+        '403': {description: Current booking authority unavailable}
+        '404': {description: Exact own reservation or facility unavailable}
+        '409': {description: Unavailable or unchanged target, overlapping or stale reservation}
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/{reservation}/reschedule:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Category'}
+      - {$ref: '#/components/parameters/Facility'}
+      - {$ref: '#/components/parameters/Reservation'}
+    post:
+      summary: Atomically cancel the old own reviewed reservation and book one replacement.
+      description: Exact recorded replay returns original replacement evidence, including any recorded later cancellation, and never books again.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [startsAt, endsAt, timezone, expectedFingerprint]
+              properties:
+                startsAt: {type: string, format: date-time}
+                endsAt: {type: string, format: date-time}
+                timezone: {type: string}
+                expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '201': {$ref: '#/components/responses/Receipt'}
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {description: Invalid exact request, local offset, horizon or interval duration}
+        '401': {description: Authentication required}
+        '403': {description: Current booking authority unavailable}
+        '404': {description: Exact own reservation or facility unavailable}
+        '409': {description: Unavailable/changed target, stale review, overlap or incompatible evidence}
+  /api/v1/schools/{school}/facilities/categories/{category}/items/{facility}/reservations/{reservation}/reschedule-receipt:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Category'}
+      - {$ref: '#/components/parameters/Facility'}
+      - {$ref: '#/components/parameters/Reservation'}
+      - {$ref: '#/components/parameters/Starts'}
+      - {$ref: '#/components/parameters/Ends'}
+      - {name: timezone, in: query, required: true, schema: {type: string}}
+      - {name: expectedFingerprint, in: query, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+    get:
+      summary: Read only the exact reviewed recorded replacement under current booking authority.
+      security: [{bearerAuth: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {description: Invalid exact request}
+        '401': {description: Authentication required}
+        '403': {description: Current booking authority unavailable}
+        '404': {description: Exact recorded replacement not verified}
+        '409': {description: Altered review or incompatible recorded evidence}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Category: {name: category, in: path, required: true, schema: {type: string, format: uuid}}
+    Facility: {name: facility, in: path, required: true, schema: {type: string, format: uuid}}
+    Reservation: {name: reservation, in: path, required: true, schema: {type: string, format: uuid}}
+    Starts: {name: startsAt, in: query, required: true, schema: {type: string, format: date-time}}
+    Ends: {name: endsAt, in: query, required: true, schema: {type: string, format: date-time}}
+  schemas:
+    Interval:
+      type: object
+      additionalProperties: false
+      required: [startsAt, endsAt, timezone]
+      properties:
+        startsAt: {type: string, format: date-time}
+        endsAt: {type: string, format: date-time}
+        timezone: {type: string}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [originalReservationId, destinationReservationId, source, target, destinationCancelled]
+      properties:
+        originalReservationId: {type: string, format: uuid}
+        destinationReservationId: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/Interval'}
+        target: {$ref: '#/components/schemas/Interval'}
+        destinationCancelled: {type: boolean, description: Stored cancellation state at readback; not a current availability or upcoming-reservation claim.}
+  responses:
+    Receipt:
+      description: Historical exact same-room replacement; original and replacement clocks retain their immutable original offsets.
+      headers:
+        Cache-Control: {schema: {const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}

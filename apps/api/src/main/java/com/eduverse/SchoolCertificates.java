@@ -14,7 +14,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -123,11 +125,16 @@ class SchoolCertificateService {
     private static final String STAFF="select "+PROJECTION+",state,revision"+FROM;
     private final JdbcClient db;
     private final SchoolService schools;
+    @Value("${eduverse.withdrawal.bonafide-guard-enabled:false}")
+    private boolean withdrawalBonafideGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
 
     SchoolCertificateService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffCertificateCapability staffCapability(String actor,UUID school,UUID student) {
+        prospectiveReadGate(actor,school);
         staff(actor,school);
         var today=clock(school).schoolDay();
         var names=student(db.sql("""
@@ -144,11 +151,14 @@ class SchoolCertificateService {
             where p.school_id=:school and p.student_id=:student and :day between y.starts_on and y.ends_on
             order by y.starts_on,y.id limit 30
             """),school,student).param("day",today).query(EligibleCertificateYear.class).list():List.<EligibleCertificateYear>of();
+        if(withdrawalBonafideGuardEnabled)
+            years=years.stream().filter(year->mayAssertCurrent(actor,school,student,year.academicYearId(),null,DRAFT,today)).toList();
         return new StaffCertificateCapability(draft,review,publish,today,names.schoolLabel(),names.studentLabel(),years);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffCertificateActions actions(String actor,UUID school,UUID student,UUID id) {
+        prospectiveReadGate(actor,school);
         staff(actor,school);
         var state=exact(db.sql("select state,revision,creator_subject,approved_by,academic_year_id,class_id"+FROM
             +" and id=:id for share"),school,student,id).query(CertificateReviewState.class).optional()
@@ -157,7 +167,7 @@ class SchoolCertificateService {
         boolean own=actor.equals(state.creatorSubject());
         return new StaffCertificateActions(reviewer&&!own&&state.state().equals("DRAFT"),
             publisher&&!own&&!actor.equals(state.approvedBy())&&state.state().equals("APPROVED")
-                &&stillEnrolled(school,student,state,clock(school).schoolDay()),publisher&&state.state().equals("RELEASED"));
+                &&canReleaseCurrentAssertion(actor,school,student,state),publisher&&state.state().equals("RELEASED"));
     }
 
     @Transactional
@@ -182,8 +192,9 @@ class SchoolCertificateService {
         return staffItem(school,student,id);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffCertificate draft(String actor,UUID school,UUID student,CreateCertificate input) {
+        prospectiveWriterGate(actor,school,DRAFT);
         module(school);
         schools.require(actor,school,DRAFT);
         var when=clock(school);
@@ -197,6 +208,8 @@ class SchoolCertificateService {
             where st.school_id=:school and st.id=:student and p.year_id=:year and :day between y.starts_on and y.ends_on
             """),school,student).param("year",input.academicYearId()).param("day",when.schoolDay())
             .query(CertificateMaterial.class).optional().orElseThrow(SchoolCertificateService::notFound);
+        String assertionZone=withdrawalBonafideGuardEnabled?
+            guardCurrentAssertion(actor,school,student,input.academicYearId(),snapshot.classId(),DRAFT,when.schoolDay(),null):null;
         UUID id=UUID.randomUUID();
         var result=student(db.sql("""
             insert into school_certificate(school_id,student_id,id,reference,kind,school_label,student_label,
@@ -211,11 +224,14 @@ class SchoolCertificateService {
             .query(StaffCertificate.class).optional().orElseThrow(SchoolCertificateService::conflict);
         schools.require(actor,school,DRAFT);
         audit(actor,school,student,id,"certificates.drafted",clock(school).happenedAt());
+        if(withdrawalBonafideGuardEnabled)
+            guardCurrentAssertion(actor,school,student,input.academicYearId(),snapshot.classId(),DRAFT,when.schoolDay(),assertionZone);
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffCertificate transition(String actor,UUID school,UUID student,UUID id,long expected,CertificateAction action) {
+        if(action==CertificateAction.RELEASE)prospectiveWriterGate(actor,school,PUBLISH);
         module(school);
         String permission=action==CertificateAction.APPROVE?REVIEW:PUBLISH;
         schools.require(actor,school,permission);
@@ -226,6 +242,7 @@ class SchoolCertificateService {
         schools.require(actor,school,permission);
         if(current.revision()!=expected) throw conflict();
         var when=clock(school);
+        String assertionZone=null;
         switch(action) {
             case APPROVE -> {
                 if(!current.state().equals("DRAFT")) throw conflict();
@@ -238,6 +255,8 @@ class SchoolCertificateService {
                 if(!current.state().equals("APPROVED")) throw conflict();
                 if(actor.equals(current.creatorSubject())||actor.equals(current.approvedBy())) throw forbidden();
                 if(!stillEnrolled(school,student,current,when.schoolDay())) throw conflict();
+                if(withdrawalBonafideGuardEnabled)
+                    assertionZone=guardCurrentAssertion(actor,school,student,current.academicYearId(),current.classId(),PUBLISH,when.schoolDay(),null);
                 exact(db.sql("""
                     update school_certificate set state='RELEASED',released_by=:actor,issued_on=:day,released_at=:when,revision=revision+1
                     where school_id=:school and student_id=:student and id=:id
@@ -258,6 +277,8 @@ class SchoolCertificateService {
             case WITHDRAW -> "certificates.withdrawn";
         };
         audit(actor,school,student,id,auditAction,when.happenedAt());
+        if(action==CertificateAction.RELEASE&&withdrawalBonafideGuardEnabled)
+            guardCurrentAssertion(actor,school,student,current.academicYearId(),current.classId(),PUBLISH,when.schoolDay(),assertionZone);
         return staffItem(school,student,id);
     }
 
@@ -299,6 +320,89 @@ class SchoolCertificateService {
             select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
                 where m.school_id=:school and m.subject=:actor and m.active)
             """).param("school",school).param("actor",actor).query(Boolean.class).single()) throw notFound();
+    }
+
+    // The existing Bonafide workflow asserts an existing exact placement in
+    // the current configured year. Draft and release make prospective
+    // assertions; private approval, explicit withdrawal and historical
+    // delivery remain distinct and must never consult this cutoff guard.
+    private void prospectiveWriterGate(String actor,UUID school,String permission){
+        if(!withdrawalBonafideGuardEnabled)return;
+        schools.scope(school);
+        schools.require(actor,school,permission);
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+    }
+    private void prospectiveReadGate(String actor,UUID school){
+        if(!withdrawalBonafideGuardEnabled)return;
+        schools.scope(school);
+        if(!schools.hasPermission(actor,school,DRAFT)&&!schools.hasPermission(actor,school,REVIEW)&&
+            !schools.hasPermission(actor,school,PUBLISH))throw forbidden();
+        EnrollmentCutoverLock.prospectiveWriter(db,school);
+    }
+    private boolean canReleaseCurrentAssertion(String actor,UUID school,UUID student,CertificateReviewState current){
+        var day=clock(school).schoolDay();
+        return stillEnrolled(school,student,current,day)&&
+            (!withdrawalBonafideGuardEnabled||mayAssertCurrent(actor,school,student,current.academicYearId(),current.classId(),PUBLISH,day));
+    }
+    private boolean mayAssertCurrent(String actor,UUID school,UUID student,UUID year,UUID clazz,String permission,LocalDate day){
+        try{guardCurrentAssertion(actor,school,student,year,clazz,permission,day,null);return true;}
+        catch(ResponseStatusException denied){
+            // Inactive/incomplete rollout or stale prospective eligibility
+            // only suppresses the prospective option. Existing independently
+            // authorized review, withdrawal and historical reads remain.
+            if(List.of(HttpStatus.FORBIDDEN,HttpStatus.NOT_FOUND,HttpStatus.CONFLICT,HttpStatus.SERVICE_UNAVAILABLE)
+                .contains(denied.getStatusCode()))return false;
+            throw denied;
+        }
+    }
+    private record CurrentAssertion(UUID classId,String timezone,LocalDate schoolDay,OffsetDateTime observedAt,boolean withinYear){}
+    private String guardCurrentAssertion(String actor,UUID school,UUID student,UUID year,UUID clazz,String permission,
+            LocalDate expectedDay,String expectedZone){
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        // One fresh statement checks current exact existing authority, active
+        // school/member/module, exact stored placement and DB local time.
+        var row=db.sql("""
+            with permitted as materialized (
+                select sc.id,sc.timezone from school sc
+                join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                where sc.id=:school and sc.active and exists(
+                    select 1 from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    join school_module_catalog mod on mod.module_key='certificates'
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject and rp.permission=:permission
+                      and coalesce(pref.enabled,mod.default_enabled)
+                )
+            ), wall as materialized(select clock_timestamp() observed_at)
+            select p.class_id,a.timezone,(wall.observed_at at time zone a.timezone)::date school_day,wall.observed_at,
+                coalesce((wall.observed_at at time zone a.timezone)::date between y.starts_on and y.ends_on,false) within_year
+            from permitted a cross join wall
+            left join student_placement p on p.school_id=a.id and p.student_id=:student and p.year_id=:year
+            left join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+            left join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+            where p.class_id is null or c.id is not null
+            """).param("actor",actor).param("school",school).param("student",student).param("year",year)
+            .param("permission",permission).query(CurrentAssertion.class).optional().orElseThrow(SchoolCertificateService::forbidden);
+        if(row.classId()==null)throw notFound();
+        if((clazz!=null&&!clazz.equals(row.classId()))||!row.withinYear()||!expectedDay.equals(row.schoolDay())||
+            (expectedZone!=null&&!expectedZone.equals(row.timezone())))throw conflict();
+        var scope=new WithdrawalParticipationEvidence.Scope(school,student,year,row.classId());
+        // Current-status Bonafide is an undated prospective assertion.
+        // The issue/capture day must remain stable, but a changed school
+        // timezone cannot advance or delay the immutable reviewed-zone onset.
+        acceptAssertion(WithdrawalParticipationEvidence.atInstant(db,scope,row.observedAt().toInstant()));
+        return row.timezone();
+    }
+    private static void acceptAssertion(WithdrawalParticipationEvidence.Observation observation){
+        switch(observation){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
+        }
     }
 
     private boolean stillEnrolled(UUID school,UUID student,CertificateReviewState current,LocalDate day) {
