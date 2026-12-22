@@ -56,6 +56,7 @@ part 'attendance_batch_view.dart';
 part 'reviewed_attendance_entry.dart';
 part 'attendance_corrections_view.dart';
 part 'class_attendance_view.dart';
+part 'recorded_class_attendance_view.dart';
 part 'family_attendance_view.dart';
 part 'family_homework_view.dart';
 part 'family_invoices_view.dart';
@@ -2270,6 +2271,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             cancel: cancel,
           ),
         ),
+        _ClassTool.recordedSummary => _RecordedClassAttendanceView(
+          key: ValueKey(('recorded-attendance', school, year, course)),
+          title: course.label, section: course.section,
+          startsOn: year.startsOn, endsOn: year.endsOn, session: runtime.session,
+          load: (from, to, cancel) => runtime.directory.recordedClassAttendance(
+            school, year, course, from, to, cancel: cancel),
+        ),
         _ClassTool.attendance => _ClassAttendanceView(
           key: ValueKey(('attendance', school.id, year.id, course.id)),
           title: course.label,
@@ -2301,6 +2309,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             sectionLabel: labels.sectionSingular,
             rosterAvailable: school.canReadRosters,
             attendanceAvailable: school.canReadClassAttendance,
+            recordedSummaryAvailable: school.canReadRecordedClassAttendance,
             open: _selectClassTool,
             openReviewedClassStaff: school.canInspectReviewedClassStaff
                 ? () => setState(() => _showReviewedClassStaff = true)
@@ -2351,6 +2360,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       }
       final canOpenTools =
           school.canReadRosters ||
+          school.canReadRecordedClassAttendance ||
           school.canReadStaffClassAgenda ||
           school.canDraftClassClosure ||
           school.canReadManagedClassConferenceSchedule ||

@@ -85,6 +85,13 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
           cancel: cancel,
         ),
       ),
+      _ClassTool.recordedSummary => _RecordedClassAttendanceView(
+        key: ValueKey(('assigned-recorded-attendance', school, assigned)),
+        title: assigned.label, section: assigned.section,
+        startsOn: assigned.startsOn, endsOn: assigned.endsOn, session: runtime.session,
+        load: (from, to, cancel) => runtime.directory.recordedAssignedClassAttendance(
+          school, assigned, from, to, cancel: cancel),
+      ),
       _ClassTool.attendance => _ClassAttendanceView(
         key: _assignedAttendance,
         title: assigned.label,
@@ -213,6 +220,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         section: assigned.section,
         rosterAvailable: true,
         attendanceAvailable: assigned.attendanceAvailable,
+        recordedSummaryAvailable: assigned.attendanceAvailable,
         attendanceDeniedMessage: 'Attendance is disabled for this class.',
         open: _selectClassTool,
         openTimetable: _openAssignedTimetable,

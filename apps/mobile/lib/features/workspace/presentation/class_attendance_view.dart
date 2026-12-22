@@ -1,6 +1,6 @@
 part of 'workspace_screen.dart';
 
-enum _ClassTool { roster, attendance }
+enum _ClassTool { roster, attendance, recordedSummary }
 
 class _ClassTools extends StatelessWidget {
   const _ClassTools({
@@ -8,6 +8,7 @@ class _ClassTools extends StatelessWidget {
     required this.section,
     required this.rosterAvailable,
     required this.attendanceAvailable,
+    this.recordedSummaryAvailable = false,
     required this.open,
     this.openTimetable,
     this.openAgenda,
@@ -26,6 +27,7 @@ class _ClassTools extends StatelessWidget {
   final String section;
   final bool rosterAvailable;
   final bool attendanceAvailable;
+  final bool recordedSummaryAvailable;
   final String attendanceDeniedMessage;
   final ValueChanged<_ClassTool> open;
   final VoidCallback? openTimetable;
@@ -64,7 +66,8 @@ class _ClassTools extends StatelessWidget {
         _conferencePosition +
         (openConferenceSchedule == null ? 0 : 1) +
         (openClassActivity == null ? 0 : 1) +
-        (openReviewedClassStaff == null ? 0 : 1),
+        (openReviewedClassStaff == null ? 0 : 1) +
+        (recordedSummaryAvailable ? 1 : 0),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -186,6 +189,12 @@ class _ClassTools extends StatelessWidget {
             onTap: openReviewedClassStaff,
           ),
         ),
+      _ when recordedSummaryAvailable &&
+          i == _conferencePosition + (openConferenceSchedule == null ? 0 : 1) +
+              (openClassActivity == null ? 0 : 1) +
+              (openReviewedClassStaff == null ? 0 : 1) => _option(
+        Icons.fact_check_outlined, 'Recorded attendance summary',
+        'Read stored historical counts, not a roster.', true, _ClassTool.recordedSummary),
       _ => Card(
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),
