@@ -1,0 +1,9 @@
+# Exact facility Flutter dependency promotion qualification (one-time proposal)
+
+The ordinary Flutter candidate guard deliberately rejects pubspec and lockfile changes. This reviewed same-room reservation reschedule uses SHA-256 to verify a deterministic native receipt destination. The exact crypto 3.0.8 package is already locked with its existing pub.dev archive hash. The only dependency changes are an explicit direct main declaration of the same version and the matching transitive-to-direct classification. Do not widen the ordinary guard or prepublish dependency files.
+
+This independent gate accepts exactly six modified paths. It pins before/after blobs for all six, including the literal two dependency-file replacements, and checks each isolated exact Git tree, one-parent main base, clean detached checkout and same-repository hosted event. No existing guard, workflow, package version, registry, archive hash, packaging policy or unrelated file changes. Forced pushes, reruns, retained credentials, wrong paths, modes, versions, or any alternate pre/post image fail. The dedicated manifest is the only change permitted on its qualifying main event.
+
+Qualification retains the ordinary Flutter source packaging check, pinned 3.50.1 SDK archive SHA-256 verification, locked resolution (`flutter pub get --enforce-lockfile`), full analysis and full Flutter tests. The candidate pubspec and lock SHA, and unchanged .fvmrc, are verified before, after resolution, and after full suite. Private temp SDK/cache/home, no inherited job credentials or secrets. Full verification is host-side and synthetic, not physical-device, production, actual building occupancy or delivery proof.
+
+After an exact successful result, recheck all six reviewed source preimages and publish only those reviewed bytes. Ordinary CI on resulting main remains required. Any future dependency change requires new review; this is not a reusable expanded allowlist.

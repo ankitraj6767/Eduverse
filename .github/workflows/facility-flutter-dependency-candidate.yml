@@ -1,0 +1,76 @@
+name: Exact reviewed facility Flutter dependency candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/facility-flutter-dependency-candidate.json
+permissions:
+  contents: read
+jobs:
+  verified-facility-flutter:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main advance
+        id: review
+        run: /usr/bin/python3 -B -I control/scripts/qa/facility_flutter_dependency_candidate.py manifest --control "$GITHUB_WORKSPACE/control" >> "$GITHUB_OUTPUT"
+      - name: Check exact verifier against synthetic local Git objects
+        run: /usr/bin/python3 -B -I control/scripts/qa/test_facility_flutter_dependency_candidate.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ steps.review.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify separate exact candidate and literal dependency promotion
+        run: /usr/bin/python3 -B -I control/scripts/qa/facility_flutter_dependency_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Run unchanged full Flutter checks on exact reviewed candidate
+        env:
+          APPROVED_SHA: ${{ steps.review.outputs.candidate }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-facility-flutter.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/pub-cache" "$private/tmp"
+          cd "$GITHUB_WORKSPACE/candidate/apps/mobile"
+          verify_locked() {
+            [[ "$(/usr/bin/git hash-object --no-filters pubspec.yaml)" == 'abae1c342e05c9e14c8f65eaa7736f1086dbcf39' ]]
+            [[ "$(/usr/bin/git hash-object --no-filters pubspec.lock)" == 'f6cd183a6eadddb1a0dcaca9ea8ae6f9ad8c4d57' ]]
+            [[ "$(/usr/bin/git hash-object --no-filters .fvmrc)" == '36e51f93fcfaeaaa59ad7c7b054562de4fcfe439' ]]
+          }
+          verify_locked
+          local_env=(env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 CI=true
+            PUB_CACHE="$private/pub-cache" TMPDIR="$private/tmp" FLUTTER_SUPPRESS_ANALYTICS=true)
+          "${local_env[@]}" /usr/bin/python3 -B qa/test_native_packaging.py
+          "${local_env[@]}" curl --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$private/flutter.tar.xz"
+          echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $private/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$private/flutter.tar.xz" -C "$private"
+          rm -- "$private/flutter.tar.xz"
+          # Same verified SDK and full ordinary Flutter commands, no inherited credentials or cache.
+          sdk="$private/flutter/bin/flutter"
+          "${local_env[@]}" "$sdk" config --no-analytics
+          "${local_env[@]}" "$sdk" pub get --enforce-lockfile
+          verify_locked
+          "${local_env[@]}" "$sdk" analyze
+          # Match ordinary test file modes within private temporary roots.
+          (umask 022; "${local_env[@]}" "$sdk" test)
+          verify_locked
+          printf '%s\n' "Exact facility Flutter dependency candidate full suite passed for $APPROVED_SHA."
