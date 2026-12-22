@@ -160,6 +160,47 @@ class SchoolAssetsTest {
         act(get(otherItems+"/"+competing),READ,null).andExpect(status().isOk())
             .andExpect(jsonPath("$.state").value("OUT_OF_SERVICE")).andExpect(jsonPath("$.revision").value(1));
     }
+    @Test
+    void actualLateAuditWaitThenCurrentGrantOrMembershipLossRollsBackAssetAndEvent()throws Exception{
+        for(boolean membershipLoss:List.of(false,true)){
+            UUID school=UUID.randomUUID(),category=UUID.randomUUID(),asset=UUID.randomUUID(),operation=UUID.randomUUID();
+            try(var c=db();var st=c.createStatement()){
+                st.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values ('"+school+"','synthetic-asset-wait-"+school+"','Synthetic asset wait school','#164E63','UTC','en-IN',false)");
+                grant(st,school,MANAGE,List.of("inventory.assets.manage"));
+                grant(st,school,READ,List.of("inventory.assets.read"));
+                st.execute("insert into school_asset_category(school_id,id,code,label) values ('"+school+"','"+category+"','WAIT','Synthetic category')");
+                st.execute("insert into school_asset(school_id,category_id,id,tag,label,category_label,registered_on) values ('"+school+"','"+category+"','"+asset+"','WAIT.01','Synthetic asset','Synthetic category',date '2032-01-01')");
+            }
+            enable(school);
+            String exact="/api/v1/schools/"+school+"/inventory/assets/categories/"+category+"/items/"+asset;
+            String events=exact+"/state-events",body=transition("OUT_OF_SERVICE",0,operation);
+            try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                try(var st=blocker.createStatement()){st.execute("lock table audit_event in access exclusive mode");}
+                int pid;
+                try(var st=blocker.createStatement();var rows=st.executeQuery("select pg_backend_pid()")){rows.next();pid=rows.getInt(1);}
+                var pending=pool.submit(()->act(post(events),MANAGE,body).andReturn().getResponse().getStatus());
+                try{
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+                    while(count("select count(*) from pg_stat_activity where "+pid+"=any(pg_blocking_pids(pid)) and wait_event_type='Lock' and query ilike '%insert into audit_event%'")==0){
+                        if(System.nanoTime()>=deadline)throw new AssertionError("No actual blocked asset audit INSERT");
+                        Thread.sleep(25);
+                    }
+                    try(var c=db();var st=c.createStatement()){
+                        if(membershipLoss)st.execute("update school_membership set active=false where school_id='"+school+"' and subject='"+MANAGE+"'");
+                        else st.execute("delete from role_permission where school_id='"+school+"' and permission='inventory.assets.manage'");
+                    }
+                }finally{blocker.rollback();}
+                assertThat(pending.get(30,TimeUnit.SECONDS)).isEqualTo(403);
+            }
+            act(get(exact),READ,null).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("AVAILABLE"))
+                .andExpect(jsonPath("$.revision").value(0)).andExpect(jsonPath("$.tag").value("WAIT.01"));
+            act(get(events),READ,null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            act(post(events),MANAGE,body).andExpect(status().isForbidden());
+            assertThat(count("select count(*) from school_asset_state_event where school_id='"+school+"' and category_id='"+category+"' and asset_id='"+asset+"'")).isZero();
+            assertThat(count("select count(*) from audit_event where school_id='"+school+"' and action='inventory.assets.state_changed'")).isZero();
+        }
+    }
     private void exactReadOnlyTagLookup(String categoryId,String asset,String otherItems)throws Exception {
         String route=ROOT+"/tag-lookup", foreign=route.replace(SCHOOL.toString(),SECOND.toString());
         register(otherItems,"ITEM.010");

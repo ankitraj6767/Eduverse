@@ -274,16 +274,14 @@ class SchoolAssetService {
             """+HISTORY_SCOPE+" and asset_revision>:after order by asset_revision limit :limit"),school,category,id)
             .param("after",after).param("limit",limit).query(SchoolAssetEvent.class).list();
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     AssetEventChange transition(String actor,UUID school,UUID category,UUID id,ChangeAssetState input) {
         access(actor,school,MANAGE);
         var row=lock(school,category,id,true);
         schools.require(actor,school,MANAGE);
         long next=input.expectedRevision()+1;
-        var prior=asset(db.sql("""
-            select id,asset_revision,(actor_subject=:actor and asset_revision=:next and after_state=:target) matches
-            """+HISTORY_SCOPE+" and operation_id=:operation"),school,category,id).param("actor",actor).param("next",next)
-            .param("target",input.state().name()).param("operation",input.operationId()).query(AssetEventReplay.class).optional();
+        var prior=recordedTransition(actor,school,category,id,input,next);
+        schools.require(actor,school,MANAGE);
         if(prior.isPresent()){
             var saved=prior.get();
             if(!saved.matches())throw conflict();
@@ -307,7 +305,23 @@ class SchoolAssetService {
             .param("next",next).param("before",row.state()).param("target",input.state().name())
             .param("day",when.schoolDay()).param("when",when.happenedAt()).query(AssetEventReceipt.class).single();
         audit(actor,school,saved.id(),id,"inventory.assets.state_changed",when.happenedAt());
+        // Both the immutable event and the audit may wait independently.
+        // Keep the exact asset lock and reprove the current manager before
+        // returning either the stored transition or a conflict.
+        schools.require(actor,school,MANAGE);
+        var current=lock(school,category,id,true);
+        var recorded=recordedTransition(actor,school,category,id,input,next);
+        schools.require(actor,school,MANAGE);
+        if(current.revision()!=next||!current.state().equals(input.state().name())||
+            recorded.isEmpty()||!recorded.get().matches()||!recorded.get().id().equals(saved.id())||
+            recorded.get().assetRevision()!=saved.assetRevision())throw conflict();
         return new AssetEventChange(saved,true);
+    }
+    private Optional<AssetEventReplay> recordedTransition(String actor,UUID school,UUID category,UUID id,ChangeAssetState input,long next){
+        return asset(db.sql("""
+            select id,asset_revision,(actor_subject=:actor and asset_revision=:next and after_state=:target) matches
+            """+HISTORY_SCOPE+" and operation_id=:operation"),school,category,id).param("actor",actor).param("next",next)
+            .param("target",input.state().name()).param("operation",input.operationId()).query(AssetEventReplay.class).optional();
     }
     private LockedSchoolAsset lock(UUID school,UUID category,UUID id,boolean writing) {
         return asset(db.sql("select state,revision"+ASSET_SCOPE+" and id=:asset"+(writing?" for update":" for share")),school,category,id)
