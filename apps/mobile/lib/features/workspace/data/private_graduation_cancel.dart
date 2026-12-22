@@ -22,14 +22,6 @@ final class PrivateGraduationCancelReview {
   DateTime get draftedOn => _record.draftedOn;
 }
 
-final class _GraduationCancelAttempts {
-  _GraduationCancelAttempts(this.generation);
-  final int generation;
-  final records = <(String, String, String)>{};
-}
-
-final _graduationCancelAttempts = Expando<_GraduationCancelAttempts>();
-
 extension PrivateGraduationCancellationDirectory on SchoolDirectory {
   String _graduationCancelPath(
     SchoolMembership school,
@@ -258,16 +250,7 @@ extension PrivateGraduationCancellationDirectory on SchoolDirectory {
         }
 
         live();
-        var history = _graduationCancelAttempts[this];
-        if (history == null || history.generation != _session.generation) {
-          history = _GraduationCancelAttempts(_session.generation);
-          _graduationCancelAttempts[this] = history;
-        }
-        if (!history.records.add((
-          school.id,
-          student._studentId,
-          record._recordId,
-        ))) {
+        if (!_claimGraduationSettlement(school, student, record)) {
           throw _invalid;
         }
         review._sent = true;

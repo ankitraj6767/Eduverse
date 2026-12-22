@@ -24,6 +24,7 @@ import '../data/school_directory.dart';
 import '../data/unconfirmed_homework_read.dart';
 import '../data/workspace_providers.dart';
 import 'learner_day_timetable_view.dart';
+import 'reviewed_class_staff_view.dart';
 
 part 'workspace_appearance_view.dart';
 part 'workspace_quick_links_view.dart';
@@ -69,6 +70,7 @@ part 'guardian_conference_view.dart';
 part 'managed_class_conference_schedule_view.dart';
 part 'guardian_exam_results_view.dart';
 part 'hostel_attendance_view.dart';
+part 'reviewed_hostel_mark_view.dart';
 part 'active_hostel_inventory_view.dart';
 part 'member_announcements_view.dart';
 part 'member_canteen_view.dart';
@@ -152,6 +154,7 @@ part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
+part 'private_graduation_release_view.dart';
 part 'placement_provenance_view.dart';
 part 'workspace_pager.dart';
 
@@ -355,6 +358,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _FamilyInvoiceListPosition? _familyInvoiceReturnPage;
   bool _showFamilyReceipts = false;
   _ClassTool? _classTool;
+  bool _showReviewedClassStaff = false;
   _StudentWorkSelection? _studentWork;
   ({SchoolMembership school, int account, int epoch})? _learnerDayTimetable;
   _StudentHomeworkReturnPage? _studentHomeworkReturnPage;
@@ -725,6 +729,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_classAgenda != null) {
         if (_agendaKey.currentState?._back() ?? false) return;
         _classAgenda = null;
+      } else if (_showReviewedClassStaff) {
+        _showReviewedClassStaff = false;
       } else if (_classTool != null) {
         if (_assignedAttendance.currentState?._closeBatch() ?? false) return;
         if (_assignedAttendance.currentState?._closeCorrections() ?? false) {
@@ -2190,6 +2196,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     final course = _course;
     final runtime = widget.runtime;
     if (course != null && year != null) {
+      if (_showReviewedClassStaff && school.canInspectReviewedClassStaff) {
+        return ReviewedClassStaffView(
+          key: ValueKey(('reviewed-class-staff', school, year, course)),
+          school: school,
+          year: year,
+          course: course,
+          runtime: runtime,
+        );
+      }
       if (_classClosureDraft case final access?) {
         return _StaffClassClosureDraftView(
           key: _classClosureForm,
@@ -2279,6 +2294,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
             rosterAvailable: school.canReadRosters,
             attendanceAvailable: school.canReadClassAttendance,
             open: _selectClassTool,
+            openReviewedClassStaff: school.canInspectReviewedClassStaff
+                ? () => setState(() => _showReviewedClassStaff = true)
+                : null,
             openClosureDraft: school.canDraftClassClosure
                 ? () => setState(() {
                     _classClosureDraft = runtime.directory
@@ -2327,7 +2345,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           school.canReadRosters ||
           school.canReadStaffClassAgenda ||
           school.canDraftClassClosure ||
-          school.canReadManagedClassConferenceSchedule;
+          school.canReadManagedClassConferenceSchedule ||
+          school.canInspectReviewedClassStaff;
       return _AcademicTerminologyView(
         key: ValueKey(('academic-terms-classes', school.id, year.id)),
         school: school,

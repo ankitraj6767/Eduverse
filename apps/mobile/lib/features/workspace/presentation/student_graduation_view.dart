@@ -20,7 +20,8 @@ class _KnownStudentGraduationView extends StatefulWidget {
 class _KnownStudentGraduationViewState
     extends State<_KnownStudentGraduationView> {
   final _cancel = CancelToken();
-  late final Future<(StudentGraduationRecord?, Object?)> _projection;
+  late Future<(StudentGraduationRecord?, Object?)> _projection;
+  StudentGraduationRecord? _releaseRecord;
   PrivateGraduationCancelReview? _cancelReview;
   PrivateGraduationCancellation? _cancelOutcome;
   bool _cancelWorking = false, _cancelUnavailable = false;
@@ -127,6 +128,10 @@ class _KnownStudentGraduationViewState
   @override
   void initState() {
     super.initState();
+    _loadProjection();
+  }
+
+  void _loadProjection() {
     _projection =
         Future<StudentGraduationRecord?>.sync(
           () => widget.runtime.directory.graduationForKnownStudent(
@@ -175,6 +180,15 @@ class _KnownStudentGraduationViewState
           },
         );
       }
+      if (_releaseRecord case final selected?) {
+        return _PrivateGraduationReleaseView(
+          school: widget.school, runtime: widget.runtime, student: widget.student,
+          record: selected, close: () => setState(() {
+            _releaseRecord = null;
+            _loadProjection();
+          }),
+        );
+      }
       if (_cancelWorking || _cancelUnavailable || _cancelReview != null) {
         return _cancellationPane(context);
       }
@@ -182,14 +196,12 @@ class _KnownStudentGraduationViewState
           record != null &&
           !record.released &&
           widget.school.canReviewPrivateGraduationCancellation;
+      final mayRelease = record != null && !record.released &&
+          widget.school.canReviewPrivateGraduationRelease;
       final released = record?.releasedOn;
       final format = MaterialLocalizations.of(context).formatFullDate;
       return _List(
-        count: record == null
-            ? 3
-            : mayReview
-            ? 8
-            : 7,
+        count: record == null ? 3 : 7 + (mayReview ? 1 : 0) + (mayRelease ? 1 : 0),
         item: (_, index) => switch (index) {
           0 => _Heading('Graduation record', widget.school.displayName),
           1 => const Text(
@@ -212,9 +224,13 @@ class _KnownStudentGraduationViewState
                 : 'Recorded class: ${record.classLabel} · Section ${record.section}',
           ),
           5 => Text('Drafted on: ${format(record!.draftedOn)} (school date)'),
-          7 => OutlinedButton(
-            onPressed: () => _reviewCancellation(record!),
+          7 when mayReview => OutlinedButton(
+            onPressed: () => _reviewCancellation(record),
             child: const Text('Review cancellation of this draft'),
+          ),
+          7 || 8 => OutlinedButton(
+            onPressed: () => setState(() => _releaseRecord = record),
+            child: const Text('Review independent release of this draft'),
           ),
           _ =>
             released == null

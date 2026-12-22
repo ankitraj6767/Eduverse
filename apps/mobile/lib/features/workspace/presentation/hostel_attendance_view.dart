@@ -24,6 +24,8 @@ class _StaffHostelAttendanceViewState
   StaffHostelBuilding? _building;
   StaffHostelRoom? _room;
   DateTime? _chosen;
+  StaffHostelAttendancePage? _markPage;
+  StaffHostelAttendanceEntry? _markEntry;
 
   @override
   void initState() {
@@ -35,6 +37,10 @@ class _StaffHostelAttendanceViewState
   }
 
   bool _back() {
+    if (_markPage != null) {
+      setState(() { _markPage = null; _markEntry = null; });
+      return true;
+    }
     if (_screen == _StaffHostelScreen.buildings ||
         (_screen == _StaffHostelScreen.room &&
             widget.verifiedInventoryRoom != null)) {
@@ -62,7 +68,12 @@ class _StaffHostelAttendanceViewState
   }
 
   @override
-  Widget build(BuildContext context) => KeyedSubtree(
+  Widget build(BuildContext context) => _markPage != null
+      ? _ReviewedHostelMarkView(
+          school: widget.school, runtime: widget.runtime,
+          page: _markPage!, entry: _markEntry!, close: _back,
+        )
+      : KeyedSubtree(
     // Disposes the current data, page and request even when two sibling
     // stages happen to use an identical pager type.
     key: ValueKey(_screen),
@@ -317,6 +328,13 @@ class _StaffHostelAttendanceViewState
               child: ListTile(
                 title: Text('Bed ${row.bedCode}'),
                 subtitle: Text(row.status.label),
+                trailing: today && widget.school.canReviewHostelMark &&
+                    row.status == StaffHostelRollCallStatus.unmarked
+                    ? const Icon(Icons.chevron_right) : null,
+                onTap: today && widget.school.canReviewHostelMark &&
+                    row.status == StaffHostelRollCallStatus.unmarked
+                    ? () => setState(() { _markPage = data; _markEntry = row; })
+                    : null,
               ),
             );
           },

@@ -18,6 +18,7 @@ class _ClassTools extends StatelessWidget {
     this.openCorrectionReview,
     this.openConferenceSchedule,
     this.openClassActivity,
+    this.openReviewedClassStaff,
     this.sectionLabel = 'Section',
     this.attendanceDeniedMessage = 'Access not assigned to your account.',
   });
@@ -36,6 +37,7 @@ class _ClassTools extends StatelessWidget {
   final VoidCallback? openCorrectionReview;
   final VoidCallback? openConferenceSchedule;
   final VoidCallback? openClassActivity;
+  final VoidCallback? openReviewedClassStaff;
   final String sectionLabel;
 
   int get _announcementPosition =>
@@ -61,7 +63,8 @@ class _ClassTools extends StatelessWidget {
     count:
         _conferencePosition +
         (openConferenceSchedule == null ? 0 : 1) +
-        (openClassActivity == null ? 0 : 1),
+        (openClassActivity == null ? 0 : 1) +
+        (openReviewedClassStaff == null ? 0 : 1),
     item: (_, i) => switch (i) {
       0 => _Heading(title, '$sectionLabel: $section'),
       1 => _option(
@@ -166,6 +169,21 @@ class _ClassTools extends StatelessWidget {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: openClassActivity,
+          ),
+        ),
+      _
+          when openReviewedClassStaff != null &&
+              i ==
+                  _conferencePosition +
+                      (openConferenceSchedule == null ? 0 : 1) +
+                      (openClassActivity == null ? 0 : 1) =>
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.admin_panel_settings_outlined),
+            title: const Text('Review class staff assignment'),
+            subtitle: const Text('Inspect one known member for this class.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: openReviewedClassStaff,
           ),
         ),
       _ => Card(
