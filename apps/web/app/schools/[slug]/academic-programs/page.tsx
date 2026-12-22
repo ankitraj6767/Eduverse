@@ -22,7 +22,7 @@ export default async function AcademicProgramsPage({params,searchParams}:{
   const {canSwitch,englishOverride,copy} = publicHomepageLanguage(brand.locale,(await searchParams).language);
   const home = '/schools/' + slug.data + (englishOverride ? '?language=en' : '');
   const authoredLang = canSwitch ? '' : undefined;
-  return <main id="content" className="page-shell" lang={copy.lang} style={schoolBrandStyle(brand.brandColor)}>
+  return <main id="content" tabIndex={-1} className="page-shell" lang={copy.lang} style={schoolBrandStyle(brand.brandColor)}>
     <p><a href={home}>{copy.backHome}</a></p>
     <p className="eyebrow">{copy.programs}</p>
     <p lang={authoredLang}>{brand.displayName}</p>

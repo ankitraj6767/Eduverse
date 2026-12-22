@@ -77,3 +77,28 @@ test('unavailable or unverified programs never supply navigation or stale conten
     await expect(page.getByRole('heading',{name:'Sky Learning',exact:true})).toBeVisible();
   } finally { await set('published'); }
 });
+
+test('catalogue and programs skip links move keyboard focus to content', async ({page,request}) => {
+  test.setTimeout(150_000);
+  const set = () => request.post(fixture,{data:{mode:'published',reset:true}});
+  expect((await set()).ok()).toBe(true);
+  try {
+    await page.setViewportSize({width:320,height:780});
+    for (const [url,heading] of [
+      [hindi+'/admission-forms?language=en','Published admission forms'],
+      [path(hindi)+'?language=en','River Learning'],
+    ]) {
+      expect((await page.goto(url))?.status()).toBe(200);
+      await expect(page.getByRole('heading',{level:1})).toHaveText(heading);
+      const main = page.getByRole('main');
+      await expect(main).toHaveAttribute('id','content');
+      await expect(main).toHaveAttribute('tabindex','-1');
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('link',{name:'Skip to content',exact:true})).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(main).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(main.getByRole('link',{name:'Back to school home',exact:true})).toBeFocused();
+    }
+  } finally { await set(); }
+});
