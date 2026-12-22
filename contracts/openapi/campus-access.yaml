@@ -119,6 +119,26 @@ paths:
         '403': {$ref: '#/components/responses/Denied'}
         '404': {$ref: '#/components/responses/Absent'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/schools/{school}/campuses/{campus}/access-grants/{grant}:
+    parameters:
+      - {$ref: '#/components/parameters/School'}
+      - {$ref: '#/components/parameters/Campus'}
+      - {in: path, name: grant, required: true, schema: {$ref: '#/components/schemas/Uuid'}}
+    get:
+      operationId: readExactCampusCatalogueGrantReceipt
+      description: >-
+        Requires current campus_access.grants.manage and both school opt-ins.
+        Reads only the recorded revocation flag for a known exact grant in the
+        selected school and campus, including retired campuses or ineligible
+        targets. Does not identify the target, prove the grant belongs to a
+        particular reviewed intent, establish current effective access, issue,
+        revoke, or discover other grants. No writes or success audit.
+      responses:
+        '200': {$ref: '#/components/responses/Receipt'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Denied'}
+        '404': {$ref: '#/components/responses/Absent'}
   /api/v1/schools/{school}/campuses/{campus}/access-grants/{grant}/revocation:
     parameters:
       - {$ref: '#/components/parameters/School'}

@@ -140,7 +140,7 @@ class SchoolService {
         require(subject, school, "students.create");
         scope(school);
         UUID id = UUID.randomUUID();
-        String name = body.displayName().strip();
+        String name = studentDisplayName(body.displayName());
         db.sql("""
             insert into student(school_id,id,student_number,display_name) values(:school,:id,:number,:name)
             """).param("school",school).param("id",id).param("number",body.studentNumber()).param("name",name).update();
@@ -194,10 +194,18 @@ class SchoolService {
     }
 
     static String schoolDisplayName(String value) {
+        return checkedDisplayName(value,"Invalid school display name");
+    }
+
+    static String studentDisplayName(String value) {
+        return checkedDisplayName(value,"Invalid student display name");
+    }
+
+    private static String checkedDisplayName(String value,String message) {
         String name=value.strip();
         // PostgreSQL text rejects NUL; JDBC replaces malformed UTF-16 before storing it.
         if(name.codePoints().anyMatch(codePoint->codePoint==0||Character.getType(codePoint)==Character.SURROGATE))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid school display name");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,message);
         return name;
     }
 

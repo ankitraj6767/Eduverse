@@ -282,12 +282,86 @@ class CampusAccessTest {
         assertThat(audit(A,op,"campus.access.granted")).isEqualTo(1);
     }
 
+    @Test void exactManagerReceiptPreservesRecordedFlagAndNeverDiscoversOrMutatesGrants()throws Exception{
+        var campus=id(40);var peer=id(41);var op=id(42);
+        String target="campus-access-fixture-receipt-target",manager="campus-access-fixture-receipt-manager";
+        campus(A,campus,"Synthetic receipt campus");campus(A,peer,"Synthetic receipt peer");
+        campus(B,campus,"Synthetic same UUID foreign campus");
+        write("insert into school_membership(school_id,subject) values ('%s','%s'),('%s','%s');"
+            .formatted(A,target,A,manager)+"insert into membership_role values ('%s','%s','%s'),('%s','%s','%s')"
+            .formatted(A,target,ROLE_READ,A,manager,ROLE_MANAGE),A);
+        mvc.perform(get(grant(A,campus,op))).andExpect(status().isUnauthorized());
+        req(get(grant(A,campus,op)),manager).andExpect(status().isNotFound());
+        assertThat(appCount(A,op)).isZero();
+        assertThat(audit(A,op,"campus.access.granted")).isZero();
+        receipt(req(post(grants(A,campus)),ADMIN,reviewed(A,campus,target,op)).andExpect(status().isCreated()),op,false);
+        receipt(req(get(grant(A,campus,op)),manager).andExpect(status().isOk()),op,false);
+        req(get(grant(A,campus,op)),target).andExpect(status().isForbidden());
+        req(get(grant(A,peer,op)),manager).andExpect(status().isNotFound());
+        req(get(grant(B,campus,op)),ADMIN).andExpect(status().isNotFound());
+        req(get(grant(A,campus,id(43))),manager).andExpect(status().isNotFound());
+        req(get(grants(A,campus)+"/1-1-1-1-1"),manager).andExpect(status().isBadRequest());
+        req(get(grants(A,campus)),manager).andExpect(status().isMethodNotAllowed());
+        assertThat(audit(A,op,"campus.access.granted")).isEqualTo(1);
+        assertThat(audit(A,op,"campus.access.revoked")).isZero();
+
+        write(activity(A,target,false),A);
+        req(get(assigned(A,campus)),target).andExpect(status().isForbidden());
+        receipt(req(get(grant(A,campus,op)),manager).andExpect(status().isOk()),op,false);
+        req(put(detail(A,campus)+"/retirement"),ADMIN,"{\"expectedRevision\":0}").andExpect(status().isOk());
+        receipt(req(get(grant(A,campus,op)),manager).andExpect(status().isOk()),op,false);
+
+        // Authority may disappear after the first check but before the campus
+        // lock wait ends. Only the fresh exact observation can be disclosed.
+        try(var pool=Executors.newSingleThreadExecutor();var blocker=fixture()){
+            beginScope(blocker,A);
+            int pid=pid(blocker);
+            try(var p=blocker.prepareStatement("select id from school_campus where school_id=? and id=? for update")){
+                p.setObject(1,A);p.setObject(2,campus);p.executeQuery().close();
+            }
+            var pending=pool.submit(()->req(get(grant(A,campus,op)),manager).andReturn().getResponse());
+            try{
+                awaitLock(pid,"%school_campus%for share%");
+                write("delete from membership_role where school_id='%s' and subject='%s' and role_id='%s'"
+                    .formatted(A,manager,ROLE_MANAGE),A);
+            }finally{blocker.rollback();}
+            var denied=pending.get(10,TimeUnit.SECONDS);
+            assertThat(denied.getStatus()).isEqualTo(403);
+            var problem=json.readTree(denied.getContentAsByteArray());
+            assertThat(problem.isObject()).isTrue();
+            // ProblemDetail instance may echo the exact request path, whose grant
+            // ID was already supplied by this caller. It must disclose no receipt.
+            assertThat(problem.path("instance").asText()).isEqualTo(grant(A,campus,op));
+            assertThat(problem.has("id")).isFalse();
+            assertThat(problem.has("revoked")).isFalse();
+            assertThat(problem.has("subject")).isFalse();
+            var withoutInstance=((com.fasterxml.jackson.databind.node.ObjectNode)problem).deepCopy();
+            withoutInstance.remove("instance");
+            assertThat(withoutInstance.toString()).doesNotContain(target,op.toString());
+        }
+        req(get(grant(A,campus,op)),manager).andExpect(status().isForbidden());
+        assertThat(audit(A,op,"campus.access.revoked")).isZero();
+        receipt(req(put(revoke(A,campus,op)),ADMIN).andExpect(status().isOk()),op,true);
+        receipt(req(get(grant(A,campus,op)),ADMIN).andExpect(status().isOk()),op,true);
+        receipt(req(get(grant(A,campus,op)),ADMIN).andExpect(status().isOk()),op,true);
+        try{
+            module(A,"campus_access",false);
+            req(get(grant(A,campus,op)),ADMIN).andExpect(status().isForbidden());
+        }finally{module(A,"campus_access",true);}
+        assertThat(appCount(A,op)).isEqualTo(1);
+        assertThat(appCount(B,op)).isZero();
+        assertThat(audit(A,op,"campus.access.granted")).isEqualTo(1);
+        assertThat(audit(A,op,"campus.access.revoked")).isEqualTo(1);
+        assertThat(number(fixture(),A,"select count(*) from audit_event where school_id=? and resource_id=?",A,op)).isEqualTo(2);
+    }
+
     private static UUID id(int n){return UUID.fromString("d114c05a-072e-4af5-a340-%012d".formatted(n));}
     private static String root(UUID school){return "/api/v1/schools/"+school;}
     private static String assigned(UUID school,UUID campus){return root(school)+"/my-campus-access/"+campus;}
     private static String detail(UUID school,UUID campus){return root(school)+"/campuses/"+campus;}
     private static String grants(UUID school,UUID campus){return detail(school,campus)+"/access-grants";}
-    private static String revoke(UUID school,UUID campus,UUID grant){return grants(school,campus)+"/"+grant+"/revocation";}
+    private static String grant(UUID school,UUID campus,UUID grant){return grants(school,campus)+"/"+grant;}
+    private static String revoke(UUID school,UUID campus,UUID grant){return grant(school,campus,grant)+"/revocation";}
     private static String review(UUID school,UUID campus){return detail(school,campus)+"/access-grant-review";}
     private static String intent(String subject,UUID op){return "{\"subject\":\""+subject+"\",\"operationId\":\""+op+"\"}";}
     private static String issue(String subject,UUID op){return issue(subject,op,"0".repeat(64));}

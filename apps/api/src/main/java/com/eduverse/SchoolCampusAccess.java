@@ -51,6 +51,12 @@ class SchoolCampusAccess {
         return result(reviewed.created()?HttpStatus.CREATED:HttpStatus.OK,reviewed.receipt());
     }
 
+    @GetMapping(GRANTS+"/{grant}")
+    ResponseEntity<CampusAccessReceipt> receipt(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
+        @PathVariable String campus,@PathVariable String grant){
+        return result(HttpStatus.OK,service.receipt(SchoolDirectory.subject(jwt),id(school),id(campus),id(grant)));
+    }
+
     @PutMapping(GRANTS+"/{grant}/revocation")
     ResponseEntity<CampusAccessReceipt> revoke(@AuthenticationPrincipal Jwt jwt,@PathVariable String school,
         @PathVariable String campus,@PathVariable String grant,@RequestBody(required=false) byte[] payload){
@@ -79,6 +85,7 @@ record CampusAccessDecision(CampusAccessReceipt receipt,boolean created){}
 record StoredCampusAccessGrant(String subject,UUID membershipGeneration,boolean revoked){}
 record CampusAccessReview(String reviewFingerprint){}
 record CampusGrantJointAuthority(boolean manager,UUID membershipGeneration){}
+record CampusGrantReceiptObservation(boolean manager,UUID grantId,boolean revoked){}
 
 @JsonDeserialize(using=CampusAccessIntent.Input.class)
 record CampusAccessIntent(String subject,UUID operationId){
@@ -242,6 +249,24 @@ class SchoolCampusAccessService {
     private static void requireReviewed(CampusAccessIssue input,UUID school,UUID campus,UUID generation){
         byte[] expected=CampusGrantInput.fingerprint(school,campus,input.subject(),input.operationId(),generation);
         if(!MessageDigest.isEqual(expected,HexFormat.of().parseHex(input.reviewFingerprint())))throw conflict();
+    }
+
+    @Transactional
+    CampusAccessReceipt receipt(String actor,UUID school,UUID campus,UUID grant){
+        start(actor,school,MANAGE);
+        // Issue and revocation hold the exclusive campus lock. This exact read
+        // joins current authority and the recorded flag after the shared wait.
+        var state=lockCampus(school,campus,false);
+        var observed=db.sql("with reviewer as ("+CURRENT_MANAGER+") "+"""
+            select exists(select 1 from reviewer) as manager,g.id as grant_id,g.revoked_at is not null as revoked
+            from (select 1) basis
+            left join school_campus_access_grant g on g.school_id=:school and g.campus_id=:campus and g.id=:grant
+            """).param("school",school).param("actor",actor).param("manage",MANAGE)
+            .param("campus",campus).param("grant",grant).query(CampusGrantReceiptObservation.class).single();
+        if(!observed.manager())throw denied();
+        state.orElseThrow(SchoolCampusAccessService::absent);
+        if(observed.grantId()==null)throw absent();
+        return new CampusAccessReceipt(observed.grantId(),observed.revoked());
     }
 
     @Transactional

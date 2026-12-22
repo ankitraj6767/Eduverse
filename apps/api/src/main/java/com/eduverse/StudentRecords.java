@@ -80,7 +80,7 @@ class StudentRecordService {
             update student set display_name=:name,revision=revision+1
             where school_id=:school and id=:student and revision=:expected
             returning id,student_number,display_name,revision
-            """).param("school",school).param("student",student).param("name",body.displayName().strip())
+            """).param("school",school).param("student",student).param("name",SchoolService.studentDisplayName(body.displayName()))
             .param("expected",body.expectedRevision()).query(StudentRecord.class).optional();
         if (result.isEmpty()) {
             find(school,student);

@@ -676,15 +676,31 @@ class SchoolDirectoryTest {
     void studentNameEditsAreScopedAndRejectStaleVersions() throws Exception {
         var editor=jwt().jwt(j->j.subject("academics-manager"));
         String base="/api/v1/schools/"+B+"/students";
+        String[] invalidNames={"\\u0000","\\ud800","\\udc00"};
+        String original="Synthetic Original नमस्ते "+Character.toString(0x20000);
+        String revised="Synthetic Revised नमस्ते "+Character.toString(0x20001);
+        try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+            System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+            var p=c.prepareStatement("select count(*) from audit_event where school_id=? and actor_subject='academics-manager' and action='student.created'")) {
+            p.setObject(1,B);
+            long before;
+            try(var rows=p.executeQuery()){rows.next();before=rows.getLong(1);}
+            for(String invalid:invalidNames)
+                mvc.perform(post(base).with(editor).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"studentNumber\":\"DEMO-REVISION\",\"displayName\":\"Synthetic "+invalid+"\"}"))
+                    .andExpect(status().isBadRequest());
+            try(var rows=p.executeQuery()){rows.next();assertThat(rows.getLong(1)).isEqualTo(before);}
+        }
         String id=id(mvc.perform(post(base).with(editor).contentType(MediaType.APPLICATION_JSON).content("""
-            {"studentNumber":"DEMO-REVISION","displayName":"Synthetic Original"}
-            """)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+            {"studentNumber":"DEMO-REVISION","displayName":"Synthetic Original नमस्ते \\ud840\\udc00"}
+            """)).andExpect(status().isCreated()).andExpect(jsonPath("$.displayName").value(original))
+            .andReturn().getResponse().getContentAsString());
         String url=base+"/"+id;
         var change="""
-            {"displayName":"Synthetic Revised","expectedRevision":0}
+            {"displayName":"Synthetic Revised नमस्ते \\ud840\\udc01","expectedRevision":0}
             """;
         mvc.perform(get(url).with(editor)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.displayName").value("Synthetic Original"))
+            .andExpect(jsonPath("$.displayName").value(original))
             .andExpect(jsonPath("$.revision").value(0));
         mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(change))
             .andExpect(status().isForbidden());
@@ -694,6 +710,18 @@ class SchoolDirectoryTest {
             s.execute("insert into role_permission values ('"+B+"','"+MANAGER+"','students.update')");
         }
         try {
+            for(String invalid:invalidNames)
+                mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"displayName\":\"Synthetic "+invalid+"\",\"expectedRevision\":0}"))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(get(url).with(editor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value(original)).andExpect(jsonPath("$.revision").value(0));
+            try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
+                System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));
+                var p=c.prepareStatement("select count(*) from audit_event where school_id=? and resource_id=? and action='student.record.revised'")) {
+                p.setObject(1,B);p.setObject(2,UUID.fromString(id));
+                try(var rows=p.executeQuery()){rows.next();assertThat(rows.getLong(1)).isZero();}
+            }
             mvc.perform(put(url).with(editor).contentType(MediaType.APPLICATION_JSON).content(change))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
                 .andExpect(jsonPath("$.studentNumber").value("DEMO-REVISION"));
@@ -705,7 +733,7 @@ class SchoolDirectoryTest {
                 .contentType(MediaType.APPLICATION_JSON).content(change)).andExpect(status().isNotFound());
             assertThat(app.update("update student set display_name='Invalid' where id=?",UUID.fromString(id))).isZero();
             mvc.perform(get(url).with(editor)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.displayName").value("Synthetic Revised"));
+                .andExpect(jsonPath("$.displayName").value(revised)).andExpect(jsonPath("$.revision").value(1));
         } finally {
             try(var c=DriverManager.getConnection(System.getenv("EDU_DB_URL"),
                 System.getenv("EDU_MIGRATION_USER"),System.getenv("EDU_MIGRATION_PASSWORD"));

@@ -45,6 +45,7 @@ class TransportSupervisors {
 }
 record GrantTransportSupervisor(@NotBlank @Size(max=255) String subject) {}
 record TransportSupervisorGrant(UUID id,String subject,boolean active) {}
+record TransportGrantIssueAuthority(boolean manager,boolean target) {}
 
 @Service
 class TransportSupervisorService {
@@ -53,6 +54,20 @@ class TransportSupervisorService {
     private static final String SELECT="""
         select id,subject,revoked_at is null as active from transport_supervisor_grant
         where school_id=:school and route_id=:route
+        """;
+    private static final String ISSUE_AUTHORITY="""
+            with effective as (
+                select m.subject,p.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission p on p.school_id=mr.school_id and p.role_id=mr.role_id
+                where m.school_id=:school and m.active
+                  and m.subject in (:actor,:target) and p.permission in (:manage,:assigned)
+                  and not exists (
+                      select 1 from school_module_catalog module
+                      left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                      where module.module_key=split_part(p.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
         """;
     private final JdbcClient db;
     private final SchoolService schools;
@@ -71,14 +86,21 @@ class TransportSupervisorService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if(!access(actor,school,route,true).equals("PUBLISHED")) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(subject.equals(actor)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        if(!schools.hasPermission(subject,school,SCOPED)) throw notFound();
+        requireGrantAuthority(actor,school,subject);
         UUID id=UUID.randomUUID();
-        var when=db.sql("""
+        var inserted=grantProof(actor,school,subject,"""
             insert into transport_supervisor_grant(school_id,route_id,subject,id,created_at)
-            values(:school,:route,:subject,:id,clock_timestamp())
+            select :school,:route,:target,:id,clock_timestamp()
+            where exists(select 1 from effective where subject=:actor and permission=:manage)
+              and exists(select 1 from effective where subject=:target and permission=:assigned)
             on conflict do nothing returning created_at
-            """).param("school",school).param("route",route).param("subject",subject).param("id",id)
-            .query(OffsetDateTime.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
+            """).param("route",route).param("id",id)
+            .query(OffsetDateTime.class).optional();
+        // The membership FK can wait despite the held exact route lock.
+        // An earlier manager/target check cannot authorize the resulting grant
+        // after that wait. Both permissions must hold in one fresh observation.
+        requireGrantAuthority(actor,school,subject);
+        var when=inserted.orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
         audit(actor,school,route,id,"transport.supervisor.granted",when);
         return find(school,route,id);
     }
@@ -92,6 +114,19 @@ class TransportSupervisorService {
         changed.ifPresent(when->audit(actor,school,route,id,"transport.supervisor.revoked",when));
         return find(school,route,id);
     }
+    private JdbcClient.StatementSpec grantProof(String actor,UUID school,String subject,String query) {
+        return db.sql(ISSUE_AUTHORITY+query).param("school",school).param("actor",actor).param("target",subject)
+            .param("manage",MANAGE).param("assigned",SCOPED);
+    }
+    private void requireGrantAuthority(String actor,UUID school,String subject) {
+        var authority=grantProof(actor,school,subject,"""
+            select exists(select 1 from effective where subject=:actor and permission=:manage) as manager,
+                   exists(select 1 from effective where subject=:target and permission=:assigned) as target
+            """).query(TransportGrantIssueAuthority.class).single();
+        if(!authority.manager())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!authority.target())throw notFound();
+    }
+
     private String access(String actor,UUID school,UUID route,boolean writing) {
         schools.scope(school);
         SchoolModuleService.lock(db,school,"transport",true);

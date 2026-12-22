@@ -560,6 +560,34 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
       - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
       - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: inspectClassStaffAssignments
+      security: [{bearerAuth: []}]
+      description: Read-only bounded page of active member assignments for one exact class. Requires academics.class-staff.manage, academics.manage, academics.read and schools.roles.manage. Marking is the stored assignment flag, not effective attendance access. Not a revision or mutation authorization.
+      parameters:
+        - {in: query, name: after, schema: {type: string, maxLength: 255}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Ordered by subject; an empty page is not absence of an authorized class
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [subject, canMarkAttendance]
+                  properties:
+                    subject: {type: string, minLength: 1, maxLength: 255}
+                    canMarkAttendance: {type: boolean}
+        '400': {description: Invalid, unknown or duplicate query parameter}
+        '401': {description: Authentication required}
+        '403': {description: Missing required manager and member-discovery permissions}
+        '404': {description: Exact class not found in this school}
     put:
       operationId: assignClassStaff
       security: [{bearerAuth: []}]
@@ -599,6 +627,35 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Missing required permissions}
         '404': {description: Class not found in this school}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/staff/inspection:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: inspectExactClassStaffAssignment
+      security: [{bearerAuth: []}]
+      description: Point-in-time exact known active member assignment, with the same required grants as the manager page. Rechecks authority and scope after the shared assignment lock; this is not a revision, future-write approval or effective attendance authority. A false marking flag for an unassigned member only means no stored marking assignment.
+      parameters:
+        - {in: query, name: subject, required: true, schema: {type: string, minLength: 1, maxLength: 255}}
+      responses:
+        '200':
+          description: Exact current stored assignment or no assignment for the active member
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [assigned, canMarkAttendance]
+                properties:
+                  assigned: {type: boolean}
+                  canMarkAttendance: {type: boolean}
+        '400': {description: Invalid, unknown or duplicate subject parameter}
+        '401': {description: Authentication required}
+        '403': {description: Missing required manager and member-discovery permissions}
+        '404': {description: Exact class or active member not found in this school}
   /api/v1/schools/{school}/my-children:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}

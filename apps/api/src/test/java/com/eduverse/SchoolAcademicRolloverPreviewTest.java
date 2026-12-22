@@ -56,6 +56,7 @@ class SchoolAcademicRolloverPreviewTest {
                 s.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values ('"+school+
                     "','synthetic-rollover-"+(school.equals(CEDAR)?"cedar":"willow")+"','Synthetic school','#123456','Asia/Kolkata','en-IN',false)");
                 grant(s,school,PLANNER,"academic_rollover.preview","academics.manage","students.read");
+                grant(s,school,"rollover-synthetic-second-planner","academic_rollover.preview","academics.manage","students.read");
                 grant(s,school,MANUAL,"academics.manage","students.read");
                 grant(s,school,PREVIEW_ONLY,"academic_rollover.preview");
                 grant(s,school,NO_STUDENTS,"academic_rollover.preview","academics.manage");
@@ -186,12 +187,58 @@ class SchoolAcademicRolloverPreviewTest {
         assertThat(history()).isEqualTo(before);
         assertThat(parse(act(target(get(base),NEXT,TARGET),PLANNER,null).andExpect(status().isOk())).get("snapshot").asText()).isEqualTo(snapshot);
 
+        String reviewPath=base.replace("/rollover-preview","/rollover-review")+"/students/";
+        mvc.perform(target(get(reviewPath+A),NEXT,TARGET)).andExpect(status().isUnauthorized())
+            .andExpect(response->assertThat(response.getResponse().getHeader("Cache-Control")).contains("no-store"));
+        act(target(get(reviewPath+A),NEXT,TARGET),PLANNER+new String(new char[]{(char)0xd800}),null)
+            .andExpect(status().isUnauthorized());
+        for(String role:List.of(MANUAL,PREVIEW_ONLY,NO_STUDENTS))
+            act(target(get(reviewPath+A),NEXT,TARGET),role,null).andExpect(status().isForbidden())
+                .andExpect(response->assertThat(response.getResponse().getHeader("Cache-Control")).contains("no-store"));
+        act(target(get(reviewPath+A).param("actor","forged"),NEXT,TARGET),PLANNER,null).andExpect(status().isBadRequest());
+        act(target(get(reviewPath+A).param("targetYearId",NEXT.toString()),NEXT,TARGET),PLANNER,null).andExpect(status().isBadRequest());
+        act(target(get(reviewPath+OUTSIDE),NEXT,TARGET),PLANNER,null).andExpect(status().isNotFound())
+            .andExpect(response->assertThat(response.getResponse().getHeader("Cache-Control")).contains("no-store"));
+        act(target(get((reviewPath+A).replace(CEDAR.toString(),WILLOW.toString())),NEXT,TARGET),PLANNER,null).andExpect(status().isNotFound());
+        for(UUID blocked:List.of(C,D,E))
+            act(target(get(reviewPath+blocked),NEXT,TARGET),PLANNER,null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.fingerprint").doesNotExist())
+                .andExpect(response->assertThat(response.getResponse().getHeader("Cache-Control")).contains("no-store"));
+        act(target(get(reviewPath+A),LATER,LATER_CLASS),PLANNER,null).andExpect(status().isConflict());
+        var exactA=parse(act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.reason").value("READY_NEW_PLACEMENT"))
+            .andExpect(jsonPath("$.applyAvailable").value(false))
+            .andExpect(jsonPath("$.schoolTimezone").value("Asia/Kolkata"))
+            .andExpect(jsonPath("$.schoolDay").value(today.toString()))
+            .andExpect(jsonPath("$.length()").value(5)));
+        var exactB=parse(act(target(get(reviewPath+B),NEXT,TARGET),PLANNER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.reason").value("READY_EXISTING_TARGET_PLACEMENT"))
+            .andExpect(jsonPath("$.applyAvailable").value(false)));
+        assertThat(exactA.get("fingerprint").asText()).matches("[0-9a-f]{64}");
+        assertThat(exactA.get("fingerprint").asText()).isNotEqualTo(snapshot).isNotEqualTo(exactB.get("fingerprint").asText());
+        assertThat(exactA.toString()).doesNotContain(A.toString(),B.toString(),"studentId","displayName","Synthetic named learner");
+        assertThat(parse(act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isOk()))).isEqualTo(exactA);
+        var secondActor=parse(act(target(get(reviewPath+A),NEXT,TARGET),"rollover-synthetic-second-planner",null)
+            .andExpect(status().isOk()));
+        assertThat(secondActor.get("fingerprint").asText()).isNotEqualTo(exactA.get("fingerprint").asText());
+        execute("update school set timezone='Asia/Colombo',brand_revision=brand_revision+1 where id='"+CEDAR+"'");
+        var changedZone=parse(act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isOk())
+            .andExpect(jsonPath("$.schoolTimezone").value("Asia/Colombo")));
+        assertThat(changedZone.get("fingerprint").asText()).isNotEqualTo(exactA.get("fingerprint").asText());
+        execute("update school set timezone='Asia/Kolkata',brand_revision=brand_revision+1 where id='"+CEDAR+"'");
+        assertThat(parse(act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isOk()))
+            .get("fingerprint").asText()).isNotEqualTo(exactA.get("fingerprint").asText());
+        assertThat(history()).isEqualTo(before);
+
         act(put(manual(C)),MANUAL,promotion(NEXT,TARGET)).andExpect(status().isConflict());
         act(put(manual(A)),MANUAL,promotion(NEXT,TARGET)).andExpect(status().isOk());
         act(put(manual(B)),MANUAL,promotion(NEXT,TARGET)).andExpect(status().isOk());
         act(target(get(base+"/students/"+A).param("expectedSnapshot",snapshot),NEXT,TARGET),PLANNER,null).andExpect(status().isConflict());
         exact(base,A,NEXT,TARGET,null,"ALREADY_PROMOTED",true);
         exact(base,B,NEXT,TARGET,null,"ALREADY_PROMOTED",true);
+        act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isConflict());
+        act(target(get(reviewPath+B),NEXT,TARGET),PLANNER,null).andExpect(status().isConflict());
         try(var c=db();var s=c.createStatement()){
             offering(s,CEDAR,NEW_EARLIEST,"New most immediate year",today.plusDays(1),today.plusDays(190),EARLIEST_CLASS,"Earlier target");
         }
@@ -204,6 +251,7 @@ class SchoolAcademicRolloverPreviewTest {
         execute("update school_membership set active=false where school_id='"+CEDAR+"' and subject='"+PLANNER+"'");
         act(target(get(base),NEXT,TARGET),PLANNER,null).andExpect(status().isForbidden());
         act(get(CAP),PLANNER,null).andExpect(status().isForbidden());
+        act(target(get(reviewPath+A),NEXT,TARGET),PLANNER,null).andExpect(status().isForbidden());
     }
 
     private void exact(String path,UUID student,UUID targetYear,UUID clazz,String expected,String reason,boolean eligible)throws Exception {

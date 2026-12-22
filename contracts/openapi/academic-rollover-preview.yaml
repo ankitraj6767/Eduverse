@@ -83,6 +83,45 @@ paths:
           $ref: '#/components/responses/Error409'
         '422':
           $ref: '#/components/responses/Error422'
+  /api/v1/schools/{school}/academic-years/{source}/classes/{sourceClass}/rollover-review/students/{student}:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/source'
+    - $ref: '#/components/parameters/sourceClass'
+    - $ref: '#/components/parameters/student'
+    get:
+      operationId: readExactSingleLearnerRolloverReview
+      summary: Read a ready learner's exact single-learner review fingerprint
+      description: Requires the existing preview module and all three preview grants. The actor is always derived from
+        the authenticated request. Requires exactly one target year and class query parameter and no other query
+        fields. Verifies membership in the exact source placement and current earliest next-year rule. An existing
+        exact target placement is ready, but any prior promotion or incompatible target placement is not. Does not
+        scan a cohort, disclose learner identifiers or labels, authorize apply, reserve a placement, or mutate records.
+        Every later apply would have to reprove the exact actor, scope, current grants, school time, placement and
+        catalogue under transaction locks. There is no apply endpoint.
+      parameters:
+      - $ref: '#/components/parameters/targetYearId'
+      - $ref: '#/components/parameters/targetClassId'
+      responses:
+        '200':
+          description: Private no-store observation for one exact ready learner; apply remains unavailable.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadOnlyReview'
+        '400':
+          description: Invalid, duplicate or unexpected request fields.
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Exact learner is not ready for reviewed apply; no proof or mutation.
   /api/v1/schools/{school}/academic-rollover/capabilities:
     parameters:
     - $ref: '#/components/parameters/school'
@@ -192,6 +231,28 @@ components:
     Error422:
       description: The exact cohort exceeds 1,000 learners; no partial result or exception rows are returned.
   schemas:
+    ReadOnlyReview:
+      type: object
+      additionalProperties: false
+      required: [fingerprint, schoolDay, schoolTimezone, reason, applyAvailable]
+      properties:
+        fingerprint:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Exact actor-bound freshness fingerprint, not an authentication token or reservation.
+        schoolDay:
+          type: string
+          format: date
+        schoolTimezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        reason:
+          type: string
+          enum: [READY_NEW_PLACEMENT, READY_EXISTING_TARGET_PLACEMENT]
+        applyAvailable:
+          type: boolean
+          const: false
     Capability:
       type: object
       required:
