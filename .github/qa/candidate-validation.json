@@ -1,15 +1,21 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "5b4c91cb67285aae86bd792d16a314608f6060f1",
-  "candidate": "9e913ed2923e9fe82f7ddab5fd7f107054bbfb5f",
-  "tree": "c36b07e28d5daa84fa3e073a421acae63cf90fdd",
+  "base": "fac705c895d4eb0c473de5fc3b9c15dca17e4f58",
+  "candidate": "9ca72cb9d6712d03d340ae514b24e36c06fea738",
+  "tree": "4005360761d60936d7f7a0fd36de1734b18ef697",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/staff_helpdesk_claim.dart",
-    "apps/mobile/lib/features/workspace/data/staff_recorded_marks.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_helpdesk_claim_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_recorded_marks_view.dart",
-    "apps/mobile/test/staff_helpdesk_claim_test.dart",
-    "apps/mobile/test/staff_recorded_marks_test.dart"
+    "apps/mobile/lib/features/workspace/data/private_academic_programs_draft.dart",
+    "apps/mobile/lib/features/workspace/data/subject_group_order.dart",
+    "apps/mobile/lib/features/workspace/data/subject_groups.dart",
+    "apps/mobile/lib/features/workspace/data/workspace_quick_link_configuration.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/private_academic_programs_draft_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/subject_groups_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_quick_link_configuration_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/private_academic_programs_draft_test.dart",
+    "apps/mobile/test/subject_groups_test.dart",
+    "apps/mobile/test/workspace_quick_link_configuration_test.dart"
   ]
 }
