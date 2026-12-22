@@ -88,3 +88,48 @@ Source anchors: current Android Gradle `128f5bc5`, profile/release manifest over
 `4ab0b6d7`, iOS project `48d5c0bf`, debug plist `7384ff04`, normal plist
 `a7733cad`, Android capture `65869628`, iOS scene cover `18953866` and
 Dart debug-mode configuration entry `9ffbc484` (Git blob prefixes).
+
+
+## Offline proposed release callback inputs
+
+The helper below accepts a deliberately narrow dedicated HTTPS callback-host
+shape. It does not enable the release workspace, inspect packages, contact an
+identity provider, publish association files or verify signing, TLS, DNS
+ownership, live OIDC behavior, operating-system association or any device.
+Keep private release sign-in disabled until those gates pass.
+
+Collect the two approved public association **bodies**, plus a redacted
+projection of an independently reviewed separate release OIDC public client,
+into local files outside the checkout. Do not pass a raw realm export or any
+secret/token. Record independently where each public file came from; the
+helper cannot verify its origin or whether it was served at the expected path.
+Use a separately verified release certificate SHA-256 fingerprint, iOS
+application identifier prefix, exact owned callback URL and reviewed
+non-debug client identifier as expected inputs. The validator permits only
+one Android package/certificate statement and one iOS app/path component.
+Multiple certificates, application IDs, paths, additional relations or
+provider settings need separate review rather than broadening this template.
+
+```sh
+python3 -B apps/mobile/qa/release_callback_inputs.py \
+  --callback "$reviewed_callback_url" \
+  --android-fingerprint "$reviewed_release_certificate_sha256" \
+  --ios-application-prefix "$reviewed_application_prefix" \
+  --client-id "$reviewed_release_client_id" \
+  --assetlinks "$reviewed_assetlinks_body" \
+  --aasa "$reviewed_aasa_body" \
+  --oidc-projection "$redacted_reviewed_client_json"
+```
+
+The JSON projection is intentionally exact: client identifier, protocol,
+enabled/public-client/standard-flow/implicit-flow/direct-grant/service-account
+booleans, exact redirect URI list, only the S256 PKCE and post-logout redirect
+attributes, and the API access-token audience mapper's protocol, mapper type
+and config. The source-only synthetic tests in `apps/mobile/qa/test_native_packaging.py`
+contain the accepted shape and rejection cases. A passing check does not
+qualify omitted provider controls. Android's verified installed intent filter
+must independently restrict the path; Digital Asset Links alone does not
+restrict all Android versions to that one path. iOS needs verified signed
+entitlements and actual Universal Link callback handling. Obtain physical
+device proof for login, cancelled/wrong callback, refresh, sign-out and
+revocation before changing the current debug-only policy.

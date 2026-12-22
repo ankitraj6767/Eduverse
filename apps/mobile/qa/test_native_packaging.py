@@ -8,6 +8,8 @@ from pathlib import Path
 import plistlib
 import re
 import unittest
+from release_callback_inputs import (InvalidCallback, check_associations, check_callback,
+                                     check_oidc, read_json)
 from xml.etree import ElementTree
 
 MOBILE = Path(__file__).resolve().parents[1]
@@ -244,6 +246,127 @@ class NativePackagingSourceTest(unittest.TestCase):
                     path.read_text(encoding="utf-8"),
                     r'(?m)^\s*"?INFOPLIST_KEY_NSFaceIDUsageDescription(?:\[[^\]\n]+\])*"?\s*=',
                 )
+
+
+
+class ProposedReleaseCallbackInputTest(unittest.TestCase):
+    """Only synthetic shape fixtures. Production sign-in remains disabled."""
+
+    def setUp(self):
+        self.callback = "https://callback.example.test/oauth2redirect"
+        self.fingerprint = ":".join(["A1"] * 32)
+        self.prefix = "FIXTURE001"
+        self.client_id = "synthetic-mobile-release"
+        self.android = [{
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {
+                "namespace": "android_app",
+                "package_name": "com.eduverse.eduverse_mobile",
+                "sha256_cert_fingerprints": [self.fingerprint],
+            },
+        }]
+        self.ios = {"applinks": {"details": [{
+            "appIDs": [self.prefix + ".com.eduverse.eduverseMobile"],
+            "components": [{"/": "/oauth2redirect"}],
+        }]}}
+        self.client = {
+            "clientId": self.client_id,
+            "protocol": "openid-connect",
+            "enabled": True,
+            "publicClient": True,
+            "standardFlowEnabled": True,
+            "implicitFlowEnabled": False,
+            "directAccessGrantsEnabled": False,
+            "serviceAccountsEnabled": False,
+            "redirectUris": [self.callback],
+            "attributes": {
+                "pkce.code.challenge.method": "S256",
+                "post.logout.redirect.uris": self.callback,
+            },
+            "protocolMappers": [{
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-audience-mapper",
+                "config": {
+                    "included.custom.audience": "eduverse-api",
+                    "access.token.claim": "true",
+                    "id.token.claim": "false",
+                },
+            }],
+        }
+
+    def test_exact_fixture_shape_is_accepted(self):
+        check_callback(self.callback)
+        check_associations(self.android, self.ios, fingerprint=self.fingerprint, team=self.prefix)
+        check_oidc(self.client, callback=self.callback, client_id=self.client_id)
+
+    def test_callback_rejects_ambiguous_or_broad_addresses(self):
+        for address in (
+            "http://callback.example.test/oauth2redirect",
+            "https://user@callback.example.test/oauth2redirect",
+            "https://callback.example.test:443/oauth2redirect",
+            self.callback + "/", self.callback + "?", self.callback + "#",
+            "https://callback.example.test/*",
+            "https://*.example.test/oauth2redirect",
+            "https://127.0.0.1/oauth2redirect",
+            "https://callback.example.test./oauth2redirect",
+            "https://callback.example.test/%6fauth2redirect",
+        ):
+            with self.subTest(address=address), self.assertRaises(InvalidCallback):
+                check_callback(address)
+
+    def test_associations_reject_wrong_app_certificate_and_wildcard(self):
+        import copy
+        for variant in ("package", "cert", "extra", "ios-app", "ios-path", "ios-extra"):
+            android, ios = copy.deepcopy(self.android), copy.deepcopy(self.ios)
+            if variant == "package":
+                android[0]["target"]["package_name"] = "other.fixture"
+            elif variant == "cert":
+                android[0]["target"]["sha256_cert_fingerprints"].append(":".join(["A2"] * 32))
+            elif variant == "extra":
+                android += copy.deepcopy(android)
+            elif variant == "ios-app":
+                ios["applinks"]["details"][0]["appIDs"] = ["FIXTURE002.com.eduverse.eduverseMobile"]
+            elif variant == "ios-path":
+                ios["applinks"]["details"][0]["components"] = [{"/": "*"}]
+            else:
+                ios["applinks"]["details"][0]["components"].append({"/": "/other"})
+            with self.subTest(variant=variant), self.assertRaises(InvalidCallback):
+                check_associations(android, ios, fingerprint=self.fingerprint, team=self.prefix)
+
+    def test_oidc_rejects_secret_wildcard_and_grant_drift(self):
+        import copy
+        for variant in ("secret", "redirect", "logout", "pkce", "password", "audience", "bool"):
+            client = copy.deepcopy(self.client)
+            if variant == "secret":
+                client["secret"] = "invalid-synthetic"
+            elif variant == "redirect":
+                client["redirectUris"].append("https://callback.example.test/*")
+            elif variant == "logout":
+                client["attributes"]["post.logout.redirect.uris"] = "*"
+            elif variant == "pkce":
+                client["attributes"]["pkce.code.challenge.method"] = "plain"
+            elif variant == "password":
+                client["directAccessGrantsEnabled"] = True
+            elif variant == "audience":
+                client["protocolMappers"][0]["config"]["included.custom.audience"] = "other"
+            else:
+                client["enabled"] = 1
+            with self.subTest(variant=variant), self.assertRaises(InvalidCallback):
+                check_oidc(client, callback=self.callback, client_id=self.client_id)
+        with self.assertRaises(InvalidCallback):
+            check_oidc(self.client, callback=self.callback, client_id="eduverse-mobile")
+
+    def test_redacted_inputs_reject_duplicate_fields_and_nonfinite_numbers(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.json"
+            for raw in ('{"a":1,"a":2}', '{"a":NaN}'):
+                path.write_text(raw, encoding="utf-8")
+                with self.assertRaises(InvalidCallback):
+                    read_json(path)
+            path.write_bytes(b" " * (128 * 1024 + 1))
+            with self.assertRaises(InvalidCallback):
+                read_json(path)
 
 
 if __name__ == "__main__":
