@@ -1,0 +1,66 @@
+openapi: 3.1.0
+info:
+  title: Published homework due-date staff agenda source
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{classId}/agenda/homework:
+    get:
+      operationId: getExactStaffHomeworkAgenda
+      description: >
+        Independent staff agenda source for one exact class academic window,
+        maximum 31 inclusive school-local dates within the academic year.
+        Requires current effective academics.read AND either academics.assignments.read
+        or academics.assignments.manage, the conservative intersection of existing
+        staff agenda and broad Homework read scope. No assigned-only fallback.
+        Only published homework ID, title and due date are included. At most 50
+        entries, ordered by due date and ID; truncated indicates more matching
+        rows. Empty authorized source is distinct from forbidden/unavailable.
+        No learner identities, instructions, marks, submissions, roster,
+        eligibility or participation inference. No publication, mutation, audit
+        or notification. Legacy two-source agenda and Homework are unchanged.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: classId, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: from, required: true, schema: {type: string, format: date}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Exact current published due-date source
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agenda'}
+        '400': {description: Malformed, duplicate, additional or invalid date range}
+        '403': {description: Current exact agenda and homework authority required}
+        '404': {description: Exact class or academic year unavailable}
+        '409': {description: Exact source or date basis changed while reading}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Agenda:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, from, to, timezone, items, truncated]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        timezone: {type: string}
+        truncated: {type: boolean}
+        items:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, dueOn]
+            properties:
+              id: {type: string, format: uuid}
+              title: {type: string, maxLength: 140}
+              dueOn: {type: string, format: date}
