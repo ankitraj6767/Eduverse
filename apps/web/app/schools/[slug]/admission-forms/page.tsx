@@ -1,11 +1,21 @@
+import { Suspense } from 'react';
 import { notFound } from 'next/navigation';
 import { ApiError, schoolBrand } from '../../../../lib/api';
 import { publishedFormPage } from '../../../../lib/applicant-api';
 import { applicantFormKey, applicantSchool } from '../../../../lib/applicant-contracts';
+import { publishedAcademicPrograms } from '../../../../lib/public-academic-programs-api';
 import { publicHomepageLanguage } from '../../../../lib/public-school-language';
 import { SchoolAdmissionLinks } from '../../school-homepage-blocks';
 
 export const dynamic = 'force-dynamic';
+
+async function CatalogueProgramsLink({slug,englishOverride,label}:{
+  slug:string;englishOverride:boolean;label:string;
+}) {
+  if (!await publishedAcademicPrograms(slug)) return null;
+  const href = '/schools/' + slug + '/academic-programs' + (englishOverride ? '?language=en' : '');
+  return <p><a href={href}>{label}</a></p>;
+}
 
 export default async function PublicAdmissionCatalogue({ params, searchParams }: {
   params: Promise<{ slug: string }>;
@@ -40,6 +50,9 @@ export default async function PublicAdmissionCatalogue({ params, searchParams }:
     <p><a href={home + (englishOverride ? '?language=en' : '')}>{copy.backHome}</a></p>
     <h1>{copy.catalogueTitle}</h1>
     <p lang={authoredLang}>{school.displayName}</p>
+    {page !== null && <Suspense fallback={null}>
+      <CatalogueProgramsLink slug={school.slug} englishOverride={englishOverride} label={copy.programs}/>
+    </Suspense>}
     {page === null ? <>
       <p role="status">{copy.catalogueUnverified}</p>
       <p><a href={href(after.data)}>{copy.catalogueRetry}</a></p>

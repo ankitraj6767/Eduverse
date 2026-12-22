@@ -16,6 +16,7 @@ test('a saturated public catalogue reaches the exact later form and retries only
   const trace = async () => (await (await request.get(fixture)).json()) as
     {resource:string;query:string;credential:boolean}[];
   const listQueries = async () => (await trace()).filter(call=>call.resource==='/admission-forms').map(call=>call.query);
+  const programsQueries = async () => (await trace()).filter(call=>call.resource==='/academic-programs').map(call=>call.query);
   const next = page.getByRole('link',{name:'Next page of published forms',exact:true});
   const first = page.getByRole('link',{name:'Fictional public form 1',exact:true});
   const later = page.getByRole('link',{name:'Fictional public form 101',exact:true});
@@ -37,6 +38,7 @@ test('a saturated public catalogue reaches the exact later form and retries only
     await expect(later).toHaveCount(0);
     await expect(next).toHaveAttribute('href',second);
     expect(await listQueries()).toEqual(['',initialQuery]);
+    expect(await programsQueries()).toEqual(['','']);
 
     await next.click();
     await expect(page).toHaveURL(new RegExp(catalogue + '\\?after=form-100$'));
@@ -48,6 +50,7 @@ test('a saturated public catalogue reaches the exact later form and retries only
     await expect(page.getByText('No more published forms.',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Synthetic downstream error text must not be shown.',{exact:true})).toHaveCount(0);
     expect(await listQueries()).toEqual(['',initialQuery,laterQuery]);
+    expect(await programsQueries()).toEqual(['','']);
 
     await configure(false);
     await retry.click();
@@ -56,6 +59,7 @@ test('a saturated public catalogue reaches the exact later form and retries only
     await expect(next).toHaveCount(0);
     await expect(failure).toHaveCount(0);
     expect(await listQueries()).toEqual(['',initialQuery,laterQuery,laterQuery]);
+    expect(await programsQueries()).toEqual(['','','']);
 
     await later.click();
     await expect(page).toHaveURL(new RegExp(detail + '$'));

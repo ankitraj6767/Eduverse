@@ -137,13 +137,14 @@ function createKeysetFixture(slug = 'catalogue-keyset', locale = 'en-IN') {
     handle({path,request,json}) {
       const resource = path.pathname.slice(root.length);
       if (request.method !== 'GET' || !path.pathname.startsWith(root) ||
-          !['','/homepage','/admission-forms','/admission-forms/form-101'].includes(resource)) return false;
+          !['','/homepage','/admission-forms','/admission-forms/form-101','/academic-programs'].includes(resource)) return false;
       calls.push({resource,query:path.search,credential:!!(request.headers.authorization || request.headers.cookie)});
       if (resource === '') {
         if (brandMode === 'unavailable') json(503,{});
         else json(200,brandMode === 'foreign' ? {...brand,slug:'other-keyset-school'} : brand);
       }
       else if (resource === '/homepage') json(200,{slug,blocks:[]});
+      else if (resource === '/academic-programs') json(path.search === '' ? 404 : 400,{}, {'Cache-Control':'no-store'});
       else if (resource === '/admission-forms/form-101') {
         json(200,{...later,guidance:'Guidance for the exact later application.',questions:[]});
       } else if (path.search === '') json(200,first);
@@ -182,7 +183,11 @@ function createProgramsFixture() {
       const site = sites[slug];
       if (!resource) json(200,{slug,displayName:site.displayName,locale:site.locale,timezone:'Asia/Kolkata',brandColor:'#245EA8'});
       else if (resource === 'homepage') json(200,{slug,blocks:[]});
-      else if (resource === 'admission-forms') json(200,[]);
+      else if (resource === 'admission-forms') {
+        if (path.search === '') json(200,[]);
+        else if (path.search === '?pagination=keyset') json(200,{items:[],nextAfter:null});
+        else json(400,{});
+      }
       else {
         calls.push({slug,query:path.search,credential:!!(request.headers.authorization || request.headers.cookie)});
         const current = slug === 'programs-hindi' ? mode : 'published';

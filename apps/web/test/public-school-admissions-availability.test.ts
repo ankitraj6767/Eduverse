@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { createElement, type ReactNode } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
@@ -24,21 +25,56 @@ const notice = '<p class="note" role="status">Online applications are temporaril
 const shortcut = 'href="#school-open-applications"';
 const target = 'id="school-open-applications"';
 const notFound = new Error('Synthetic notFound boundary');
+const catalogueRead = schoolPath + '/admission-forms?pagination=keyset';
+const programsHref = '/schools/' + brand.slug + '/academic-programs';
+const snapshot = {slug:brand.slug,title:'School programs',blocks:[
+  {kind:'PROGRAMS',heading:'Options',items:[{title:'An exact program',summary:'School-authored summary.'}]},
+]};
+const publicHeaders = {headers:{'Cache-Control':'no-store'}};
 
-function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; programs?: Response; origin?: string; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
+function renderComplete(node:ReactNode):Promise<string> {
+  return new Promise((done,reject)=>{
+    const target=new PassThrough();
+    target.setEncoding('utf8');
+    let html='';
+    target.on('data',(chunk:string)=>{html+=chunk;});
+    target.on('end',()=>done(html));
+    target.on('error',reject);
+    const rendered=renderToPipeableStream(node,{
+      onAllReady(){rendered.pipe(target);},
+      onError:reject,
+    });
+  });
+}
+
+function fixture(options: { admission?: number | Error | Response | unknown[]; homepage?: number | unknown[]; programs?: Response | Error; origin?: string; brand?: number | object; page?: (after: string | null) => unknown } = {}) {
   const received: string[] = [];
   const modules = new Map<string, Record<string, unknown>>();
+  const guardFailures:unknown[]=[];
   const fetchFixture: typeof fetch = async (input, init) => {
-    assert.ok(input instanceof URL);
-    assert.equal(input.origin, 'http://127.0.0.1:8080');
-    assert.ok(init);
-    assert.equal(init.method, 'GET');
-    assert.equal(init.cache, 'no-store');
-    assert.equal(init.redirect, 'error');
-    assert.equal(new Headers(init.headers).has('Authorization'), false);
-    received.push(input.pathname+input.search);
+    try {
+      assert.ok(input instanceof URL);
+      received.push(input.pathname+input.search);
+      assert.equal(input.origin, 'http://127.0.0.1:8080');
+      assert.ok(init);
+      assert.equal(init.method, 'GET');
+      assert.equal(init.cache, 'no-store');
+      assert.equal(init.redirect, 'error');
+      assert.equal(new Headers(init.headers).has('Authorization'), false);
+      assert.equal(new Headers(init.headers).has('Cookie'), false);
+      assert.ok([schoolPath,programsPath,schoolPath+'/homepage',schoolPath+'/admission-forms'].includes(input.pathname),
+        'Unexpected public upstream path: '+input.pathname);
+      if (input.pathname !== schoolPath+'/admission-forms') assert.equal(input.search,'');
+      else if (input.search) {
+        assert.deepEqual([...input.searchParams.keys()],input.searchParams.has('after')?['pagination','after']:['pagination']);
+        assert.equal(input.searchParams.get('pagination'),'keyset');
+      }
+    } catch (error) {
+      guardFailures.push(error);
+      throw error;
+    }
     if (input.pathname === programsPath) {
-      assert.equal(input.search,'');
+      if (options.programs instanceof Error) throw options.programs;
       return options.programs ?? new Response(null,{status:404});
     }
     const value = input.pathname === schoolPath
@@ -105,7 +141,13 @@ function fixture(options: { admission?: number | Error | Response | unknown[]; h
       const page=load(resolve(web,'app/schools/[slug]/admission-forms/page.tsx')) as {
         default:(props:{params:Promise<{slug:string}>;searchParams:Promise<typeof query>})=>Promise<ReactNode>;
       };
-      return renderToStaticMarkup(await page.default({params:Promise.resolve({slug:brand.slug}),searchParams:Promise.resolve(query)}));
+      try {
+        return await renderComplete(await page.default({params:Promise.resolve({slug:brand.slug}),searchParams:Promise.resolve(query)}));
+      } finally {
+        // Optional upstream reads must not turn an assertion in the strict
+        // synthetic transport into a passing "nothing available" result.
+        assert.deepEqual(guardFailures,[]);
+      }
     },
   };
 }
@@ -314,6 +356,58 @@ test('public school can browse beyond 100 forms without replaying an unverified 
   assert.ok(failure.includes('href="'+url+'?after=form-100">Retry this page'));
   assert.doesNotMatch(failure,/Public form|No more published forms/);
   assert.deepEqual(unavailable.received,[schoolPath,schoolPath+'/admission-forms?pagination=keyset&after=form-100']);
+});
+
+test('verified catalogue adds only the exact published programs link and keeps intake navigation',async()=>{
+  const page=()=>({items:forms,nextAfter:null});
+  const f=fixture({page,programs:Response.json(snapshot,publicHeaders)});
+  const html=await f.renderPage();
+  assert.match(html,new RegExp('href="'+programsHref+'">Academic programs'));
+  assert.match(html,/href="\/schools\/orchard-school\/apply\/first-grade"/);
+  assert.doesNotMatch(html,/An exact program|School-authored summary/);
+  assert.deepEqual(f.received,[schoolPath,catalogueRead,programsPath]);
+
+  for (const [locale,language,flag] of [
+    ['hi-IN','en','?language=en'], ['hi-IN',['en','en'],''], ['en-IN','en',''],
+  ] as const) {
+    const branded=fixture({brand:{...brand,locale},page,programs:Response.json(snapshot,publicHeaders)});
+    const input=typeof language==='string'?language:[...language];
+    const body=await branded.renderPage({language:input,after:'earlier-grade'});
+    assert.ok(body.includes('href="'+programsHref+flag+'"'));
+    assert.deepEqual(branded.received,[schoolPath,catalogueRead+'&after=earlier-grade',programsPath]);
+  }
+});
+
+test('catalogue hides withdrawn, unverified and foreign publications without changing intake',async()=>{
+  for (const programs of [
+    new Response(null,{status:404}),
+    new Response(null,{status:503}),
+    new Error('Synthetic publication transport failure'),
+    Response.json({...snapshot,slug:'other-school'},publicHeaders),
+    Response.json(snapshot),
+    Response.json(snapshot,{...publicHeaders,status:206}),
+  ]) {
+    const f=fixture({page:()=>({items:forms,nextAfter:null}),programs});
+    const html=await f.renderPage();
+    assert.doesNotMatch(html,/academic-programs|other-school|Synthetic publication transport/);
+    assert.match(html,/Grade one application/);
+    assert.deepEqual(f.received,[schoolPath,catalogueRead,programsPath]);
+  }
+});
+
+test('an invalid or unavailable catalogue never consults programs',async()=>{
+  const invalid=fixture();
+  await assert.rejects(invalid.renderPage({after:['a','b']}),(error:unknown)=>error===notFound);
+  assert.deepEqual(invalid.received,[]);
+  const wrong=fixture({brand:{...brand,slug:'other-school'}});
+  await assert.rejects(wrong.renderPage());
+  assert.deepEqual(wrong.received,[schoolPath]);
+  for (const status of [404,503]) {
+    const f=fixture({page:()=>status,programs:Response.json(snapshot,publicHeaders)});
+    if(status===404)await assert.rejects(f.renderPage(),(error:unknown)=>error===notFound);
+    else assert.doesNotMatch(await f.renderPage(),/academic-programs/);
+    assert.deepEqual(f.received,[schoolPath,catalogueRead]);
+  }
 });
 
 test('public metadata declares an exact canonical URL only for a configured public origin', async () => {

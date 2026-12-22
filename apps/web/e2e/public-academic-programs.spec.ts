@@ -25,7 +25,8 @@ test('anonymous published programs keep authored text and locale scoped to the e
     await expect(page.getByText('Fictional **plain** description https://school.example.test/program',{exact:true})).toBeVisible();
     await expect(page.locator('a[href^="http"]')).toHaveCount(0);
 
-    await page.goto(hindi+'?language=en');
+    await page.goto(hindi+'/admission-forms?language=en');
+    await expect(page.getByRole('heading',{level:1})).toHaveText('Published admission forms');
     const englishLink = page.getByRole('link',{name:'Academic programs',exact:true});
     await expect(englishLink).toHaveAttribute('href',path(hindi)+'?language=en');
     await englishLink.click();
@@ -64,6 +65,11 @@ test('unavailable or unverified programs never supply navigation or stale conten
       expect((await page.goto(hindi))?.status()).toBe(200);
       await expect(page.getByRole('heading',{name:'Synthetic Hindi Programs School',exact:true})).toBeVisible();
       await expect(page.getByRole('link',{name:'शैक्षणिक कार्यक्रम',exact:true})).toHaveCount(0);
+      if (mode === 'withdrawn') {
+        expect((await page.goto(hindi+'/admission-forms'))?.status()).toBe(200);
+        await expect(page.getByRole('heading',{name:'प्रकाशित प्रवेश फ़ॉर्म',exact:true})).toBeVisible();
+        await expect(page.getByRole('link',{name:'शैक्षणिक कार्यक्रम',exact:true})).toHaveCount(0);
+      }
       expect((await page.goto(path(hindi)))?.status()).toBe(404);
       await expect(page.getByText(/River Learning|Foreign scope marker|Unpublished metadata marker|Unpublished diagnostic marker/)).toHaveCount(0);
     }
