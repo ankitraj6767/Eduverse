@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -97,8 +98,11 @@ class CurriculumService {
             """).param("school",school).param("year",year).query(AcademicSubject.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AcademicSubject subject(String actor,UUID school,UUID year,NewSubject body) {
+        loadYear(actor,school,year,"academics.manage");
+        // Common catalogue writer gate also serializes reviewed next-year subject copies.
+        AcademicCatalogueLock.writer(db,school);
         loadYear(actor,school,year,"academics.manage");
         var result=new AcademicSubject(UUID.randomUUID(),body.code().toUpperCase(Locale.ROOT),body.label().strip());
         db.sql("""
@@ -107,6 +111,7 @@ class CurriculumService {
             """).param("school",school).param("year",year).param("id",result.id())
             .param("code",result.code()).param("label",result.label()).update();
         audit(actor,school,year,result.id(),"academic.subject.created");
+        loadYear(actor,school,year,"academics.manage");
         return result;
     }
 
