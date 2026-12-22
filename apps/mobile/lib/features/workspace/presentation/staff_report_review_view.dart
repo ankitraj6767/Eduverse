@@ -21,6 +21,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   _check;
   StaffReportReviewObservation? _draftPreview;
   StaffReportReviewObservation? _attendanceSource;
+  StaffReportReviewObservation? _examSource;
   StaffReportReviewContinuity? _statusContinuity;
   ({StaffReviewCohort after, int page})? _cohortPosition;
   ({StaffReviewLearner after, int page})? _learnerPosition;
@@ -49,6 +50,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       _check = null;
       _draftPreview = null;
       _attendanceSource = null;
+      _examSource = null;
       _statusContinuity = null;
       _learner = null;
       _cohort = null;
@@ -66,7 +68,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_attendanceSource != null) {
+      if (_examSource != null) {
+        _examSource = null;
+      } else if (_attendanceSource != null) {
         _attendanceSource = null;
       } else if (_draftPreview != null) {
         _draftPreview = null;
@@ -96,6 +100,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final check = _check;
     final preview = _draftPreview;
     final source = _attendanceSource;
+    final exam = _examSource;
     if (cohort == null) return _cohorts();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,7 +110,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
           child: TextButton(
             onPressed: _back,
             child: Text(
-              check != null || preview != null || source != null
+              check != null || preview != null || source != null || exam != null
                   ? 'Back to recorded report status'
                   : learner == null
                   ? 'Back to report cohorts'
@@ -116,6 +121,8 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         Expanded(
           child: learner == null
               ? _learners(cohort)
+              : exam != null
+              ? _examSourceEvidence(cohort, learner, exam)
               : source != null
               ? _sourceEvidence(cohort, learner, source)
               : preview != null
@@ -327,6 +334,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         final showSource =
             school.canCheckReleasedAttendanceSource &&
             observed.canCheckReleasedAttendanceSource;
+        final showExam =
+            school.canCheckReleasedExamSource &&
+            observed.canCheckReleasedExamSource;
         final firstIntent = 6 + (showPreview ? 1 : 0);
         bool current() =>
             mounted &&
@@ -334,10 +344,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
             _check == null &&
             _draftPreview == null &&
             _attendanceSource == null &&
+            _examSource == null &&
             identical(_cohort, cohort) &&
             identical(_learner, learner);
         return _List(
-          count: firstIntent + intents.length + (showSource ? 1 : 0),
+          count: firstIntent +
+              intents.length +
+              (showSource ? 1 : 0) +
+              (showExam ? 1 : 0),
           item: (_, index) => switch (index) {
             0 => _Heading(
               'Recorded report review status',
@@ -376,6 +390,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
                   if (current()) setState(() => _attendanceSource = observed);
                 },
                 child: const Text('Check released attendance evidence'),
+              ),
+            _ when showExam &&
+                index == firstIntent + intents.length + (showSource ? 1 : 0) =>
+              OutlinedButton(
+                onPressed: () {
+                  if (current()) setState(() => _examSource = observed);
+                },
+                child: const Text('Check released exam evidence'),
               ),
             _ => OutlinedButton(
               onPressed: () {
@@ -470,6 +492,59 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       }
       return _List(count: rows.length, item: (_, i) => rows[i]);
     },
+  );
+
+  Widget _examSourceEvidence(
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected,
+  ) => _WorkspacePager<StaffReleasedExamSource, Never>(
+    key: ValueKey(('released-exam-source', selected)),
+    load: (_, cancel) =>
+        widget.runtime.directory.checkStaffReleasedExamSource(
+          widget.school,
+          cohort,
+          learner,
+          selected,
+          cancel: cancel,
+        ),
+    signOut: _session.signOut,
+    errorTitle: 'Released exam evidence could not be checked',
+    content: (result, _, refresh, _) => _List(
+      count: 4,
+      item: (_, index) => switch (index) {
+        0 => _Heading(
+          'Released exam evidence',
+          'Recorded release version ${selected.pointers.released} · Read only',
+        ),
+        1 => Semantics(
+          liveRegion: true,
+          child: Text(
+            switch (result) {
+              StaffReleasedExamSource.notIncluded =>
+                'Exam results are not included in this release.',
+              StaffReleasedExamSource.noCapturedReferences =>
+                'The included exam section has no captured references. This does not mean the term had no exams.',
+              StaffReleasedExamSource.unavailable =>
+                'The captured exam references could not be checked.',
+              StaffReleasedExamSource.withdrawnReference =>
+                'At least one captured exam reference was withdrawn.',
+              StaffReleasedExamSource.newerReleasedReference =>
+                'At least one captured exam reference has a newer released mark.',
+              StaffReleasedExamSource.capturedReferencesDeliverable =>
+                'The captured exam references passed this source-reference check.',
+            },
+          ),
+        ),
+        2 => const Text(
+          'Only exam references were checked. This does not confirm full-term coverage, report readiness or family delivery, and does not change the report.',
+        ),
+        _ => OutlinedButton(
+          onPressed: refresh,
+          child: const Text('Check released exam evidence again'),
+        ),
+      },
+    ),
   );
 
   Widget _sourceEvidence(

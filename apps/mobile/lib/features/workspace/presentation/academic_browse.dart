@@ -40,6 +40,7 @@ class _SchoolTools extends StatelessWidget {
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
     required this.schoolModuleOverview,
+    required this.schoolRoleCapabilities,
     required this.workspaceQuickLinkConfiguration,
     required this.hostel,
     required this.conferences,
@@ -110,6 +111,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback schoolModuleOverview;
+  final VoidCallback schoolRoleCapabilities;
   final VoidCallback workspaceQuickLinkConfiguration;
   final VoidCallback hostel;
   final VoidCallback conferences;
@@ -240,6 +242,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read the default or saved setting for this school.',
           allowed: true,
           open: schoolModuleOverview,
+        ),
+      if (school.canReadSchoolRoleCapabilities)
+        _tool(
+          icon: Icons.admin_panel_settings_outlined,
+          label: 'Delegable school permissions',
+          description: 'Inspect the current role capability catalogue without editing.',
+          allowed: true,
+          open: schoolRoleCapabilities,
         ),
       if (school.canReadPrivateAcademicProgramsDraft)
         _tool(

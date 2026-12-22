@@ -39,6 +39,7 @@ part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
 part 'private_academic_programs_draft_view.dart';
 part 'school_module_overview_view.dart';
+part 'school_role_capabilities_view.dart';
 part 'assigned_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
@@ -185,6 +186,7 @@ enum _WorkspaceArea {
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
   schoolModuleOverview,
+  schoolRoleCapabilities,
   workspaceQuickLinkConfiguration,
   hostel,
   conferences,
@@ -971,6 +973,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.schoolRoleCapabilities =>
+                  _SchoolRoleCapabilitiesView(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                  ),
                 _WorkspaceArea.workspaceQuickLinkConfiguration =>
                   _WorkspaceQuickLinkConfigurationView(
                     key: ObjectKey(school),
@@ -1300,6 +1308,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         !session.protectedReadsSuspended) {
                       setState(
                         () => _area = _WorkspaceArea.schoolModuleOverview,
+                      );
+                    }
+                  },
+                  schoolRoleCapabilities: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadSchoolRoleCapabilities &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(
+                        () => _area = _WorkspaceArea.schoolRoleCapabilities,
                       );
                     }
                   },

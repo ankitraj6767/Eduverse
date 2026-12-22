@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show ListTile, Offset, Scrollable;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, ListTile, Offset, Scrollable;
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -302,6 +302,236 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  const examAction = 'Check released exam evidence';
+  const examRefresh = 'Check released exam evidence again';
+  final examReviewer = {
+    ...activeMember,
+    'permissions': [
+      _publish,
+      'academics.manage',
+      'exams.manage',
+      'exams.marks.publish',
+    ],
+  };
+  const examLabels = {
+    'NOT_INCLUDED': 'Exam results are not included in this release.',
+    'NO_CAPTURED_REFERENCES':
+        'The included exam section has no captured references. This does not mean the term had no exams.',
+    'UNAVAILABLE': 'The captured exam references could not be checked.',
+    'WITHDRAWN_REFERENCE': 'At least one captured exam reference was withdrawn.',
+    'NEWER_RELEASED_REFERENCE':
+        'At least one captured exam reference has a newer released mark.',
+    'CAPTURED_REFERENCES_DELIVERABLE':
+        'The captured exam references passed this source-reference check.',
+  };
+
+  Future<void> openExamStatus(
+    WidgetTester tester,
+    _PrivateAdapter adapter,
+  ) async {
+    await mount(tester, adapter);
+    await tapVisible(tester, _tile);
+    await tapVisible(tester, 'Example class · B');
+    await tapVisible(tester, 'Example learner 1');
+  }
+
+  testWidgets('exam-only reviewer explicitly checks exact released source markers', (
+    tester,
+  ) async {
+    var marker = 'WITHDRAWN_REFERENCE';
+    final adapter = _PrivateAdapter((r) {
+      if (r.path == attendanceSource) {
+        return (
+          200,
+          {
+            'version': 2,
+            'examSources': marker,
+            'attendanceSources': marker == 'NOT_INCLUDED'
+                ? 'NOT_INCLUDED'
+                : 'NOT_VERSIONED',
+          },
+        );
+      }
+      return switch (r.path) {
+        membershipPath => (200, [examReviewer]),
+        _cohorts => (200, [_cohort()]),
+        _learners => (200, _page([1])),
+        _ when r.path == _status(1) => (200, releasedStatus),
+        _ => (404, null),
+      };
+    })..privateMembership = true;
+    await openExamStatus(tester, adapter);
+    expect(find.text(sourceAction), findsNothing);
+    expect(adapter.requests.where((r) => r.path == attendanceSource), isEmpty);
+    final before = adapter.requests.length;
+    await tapVisible(tester, examAction);
+    expect(find.text(examLabels[marker]!), findsOneWidget);
+    expect(
+      find.text('Recorded release version 2 · Read only'),
+      findsOneWidget,
+    );
+    expect(adapter.requests.skip(before).map((r) => r.path), [
+      membershipPath,
+      attendanceSource,
+      membershipPath,
+    ]);
+    expect(adapter.requests[before + 1].queryParameters, {
+      'version': 2,
+      'compareAttendance': 'false',
+    });
+    for (final next in examLabels.keys.where((key) => key != 'WITHDRAWN_REFERENCE')) {
+      marker = next;
+      await tapVisible(tester, examRefresh);
+      expect(find.text(examLabels[marker]!), findsOneWidget);
+    }
+    expect(find.textContaining('Example learner 1'), findsNothing);
+    expect(find.textContaining('CAPTURED_REFERENCES_DELIVERABLE'), findsNothing);
+    expect(
+      adapter.requests.where((r) => r.path == attendanceSource),
+      hasLength(examLabels.length),
+    );
+    expect(
+      adapter.requests.where((r) => r.path == attendanceSource).every(
+        (r) => r.method == 'GET' &&
+            r.queryParameters['compareAttendance'] == 'false' &&
+            r.data == null &&
+            !r.followRedirects,
+      ),
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('missing exam publication grant provides no exam read action', (
+    tester,
+  ) async {
+    final adapter = _PrivateAdapter((r) => switch (r.path) {
+      membershipPath => (
+        200,
+        [
+          {...activeMember, 'permissions': [_publish, 'academics.manage', 'exams.manage']},
+        ],
+      ),
+      _cohorts => (200, [_cohort()]),
+      _learners => (200, _page([1])),
+      _ when r.path == _status(1) => (200, releasedStatus),
+      _ => (404, null),
+    })..privateMembership = true;
+    await openExamStatus(tester, adapter);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.text(examAction), findsNothing);
+    expect(adapter.requests.where((r) => r.path == attendanceSource), isEmpty);
+  });
+
+  for (final scenario in [
+    'different version',
+    'unknown marker',
+    'attendance comparison',
+    'extra field',
+    'duplicate key',
+    'cacheable body',
+    'late role loss',
+  ]) {
+    testWidgets('released exam source fails closed after $scenario', (tester) async {
+      var lost = false;
+      final pending = Completer<(int, Object?)>();
+      final adapter = _PrivateAdapter((r) {
+        if (r.path == attendanceSource) return pending.future;
+        return switch (r.path) {
+          membershipPath => (
+            200,
+            [
+              lost
+                  ? {...activeMember, 'permissions': [_publish, 'academics.manage', 'exams.manage']}
+                  : examReviewer,
+            ],
+          ),
+          _cohorts => (200, [_cohort()]),
+          _learners => (200, _page([1])),
+          _ when r.path == _status(1) => (200, releasedStatus),
+          _ => (404, null),
+        };
+      })..privateMembership = true;
+      await openExamStatus(tester, adapter);
+      final action = find.text(examAction).hitTestable();
+      for (var i = 0; i < 10 && action.evaluate().isEmpty; i++) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -130));
+        await tester.pumpAndSettle();
+      }
+      expect(action, findsOneWidget);
+      await tester.tap(action);
+      for (var i = 0; i < 25 && !adapter.requests.any((r) => r.path == attendanceSource); i++) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final body = <String, Object>{
+        'version': scenario == 'different version' ? 3 : 2,
+        'examSources': scenario == 'unknown marker' ? 'OTHER' : 'WITHDRAWN_REFERENCE',
+        'attendanceSources': scenario == 'attendance comparison'
+            ? 'CAPTURED_ROWS_MATCH' : 'NOT_VERSIONED',
+        if (scenario == 'extra field') 'learner': 'hidden learner',
+      };
+      if (scenario == 'duplicate key') {
+        adapter.raw = '{"version":2,"examSources":"UNAVAILABLE",'
+            '"examSources":"WITHDRAWN_REFERENCE","attendanceSources":"NOT_VERSIONED"}';
+      }
+      adapter.validPrivate = scenario != 'cacheable body';
+      lost = scenario == 'late role loss';
+      pending.complete((200, body));
+      await tester.pumpAndSettle();
+      expect(find.text(examLabels['WITHDRAWN_REFERENCE']!), findsNothing);
+      expect(find.textContaining('hidden learner'), findsNothing);
+      expect(
+        find.text(lost
+            ? 'Access no longer available'
+            : 'Released exam evidence could not be checked'),
+        findsOneWidget,
+      );
+      expect(adapter.requests.where((r) => r.path == attendanceSource), hasLength(1));
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+    });
+  }
+
+  testWidgets('lock cancels exact released exam evidence without exposing late result', (
+    tester,
+  ) async {
+    final pending = Completer<(int, Object?)>();
+    final adapter = _PrivateAdapter((r) {
+      if (r.path == attendanceSource) return pending.future;
+      return switch (r.path) {
+        membershipPath => (200, [examReviewer]),
+        _cohorts => (200, [_cohort()]),
+        _learners => (200, _page([1])),
+        _ when r.path == _status(1) => (200, releasedStatus),
+        _ => (404, null),
+      };
+    })..privateMembership = true;
+    await openExamStatus(tester, adapter);
+    final action = find.text(examAction).hitTestable();
+    for (var i = 0; i < 10 && action.evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -130));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(action);
+    for (var i = 0; i < 25 && !adapter.requests.any((r) => r.path == attendanceSource); i++) {
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    final read = adapter.requests.singleWhere((r) => r.path == attendanceSource);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(read.cancelToken?.isCancelled, isTrue);
+    pending.complete((200, {
+      'version': 2,
+      'examSources': 'WITHDRAWN_REFERENCE',
+      'attendanceSources': 'NOT_VERSIONED',
+    }));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text(examLabels['WITHDRAWN_REFERENCE']!), findsNothing);
+    expect(adapter.requests.where((r) => r.path == attendanceSource), hasLength(1));
+  });
 
   testWidgets('same report refresh cannot resurrect older published pointers', (
     tester,

@@ -71,6 +71,23 @@ enum StaffReleasedAttendanceSource {
   capturedRowsDiffer,
 }
 
+enum StaffReleasedExamSource {
+  notIncluded,
+  noCapturedReferences,
+  unavailable,
+  withdrawnReference,
+  newerReleasedReference,
+  capturedReferencesDeliverable,
+}
+
+extension StaffReleasedExamGrant on SchoolMembership {
+  bool get canCheckReleasedExamSource =>
+      permissions.contains('reports.cards.publish') &&
+      permissions.contains('academics.manage') &&
+      permissions.contains('exams.manage') &&
+      permissions.contains('exams.marks.publish');
+}
+
 const _staffReleasedExamSourceMarkers = {
   'NOT_INCLUDED',
   'NO_CAPTURED_REFERENCES',
@@ -134,6 +151,10 @@ final class StaffReportReviewObservation {
       _allowed.contains(StaffReportReviewIntent.approval._permission);
 
   bool get canCheckReleasedAttendanceSource =>
+      pointers.released != null &&
+      _allowed.contains(StaffReportReviewIntent.release._permission);
+
+  bool get canCheckReleasedExamSource =>
       pointers.released != null &&
       _allowed.contains(StaffReportReviewIntent.release._permission);
 
@@ -574,6 +595,106 @@ extension StaffReportReviewDirectory on SchoolDirectory {
               StaffReleasedAttendanceSource.capturedRowsMatch,
             'CAPTURED_ROWS_DIFFER' =>
               StaffReleasedAttendanceSource.capturedRowsDiffer,
+            _ => throw _invalid,
+          };
+        },
+      );
+      current();
+      await prove();
+      current();
+      return result;
+    }
+
+    return read().timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        request.cancel();
+        throw _unavailable;
+      },
+    );
+  });
+
+  Future<StaffReleasedExamSource> checkStaffReleasedExamSource(
+    SchoolMembership school,
+    StaffReviewCohort cohort,
+    StaffReviewLearner learner,
+    StaffReportReviewObservation selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = _staffReviewScope(school);
+    final version = selected.pointers.released;
+    if (cohort._scope != scope ||
+        !identical(learner._cohort, cohort) ||
+        !identical(selected._learner, learner) ||
+        !selected.canCheckReleasedExamSource ||
+        version == null) {
+      throw _forbidden;
+    }
+
+    void current() {
+      if (request.isCancelled || cancel.isCancelled) throw _unavailable;
+      if (!school.canCheckReleasedExamSource ||
+          _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended ||
+          _staffReviewScope(school) != scope) {
+        throw _forbidden;
+      }
+    }
+
+    Future<void> prove() async {
+      current();
+      final schools = await _readMemberships(
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        exactPrivateJson: true,
+      );
+      current();
+      final exact = schools.where((row) => row.id == school.id);
+      if (exact.length != 1 || !exact.single.canCheckReleasedExamSource) {
+        throw _forbidden;
+      }
+    }
+
+    Future<StaffReleasedExamSource> read() async {
+      await prove();
+      current();
+      final result = await _read<StaffReleasedExamSource>(
+        '/api/v1/schools/${school.id}/academic-years/${cohort._year}/terms/'
+        '${cohort._position.$1}/students/${learner._id}/report-card/source-review',
+        // Explicitly do not request attendance source evidence.
+        query: {'version': version, 'compareAttendance': 'false'},
+        cancel: request,
+        retryUnauthorized: false,
+        requireCompleteResponse: true,
+        requirePrivateNoStore: true,
+        requireExactUtf8JsonMediaType: true,
+        rawJsonByteLimit: 1024,
+        parse: (wire) {
+          current();
+          if (wire is! String) throw _invalid;
+          final data = _staffReviewFields(_decodeStaffReview(wire), const {
+            'version',
+            'examSources',
+            'attendanceSources',
+          });
+          if (_staffReviewVersion(data['version']) != version ||
+              !const {'NOT_INCLUDED', 'NOT_VERSIONED'}.contains(
+                data['attendanceSources'],
+              )) {
+            throw _invalid;
+          }
+          return switch (data['examSources']) {
+            'NOT_INCLUDED' => StaffReleasedExamSource.notIncluded,
+            'NO_CAPTURED_REFERENCES' =>
+              StaffReleasedExamSource.noCapturedReferences,
+            'UNAVAILABLE' => StaffReleasedExamSource.unavailable,
+            'WITHDRAWN_REFERENCE' =>
+              StaffReleasedExamSource.withdrawnReference,
+            'NEWER_RELEASED_REFERENCE' =>
+              StaffReleasedExamSource.newerReleasedReference,
+            'CAPTURED_REFERENCES_DELIVERABLE' =>
+              StaffReleasedExamSource.capturedReferencesDeliverable,
             _ => throw _invalid,
           };
         },
