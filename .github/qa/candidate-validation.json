@@ -1,16 +1,11 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "329c77986dc4f4c71a39fb389885490bc1c4438f",
-  "candidate": "536c6909b2d58be9d23cd15a6e9ae65d0f088ca4",
-  "tree": "803c3c7ebe2cd46e3103af5c046a8421fd39850e",
+  "lane": "api",
+  "base": "5a5b9e4af65d4f5b021044671cc7e191906366ef",
+  "candidate": "5ca6f0db46a408e69bea2141842c29616c69d901",
+  "tree": "eef8890f8d3f304dd482c055c51d633fdbad4c9f",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/actions.ts",
-    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/form.tsx",
-    "apps/web/app/workspace/[schoolId]/academic-configuration-comparison/term-plan/page.tsx",
-    "apps/web/lib/academic-term-catalogue-plan-api.ts",
-    "apps/web/lib/academic-term-catalogue-plan-contracts.ts",
-    "apps/web/lib/academic-term-catalogue-plan-ticket.ts",
-    "apps/web/test/academic-term-catalogue-plan.test.ts"
+    "apps/api/src/main/java/com/eduverse/SchoolAssets.java",
+    "apps/api/src/test/java/com/eduverse/SchoolAssetsTest.java"
   ]
 }
