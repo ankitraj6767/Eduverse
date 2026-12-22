@@ -1,6 +1,9 @@
 part of 'workspace_screen.dart';
 
-class _SchoolCalendarView extends StatefulWidget {
+final calendarDraftReplacementFeatureProvider = Provider<bool>((_) =>
+    const bool.fromEnvironment('EDUVERSE_CALENDAR_REVIEWED_DRAFT_REPLACEMENT', defaultValue: false));
+
+class _SchoolCalendarView extends ConsumerStatefulWidget {
   const _SchoolCalendarView({
     required this.school,
     required this.runtime,
@@ -11,14 +14,16 @@ class _SchoolCalendarView extends StatefulWidget {
   final WorkspaceRuntime runtime;
 
   @override
-  State<_SchoolCalendarView> createState() => _SchoolCalendarViewState();
+  ConsumerState<_SchoolCalendarView> createState() => _SchoolCalendarViewState();
 }
 
-class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
+class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   final _start = TextEditingController();
   final _end = TextEditingController();
   final _staffMonthInput = TextEditingController();
   bool _staffRegister = false;
+  bool _draftReplacementMode = false;
+  StaffCalendarRegisterItem? _draftReplacement;
   SchoolCalendarRange? _staffMonth;
   bool _staffMonthInvalid = false;
   SchoolCalendarRange? _range;
@@ -29,12 +34,17 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_draftReplacement != null) {
+      setState(() => _draftReplacement = null);
+      return true;
+    }
     if (_staffRegister) {
       setState(() {
         if (_staffMonth != null) {
           _staffMonth = null;
         } else {
           _staffRegister = false;
+          _draftReplacementMode = false;
           _staffMonthInput.clear();
           _staffMonthInvalid = false;
         }
@@ -85,13 +95,35 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    widget.runtime.session.addListener(_clearDraftReplacementOnLock);
+  }
+  void _clearDraftReplacementOnLock() {
+    final session = widget.runtime.session;
+    if ((_draftReplacement != null || _draftReplacementMode) &&
+        (session.phase != SessionPhase.signedIn || session.protectedReadsSuspended)) {
+      setState(() {
+        _draftReplacement = null;
+        _draftReplacementMode = false;
+        _staffMonth = null;
+      });
+    }
+  }
+  @override
   void didUpdateWidget(covariant _SchoolCalendarView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime)) {
+      oldWidget.runtime.session.removeListener(_clearDraftReplacementOnLock);
+      widget.runtime.session.addListener(_clearDraftReplacementOnLock);
+    }
     if (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
       if (_capacityEvent != null) _eventReturn = null;
       _capacityEvent = null;
       _staffRegister = false;
+      _draftReplacementMode = false;
+      _draftReplacement = null;
       _staffMonth = null;
       _staffMonthInvalid = false;
       _staffMonthInput.clear();
@@ -100,6 +132,8 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
 
   @override
   void dispose() {
+    widget.runtime.session.removeListener(_clearDraftReplacementOnLock);
+    _draftReplacement = null;
     _start.dispose();
     _end.dispose();
     _staffMonthInput.dispose();
@@ -108,8 +142,13 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
 
   @override
   Widget build(BuildContext context) {
+    final replacementEnabled = ref.watch(calendarDraftReplacementFeatureProvider) && widget.school.permissions.contains('calendar.manage');
+    if (replacementEnabled && _draftReplacement != null) {
+      return _CalendarDraftReplacementPane(school: widget.school, runtime: widget.runtime,
+          selection: _draftReplacement!, close: _returnToRange);
+    }
     if (_staffRegister && widget.school.canReadStaffCalendarRegister) {
-      return _buildStaffRegister(context);
+      return _buildStaffRegister(context, replacementEnabled);
     }
     if (_capacityEvent case final event?) {
       final school = widget.school;
@@ -362,19 +401,19 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
     });
   }
 
-  Widget _buildStaffRegister(BuildContext context) {
+  Widget _buildStaffRegister(BuildContext context, bool replacementEnabled) {
     final month = _staffMonth;
     final school = widget.school;
     final runtime = widget.runtime;
+    final replacementMode = replacementEnabled && _draftReplacementMode;
     if (month == null) {
       return _List(
-        count: 5,
+        count: replacementEnabled ? 6 : 5,
         item: (_, index) => switch (index) {
           0 => _Heading('Staff calendar register', school.displayName),
-          1 => const Text(
-            'Read staff event and closure dates for one school month. '
-            'Nothing is published or changed here.',
-          ),
+          1 => Text(replacementMode
+            ? 'Review only a never-published class EVENT draft. Nothing changes until you explicitly confirm native review.'
+            : 'Read staff event and closure dates for one school month. Nothing is published or changed here.'),
           2 => TextField(
             controller: _staffMonthInput,
             decoration: InputDecoration(
@@ -388,6 +427,8 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
             onPressed: _openStaffMonth,
             child: const Text('Show staff calendar month'),
           ),
+          4 when replacementEnabled => OutlinedButton(onPressed: () => setState(() => _draftReplacementMode = !_draftReplacementMode),
+            child: Text(replacementMode ? 'Return to read-only register' : 'Review future class event draft replacements')),
           _ => TextButton(
             onPressed: _returnToRange,
             child: const Text('Back to published calendar options'),
@@ -399,11 +440,12 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
       StaffCalendarRegisterPage,
       StaffCalendarRegisterCursor
     >(
-      key: ValueKey(month),
+      key: ValueKey((month, replacementMode)),
       load: (after, cancel) => runtime.directory.staffCalendarMonth(
         school,
         month,
         after: after,
+        includeDraftReplacement: replacementMode,
         cancel: cancel,
       ),
       signOut: runtime.session.signOut,
@@ -440,13 +482,19 @@ class _SchoolCalendarViewState extends State<_SchoolCalendarView> {
             );
           }
           final entry = data.events[index - 3];
-          return ListTile(
+          final tile = ListTile(
             title: Text(entry.title),
             subtitle: Text(
               '${entry.kind.label} · ${entry.state.label}\n'
               '${_labelDateRange(context, entry.startsOn, entry.endsOn)}',
             ),
           );
+          if (!replacementMode || !runtime.directory.canReviewCalendarDraftReplacement(school, entry)) return tile;
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            tile,
+            OutlinedButton(onPressed: () => setState(() => _draftReplacement = entry),
+              child: const Text('Review exact class event draft replacement')),
+          ]);
         },
       ),
     );
@@ -819,5 +867,137 @@ class _LinkedClosureCheckState extends State<_LinkedClosureCheck> {
           ),
       ],
     );
+  }
+}
+
+class _CalendarDraftReplacementPane extends StatefulWidget {
+  const _CalendarDraftReplacementPane({required this.school, required this.runtime, required this.selection, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffCalendarRegisterItem selection;
+  final VoidCallback close;
+  @override
+  State<_CalendarDraftReplacementPane> createState() => _CalendarDraftReplacementPaneState();
+}
+class _CalendarDraftReplacementPaneState extends State<_CalendarDraftReplacementPane> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _selection = widget.selection;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  final _start = TextEditingController(), _end = TextEditingController();
+  ReviewedCalendarDraftReplacement? _review;
+  CalendarDraftReplacementOutcome? _outcome;
+  CancelToken? _pending;
+  bool _unavailable = false;
+  bool get _current => mounted && identical(_school, widget.school) && identical(_runtime, widget.runtime) &&
+      identical(_selection, widget.selection) && _school.permissions.contains('calendar.manage') &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacy);
+  }
+  void _forget() {
+    _pending?.cancel();
+    _pending = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _start.clear();
+    _end.clear();
+    _unavailable = false;
+  }
+  void _privacy() {
+    if (mounted && !_current) setState(_forget);
+  }
+  @override
+  void didUpdateWidget(covariant _CalendarDraftReplacementPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _forget();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_privacy);
+    _forget();
+    _start.dispose();
+    _end.dispose();
+    super.dispose();
+  }
+  Future<void> _prepare() async {
+    if (!_current || _pending != null || _review != null || _outcome != null) return;
+    final request = CancelToken(), start = _start.text, end = _end.text;
+    setState(() { _pending = request; _unavailable = false; _start.clear(); _end.clear(); });
+    ReviewedCalendarDraftReplacement? review;
+    try {
+      review = await _runtime.directory.prepareCalendarDraftReplacement(_school, _selection, start, end, cancel: request);
+    } catch (_) {
+      // Native default-off, date, scope and registration guards are authoritative.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() { _pending = null; _review = review; _unavailable = review == null; });
+  }
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != CalendarDraftReplacementOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly ? await _runtime.directory.checkCalendarDraftReplacement(_school, review, cancel: request)
+        : await _runtime.directory.confirmCalendarDraftReplacement(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _outcome = outcome;
+      if (outcome != CalendarDraftReplacementOutcome.uncertain) { review.forget(); _review = null; }
+    });
+  }
+  Widget _date(TextEditingController controller, String label) => TextField(
+    controller: controller, maxLength: 10, keyboardType: TextInputType.datetime,
+    autocorrect: false, enableSuggestions: false,
+    decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DD'));
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final review = _review, outcome = _outcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Reviewed future class event draft replacement'),
+      Text(_selection.title),
+      const Text('This replaces only an eligible never-published class event draft. It does not publish, reschedule a published event, change registration or send notifications.'),
+      if (_pending != null) const LinearProgressIndicator(semanticsLabel: 'Checking exact class event draft')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          CalendarDraftReplacementOutcome.recorded => 'The exact historical draft replacement receipt and read-back were verified.',
+          CalendarDraftReplacementOutcome.observed => 'The exact historical replacement receipt was observed. This does not identify which request recorded it.',
+          CalendarDraftReplacementOutcome.notSent => 'No draft replacement request was sent from this review.',
+          CalendarDraftReplacementOutcome.uncertain => 'The replacement could not be confirmed. It may already be recorded. Check the original reviewed receipt only; do not resend.',
+        })),
+        if (outcome == CalendarDraftReplacementOutcome.uncertain)
+          OutlinedButton(onPressed: () => _confirm(checkOnly: true), child: const Text('Check exact draft replacement receipt only'))
+        else if (outcome != CalendarDraftReplacementOutcome.notSent)
+          const Text('Historical original cancellation and replacement draft creation only. Current publication, registration and destination state are not established.'),
+      ] else if (review != null) ...[
+        Text('${review.yearLabel} · ${review.classLabel} · Section ${review.section}'),
+        Text('Original school dates: ${review.sourceStart} → ${review.sourceEnd}'),
+        Text('Reviewed destination dates: ${review.targetStart} → ${review.targetEnd}'),
+        Text('Reviewed school day: ${review.reviewedSchoolDay} · ${review.timezone}'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm exact class event draft replacement')),
+        OutlinedButton(onPressed: () => setState(() { review.forget(); _review = null; }), child: const Text('Cancel draft replacement review')),
+      ] else ...[
+        Text('Original school dates: ${_labelDateRange(context, _selection.startsOn, _selection.endsOn)}'),
+        _date(_start, 'Replacement start school date'),
+        _date(_end, 'Replacement end school date'),
+        FilledButton(onPressed: _prepare, child: const Text('Review exact replacement dates')),
+        if (_unavailable) const Text('The exact original draft or proposed dates could not be verified. No replacement request was sent.'),
+      ],
+      OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed staff register')),
+    ]);
   }
 }

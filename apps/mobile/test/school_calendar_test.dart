@@ -8,6 +8,7 @@ import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:eduverse_mobile/features/workspace/presentation/workspace_screen.dart' show calendarDraftReplacementFeatureProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
@@ -128,6 +129,58 @@ Map<String, Object?> _staffEvent(int number) => {
   'revision': 2,
 };
 
+final _replacementRow = {..._staffEvent(1), 'kind': 'EVENT', 'revision': 0};
+final _replacementOriginal = _replacementRow['id'];
+final _replacementRoot = '$_staffCalendar/$_replacementOriginal';
+const _replacementOperation = 'aaaaaaaa-aaaa-8aaa-8aaa-aaaaaaaaaaaa';
+const _replacementDestination = 'bbbbbbbb-bbbb-8bbb-8bbb-bbbbbbbbbbbb';
+final _replacementFingerprint = List.filled(64, 'a').join();
+const _targetStart = '2028-03-10';
+const _targetEnd = '2028-03-11';
+final _calendarManager = {...activeMember, 'permissions': ['calendar.manage']};
+
+class _CalendarReplacementAdapter extends DirectoryAdapter {
+  _CalendarReplacementAdapter() : super((_) => (404, null));
+  bool grant = true, nativeEnabled = true, lose = false, recorded = false, wrongReview = false, wrongReceipt = false, lateRevoke = false;
+  final writes = <RequestOptions>[];
+  Map<String, Object?> row = {..._replacementRow};
+  Map<String, Object?> proof() => {
+    'schoolId': schoolId, 'originalId': _replacementOriginal,
+    'scope': {'yearId': _replacementRow['yearId'], 'classId': _replacementRow['classId'],
+      'title': _replacementRow['title'], 'kind': 'EVENT'},
+    'source': {'startsOn': _replacementRow['startsOn'], 'endsOn': _replacementRow['endsOn']},
+    'target': {'startsOn': _targetStart, 'endsOn': _targetEnd}, 'reviewedTimezone': 'Asia/Kolkata',
+    'reviewedSchoolDay': '2028-02-01', 'fingerprint': _replacementFingerprint, 'operationId': _replacementOperation,
+  };
+  Map<String, Object?> receipt() => {...proof(), 'replacementId': wrongReceipt ? _replacementOperation : _replacementDestination};
+  @override
+  Future<ResponseBody> fetch(RequestOptions request, Stream<Uint8List>? data, Future<void>? cancel) async {
+    requests.add(request);
+    ResponseBody response(Object? body, [int status = 200]) => ResponseBody.fromString(jsonEncode(body), status,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']});
+    if (request.path == _membership) return response([grant ? _calendarManager : {...activeMember, 'permissions': [_staffRead]}]);
+    if (request.path == _staffCalendar) return response([row]);
+    if (request.path == '$_replacementRoot/replacement-review' && request.method == 'POST') {
+      if (!nativeEnabled) return response(null, 404);
+      if (recorded) return response(null, 409);
+      expect(request.data, {'targetStartsOn': _targetStart, 'targetEndsOn': _targetEnd});
+      return response(wrongReview ? {...proof(), 'reviewedSchoolDay': '2028-03-01'} : proof());
+    }
+    if (request.path == '$_replacementRoot/reviewed-replacement' && request.method == 'POST') {
+      writes.add(request);
+      recorded = true;
+      if (lateRevoke) grant = false;
+      return lose ? response(null, 503) : response(receipt(), 201);
+    }
+    if (request.path == '$_replacementRoot/replacement-receipt/$_replacementOperation' && request.method == 'GET') {
+      expect(request.queryParameters, {'targetStartsOn': _targetStart, 'targetEndsOn': _targetEnd,
+        'reviewedTimezone': 'Asia/Kolkata', 'reviewedSchoolDay': '2028-02-01', 'expectedFingerprint': _replacementFingerprint});
+      return recorded ? response(receipt()) : response(null, 404);
+    }
+    return response(null, 404);
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -167,8 +220,9 @@ void main() {
 
   Future<void> mountCalendar(
     WidgetTester tester,
-    DirectoryAdapter adapter,
-  ) async {
+    DirectoryAdapter adapter, {
+    bool enableReplacement = false,
+  }) async {
     dio.httpClientAdapter = adapter;
     await signIn();
     await tester.pumpWidget(
@@ -177,6 +231,7 @@ void main() {
           workspaceProvider.overrideWithValue(
             WorkspaceRuntime(session, directory),
           ),
+          if (enableReplacement) calendarDraftReplacementFeatureProvider.overrideWithValue(true),
         ],
         child: const EduverseApp(initialLocation: '/workspace'),
       ),
@@ -221,6 +276,106 @@ void main() {
       ),
       isNull,
     );
+  });
+
+  test('manager explicit calendar replacement lane retains exact private event scope; one confirmation then historical GET', () async {
+    final adapter = _CalendarReplacementAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_calendarManager);
+    final month = SchoolCalendarRange.tryFromAnchor('2028-02-01', SchoolCalendarWindow.month)!;
+    final readonly = await directory.staffCalendarMonth(manager, month, cancel: CancelToken());
+    expect(directory.canReviewCalendarDraftReplacement(manager, readonly.events.single), isFalse);
+    final page = await directory.staffCalendarMonth(manager, month, includeDraftReplacement: true, cancel: CancelToken());
+    final row = page.events.single;
+    final review = await directory.prepareCalendarDraftReplacement(manager, row, _targetStart, _targetEnd, cancel: CancelToken());
+    final held = await directory.prepareCalendarDraftReplacement(manager, row, _targetStart, _targetEnd, cancel: CancelToken());
+    expect(review.classLabel, 'Not shown class label');
+    expect(review.targetStart, _targetStart);
+    expect(adapter.writes, isEmpty);
+    expect(await directory.confirmCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.recorded);
+    expect(await directory.confirmCalendarDraftReplacement(manager, held, cancel: CancelToken()), CalendarDraftReplacementOutcome.notSent);
+    expect(adapter.writes.single.data, {'targetStartsOn': _targetStart, 'targetEndsOn': _targetEnd,
+      'reviewedTimezone': 'Asia/Kolkata', 'reviewedSchoolDay': '2028-02-01', 'expectedFingerprint': _replacementFingerprint,
+      'operationId': _replacementOperation});
+    expect(adapter.requests.where((r) => r.path.contains('/replacement-receipt/')).single.method, 'GET');
+  });
+
+  test('only class-bound never-published EVENT draft eligible; native off or stale day prevents confirmation', () async {
+    final adapter = _CalendarReplacementAdapter();
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_calendarManager);
+    final month = SchoolCalendarRange.tryFromAnchor('2028-02-01', SchoolCalendarWindow.month)!;
+    Future<StaffCalendarRegisterItem> selected() async => (await directory.staffCalendarMonth(manager, month, includeDraftReplacement: true, cancel: CancelToken())).events.single;
+    for (final wrong in [
+      {..._replacementRow, 'kind': 'CLOSURE'},
+      {..._replacementRow, 'revision': 1},
+      {..._replacementRow, 'state': 'PUBLISHED'},
+      {..._replacementRow, 'classId': null, 'classLabel': null, 'section': null},
+    ]) {
+      adapter.row = wrong;
+      expect(directory.canReviewCalendarDraftReplacement(manager, await selected()), isFalse);
+    }
+    adapter.row = {..._replacementRow};
+    final row = await selected();
+    adapter.nativeEnabled = false;
+    await expectLater(directory.prepareCalendarDraftReplacement(manager, row, _targetStart, _targetEnd, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    adapter.nativeEnabled = true;
+    adapter.wrongReview = true;
+    await expectLater(directory.prepareCalendarDraftReplacement(manager, row, _targetStart, _targetEnd, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    expect(adapter.writes, isEmpty);
+  });
+
+  test('lost mutation and wrong receipt stay uncertain; exact historical GET only and relock/revoke do not resend', () async {
+    final adapter = _CalendarReplacementAdapter()..lose = true;
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final manager = SchoolMembership.fromJson(_calendarManager);
+    final month = SchoolCalendarRange.tryFromAnchor('2028-02-01', SchoolCalendarWindow.month)!;
+    final page = await directory.staffCalendarMonth(manager, month, includeDraftReplacement: true, cancel: CancelToken());
+    final review = await directory.prepareCalendarDraftReplacement(manager, page.events.single, _targetStart, _targetEnd, cancel: CancelToken());
+    expect(await directory.confirmCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.uncertain);
+    adapter.wrongReceipt = true;
+    expect(await directory.checkCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.uncertain);
+    expect(directory.canReviewCalendarDraftReplacement(manager, page.events.single), isFalse);
+    adapter.wrongReceipt = false;
+    adapter.grant = false;
+    expect(await directory.checkCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.uncertain);
+    adapter.grant = true;
+    expect(await directory.checkCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.observed);
+    expect(await directory.confirmCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.notSent);
+    final epoch = session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(await directory.checkCalendarDraftReplacement(manager, review, cancel: CancelToken()), CalendarDraftReplacementOutcome.uncertain);
+    expect(adapter.writes, hasLength(1));
+  });
+
+  testWidgets('calendar draft replacement build flag is off by default for managers', (tester) async {
+    final adapter = _CalendarReplacementAdapter();
+    await mountCalendar(tester, adapter);
+    await tapInList(tester, 'Staff calendar register');
+    expect(find.text('Review future class event draft replacements'), findsNothing);
+    expect(adapter.writes, isEmpty);
+  });
+
+  testWidgets('opted-in manager reviews explicit dates before one native draft replacement', (tester) async {
+    final adapter = _CalendarReplacementAdapter();
+    await mountCalendar(tester, adapter, enableReplacement: true);
+    await tapInList(tester, 'Staff calendar register');
+    await tapInList(tester, 'Review future class event draft replacements');
+    await tester.enterText(find.byType(TextField).first, '2028-02');
+    await tapInList(tester, 'Show staff calendar month');
+    expect(find.text('Not shown class label'), findsNothing);
+    await tapInList(tester, 'Review exact class event draft replacement');
+    await fillDates(tester, _targetStart, _targetEnd);
+    await tapInList(tester, 'Review exact replacement dates');
+    expect(find.textContaining('Not shown class label'), findsOneWidget);
+    expect(find.textContaining(_targetStart), findsOneWidget);
+    expect(adapter.writes, isEmpty);
+    await tapInList(tester, 'Confirm exact class event draft replacement');
+    expect(find.textContaining('historical draft replacement receipt and read-back'), findsOneWidget);
+    expect(adapter.writes, hasLength(1));
   });
 
   testWidgets('staff month is explicit and renders only the private register projection', (
