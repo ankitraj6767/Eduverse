@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -223,37 +224,91 @@ class StaffLeaveService {
         audit(actor,school,id,"leave.request.withdrawn");
         return ownItem(actor,school,id);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<ReviewStaffLeave> queue(String actor,UUID school,int limit,UUID after) {
         active(actor,school,REVIEW);
-        return page("select "+FIELDS+",staff_label"+LEAVE+OTHER+" and state='PENDING'",school,limit,after)
+        var page=page("select "+FIELDS+",staff_label"+LEAVE+OTHER+" and state='PENDING'",school,limit,after)
             .param("actor",actor).query(ReviewStaffLeave.class).list();
+        // The underlying table read can wait. Never return another staff
+        // member's private request listing on a revoked review grant.
+        schools.require(actor,school,REVIEW);
+        return page;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ReviewStaffLeave reviewItem(String actor,UUID school,UUID id) {
         active(actor,school,REVIEW);
-        return reviewedItem(actor,school,id);
+        var result=exact(db.sql("select "+FIELDS+",staff_label"+LEAVE+" and id=:id"+OTHER),school,id).param("actor",actor)
+            .query(ReviewStaffLeave.class).optional();
+        requireReviewTarget(actor,school,id,null);
+        return result.orElseThrow(StaffLeaveService::notFound);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ReviewStaffLeave decision(String actor,UUID school,UUID id,StaffLeaveDecisionInput input) {
         active(actor,school,REVIEW);
-        String target=exact(db.sql("select staff_subject"+LEAVE+" and id=:id"),school,id).query(String.class)
-            .optional().orElseThrow(StaffLeaveService::notFound);
+        var requested=exact(db.sql("select staff_subject"+LEAVE+" and id=:id"),school,id).query(String.class).optional();
+        schools.require(actor,school,REVIEW);
+        String target=requested.orElseThrow(StaffLeaveService::notFound);
         if(actor.equals(target)) throw forbidden();
         // Use the same ordering as creation and withdrawal. The subject is
         // immutable, so this lock guards overlap changes without a row-lock cycle.
         personLock(school,target);
         var state=lock(school,id," and staff_subject=:staff",target);
-        schools.require(actor,school,REVIEW);
+        requireReviewTarget(actor,school,id,target);
         pending(state,input.expectedRevision());
+        var before=reviewedItem(actor,school,id);
         boolean approved=input.decision()==StaffLeaveDecision.APPROVE;
-        exact(db.sql("""
+        String next=approved?"APPROVED":"REJECTED";
+        int changed=exact(db.sql("""
             update school_staff_leave set state=:state,revision=revision+1,reviewer_subject=:actor,
               reviewed_at=greatest(clock_timestamp(),created_at)
-            where school_id=:school and id=:id and staff_subject=:staff
-            """),school,id).param("state",approved?"APPROVED":"REJECTED").param("actor",actor).param("staff",target).update();
+            where school_id=:school and id=:id and staff_subject=:staff and staff_subject<>:actor
+              and state='PENDING' and revision=:expected
+            """),school,id).param("state",next).param("actor",actor).param("staff",target)
+            .param("expected",input.expectedRevision()).update();
+        if(changed!=1)throw conflict();
         audit(actor,school,id,approved?"leave.request.approved":"leave.request.rejected");
-        return reviewedItem(actor,school,id);
+        // Reviewer membership FK and audit may wait independently of the
+        // request lock. Current joint authority is needed after those waits,
+        // not a stale permission captured at the start of the transaction.
+        requireReviewTarget(actor,school,id,target);
+        var saved=reviewedItem(actor,school,id);
+        boolean exactDecision=exact(db.sql("""
+            select exists(select 1 from school_staff_leave
+              where school_id=:school and id=:id and staff_subject=:staff and staff_subject<>:actor
+                and reviewer_subject=:actor and reviewed_at is not null and revision=:revision and state=:state)
+            """),school,id).param("staff",target).param("actor",actor).param("revision",input.expectedRevision()+1)
+            .param("state",next).query(Boolean.class).single();
+        requireReviewTarget(actor,school,id,target);
+        if(!exactDecision||!saved.state().equals(next)||saved.revision()!=input.expectedRevision()+1||!sameRequest(before,saved))throw conflict();
+        return saved;
+    }
+    private record ReviewScope(boolean permitted,boolean another){}
+    private void requireReviewTarget(String actor,UUID school,UUID id,String target){
+        // Single fresh observation; no new module or person locks after the
+        // exact request row. The existing policy intentionally does not
+        // require the applicant to remain an active school member.
+        var current=exact(db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog c on c.module_key='leave'
+                left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=c.module_key
+                where m.school_id=:school and m.subject=:actor and m.active and rp.permission='leave.review'
+                  and coalesce(pref.enabled,c.default_enabled,false)
+            ) as permitted,exists(
+                select 1 from school_staff_leave
+                where school_id=:school and id=:id and staff_subject<>:actor
+                  and (cast(:staff as text) is null or staff_subject=:staff)
+            ) as another
+            """),school,id).param("actor",actor).param("staff",target,java.sql.Types.VARCHAR).query(ReviewScope.class).single();
+        if(!current.permitted())throw forbidden();
+        if(!current.another())throw notFound();
+    }
+    private static boolean sameRequest(ReviewStaffLeave a,ReviewStaffLeave b){
+        return a.id().equals(b.id())&&a.categoryId().equals(b.categoryId())&&a.categoryLabel().equals(b.categoryLabel())&&
+            a.startsOn().equals(b.startsOn())&&a.endsOn().equals(b.endsOn())&&a.staffLabel().equals(b.staffLabel());
     }
     private Optional<PrivateStaffLeave> replay(String actor,UUID school,NewStaffLeave input) {
         // Dates embedded in untrusted input must be representable in the
