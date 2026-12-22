@@ -145,3 +145,184 @@ class _PrivateAcademicProgramsDraftViewState
     );
   }
 }
+
+class _PrivateProgramsPublisherView extends StatefulWidget {
+  const _PrivateProgramsPublisherView({super.key, required this.school, required this.runtime});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  @override
+  State<_PrivateProgramsPublisherView> createState() => _PrivateProgramsPublisherViewState();
+}
+
+class _PrivateProgramsPublisherViewState extends State<_PrivateProgramsPublisherView> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  CancelToken? _pending;
+  PrivateProgramsPublication? _basis;
+  ReviewedProgramsPublication? _review;
+  ProgramsPublicationOutcome? _outcome;
+  bool _failed = false;
+
+  bool get _current => mounted && identical(_school, widget.school) && identical(_runtime, widget.runtime) &&
+      _school.canReviewPrivateProgramsPublication && _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended && _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+  void _forget() {
+    _pending?.cancel();
+    _pending = null;
+    _basis = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _failed = false;
+  }
+  void _privacyChanged() {
+    if (mounted && !_current) setState(_forget);
+  }
+  @override
+  void didUpdateWidget(covariant _PrivateProgramsPublisherView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current) _forget();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _forget();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!_current || _pending != null) return;
+    final request = CancelToken();
+    setState(() { _forget(); _pending = request; });
+    PrivateProgramsPublication? basis;
+    try {
+      basis = await _runtime.directory.readPrivateProgramsPublication(_school, cancel: request);
+    } catch (_) {
+      // No current publication basis, no review content.
+    }
+    if (!_current || !identical(_pending, request)) return;
+    setState(() { _pending = null; _basis = basis; _failed = basis == null; });
+  }
+  Future<void> _prepare(bool publish) async {
+    final basis = _basis;
+    if (!_current || _pending != null || basis == null || _review != null ||
+        !_runtime.directory.canPrepareProgramsPublication(_school, basis, publish: publish)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    ReviewedProgramsPublication? review;
+    try {
+      review = await _runtime.directory.prepareProgramsPublication(_school, basis, publish: publish, cancel: request);
+    } catch (_) {
+      // Stale draft/pointer, changed actor authority, no action.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _review = review;
+      if (review == null) {
+        _basis = null;
+        _failed = true;
+      }
+    });
+  }
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != ProgramsPublicationOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly
+        ? await _runtime.directory.checkProgramsPublication(_school, review, cancel: request)
+        : await _runtime.directory.confirmProgramsPublication(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _basis = null;
+      _outcome = outcome;
+      if (outcome != ProgramsPublicationOutcome.uncertain) {
+        review.forget();
+        _review = null;
+      }
+    });
+  }
+  List<Widget> _draftRows(PrivateAcademicProgramsDraft? draft) => [
+    if (draft != null) ...[
+      Text('Latest private draft revision ${draft.revision}'),
+      Text(draft.title ?? '', style: Theme.of(context).textTheme.titleLarge),
+      for (final block in draft.blocks) ...[
+        Text(block.heading, style: Theme.of(context).textTheme.titleMedium),
+        if (block.body case final body?) Text(body),
+        for (final item in block.items) ...[
+          Text(item.title), Text(item.summary),
+        ],
+      ],
+    ] else
+      const Text('There is no saved Academic Programs draft.'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final basis = _basis, review = _review, outcome = _outcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      _Heading('Academic Programs publication review', _school.displayName),
+      const Text('Separate publication authority only. The private latest draft is not necessarily public. '
+          'No author editing, school branding or access grants are changed here.'),
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking publication review')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          ProgramsPublicationOutcome.recorded => 'The exact publication pointer change was recorded and verified.',
+          ProgramsPublicationOutcome.observed => 'The exact publication pointer change was observed. This check does not prove which attempt recorded it.',
+          ProgramsPublicationOutcome.notSent => 'The exact current publication review could not be verified. No change was sent.',
+          ProgramsPublicationOutcome.uncertain => 'The pointer change could not be confirmed. It may already be recorded. Check the exact pointer only; do not resend.',
+        })),
+        if (outcome == ProgramsPublicationOutcome.uncertain)
+          OutlinedButton(onPressed: () => _confirm(checkOnly: true), child: const Text('Check recorded Programs pointer only'))
+        else ...[
+          if (outcome != ProgramsPublicationOutcome.notSent)
+            const Text('Recorded pointer evidence is not proof of current public delivery or website availability.'),
+          OutlinedButton(onPressed: _load, child: const Text('Recheck publication review')),
+        ],
+      ] else if (basis != null && review != null) ...[
+        Text('Reviewed publication revision ${basis.publicationRevision}'),
+        Text(review.publish ? 'Publish exact draft revision ${review.draftRevision}' :
+            'Withdraw exact published draft pointer ${review.draftRevision}'),
+        if (review.publish) ..._draftRows(basis.draft),
+        const Text('Confirm only this exact pointer change; a newer revision requires its own review.'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm exact Programs pointer change')),
+        OutlinedButton(onPressed: _load, child: const Text('Cancel and recheck publication')),
+      ] else ...[
+        if (_failed)
+          const Text('The exact publication review could not be verified. No private draft or action is shown.'),
+        OutlinedButton(onPressed: _load, child: Text(basis == null ? 'Load publication review' : 'Recheck publication review')),
+        if (basis != null) ...[
+          Text('Publication revision ${basis.publicationRevision}'),
+          Text(basis.publishedDraftRevision == null ? 'No published draft pointer recorded' :
+              'Published draft pointer revision ${basis.publishedDraftRevision}'),
+          ..._draftRows(basis.draft),
+          if (_runtime.directory.canPrepareProgramsPublication(_school, basis, publish: true))
+            OutlinedButton(onPressed: () => _prepare(true), child: const Text('Review exact Programs publication')),
+          if (_runtime.directory.canPrepareProgramsPublication(_school, basis, publish: false))
+            OutlinedButton(onPressed: () => _prepare(false), child: const Text('Review exact Programs withdrawal')),
+        ],
+      ],
+    ]);
+  }
+}

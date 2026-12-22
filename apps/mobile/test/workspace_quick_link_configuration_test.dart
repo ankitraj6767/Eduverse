@@ -47,6 +47,8 @@ class _ConfigurationWire extends DirectoryAdapter {
 
   bool allowA = true, allowB = true, revokeAfterA = false, ranged = false;
   bool duplicateMember = false;
+  bool loseWrite = false, wrongReceipt = false, revokeAfterWrite = false;
+  final writes = <RequestOptions>[];
   String? cache = 'no-store';
   String media = 'application/json';
   int status = 200;
@@ -62,6 +64,23 @@ class _ConfigurationWire extends DirectoryAdapter {
     Future<void>? cancel,
   ) async {
     requests.add(request);
+    if (request.method == 'PUT') {
+      expect(request.path, _a);
+      expect(request.followRedirects, isFalse);
+      expect(request.queryParameters, isEmpty);
+      expect(request.headers['Cache-Control'], 'no-store');
+      final value = request.data as Map<String, Object?>;
+      final revision = value['expectedRevision']! as int;
+      final links = (value['links']! as List).cast<String>();
+      writes.add(request);
+      schoolA = _snapshot(revision + 1, links);
+      if (revokeAfterWrite) allowA = false;
+      return ResponseBody.fromString(
+        jsonEncode(loseWrite ? null : wrongReceipt ? _snapshot(revision + 2, links) : schoolA),
+        loseWrite ? 503 : 200,
+        headers: {'content-type': ['application/json'], 'cache-control': ['no-store']},
+      );
+    }
     expect(request.method, 'GET');
     expect(request.followRedirects, isFalse);
     expect(request.queryParameters, isEmpty);
@@ -170,6 +189,90 @@ void main() {
     await tester.tap(target);
     if (settle) await tester.pumpAndSettle();
   }
+
+  const desired = [ConfiguredWorkspaceTool.curriculum, ConfiguredWorkspaceTool.academicSetup];
+
+  test('exact changed closed order saves once, independent observed readback, stale prepared review never sends', () async {
+    await login();
+    final base = await read(schoolA);
+    final review = await directory.reviewWorkspaceQuickLinks(schoolA, base, desired, cancel: CancelToken());
+    final stale = await directory.reviewWorkspaceQuickLinks(schoolA, base, desired, cancel: CancelToken());
+    expect(wire.writes, isEmpty);
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.recorded);
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, stale, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.notSent);
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.notSent);
+    expect(wire.writes.single.data, {'expectedRevision': 7, 'links': ['CURRICULUM', 'ACADEMIC_SETUP']});
+    final current = await read(schoolA);
+    final fresh = await directory.reviewWorkspaceQuickLinks(schoolA, current, [], cancel: CancelToken());
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, fresh, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.recorded);
+    expect(wire.writes.last.data, {'expectedRevision': 8, 'links': []});
+  });
+
+  test('no-op, duplicate, wrong school and current revoked grant cannot write', () async {
+    await login();
+    final base = await read(schoolA);
+    await expectLater(directory.reviewWorkspaceQuickLinks(schoolA, base, base.links, cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    await expectLater(directory.reviewWorkspaceQuickLinks(schoolA, base, [desired.first, desired.first], cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    final review = await directory.reviewWorkspaceQuickLinks(schoolA, base, desired, cancel: CancelToken());
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolB, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.notSent);
+    wire.allowA = false;
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.notSent);
+    expect(wire.writes, isEmpty);
+  });
+
+  test('lost write blocks distinct order and only exact readback removes fence', () async {
+    await login();
+    final base = await read(schoolA);
+    final review = await directory.reviewWorkspaceQuickLinks(schoolA, base, desired, cancel: CancelToken());
+    wire.loseWrite = true;
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.uncertain);
+    final current = await read(schoolA);
+    expect(directory.canReviewWorkspaceQuickLinks(schoolA, current), isFalse);
+    await expectLater(directory.reviewWorkspaceQuickLinks(schoolA, current, [], cancel: CancelToken()), throwsA(isA<DirectoryFailure>()));
+    wire.schoolA = _snapshot(8, ['ACADEMIC_SETUP', 'CURRICULUM']);
+    expect(await directory.checkWorkspaceQuickLinkReview(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.uncertain);
+    expect(directory.canReviewWorkspaceQuickLinks(schoolA, current), isFalse);
+    wire.schoolA = _snapshot(8, ['CURRICULUM', 'ACADEMIC_SETUP']);
+    expect(await directory.checkWorkspaceQuickLinkReview(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.observed);
+    expect(directory.canReviewWorkspaceQuickLinks(schoolA, current), isTrue);
+    expect(wire.writes, hasLength(1));
+  });
+
+  test('late revoked or malformed write has no recorded claim; relock retains same-account pending fence', () async {
+    await login();
+    final base = await read(schoolA);
+    final review = await directory.reviewWorkspaceQuickLinks(schoolA, base, desired, cancel: CancelToken());
+    wire.wrongReceipt = true;
+    wire.revokeAfterWrite = true;
+    expect(await directory.saveReviewedWorkspaceQuickLinks(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.uncertain);
+    expect(await directory.checkWorkspaceQuickLinkReview(schoolA, review, cancel: CancelToken()), WorkspaceQuickLinkWriteOutcome.uncertain);
+    final epoch = session.suspendProtectedReads();
+    review.forget();
+    wire.allowA = true;
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(directory.canReviewWorkspaceQuickLinks(schoolA, await read(schoolA)), isFalse);
+    expect(wire.writes, hasLength(1));
+  });
+
+  testWidgets('closed shortcut order requires separate review and confirmation, uncertain result is read-only', (tester) async {
+    await mount(tester);
+    await selectSchool(tester, activeMember);
+    await press(tester, _entry);
+    await press(tester, 'Edit saved shortcut order');
+    await press(tester, 'Curriculum');
+    await press(tester, 'Review proposed shortcut order');
+    expect(find.text('Previously saved order'), findsOneWidget);
+    expect(find.text('Proposed school order'), findsOneWidget);
+    expect(wire.writes, isEmpty);
+    wire.loseWrite = true;
+    await press(tester, 'Confirm exact shortcut order');
+    expect(find.text('Confirm exact shortcut order'), findsNothing);
+    expect(find.textContaining('may already be recorded'), findsOneWidget);
+    await press(tester, 'Check exact saved shortcut order');
+    expect(find.textContaining('does not prove which attempt'), findsOneWidget);
+    expect(wire.writes, hasLength(1));
+    expect(wire.requests.every((r) => [membershipPath, _a].contains(r.path)), isTrue);
+  });
 
   test('configure-only reads one exact saved list in school order', () async {
     await login();
@@ -292,18 +395,38 @@ void main() {
 
       expect(paths(start), [membershipPath, _a, membershipPath]);
       expect(find.text('Saved layout revision 7'), findsOneWidget);
+      expect(
+        find.textContaining('not the tools you can currently open'),
+        findsOneWidget,
+      );
       for (final label in [
         '1. School calendar events',
         '2. School exam calendar',
         '3. Academic setup',
         '4. Curriculum',
       ]) {
-        expect(find.text(label), findsOneWidget);
+        final visible = find.text(label).hitTestable();
+        if (visible.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(
+            visible,
+            100,
+            maxScrolls: 20,
+            scrollable: find.byType(Scrollable).first,
+          );
+        }
+        expect(visible, findsOneWidget);
       }
-      expect(
-        find.textContaining('not the tools you can currently open'),
-        findsOneWidget,
-      );
+      // The longer qualification and fourth saved row may require scrolling
+      // on this compact phone. Return to the same visible refresh control.
+      final refresh = find.text(_refresh).hitTestable();
+      if (refresh.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          refresh,
+          -100,
+          maxScrolls: 20,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       expect(find.text('Save'), findsNothing);
       expect(tester.takeException(), isNull);
 

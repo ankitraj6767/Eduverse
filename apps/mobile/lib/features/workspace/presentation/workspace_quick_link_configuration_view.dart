@@ -25,6 +25,9 @@ class _WorkspaceQuickLinkConfigurationViewState
   CancelToken? _request;
   WorkspaceQuickLinkConfiguration? _configuration;
   bool _failed = false;
+  List<ConfiguredWorkspaceTool>? _draft;
+  ReviewedWorkspaceQuickLinks? _review;
+  WorkspaceQuickLinkWriteOutcome? _outcome;
 
   bool get _current =>
       mounted &&
@@ -67,6 +70,10 @@ class _WorkspaceQuickLinkConfigurationViewState
     _request = null;
     _configuration = null;
     _failed = false;
+    _draft = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
   }
 
   Future<void> _refresh() async {
@@ -96,6 +103,73 @@ class _WorkspaceQuickLinkConfigurationViewState
     }
   }
 
+  bool _changed(WorkspaceQuickLinkConfiguration base, List<ConfiguredWorkspaceTool> draft) {
+    if (base.links.length != draft.length) return true;
+    for (var i = 0; i < draft.length; i++) {
+      if (base.links[i] != draft[i]) return true;
+    }
+    return false;
+  }
+
+  Future<void> _prepare() async {
+    final base = _configuration, draft = _draft;
+    if (!_current || _request != null || base == null || draft == null ||
+        !_changed(base, draft) || _review != null) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _request = request);
+    ReviewedWorkspaceQuickLinks? review;
+    try {
+      review = await _runtime.directory.reviewWorkspaceQuickLinks(_school, base, draft, cancel: request);
+    } catch (_) {
+      // Stale, unavailable or unverified current order does not offer confirmation.
+    }
+    if (!_current || !identical(_request, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() {
+      _request = null;
+      _review = review;
+      if (review == null) {
+        _configuration = null;
+        _draft = null;
+        _failed = true;
+      }
+    });
+  }
+
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _request != null || review == null ||
+        (checkOnly ? _outcome != WorkspaceQuickLinkWriteOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _request = request);
+    final outcome = checkOnly
+        ? await _runtime.directory.checkWorkspaceQuickLinkReview(_school, review, cancel: request)
+        : await _runtime.directory.saveReviewedWorkspaceQuickLinks(_school, review, cancel: request);
+    if (!_current || !identical(_request, request)) return;
+    setState(() {
+      _request = null;
+      _outcome = outcome;
+      _configuration = null;
+      _draft = null;
+      if (outcome != WorkspaceQuickLinkWriteOutcome.uncertain) {
+        review.forget();
+        _review = null;
+      }
+    });
+  }
+
+  List<Widget> _orderRows(String title, List<ConfiguredWorkspaceTool> links) => [
+    Semantics(header: true, child: Text(title)),
+    if (links.isEmpty) const Text('No shortcuts'),
+    for (var i = 0; i < links.length; i++) Text('${i + 1}. ${links[i].label}'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     if (!_current) {
@@ -105,6 +179,9 @@ class _WorkspaceQuickLinkConfigurationViewState
       );
     }
     final configuration = _configuration;
+    final draft = _draft;
+    final review = _review;
+    final outcome = _outcome;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -112,12 +189,55 @@ class _WorkspaceQuickLinkConfigurationViewState
         const Text(
           'This shows the school’s saved shortcut order, not the tools you '
           'can currently open. Available shortcuts depend on permissions, '
-          'modules, and the client. This view does not change the layout '
-          'or grant access.',
+          'modules, and the client. Editing the saved school order does not grant access '
+          'or change the baseline navigation.',
         ),
         if (_request != null)
           const LinearProgressIndicator(semanticsLabel: 'Checking saved layout')
-        else ...[
+        else if (outcome != null) ...[
+          Semantics(liveRegion: true, child: Text(switch (outcome) {
+            WorkspaceQuickLinkWriteOutcome.recorded => 'The exact reviewed shortcut order was recorded and verified.',
+            WorkspaceQuickLinkWriteOutcome.observed => 'The exact current saved shortcut order was observed. This check does not prove which attempt recorded it.',
+            WorkspaceQuickLinkWriteOutcome.notSent => 'The current exact order could not be verified. No change was sent.',
+            WorkspaceQuickLinkWriteOutcome.uncertain => 'The shortcut change could not be confirmed. It may already be recorded. Check the exact saved order only; do not resend.',
+          })),
+          if (outcome == WorkspaceQuickLinkWriteOutcome.uncertain)
+            OutlinedButton(onPressed: () => _confirm(checkOnly: true), child: const Text('Check exact saved shortcut order'))
+          else
+            OutlinedButton(onPressed: _refresh, child: const Text('Refresh saved dashboard shortcuts')),
+        ] else if (configuration != null && draft != null) ...[
+          Text('Saved layout revision ${configuration.revision}'),
+          if (review != null) ...[
+            ..._orderRows('Previously saved order', configuration.links),
+            ..._orderRows('Proposed school order', draft),
+            FilledButton(onPressed: _confirm, child: const Text('Confirm exact shortcut order')),
+            OutlinedButton(onPressed: () => setState(() { _review?.forget(); _review = null; }),
+                child: const Text('Edit proposed shortcuts')),
+          ] else ...[
+            const Text('Choose only the existing four school shortcut codes. No destination data is fetched.'),
+            for (final tool in ConfiguredWorkspaceTool.values)
+              CheckboxListTile(title: Text(tool.label), value: draft.contains(tool),
+                  onChanged: (value) => setState(() {
+                    if (value == true && !draft.contains(tool)) {
+                      draft.add(tool);
+                    } else if (value == false) {
+                      draft.remove(tool);
+                    }
+                  })),
+            Semantics(header: true, child: const Text('Proposed school order')),
+            for (var i = 0; i < draft.length; i++)
+              ListTile(title: Text('${i + 1}. ${draft[i].label}'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(tooltip: 'Move ${draft[i].label} up', icon: const Icon(Icons.arrow_upward),
+                      onPressed: i == 0 ? null : () => setState(() => draft.insert(i - 1, draft.removeAt(i)))),
+                  IconButton(tooltip: 'Move ${draft[i].label} down', icon: const Icon(Icons.arrow_downward),
+                      onPressed: i == draft.length - 1 ? null : () => setState(() => draft.insert(i + 1, draft.removeAt(i)))),
+                ])),
+            FilledButton(onPressed: _changed(configuration, draft) ? _prepare : null,
+                child: const Text('Review proposed shortcut order')),
+          ],
+          OutlinedButton(onPressed: _refresh, child: const Text('Cancel and refresh saved shortcuts')),
+        ] else ...[
           if (_failed)
             Semantics(
               liveRegion: true,
@@ -145,6 +265,9 @@ class _WorkspaceQuickLinkConfigurationViewState
                     child: Text('${index + 1}. ${tool.label}'),
                   ),
                 ),
+            if (_runtime.directory.canReviewWorkspaceQuickLinks(_school, configuration))
+              OutlinedButton(onPressed: () => setState(() => _draft = [...configuration.links]),
+                  child: const Text('Edit saved shortcut order')),
           ],
         ],
       ],

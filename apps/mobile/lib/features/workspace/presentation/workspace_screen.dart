@@ -196,6 +196,7 @@ enum _WorkspaceArea {
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
+  privateAcademicProgramsPublication,
   schoolModuleOverview,
   schoolRoleCapabilities,
   schoolRoleDefinitions,
@@ -994,6 +995,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.privateAcademicProgramsPublication =>
+                  _PrivateProgramsPublisherView(key: ObjectKey(school), school: school, runtime: widget.runtime),
                 _WorkspaceArea.schoolModuleOverview =>
                   _SchoolModuleOverviewView(
                     key: ObjectKey(school),
@@ -1331,6 +1334,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   schoolNoticeDraft: () => setState(() => _area = _WorkspaceArea.schoolNoticeDraft),
                   privateAcademicProgramsDraft: () => setState(
                     () => _area = _WorkspaceArea.privateAcademicProgramsDraft,
+                  ),
+                  privateAcademicProgramsPublication: () => setState(
+                    () => _area = _WorkspaceArea.privateAcademicProgramsPublication,
                   ),
                   schoolModuleOverview: () {
                     if (identical(_school, school) &&

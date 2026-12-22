@@ -41,6 +41,7 @@ class _SchoolTools extends StatelessWidget {
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
+    required this.privateAcademicProgramsPublication,
     required this.schoolModuleOverview,
     required this.schoolRoleCapabilities,
     required this.schoolRoleDefinitions,
@@ -115,6 +116,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
+  final VoidCallback privateAcademicProgramsPublication;
   final VoidCallback schoolModuleOverview;
   final VoidCallback schoolRoleCapabilities;
   final VoidCallback schoolRoleDefinitions;
@@ -273,6 +275,10 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: privateAcademicProgramsDraft,
         ),
+      if (school.canReviewPrivateProgramsPublication)
+        _tool(icon: Icons.school_outlined, label: 'Review Academic Programs publication',
+            description: 'Check a school’s exact publication pointer and independently review an allowed change.',
+            allowed: true, open: privateAcademicProgramsPublication),
       _tool(
         icon: Icons.edit_note_outlined,
         label: 'My homework',

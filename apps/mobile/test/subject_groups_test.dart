@@ -618,6 +618,114 @@ void main() {
     });
   }
 
+  final manager = SchoolMembership.fromJson(
+    _member([_academic, _grant, 'academics.manage', 'subject_groups.manage']),
+  );
+  Future<SubjectGroupDetail> exactManagerGroup() async {
+    final chosen = directory.subjectGroupYear(manager, (await directory.academicYears(manager)).first);
+    final group = (await directory.subjectGroups(manager, chosen)).groups.single;
+    return directory.subjectGroupDetail(manager, chosen, group);
+  }
+
+  test('retirement is explicit one-shot, verifies exact frozen order, invalidates held reorder', () async {
+    var retired = false;
+    final adapter = _PrivateSubjectOrderAdapter((r) {
+      if (r.path == membershipPath) return (200, [_member([_academic, _grant, 'academics.manage', 'subject_groups.manage'])]);
+      if (r.path == '$_exact/retire' && r.method == 'POST') {
+        expect(r.data, {'expectedRevision': 1});
+        retired = true;
+        return (200, _group(rev: 2, state: 'RETIRED'));
+      }
+      if (r.path == _exact && retired) return (200, _detail(header: _group(rev: 2, state: 'RETIRED')));
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final detail = await exactManagerGroup();
+    final heldOrder = directory.reviewSubjectGroupOrder(detail, detail.subjects.reversed.toList());
+    final review = await directory.reviewSubjectGroupRetirement(manager, detail, cancel: CancelToken());
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    expect(await directory.retireReviewedSubjectGroup(manager, review, cancel: CancelToken()), SubjectGroupRetirementOutcome.recorded);
+    expect(await directory.retireReviewedSubjectGroup(manager, review, cancel: CancelToken()), SubjectGroupRetirementOutcome.notSent);
+    expect(await directory.saveReviewedSubjectGroupOrder(manager, heldOrder, cancel: CancelToken()), SubjectGroupOrderOutcome.notSent);
+    expect(adapter.requests.where((r) => r.method != 'GET').map((r) => r.path), ['$_exact/retire']);
+  });
+
+  test('uncertain retirement fences reorder, wrong frozen selection never clears fence; GET recovery only', () async {
+    var retired = false, showRetired = false, wrongOrder = false;
+    final adapter = _PrivateSubjectOrderAdapter((r) {
+      if (r.path == membershipPath) return (200, [_member([_academic, _grant, 'academics.manage', 'subject_groups.manage'])]);
+      if (r.path == '$_exact/retire' && r.method == 'POST') {
+        retired = true;
+        return (503, null);
+      }
+      if (r.path == _exact && retired && showRetired) {
+        return (200, _detail(header: _group(rev: 2, state: 'RETIRED'),
+          subjects: wrongOrder ? _subjects().reversed.toList() : _subjects()));
+      }
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final detail = await exactManagerGroup();
+    final review = await directory.reviewSubjectGroupRetirement(manager, detail, cancel: CancelToken());
+    final heldOrder = directory.reviewSubjectGroupOrder(detail, detail.subjects.reversed.toList());
+    expect(await directory.retireReviewedSubjectGroup(manager, review, cancel: CancelToken()), SubjectGroupRetirementOutcome.uncertain);
+    expect(directory.canReviewSubjectGroupRetirement(manager, detail), isFalse);
+    expect(await directory.saveReviewedSubjectGroupOrder(manager, heldOrder, cancel: CancelToken()), SubjectGroupOrderOutcome.notSent);
+    showRetired = true;
+    wrongOrder = true;
+    expect(await directory.checkSubjectGroupRetirement(manager, review, cancel: CancelToken()), SubjectGroupRetirementOutcome.uncertain);
+    expect(directory.canReviewSubjectGroupRetirement(manager, detail), isFalse);
+    wrongOrder = false;
+    expect(await directory.checkSubjectGroupRetirement(manager, review, cancel: CancelToken()), SubjectGroupRetirementOutcome.observed);
+    expect(adapter.requests.where((r) => r.method != 'GET').map((r) => r.path), ['$_exact/retire']);
+  });
+
+  test('uncertain legacy reorder fences held retirement even after foreground epoch resets', () async {
+    final adapter = _PrivateSubjectOrderAdapter((r) {
+      if (r.path == membershipPath) return (200, [_member([_academic, _grant, 'academics.manage', 'subject_groups.manage'])]);
+      if (r.path == _exact && r.method == 'PUT') return (503, null);
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final detail = await exactManagerGroup();
+    final held = await directory.reviewSubjectGroupRetirement(manager, detail, cancel: CancelToken());
+    final order = directory.reviewSubjectGroupOrder(detail, detail.subjects.reversed.toList());
+    expect(await directory.saveReviewedSubjectGroupOrder(manager, order, cancel: CancelToken()), SubjectGroupOrderOutcome.uncertain);
+    expect(await directory.retireReviewedSubjectGroup(manager, held, cancel: CancelToken()), SubjectGroupRetirementOutcome.notSent);
+    final epoch = session.suspendProtectedReads();
+    held.forget();
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    final fresh = await exactManagerGroup();
+    expect(directory.canReviewSubjectGroupRetirement(manager, fresh), isFalse);
+    expect(adapter.requests.where((r) => r.method != 'GET').map((r) => r.path), [_exact]);
+  });
+
+  testWidgets('terminal retirement shows exact review, confirms once, keeps lost receipt read-only', (tester) async {
+    var retired = false;
+    final adapter = _PrivateSubjectOrderAdapter((r) {
+      if (r.path == membershipPath) return (200, [_member([_academic, _grant, 'academics.manage', 'subject_groups.manage'])]);
+      if (r.path == '$_exact/retire' && r.method == 'POST') {
+        expect(r.data, {'expectedRevision': 1});
+        retired = true;
+        return (503, null);
+      }
+      if (r.path == _exact && retired) return (200, _detail(header: _group(rev: 2, state: 'RETIRED')));
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    await tap(tester, _label);
+    await tap(tester, 'Review subject group retirement');
+    expect(find.textContaining('This code cannot be reused'), findsOneWidget);
+    expect(find.textContaining(_physics), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    await tap(tester, 'Confirm exact subject group retirement');
+    expect(find.text('Confirm exact subject group retirement'), findsNothing);
+    expect(find.textContaining('may already be recorded'), findsOneWidget);
+    await tap(tester, 'Check exact recorded retirement');
+    expect(find.textContaining('does not prove which attempt'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method != 'GET').map((r) => r.path), ['$_exact/retire']);
+  });
+
   testWidgets('app lock cancels exact detail and suppresses a late response', (
     tester,
   ) async {

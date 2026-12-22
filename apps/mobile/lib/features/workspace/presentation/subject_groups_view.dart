@@ -17,7 +17,7 @@ class _SubjectGroupsView extends StatefulWidget {
 
 class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   SubjectGroupHeader? _selected;
-  SubjectGroupDetail? _ordering;
+  SubjectGroupDetail? _ordering, _retiring;
   final _order = GlobalKey<_PreparedSubjectGroupOrderState>();
 
   static const _qualification =
@@ -28,6 +28,10 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   }
 
   bool _back() {
+    if (_retiring != null) {
+      setState(() => _retiring = null);
+      return true;
+    }
     if (_ordering != null) {
       final order = _order.currentState;
       if (order == null) {
@@ -46,6 +50,7 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   void dispose() {
     _selected = null;
     _ordering = null;
+    _retiring = null;
     super.dispose();
   }
 
@@ -56,6 +61,11 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     final runtime = widget.runtime;
     final selected = _selected;
     final ordering = _ordering;
+    final retiring = _retiring;
+    if (retiring != null) {
+      return _PreparedGroupRetirement(key: ObjectKey(retiring), school: school,
+          runtime: runtime, base: retiring, close: () => setState(() => _retiring = null));
+    }
     if (ordering != null) {
       return _WorkspacePager<SubjectGroupDetail, Never>(
         key: ValueKey(ordering),
@@ -90,7 +100,8 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
               school.canConfigureSubjectGroupOrder &&
               !result.header.retired &&
               result.subjects.length > 1;
-          final start = canReview ? 6 : 5;
+          final canRetire = runtime.directory.canReviewSubjectGroupRetirement(school, result);
+          final start = 5 + (canReview ? 1 : 0) + (canRetire ? 1 : 0);
           return _List(
             count: result.subjects.length + start,
             item: (context, index) {
@@ -122,6 +133,10 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
                   onPressed: () => setState(() => _ordering = result),
                   child: const Text('Review subject order'),
                 );
+              }
+              if (canRetire && index == (canReview ? 6 : 5)) {
+                return OutlinedButton(onPressed: () => setState(() => _retiring = result),
+                    child: const Text('Review subject group retirement'));
               }
               final item = result.subjects[index - start];
               return Card(
@@ -181,5 +196,136 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
         },
       ),
     );
+  }
+}
+
+class _PreparedGroupRetirement extends StatefulWidget {
+  const _PreparedGroupRetirement({super.key, required this.school, required this.runtime,
+      required this.base, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final SubjectGroupDetail base;
+  final VoidCallback close;
+  @override
+  State<_PreparedGroupRetirement> createState() => _PreparedGroupRetirementState();
+}
+
+class _PreparedGroupRetirementState extends State<_PreparedGroupRetirement> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  ReviewedSubjectGroupRetirement? _review;
+  SubjectGroupRetirementOutcome? _outcome;
+  CancelToken? _pending;
+  bool _failed = false;
+
+  bool get _current => mounted && identical(_school, widget.school) &&
+      identical(_runtime, widget.runtime) && _school.canConfigureSubjectGroupOrder &&
+      _session.phase == SessionPhase.signedIn && !_session.protectedReadsSuspended &&
+      _session.generation == _generation && _session.protectedReadEpoch == _epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+    unawaited(_prepare());
+  }
+  void _forget() {
+    _pending?.cancel();
+    _pending = null;
+    _review?.forget();
+    _review = null;
+    _outcome = null;
+    _failed = false;
+  }
+  void _privacyChanged() {
+    if (mounted && !_current) setState(_forget);
+  }
+  @override
+  void didUpdateWidget(covariant _PreparedGroupRetirement oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_current || !identical(widget.base, oldWidget.base)) _forget();
+  }
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _forget();
+    super.dispose();
+  }
+
+  Future<void> _prepare() async {
+    if (!_current || _pending != null) return;
+    final request = CancelToken();
+    setState(() => _pending = request);
+    ReviewedSubjectGroupRetirement? review;
+    try {
+      review = await _runtime.directory.reviewSubjectGroupRetirement(_school, widget.base, cancel: request);
+    } catch (_) {
+      // Stale or denied group review provides no action.
+    }
+    if (!_current || !identical(_pending, request)) {
+      review?.forget();
+      return;
+    }
+    setState(() {
+      _pending = null;
+      _review = review;
+      _failed = review == null;
+    });
+  }
+
+  Future<void> _confirm({bool checkOnly = false}) async {
+    final review = _review;
+    if (!_current || _pending != null || review == null ||
+        (checkOnly ? _outcome != SubjectGroupRetirementOutcome.uncertain : _outcome != null)) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() => _pending = request);
+    final outcome = checkOnly
+        ? await _runtime.directory.checkSubjectGroupRetirement(_school, review, cancel: request)
+        : await _runtime.directory.retireReviewedSubjectGroup(_school, review, cancel: request);
+    if (!_current || !identical(_pending, request)) return;
+    setState(() {
+      _pending = null;
+      _outcome = outcome;
+      if (outcome != SubjectGroupRetirementOutcome.uncertain) {
+        review.forget();
+        _review = null;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final base = widget.base, outcome = _outcome;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Terminal subject group retirement'),
+      if (_pending != null)
+        const LinearProgressIndicator(semanticsLabel: 'Checking exact group')
+      else if (outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          SubjectGroupRetirementOutcome.recorded => 'The exact group retirement and frozen order are recorded and verified.',
+          SubjectGroupRetirementOutcome.observed => 'The exact retired group and frozen order were observed. This check does not prove which attempt recorded it.',
+          SubjectGroupRetirementOutcome.notSent => 'The current reviewed group could not be verified. No retirement was sent.',
+          SubjectGroupRetirementOutcome.uncertain => 'The retirement could not be confirmed. It may already be recorded. Check exact recorded retirement only; do not resend.',
+        })),
+        if (outcome == SubjectGroupRetirementOutcome.uncertain)
+          OutlinedButton(onPressed: () => _confirm(checkOnly: true),
+              child: const Text('Check exact recorded retirement')),
+      ] else if (_review != null) ...[
+        _Heading(base.header.label, '${base.header.code} · Revision ${base.header.revision}'),
+        const Text('Retirement is terminal. This code cannot be reused. The last configured subject order remains frozen. '
+            'No learner choices, enrollment, timetable or teaching records are changed.'),
+        for (var i = 0; i < base.subjects.length; i++)
+          Text('${i + 1}. ${base.subjects[i].label} · ${base.subjects[i].code}'),
+        FilledButton(onPressed: _confirm, child: const Text('Confirm exact subject group retirement')),
+      ] else if (_failed)
+        const Text('The exact current group review could not be verified. No retirement was sent.'),
+      OutlinedButton(onPressed: widget.close, child: const Text('Back to subject group')),
+    ]);
   }
 }

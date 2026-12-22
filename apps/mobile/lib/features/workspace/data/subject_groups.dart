@@ -19,6 +19,7 @@ class SubjectGroupHeader {
   final String label;
   final bool retired;
   final int _revision;
+  int get revision => _revision;
 
   static final _neutralLabel = RegExp(
     r"^[\p{L}\p{N}][\p{L}\p{M}\p{N} .&()/'’+\-]*$",
