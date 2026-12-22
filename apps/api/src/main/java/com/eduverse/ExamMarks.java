@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -97,6 +98,10 @@ class ExamMarkService {
     private final JdbcClient db;
     private final SchoolService schools;
     private final ClassStaffService staff;
+    @Value("${eduverse.withdrawal.exam-first-mark-guard-enabled:false}")
+    private boolean withdrawalFirstMarkGuardEnabled;
+    @Value("${eduverse.withdrawal.cross-domain-gates-approved:false}")
+    private boolean withdrawalCrossDomainGatesApproved;
 
     ExamMarkService(JdbcClient db,SchoolService schools,ClassStaffService staff) {
         this.db=db; this.schools=schools; this.staff=staff;
@@ -164,6 +169,12 @@ class ExamMarkService {
 
     @Transactional
     ExamMarkView record(String actor,UUID school,UUID exam,UUID student,SaveExamMark input) {
+        boolean prospective=withdrawalFirstMarkGuardEnabled&&input.expectedRevision()==0;
+        if(prospective){
+            schools.scope(school);
+            checkPermission(actor,school,ENTER);
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+        }
         var session=authorize(actor,school,exam,ENTER);
         if(session.state().equals("CANCELLED")) throw conflict();
         var maximum=key("select maximum_points from exam_mark_policy where school_id=:school and exam_id=:exam",
@@ -175,6 +186,19 @@ class ExamMarkService {
             select exists(select 1 from student_placement where school_id=:school and year_id=:year and class_id=:class and student_id=:student)
             """,school,exam).param("year",session.yearId()).param("class",session.classId()).param("student",student).query(Boolean.class).single();
         if(!placed) throw notFound();
+        // A first record for a scheduled post-cutoff examination is not a
+        // historical revision. Existing revision/approval/delivery operations
+        // retain their original paths. A pre-cutoff date alone is NOT proof
+        // of sitting; late grading retains the native policy until attestation
+        // is separately reviewed.
+        ExamWithdrawalObservation.Evidence before=null;
+        if(prospective){
+            // The manager path normally skips the assignment lock. Hold it
+            // here too so a later loss of MANAGE cannot rely on an unlocked
+            // alternative class-staff assignment.
+            ClassStaffService.scopedLock(db,school,session.yearId(),session.classId(),actor,true);
+            before=guardFirstMark(actor,school,exam,student,session);
+        }
         long previous;
         if(input.expectedRevision()==0) {
             int created=mark("""
@@ -199,7 +223,9 @@ class ExamMarkService {
             where school_id=:school and exam_id=:exam and student_id=:student
             """,school,exam,student).param("next",next).update();
         audit(actor,school,exam,student,"exams.marks.recorded");
-        return view(school,exam,student,false);
+        var receipt=view(school,exam,student,false);
+        if(prospective&&!before.equals(guardFirstMark(actor,school,exam,student,session)))throw conflict();
+        return receipt;
     }
 
     @Transactional
@@ -264,6 +290,50 @@ class ExamMarkService {
             """+link,school,exam).param("actor",actor);
         if(child!=null) query.param("student",child);
         return query.query(ReleasedExamMark.class).optional().orElseThrow(ExamMarkService::notFound);
+    }
+
+    private ExamWithdrawalObservation.Evidence guardFirstMark(String actor,UUID school,UUID exam,UUID student,ExamMarkSession session){
+        // Single current effective authority/scope snapshot. The exact exam
+        // row and class assignment key are already held; refresh after any
+        // mark, version, audit or receipt wait. No stale role union across
+        // separate MANAGE/ENTER statements can authorize this new assertion.
+        boolean authorized=key("""
+            select exists(
+                select 1 from school_membership m
+                join school sc on sc.id=m.school_id and sc.active
+                join school_module_catalog module on module.module_key='exams'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                join exam_session e on e.school_id=m.school_id and e.id=:exam
+                join student_placement p on p.school_id=e.school_id and p.student_id=:student
+                    and p.year_id=e.year_id and p.class_id=e.class_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                 and coalesce(setting.enabled,module.default_enabled)
+                 and e.year_id=:year and e.class_id=:clazz and e.state=:state
+                 and exists(select 1 from membership_role mr join role_permission rp
+                     on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                     where mr.school_id=m.school_id and mr.subject=m.subject and rp.permission=:enter)
+                 and (exists(select 1 from membership_role mr join role_permission rp
+                     on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                     where mr.school_id=m.school_id and mr.subject=m.subject and rp.permission=:manage)
+                    or exists(select 1 from class_staff a where a.school_id=e.school_id and a.year_id=e.year_id
+                        and a.class_id=e.class_id and a.subject=m.subject)))
+            """,school,exam).param("student",student).param("actor",actor).param("year",session.yearId())
+            .param("clazz",session.classId()).param("state",session.state()).param("enter",ENTER).param("manage",MANAGE)
+            .query(Boolean.class).single();
+        if(!authorized)throw notFound();
+        if(!withdrawalCrossDomainGatesApproved||!db.sql("""
+            select has_table_privilege(current_user,'school_withdrawal_intent','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_intent_revision','SELECT')
+               and has_table_privilege(current_user,'school_withdrawal_approval_evidence','SELECT')
+            """).query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        var evidence=ExamWithdrawalObservation.inspect(db,new ExamWithdrawalObservation.Scope(
+            school,session.yearId(),session.classId(),student,exam));
+        switch(evidence.cutoff()){
+            case NO_RECORDED_CUTOFF,BEFORE_RECORDED_CUTOFF -> {}
+            case SCOPE_ABSENT -> throw notFound();
+            case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
+        }
+        return evidence;
     }
 
     private ExamMarkSession authorize(String actor,UUID school,UUID exam,String permission) {

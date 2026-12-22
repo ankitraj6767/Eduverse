@@ -1,0 +1,124 @@
+openapi: 3.1.0
+info:
+  title: Exact examination mark roster projections
+  version: 0.1.0
+  description: >
+    Default-off, private, purpose-specific reads for one already known examination.
+    They do not replace the legacy mixed mark roster or establish eligibility,
+    attendance, a sitting, a mark result, or authorization to change a mark.
+    A scheduled examination date is not a proctor-attested sitting date.
+    New sitting attestation, actual absence/exemption evidence, late correction
+    and retention require separate reviewed school policy. No migration, grant
+    backfill, or activation is supplied by this contract.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/schools/{school}/exam-sessions/{exam}/mark-roster-mode:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Exam'
+    get:
+      description: >
+        Exact current authorized navigation capability. Explicit LEGACY only
+        when the split-roster flag is off; SPLIT even if prospective route
+        prerequisites fail. The booleans describe the respective route
+        prerequisites, not the existence of candidates, a sitting or permission
+        to write. Every roster and mark operation independently rechecks authority.
+      responses:
+        '200':
+          description: Current exact private mode, not a candidate count.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, examId, mode, firstAvailable, recordedAvailable]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  examId: {type: string, format: uuid}
+                  mode: {type: string, enum: [LEGACY, SPLIT]}
+                  firstAvailable: {type: boolean}
+                  recordedAvailable: {type: boolean}
+        '401': {description: Authentication required}
+        '403': {description: Current native mark scope unavailable}
+        '404': {description: Exact scope unavailable; never a LEGACY mode signal}
+        '409': {description: Scope changed; reload}
+  /api/v1/schools/{school}/exam-sessions/{exam}/first-mark-candidates:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Exam'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+    get:
+      description: >
+        Requires currently effective exams.marks.enter and either exams.manage
+        or exact session class assignment, an active school/member/exams module,
+        native noncancelled exam, term/year date and configured mark policy.
+        Only learners with an exact stored placement and no recorded mark row
+        are considered. The complete still-unmarked scope is bounded to 128;
+        validated school-wide or exact placement first-excluded dates filter the
+        scheduled local exam date before UUID keyset pagination. A pre-cutoff
+        scheduled date is not denied solely because grading is late.
+        No hidden counts, cutoff evidence, attendance or entitlement are returned.
+        The split roster flag, first-mark writer guard, cross-domain assertion
+        and current V127 SELECT prerequisites are required.
+      responses:
+        '200':
+          $ref: '#/components/responses/Roster'
+        '400': {description: Invalid page bound or identifier}
+        '401': {description: Authentication required}
+        '403': {description: Existing action authority unavailable}
+        '404': {description: Exact scope or route unavailable}
+        '409': {description: Current scope or bounded page changed; reload without interpreting as a saved mark}
+        '503': {description: Prerequisite or complete bounded evidence unavailable; no partial page}
+  /api/v1/schools/{school}/exam-sessions/{exam}/recorded-mark-roster:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Exam'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/After'
+    get:
+      description: >
+        Existing effective exams.marks.enter, approve or publish and
+        exams.manage or exact class assignment, active school/member/exams
+        module. Includes only exact marks with a recorded current version,
+        including historical records before and after cutoff, regardless of
+        the time of grading or delivery. No withdrawal ACL or participation
+        assertion is needed for historical read. Existing revision, release,
+        withdrawal, exact result/report history and legacy mixed roster stay
+        unchanged. The separate split roster flag remains off by default.
+      responses:
+        '200':
+          $ref: '#/components/responses/Roster'
+        '400': {description: Invalid page bound or identifier}
+        '401': {description: Authentication required}
+        '403': {description: Existing action authority unavailable}
+        '404': {description: Exact scope or route unavailable}
+        '409': {description: Current scope or page changed}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Exam: {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+    Limit: {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+    After: {in: query, name: after, schema: {type: string, format: uuid}}
+  responses:
+    Roster:
+      description: Exact private page in ascending PostgreSQL UUID order; cursor is exclusive.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            type: array
+            maxItems: 100
+            items:
+              type: object
+              additionalProperties: false
+              required: [studentId, studentName]
+              properties:
+                studentId: {type: string, format: uuid}
+                studentName: {type: string}

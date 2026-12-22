@@ -16,6 +16,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -31,16 +34,17 @@ class AdmissionDocuments {
     AdmissionDocuments(AdmissionDocumentService docs) { this.docs=docs; }
 
     @GetMapping("/schools/{school}/admission-cases/{caseId}/documents")
-    List<AdmissionDocument> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId,
+    ResponseEntity<List<AdmissionDocument>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return docs.list(SchoolDirectory.subject(jwt),school,caseId,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(docs.list(SchoolDirectory.subject(jwt),school,caseId,limit,after));
     }
 
     @PostMapping("/schools/{school}/admission-cases/{caseId}/document-intents")
-    @ResponseStatus(HttpStatus.CREATED)
-    DocumentIntent intent(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId,
+    ResponseEntity<DocumentIntent> intent(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID caseId,
             @Valid @RequestBody NewDocument input) {
-        return docs.intent(SchoolDirectory.subject(jwt),school,caseId,input.label());
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(docs.intent(SchoolDirectory.subject(jwt),school,caseId,input.label()));
     }
 
     @PutMapping("/internal/schools/{school}/admission-documents/{doc}/object")
@@ -86,29 +90,73 @@ class AdmissionDocumentService {
         this.db=db; this.schools=schools; this.ingest=principals(ingress); this.scanners=principals(scanner);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<AdmissionDocument> list(String actor,UUID school,UUID caseId,int limit,UUID after) {
-        authorizeStaff(actor,school,caseId);
+        schools.scope(school);
+        var basis=caseBasis(actor,school,caseId);
         var query=db.sql("""
             select id,label,state from admission_document where school_id=:school and case_id=:case
             """+(after==null?"":" and id>:after")+" order by id limit :limit")
             .param("school",school).param("case",caseId).param("limit",limit);
         if (after!=null) query.param("after",after);
-        return query.query(AdmissionDocument.class).list();
+        var rows=query.query(AdmissionDocument.class).list();
+        if(!basis.equals(caseBasis(actor,school,caseId)))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return rows;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     DocumentIntent intent(String actor,UUID school,UUID caseId,String label) {
-        authorizeStaff(actor,school,caseId);
+        String cleanLabel=validLabel(label);
+        schools.scope(school);
+        var basis=caseBasis(actor,school,caseId);
         UUID doc=UUID.randomUUID();
         String key="staging/"+UUID.randomUUID();
         db.sql("""
             insert into admission_document(school_id,case_id,id,label,object_key)
             values(:school,:case,:doc,:label,:key)
             """).param("school",school).param("case",caseId).param("doc",doc)
-            .param("label",label.strip()).param("key",key).update();
+            .param("label",cleanLabel).param("key",key).update();
         audit(actor,school,doc,"admissions.document.intent-created");
+        // FK checks and the audit insert may wait after initial authorization.
+        // Recheck both effective grants and the exact case revision in one
+        // fresh statement after every write, before returning a staging key.
+        // A concurrent case transition is a new review, not a new restriction
+        // on documents belonging to a case already in a terminal state.
+        if(!basis.equals(caseBasis(actor,school,caseId)))throw new ResponseStatusException(HttpStatus.CONFLICT);
         return new DocumentIntent(doc,key,"PENDING");
+    }
+
+    private record DocumentCaseBasis(UUID pipelineId,String stageKey,Long revision){}
+    private DocumentCaseBasis caseBasis(String actor,UUID school,UUID caseId){
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        var basis=db.sql("""
+            with permitted as materialized (
+                select s.id from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+                where s.id=:school and s.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog cat on cat.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=cat.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                      and rp.permission in ('admissions.read','admissions.documents.manage')
+                      and coalesce(pref.enabled,cat.default_enabled,true)
+                )=2
+            )
+            select c.pipeline_id,c.stage_key,c.revision from permitted p
+            left join admission_case c on c.school_id=p.id and c.id=:case
+            """).param("actor",actor).param("school",school).param("case",caseId)
+            .query(DocumentCaseBasis.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN));
+        if(basis.pipelineId()==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return basis;
+    }
+
+    private static String validLabel(String raw){
+        if(raw==null||raw.length()>100||raw.codePoints().anyMatch(cp->Character.isISOControl(cp)||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        String label=raw.strip();
+        if(label.isBlank())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return label;
     }
 
     @Transactional
