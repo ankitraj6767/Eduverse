@@ -106,4 +106,20 @@ database-role script to 0444, retaining mode 0700 scratch directories,
 private generated credentials, and the same exact container topology.
 This is a reproduced prerequisite defect, not proof of which service
 failed in the previous hosted run. The subsequent signed result remains
-unverified.
+unverified until the following exact hosted result.
+
+## Actual signed browser qualification
+
+The [corrected hosted run](https://github.com/ankitraj6767/Eduverse/actions/runs/51142673324/job/157942248074)
+passed 11 local-Git guard checks, the exact pinned candidate checkout,
+and the real disposable Keycloak, PostgreSQL, Spring API and production
+Next.js Chromium rehearsal for candidate
+`6fdceef41d96c78b6d2a1dd8e4bc3a2deb27987d`. The exact one guardian
+browser case passed with zero skipped, flaky or repeated attempts. The
+owner comparison passed for that exact commit, and the hosted job
+completed successfully with its required teardown gate. It exercised the
+synthetic guardian invitation, exact linked-child access, private draft
+and unrelated school denial, link revocation, and unchanged public
+Programs projection for two schools. This is an isolated signed
+synthetic browser result and not deployment, real learner data, device
+qualification, or full Scenario A acceptance.

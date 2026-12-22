@@ -9,6 +9,7 @@ import {readClassStaffPage} from '../../../../../lib/class-staff-inspection-api'
 import {HomeworkFrame} from '../../homework/frame';
 import {RevalidatePrivatePage} from '../../my-report-cards/print-controls';
 import {KnownClassStaffForm} from './form';
+import {ReviewedClassStaffForm,KnownClassStaffOperationForm} from './reviewed-form';
 
 export const metadata:Metadata={title:'Inspect class staff assignments',robots:{index:false,follow:false},referrer:'same-origin'};
 export const dynamic='force-dynamic';
@@ -56,6 +57,8 @@ export default async function ClassStaffInspectionPage({params,searchParams}:{
         </nav>
       </section>
       <KnownClassStaffForm key={scope.school+':'+scope.year+':'+scope.cls+':'+(query.data.cursor??'first')} scope={scope}/>
+      <ReviewedClassStaffForm key={scope.school+':'+scope.year+':'+scope.cls+':reviewed'} scope={scope}/>
+      <KnownClassStaffOperationForm key={scope.school+':'+scope.year+':'+scope.cls+':operation'} scope={scope}/>
     </>}
   </HomeworkFrame>;
 }
