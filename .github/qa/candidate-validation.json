@@ -1,11 +1,12 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "4640d28780d7cafb1283470bcac947f5a0ab0bca",
-  "candidate": "c2929863947189afe2b8f912a84f7c97ebbf7afb",
-  "tree": "cc0657621692e1a5fd1dda3863cf93455907f1bc",
+  "base": "2a7c042d707e3f89245f8b4253276cf4a6070d46",
+  "candidate": "3ac60e24aa6d39370cab3307449e2aa363737e89",
+  "tree": "4326ff53de8b28a89dffa20f9583f00eb726c7fd",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolStaffLeave.java",
-    "apps/api/src/test/java/com/eduverse/StaffLeaveReviewLateAuthorityTest.java"
+    "apps/api/src/main/java/com/eduverse/RecordedAttendanceSummaries.java",
+    "apps/api/src/test/java/com/eduverse/RecordedAttendanceSummaryTest.java",
+    "contracts/openapi/recorded-attendance-summary.yaml"
   ]
 }
