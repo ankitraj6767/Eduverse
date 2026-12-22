@@ -27,8 +27,14 @@ attendance marks, homework submissions, learning completion/quizzes,
 one own-exam schedule read, fee draft/issue, library loan/reservation,
 transport assignment and hostel new allocation. The exact draft,
 revision, independent review and approval route is separately disabled.
-The current exact recovery and client candidates still need their own
-hosted gates, and the existing [transition policy](ENROLLMENT_TRANSITION_GATES.md)
+By main `2879b3aeaae5ab6f9fbfc1e83780f0bc28b24a41`, exact same-author current-intent and
+same-reviewer immutable receipt GETs, exact-scope reviewer availability and
+reviewed own conference reschedule API source also passed hosted synthetic
+API validation (595 tests, 108 migrations, zero failures/errors/skips), with
+withdrawal flags still false. The reviewed withdrawal clients and additional
+prospective guards require separate exact hosted gates. A separate genuine
+signed Programs publication browser case passed with protected owner checks
+and cleanup; it is not the signed lifecycle journey. The existing [transition policy](ENROLLMENT_TRANSITION_GATES.md)
 remains authoritative.
 
 | Priority | Evidence needed before activation |
@@ -37,7 +43,51 @@ remains authoritative.
 | 2. Credentials and transition concurrency | Protect new current-participation assertions in `SchoolCertificates`, `SchoolGraduationRecords` and `SchoolStudentRecognition` while preserving existing released records. Prove withdrawal versus promotion, placement and graduation lock order; do not infer alumni or allow automatic re-entry/retroactive correction. Exact ambiguous outgoing promotion remains a HOLD, not a fabricated eligibility decision. Complete Scenario I policy/exception handling and independent approval separately from V129 caller confirmation. |
 | 3. Operational safety and closeout | New participation-dependent event and conference bookings (`SchoolEventRegistration`, `SchoolConferences`), trip start/new rider sets (`SchoolTransport`), and unresolved guardian-facing prospective views still need scoped proof. Preserve existing financial obligations, returns, releases and cancellations; frozen trip history, physical hostel occupancy, safe transfer and rollcalls remain tied to actual allocations. No automatic transport pickup/custody decision, capacity release, account or guardian revocation, payment change, or notification. |
 | 4. Authority and concurrency | Keep `eduverse.withdrawal.lifecycle-enabled`, `eduverse.withdrawal.lifecycle-routes-enabled`, all individual domain guards and `eduverse.withdrawal.cross-domain-gates-approved` false until all relevant paths pass together. V127 app ACL is currently absent. A separately reviewed default-off permission/module and append-only SELECT/INSERT ACL is required; never grant UPDATE (including column), DELETE, TRUNCATE, blanket backfill or self-escalation. Existing schools without a legitimate holder need scoped operator/owner-approved onboarding; no production grant in testing. In a disposable PostgreSQL database only, prove actual concurrent approval and prospective writer waits, one terminal event/audit, exact same-reviewer replay, stale/day/DST/revocation rollback, and independent tenant/sibling history. |
-| 5. Clients and providers | Verify exact recovery GET routes, author/reviewer Web and Flutter candidates, missed-response recovery with no resubmission, reauthorization, scope switching and stale/foreign denial. Actual signed two-school integrated browser and supported physical device privacy/release callbacks remain separate. Product requirements §21 still requires approved custody/family verification, consent, retention/deletion/legal hold and sensitive media/medical access policy. Use synthetic identities and sandbox provider flows only; no real records or live payments. |
+| 5. Clients and providers | Consume the now-verified exact recovery GET routes from separately qualified author/reviewer Web and Flutter candidates. Prove missed-response recovery with no resubmission, reauthorization, scope switching and stale/foreign denial. Actual signed two-school integrated browser and supported physical device privacy/release callbacks remain separate. Product requirements §21 still requires approved custody/family verification, consent, retention/deletion/legal hold and sensitive media/medical access policy. Use synthetic identities and sandbox provider flows only; no real records or live payments. |
+
+### Physical-duty activation hold (transport and hostel)
+
+**This is a release risk, not an implemented custody policy.** V49 transport
+assignments bind a learner to an exact route/stop, not an academic placement
+or a verified handoff. V52 trips identify a service day and pickup/drop-off
+direction independently; the `TransportTrips.transition(STARTED)` snapshot
+freezes current matching assignments using any placement covering the service
+day. It cannot establish whether a learner has an existing physical ride or
+return duty, and a drop-off has no proven paired pickup/custody link. Existing
+new-assignment guards do not prove this boundary. Never silently omit an
+excluded rider, cancel an entire route, revoke the assignment, or refuse a
+necessary return/handoff solely from academic withdrawal. Plan a separately
+authorized exact route/date/direction review of conflicting existing
+assignments, with explicit operator disposition under an approved school
+custody/consent and transport duty policy. Keep frozen riders, marking and
+closeout intact; no broader pre-start roster or guardian visibility. Test
+overlapping/absent placements, cutoff between planning/start and pickup/drop-off,
+already boarded riders, concurrent reassignment/role loss, and unaffected
+other routes and tenants. A review must not itself certify physical custody.
+
+V54 hostel occupancy records an actual active bed allocation, not enrollment
+or verified physical presence. V63 room rollcall and marks follow that
+allocation independently. New allocation guards do not authorize any
+automatic release or transfer. `HostelAllocations.transfer` currently also
+requires a current configured placement day, and member allocation visibility
+uses a current-placement check. At year expiry an existing occupied bed can
+therefore remain a real duty while ordinary transfer or member visibility
+becomes unavailable. Do not modify those authorities or imply a right to see
+a resident's location. Before withdrawal activation, the school/customer must
+approve a separately authorized safe transfer/closeout protocol for the
+exact physically occupied allocation and exact destination, current staff
+authority and capacity, plus consent/custody and guardian disclosure rules.
+Test expired/absent/ambiguous placement, exact transfer/rollcall/release and
+history, role/link revocation, concurrent occupancy and peer/sibling isolation.
+Existing physical actions and distinct family/privacy permissions remain
+unchanged until such a protocol is reviewed and proven.
+
+The temporary synthetic tests in `WithdrawalTransportAssignmentGuardTest`
+and `WithdrawalHostelAllocationGuardTest` prove narrower current-placement
+assignment/allocation guards and preservation of existing frozen/history
+and closeout paths. They do not prove a safe trip-start or year-expiry duty
+policy. Keep the withdrawal activation gate closed, not the existing physical
+safety operations.
 
 **Deployment sequence, after development target:** Freeze a reviewed full
 commit and verify the exact hosted candidate/acceptance evidence first.

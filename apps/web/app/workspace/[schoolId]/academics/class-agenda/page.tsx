@@ -114,6 +114,7 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private academic staff view" title="Staff class agenda">
     <RevalidatePrivatePage/>
     <p><a className="text-link" href={base+'?'+new URLSearchParams({year:year.id})}>Back to classes in {year.label}</a></p>
+    {school.permissions.includes('academics.manage')&&<p><a className="text-link" href={base+'/timetable-copy?'+new URLSearchParams({year:year.id,class:selected.id})}>Review timetable term copy</a></p>}
     {school.permissions.includes('students.read') && <p><a className="text-link"
       href={base+'?'+new URLSearchParams({year:year.id,class:selected.id})}>Back to this class roster</a></p>}
     <section className="panel" aria-labelledby="agenda-dates">
