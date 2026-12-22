@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "7a19425d158f1e0088a451142c626920fff0dad2",
+  "candidate": "6f6715ce80b36da939dc9164fb890b93b44e9cee",
+  "tree": "b0ada6a230f3cf1d9f84aaff726abc70d98acb4f",
+  "paths": [
+    "apps/web/playwright.programs-guardian-live.config.ts",
+    "apps/web/qa-programs-guardian-browser-live/README.md",
+    "apps/web/qa-programs-guardian-browser-live/guardian-programs.spec.ts",
+    "infra/postgres/live-programs-guardian-browser-owner.sql",
+    "infra/postgres/live-programs-guardian-browser.sql",
+    "scripts/qa/run-signed-programs-browser.sh"
+  ]
+}
