@@ -93,7 +93,8 @@ safety operations.
 commit and verify the exact hosted candidate/acceptance evidence first.
 Rehearse backup/restore and owner/application role isolation on a disposable
 target. Apply Flyway migrations in the verified order V127, V128, V129,
-V130; never insert an earlier migration after a later one is deployed.
+V130, V131; never insert an earlier migration after a later one is deployed.
+V131 is inert forced-RLS storage; leave its runtime permissions, ACL and activation gates closed.
 Before V130 migration or code rollout, stop all earlier class-staff writer
 binaries and direct/out-of-band writers; verify quiescence. Roll out all
 participating replacement binaries before resuming ordinary writes. After
