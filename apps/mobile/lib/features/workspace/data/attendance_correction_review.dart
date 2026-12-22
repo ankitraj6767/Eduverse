@@ -11,8 +11,16 @@ final class AttendanceCorrectionReviewDay {
 }
 
 final class AttendanceCorrectionReviewRow {
-  const AttendanceCorrectionReviewRow._(this._record);
+  const AttendanceCorrectionReviewRow._(
+    this._day,
+    this._record,
+    this.canReviewDecision,
+  );
+  final AttendanceCorrectionReviewDay _day;
   final AttendanceCorrection _record;
+
+  /// The server's current row-level decision eligibility, not write authority.
+  final bool canReviewDecision;
 
   String? get studentName => _record.studentName;
   AttendanceStatus get original => _record.original;
@@ -185,19 +193,79 @@ extension AttendanceCorrectionReviewDirectory on SchoolDirectory {
       requireExactUtf8JsonMediaType: true,
       rawJsonByteLimit: 128 * 1024,
       badRequest: _invalidDate,
-      parse: (wire) => _parseCorrectionReviewPage(wire, after?._after),
+      parse: (wire) =>
+          _parseCorrectionReviewPage(wire, day, after?._after),
     );
     _requireCorrectionReviewScope(school, assigned, day, request);
     await _proveAssignedCorrectionReview(school, assigned, day, request);
     _requireCorrectionReviewScope(school, assigned, day, request);
     final visible = raw.take(_reviewCorrectionPageSize).toList(growable: false);
     return AttendanceCorrectionReviewPage._(
-      List.unmodifiable(visible.map(AttendanceCorrectionReviewRow._)),
+      List.unmodifiable(visible),
       raw.length > _reviewCorrectionPageSize
-          ? AttendanceCorrectionReviewCursor._(day, visible.last._recordId)
+          ? AttendanceCorrectionReviewCursor._(
+              day,
+              visible.last._record._recordId,
+            )
           : null,
     );
   });
+
+  /// Explicit exact row read. The UUID predecessor is only a paging cursor;
+  /// the next returned row must be the previously selected correction.
+  Future<AttendanceCorrectionReviewRow> exactAssignedCorrectionReview(
+    SchoolMembership school,
+    AssignedClass assigned,
+    AttendanceCorrectionReviewDay day,
+    AttendanceCorrectionReviewRow selected, {
+    required CancelToken cancel,
+  }) => _withStaffFollowupTransport(cancel, (request) async {
+    _requireCorrectionReviewScope(school, assigned, day, request);
+    if (!identical(selected._day, day)) throw _forbidden;
+    await _proveAssignedCorrectionReview(school, assigned, day, request);
+    final prior = selected._record;
+    final after = _reviewCorrectionPredecessor(prior._recordId);
+    final rows = await _read(
+      day._proof._path,
+      query: {'limit': 1, 'after': ?after},
+      cancel: request,
+      retryUnauthorized: false,
+      requireCompleteResponse: true,
+      requirePrivateNoStore: true,
+      requireExactUtf8JsonMediaType: true,
+      rawJsonByteLimit: 16 * 1024,
+      badRequest: _invalidDate,
+      parse: (wire) => _parseCorrectionReviewPage(wire, day, after),
+    );
+    _requireCorrectionReviewScope(school, assigned, day, request);
+    if (rows.length != 1) throw _invalid;
+    final current = rows.single;
+    final record = current._record;
+    if (record._recordId != prior._recordId ||
+        record.studentId != prior.studentId ||
+        record.original != prior.original ||
+        record.requested != prior.requested ||
+        record._originalRevision != prior._originalRevision ||
+        record.reason != prior.reason ||
+        (prior.state != AttendanceCorrectionState.pending &&
+            (record.state != prior.state ||
+                record.decisionReason != prior.decisionReason))) {
+      throw _invalid;
+    }
+    await _proveAssignedCorrectionReview(school, assigned, day, request);
+    _requireCorrectionReviewScope(school, assigned, day, request);
+    return current;
+  });
+}
+
+String? _reviewCorrectionPredecessor(String id) {
+  if (!_uuid.hasMatch(id)) throw _invalid;
+  final number = BigInt.parse(id.replaceAll('-', ''), radix: 16);
+  if (number == BigInt.zero) return null;
+  final hex = (number - BigInt.one).toRadixString(16).padLeft(32, '0');
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20)}';
 }
 
 Object _correctionReviewNullableString(_StaffCategoryWire reader) {
@@ -207,14 +275,15 @@ Object _correctionReviewNullableString(_StaffCategoryWire reader) {
   return _reviewCorrectionNull;
 }
 
-List<AttendanceCorrection> _parseCorrectionReviewPage(
+List<AttendanceCorrectionReviewRow> _parseCorrectionReviewPage(
   Object? raw,
+  AttendanceCorrectionReviewDay day,
   String? after,
 ) {
   if (raw is! String) throw _invalid;
   final reader = _StaffCategoryWire(raw);
   reader._require(0x5b);
-  final rows = <AttendanceCorrection>[];
+  final rows = <AttendanceCorrectionReviewRow>[];
   var previous = after;
   if (!reader._take(0x5d)) {
     do {
@@ -245,7 +314,13 @@ List<AttendanceCorrection> _parseCorrectionReviewPage(
         throw _invalid;
       }
       previous = row._recordId;
-      rows.add(row);
+      rows.add(
+        AttendanceCorrectionReviewRow._(
+          day,
+          row,
+          fields['canDecide'] == true,
+        ),
+      );
     } while (reader._take(0x2c));
     reader._require(0x5d);
   }

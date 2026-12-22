@@ -461,6 +461,97 @@ void main() {
   );
 
   testWidgets(
+    'exact selected correction rechecks row and never reverts a terminal result',
+    (t) async {
+      final api = _ReviewFake()
+        ..reply = (r) => _wire([_row(1)]);
+      await openClass(t, api);
+      await tapText(t, _entry);
+      await inputDay(t, _day);
+      api.calls.clear();
+      await tapText(t, 'Open exact correction');
+      expect(find.text('Exact recorded correction'), findsOneWidget);
+      expect(find.text(_positive), findsOneWidget);
+      expect(api.calls.map((r) => r.path), [
+        _membership,
+        myClassesPath,
+        _caps,
+        _list,
+        _membership,
+        myClassesPath,
+        _caps,
+      ]);
+      final read = api.calls.singleWhere((r) => r.path == _list);
+      expect(read.queryParameters, {
+        'limit': 1,
+        'after': _correctionId(0),
+      });
+
+      api.reply = (_) => _wire([_row(1, approved: true)]);
+      await tapText(t, 'Refresh exact correction');
+      expect(find.text('Review state: Approved'), findsOneWidget);
+      api.reply = (_) => _wire([_row(1)]);
+      await tapText(t, 'Refresh exact correction');
+      expect(
+        find.text('This exact correction could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text(_positive), findsNothing);
+      expect(find.text('Review state: Pending review'), findsNothing);
+      expect(api.calls.every((r) => r.method == 'GET'), isTrue);
+      expect(find.text('Approve correction'), findsNothing);
+      expect(find.text('Reject correction'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'exact read never shows a replacement row or a late revoked result',
+    (t) async {
+      final api = _ReviewFake()..reply = (_) => _wire([_row(1)]);
+      await openClass(t, api);
+      await tapText(t, _entry);
+      await inputDay(t, _day);
+
+      api.reply = (_) => _wire([_row(2, name: 'Unselected learner')]);
+      await tapText(t, 'Open exact correction');
+      expect(
+        find.text('This exact correction could not be verified'),
+        findsOneWidget,
+      );
+      expect(find.text(_positive), findsNothing);
+      expect(find.text('Unselected learner'), findsNothing);
+
+      api.reply = (_) => _wire([
+        {..._row(1), 'canDecide': false},
+      ]);
+      await tapText(t, 'Try again');
+      final ineligible = find.text(
+        'The server does not currently list this request as eligible for your review.',
+      );
+      if (ineligible.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          ineligible,
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(ineligible, findsOneWidget);
+      expect(find.text('Approve correction'), findsNothing);
+      expect(find.text('Reject correction'), findsNothing);
+
+      api.reply = (_) {
+        api.revokeAfter = true;
+        return _wire([_row(1)]);
+      };
+      await tapText(t, 'Refresh exact correction');
+      expect(find.text(_denied), findsOneWidget);
+      expect(find.text(_positive), findsNothing);
+      expect(api.calls.last.path, _membership);
+      expect(api.calls.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
     'relock cancels pending private review with no stale row or automatic replay',
     (t) async {
       final pending = Completer<ResponseBody>();

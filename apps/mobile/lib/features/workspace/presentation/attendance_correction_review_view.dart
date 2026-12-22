@@ -21,10 +21,23 @@ class _AttendanceCorrectionReviewViewState
     extends State<_AttendanceCorrectionReviewView> {
   final _date = TextEditingController();
   AttendanceCorrectionReviewDay? _selected;
+  AttendanceCorrectionReviewRow? _selectedRow;
+  AttendanceCorrectionReviewRow? _latestRow;
   bool _invalid = false;
+
+  void _returnToRecords() {
+    setState(() {
+      _selectedRow = null;
+      _latestRow = null;
+    });
+  }
 
   bool _returnToDayInput() {
     if (_selected == null) return false;
+    if (_selectedRow != null) {
+      _returnToRecords();
+      return true;
+    }
     setState(() {
       _selected = null;
       _invalid = false;
@@ -41,6 +54,8 @@ class _AttendanceCorrectionReviewViewState
     if (day != null) FocusScope.of(context).unfocus();
     setState(() {
       _selected = day;
+      _selectedRow = null;
+      _latestRow = null;
       _invalid = day == null;
     });
   }
@@ -95,6 +110,82 @@ class _AttendanceCorrectionReviewViewState
             child: const Text('Read correction records'),
           ),
         },
+      );
+    }
+
+    final selected = _selectedRow;
+    if (selected != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 6, 16, 0),
+            child: TextButton(
+              onPressed: _returnToRecords,
+              child: const Text('Back to correction records'),
+            ),
+          ),
+          Expanded(
+            child: _WorkspacePager<AttendanceCorrectionReviewRow, Never>(
+              key: ObjectKey(selected),
+              load: (_, cancel) async {
+                final exact = await runtime.directory
+                    .exactAssignedCorrectionReview(
+                      widget.school,
+                      assigned,
+                      day,
+                      _latestRow ?? selected,
+                      cancel: cancel,
+                    );
+                if (mounted &&
+                    !cancel.isCancelled &&
+                    identical(widget.runtime, runtime) &&
+                    identical(widget.assigned, assigned) &&
+                    identical(_selected, day) &&
+                    identical(_selectedRow, selected)) {
+                  _latestRow = exact;
+                }
+                return exact;
+              },
+              signOut: runtime.session.signOut,
+              errorTitle: 'This exact correction could not be verified',
+              content: (row, _, refresh, _) {
+                final date = MaterialLocalizations.of(
+                  context,
+                ).formatFullDate(day.date);
+                final details = <Widget>[
+                  _Heading(
+                    'Exact recorded correction',
+                    '$scope\n$date · School date',
+                  ),
+                  Text(row.studentName ?? 'Student name unavailable'),
+                  Text('Review state: ${row.state.label}'),
+                  Text('Recorded at request: ${row.original.label}'),
+                  Text('Requested change: ${row.requested.label}'),
+                  Text('Request reason: ${row.reason}'),
+                  if (row.decisionReason case final reason?)
+                    Text('Recorded review reason: $reason'),
+                  Text(
+                    row.canReviewDecision
+                        ? 'The server currently lists this request as eligible for your review.'
+                        : 'The server does not currently list this request as eligible for your review.',
+                  ),
+                  const Text(
+                    'Read only. This is not a current official attendance mark or a decision.',
+                  ),
+                  OutlinedButton(
+                    onPressed: refresh,
+                    child: const Text('Refresh exact correction'),
+                  ),
+                ];
+                return _List(
+                  count: details.length,
+                  item: (_, index) => details[index],
+                );
+              },
+            ),
+          ),
+        ],
       );
     }
 
@@ -178,6 +269,13 @@ class _AttendanceCorrectionReviewViewState
                             Text('Request reason: ${row.reason}'),
                             if (row.decisionReason case final reason?)
                               Text('Recorded review reason: $reason'),
+                            OutlinedButton(
+                              onPressed: () => setState(() {
+                                _selectedRow = row;
+                                _latestRow = null;
+                              }),
+                              child: const Text('Open exact correction'),
+                            ),
                           ],
                         ),
                       ),

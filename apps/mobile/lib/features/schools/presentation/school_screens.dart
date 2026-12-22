@@ -6,6 +6,7 @@ import '../../../design_system/edu_theme.dart';
 import '../data/school_providers.dart';
 import '../domain/school_brand.dart';
 import 'public_school_information.dart';
+import 'public_academic_programs.dart';
 
 class FindSchoolScreen extends StatefulWidget {
   const FindSchoolScreen({super.key});
@@ -309,6 +310,11 @@ class _BrandedSchool extends StatelessWidget {
                 const SizedBox(height: EduSpace.s),
                 PublicSchoolInformation(
                   key: ValueKey(brand.slug),
+                  slug: brand.slug,
+                ),
+                const SizedBox(height: EduSpace.s),
+                PublicAcademicPrograms(
+                  key: ValueKey(('programs', brand.slug)),
                   slug: brand.slug,
                 ),
               ],
