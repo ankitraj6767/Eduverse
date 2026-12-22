@@ -1,0 +1,154 @@
+openapi: 3.1.0
+info:
+  title: Exact reviewed school module change
+  version: 1.0.0
+paths:
+  /api/v1/schools/{school}/modules/{module}/reviewed-change:
+    get:
+      operationId: reviewExactSchoolModuleToggle
+      description: >
+        Current schools.modules.manage authority, exact existing catalogue key.
+        Reviews current effective enabled state and revision (zero if the school
+        still uses the catalogue default), and returns a scoped deterministic
+        operation ID for only the opposite target. No activation of new modules,
+        grants, settings dependencies, or configuration inheritance is implied.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Module'
+      responses:
+        '200':
+          description: Exact current reviewed toggle, not a change
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [module, beforeEnabled, beforeRevision, targetEnabled, operationId]
+                properties:
+                  module: { type: string }
+                  beforeEnabled: { type: boolean }
+                  beforeRevision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+                  targetEnabled: { type: boolean }
+                  operationId: { type: string, format: uuid }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Current manager authority required }
+        '404': { description: Unknown module }
+        '409': { description: Revision cannot be advanced }
+    post:
+      operationId: applyReviewedSchoolModuleToggle
+      description: >
+        One explicitly reviewed toggle using the issued deterministic exact
+        actor, school, module, previous state, revision and opposite target.
+        Reusing an operation ID for different facts, no-op changes and stale
+        reviews conflict. Returns only the historical recorded transition for
+        exact replay; never implies current effective setting or deletes records.
+        Existing module capability rules and legacy PUT remain separate.
+        No automatic retry; check the exact receipt on uncertain response.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Module'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, beforeEnabled, beforeRevision, enabled]
+              properties:
+                operationId: { type: string, format: uuid }
+                beforeEnabled: { type: boolean }
+                beforeRevision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+                enabled: { type: boolean }
+      responses:
+        '201':
+          description: Newly recorded exact transition
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '200':
+          description: Exact historical recorded transition, no new write
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Current manager authority required }
+        '404': { description: Unknown module }
+        '409': { description: Stale, no-op or conflicting operation }
+  /api/v1/schools/{school}/modules/{module}/reviewed-change/receipt/{operation}/{beforeRevision}/{beforeEnabled}/{enabled}:
+    get:
+      operationId: exactHistoricalSchoolModuleToggleReceipt
+      description: >
+        Current authority and exact original actor required. Verify historical
+        recorded transition against its one immutable redacted audit marker.
+        A later setting may differ; no current effective setting or broader audit
+        discovery is returned. This route never writes.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/School'
+        - $ref: '#/components/parameters/Module'
+        - name: operation
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: beforeRevision
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        - name: beforeEnabled
+          in: path
+          required: true
+          schema: { type: boolean }
+        - name: enabled
+          in: path
+          required: true
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Exact recorded transition, not current effective state
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { description: Invalid exact request }
+        '401': { description: Authentication required }
+        '403': { description: Current manager authority required }
+        '404': { description: Exact recorded transition unavailable }
+        '409': { description: Inconsistent marker or observed revision }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    School:
+      name: school
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Module:
+      name: module
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-z][a-z0-9_-]{0,39}$' }
+  schemas:
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [module, operationId, beforeEnabled, beforeRevision, recordedEnabled, recordedRevision]
+      properties:
+        module: { type: string }
+        operationId: { type: string, format: uuid }
+        beforeEnabled: { type: boolean }
+        beforeRevision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        recordedEnabled: { type: boolean }
+        recordedRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }

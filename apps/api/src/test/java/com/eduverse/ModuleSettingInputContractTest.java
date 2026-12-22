@@ -57,11 +57,11 @@ final class ModuleSettingInputContractTest {
     @Test void exactValuesPreserveInsertUpdateAndStaleSemantics() throws Exception {
         var first=new Fixture();
         first.request("{\"enabled\":true,\"expectedRevision\":0,\"ignoredInfo\":\"v1\"}").andExpect(status().isOk());
-        assertEquals(List.of("require","catalog","lock","require","scope","insert","audit"),first.calls);
+        assertEquals(List.of("require","catalog","lock","require","scope","insert","audit","require"),first.calls);
         assertEquals(Map.of("school",SCHOOL,"module",MODULE,"enabled",true),first.writeParameters);
         var edit=new Fixture();
         edit.request("{\"enabled\":false,\"expectedRevision\":3}").andExpect(status().isOk());
-        assertEquals(List.of("require","catalog","lock","require","scope","update","audit"),edit.calls);
+        assertEquals(List.of("require","catalog","lock","require","scope","update","audit","require"),edit.calls);
         assertEquals(Map.of("school",SCHOOL,"module",MODULE,"enabled",false,"expected",3L),edit.writeParameters);
         var stale=new Fixture();
         stale.stale=true;
