@@ -9,6 +9,7 @@ import { canContinueRecordedPlacementToGuardian, recordedPlacementGuardianPath, 
 import { canPreviewPlacementReport, placementReportUrl, sealPlacementReport } from '../../../../lib/placement-report-preview';
 import { studentRecord } from '../../../../lib/student-record-api';
 import { classAgendaPath } from '../../../../lib/class-agenda-contracts';
+import { canInspectClassStaff, classStaffPath } from '../../../../lib/class-staff-inspection-contracts';
 import { sealClassAgenda } from '../../../../lib/class-agenda-ticket';
 import { sealAttendancePlacementReturn } from '../../../../lib/attendance-placement-return';
 import { canAccessAttendance } from '../../../../lib/attendance-contracts';
@@ -153,6 +154,9 @@ export default async function AcademicSetup({ params, searchParams }: {
   const visibleCandidateCursor = canManage && !placement ? studentAfter.data : '';
   const canReadAttendance = canAccessAttendance(school.permissions);
   const canViewAttendance = classQuery && canReadAttendance && !placementTemporarilyUnavailable && !initialRosterUnavailable;
+  const canViewClassStaff = !placement && canInspectClassStaff(school.permissions);
+  const selectedClassStaff = canViewClassStaff && year && selectedClass && selectedClass.yearId===year.id
+    ? classStaffPath({school:school.id,year:year.id,cls:selectedClass.id}) : null;
   const recordedClassQuery = year && !selectedClass && currentClassChoice ? { year: year.id, class: currentClassChoice.id } : null;
   const recordedAttendanceReturn = recordedClassQuery && canReadAttendance && placement
     ? await sealAttendancePlacementReturn(key(), token, {
@@ -194,11 +198,17 @@ export default async function AcademicSetup({ params, searchParams }: {
         {admissionReturn && <p><Link className="text-link" prefetch={false} href={admissionReturn}>Back to this admission case</Link></p>}
         {placementReport && <p><Link className="text-link" prefetch={false} href={placementReport}>Check report-card terms for this placement</Link></p>}
       </section>}
-      {classQuery && (selectedAgendaLink || canViewAttendance) && <nav className="workspace-tools" aria-label="Class tools">
+      {classQuery && (selectedAgendaLink || canViewAttendance || selectedClassStaff) && <nav className="workspace-tools" aria-label="Class tools">
         {canViewAttendance && <Link className="button secondary" prefetch={attendanceReturn ? false : undefined}
           href={attendanceHref(classQuery, attendanceReturn)}>Class attendance{viewingDifferentClass && selectedClass
             ? <> for {selectedClass.label} · {display.sectionSingular} {selectedClass.section}</> : null} <span aria-hidden="true">→</span></Link>}
         {selectedAgendaLink && <a className="button secondary" href={selectedAgendaLink}>Class agenda <span aria-hidden="true">→</span></a>}
+        {selectedClassStaff && <a className="button secondary" href={selectedClassStaff}>Inspect class staff assignments</a>}
+      </nav>}
+      {!year && !placement && canRead && canManage && <nav className="workspace-tools" aria-label="Academic planning tools">
+        <Link className="button secondary" prefetch={false} href={'/workspace/' + school.id + '/academic-configuration-comparison'}>
+          Compare academic year configuration
+        </Link>
       </nav>}
       {!year && <div className="academic-layout">
         <section className="panel" aria-labelledby="years-heading">
@@ -245,6 +255,9 @@ export default async function AcademicSetup({ params, searchParams }: {
                 {placementStudent && !currentClass ? 'Choose class for placement' : 'View roster'}</Link>}
               {classAgendaLinks.has(row.id) && <a className="button secondary" href={classAgendaLinks.get(row.id)}
                 aria-label={'Class agenda for ' + row.label + ' section ' + row.section}>Class agenda</a>}
+              {canViewClassStaff && row.yearId===year.id && <a className="button secondary"
+                href={classStaffPath({school:school.id,year:year.id,cls:row.id})}
+                aria-label={'Inspect class staff for '+row.label+' section '+row.section}>Inspect class staff assignments</a>}
             </div>
           </li>)}</ul> : <p className="hint">No {display.classPlural.toLowerCase()} have been added for this year yet.</p>}
           {!canSeeStudents && <p className="hint">Viewing rosters requires access to student records.</p>}

@@ -159,6 +159,8 @@ const firstReleased:review.ReviewedReport={
 };
 for(const [name,cacheControl] of [
   ['absent',undefined],['cacheable','private, max-age=30'],['quoted','private="example, no-store, other", max-age=30'],
+  ['public','public, no-store'],['positive-age','no-store, max-age=600'],['shared-age','no-store, s-maxage=600'],
+  ['duplicate','no-store, NO-STORE'],['extension','no-store, example'],['empty-directive','no-store,'],
 ] as const){
   test('first manual release with '+name+' receipt cache control is unconfirmed until an exact read',async()=>{
     const f=fixture({prior:firstApproved,put:()=>Response.json(firstReleased,{
@@ -206,6 +208,8 @@ test('later revisions, approved-only reports and incomplete or cached replies do
     ()=>Response.json({...recorded,current:{...recorded.current,templateId:id(21)}},{headers:noStore}),
     ()=>Response.json({...recorded,current:{...recorded.current,version:3,cardRevision:3}},{headers:noStore}),
     ()=>Response.json(recorded),
+    ...['public, no-store','no-store, max-age=600','no-store, s-maxage=600','no-store, NO-STORE','no-store, example','no-store,']
+      .map(policy=>()=>Response.json(recorded,{headers:{'Cache-Control':policy}})),
     ()=>Response.json(recorded,{status:206,headers:noStore}),
     ()=>Response.json(recorded,{headers:{...noStore,'Content-Range':'bytes 0-100/300'}}),
     ()=>new Response(JSON.stringify(recorded),{headers:{...noStore,'Content-Type':'text/plain'}}),

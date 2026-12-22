@@ -50,12 +50,12 @@ export async function reviewedReport(token: string, scope: ReportCardScope) {
 
 export async function changeReportReview(token: string, scope: ReportCardScope, input: ReportReviewInput, previous: ReviewedReport) {
   const wire = await response(path(scope), token, input, 'PUT');
-  // The native manual release response is uncached, like its exact readback.
-  // A no-store token inside a quoted value is not that directive.
+  // Accept only the native private cache contract as manual release evidence.
   if (input.action === 'RELEASE') {
-    const cacheControl = wire.headers.get('Cache-Control');
-    if (cacheControl === null || cacheControl.includes('"') ||
-        !cacheControl.split(',').some(value => value.trim().toLowerCase() === 'no-store')) {
+    const directives = wire.headers.get('Cache-Control')?.split(',').map(value => value.trim().toLowerCase()) ?? [];
+    const allowed = new Set(['no-store', 'private', 'no-cache', 'max-age=0', 'must-revalidate']);
+    if (!directives.includes('no-store') || new Set(directives).size !== directives.length ||
+        !directives.every(value => allowed.has(value))) {
       await wire.body?.cancel().catch(() => {});
       throw new IncompleteReviewResponse();
     }

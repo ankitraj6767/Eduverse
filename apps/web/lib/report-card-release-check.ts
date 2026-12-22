@@ -49,11 +49,11 @@ export async function readExactReportRelease(token:string,check:Proof){
   const path='/api/v1/schools/'+schoolId+'/academic-years/'+yearId+'/terms/'+termId+'/students/'+studentId+'/report-card/review';
   try {
     const wire=await response(path,token);
-    const cacheControl=wire.headers.get('Cache-Control');
-    // The native review emits bare no-store. A comma inside a quoted field
-    // cannot serve as a directive boundary for exact release evidence.
-    const noStore=cacheControl!==null&&!cacheControl.includes('"')&&cacheControl.split(',')
-      .some(value=>value.trim().toLowerCase()==='no-store');
+    const directives=wire.headers.get('Cache-Control')?.split(',').map(value=>value.trim().toLowerCase())??[];
+    // Accept only the native private cache contract as exact release evidence.
+    const allowed=new Set(['no-store','private','no-cache','max-age=0','must-revalidate']);
+    const noStore=directives.includes('no-store')&&new Set(directives).size===directives.length&&
+      directives.every(value=>allowed.has(value));
     if(wire.status!==200||wire.headers.has('Content-Range')||!noStore||
       wire.headers.get('Content-Type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
       void wire.body?.cancel().catch(()=>{});
