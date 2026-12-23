@@ -135,6 +135,16 @@ class HomeworkService {
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkView create(String actor,UUID school,UUID year,UUID cls,NewHomework body) {
+        beginCreate(actor,school,year,cls);
+        return createWithIds(actor,school,year,cls,body,null,null);
+    }
+
+    void requireCreateEntry(String actor,UUID school,UUID year,UUID cls){
+        schools.scope(school);
+        observeAccess(actor,school,year,cls,true);
+    }
+
+    void beginCreate(String actor,UUID school,UUID year,UUID cls){
         schools.scope(school);
         var initial=accessBasis(actor,school,year,cls);
         requireBasis(initial,true);
@@ -142,6 +152,9 @@ class HomeworkService {
             ClassStaffService.scopedLock(db,school,year,cls,actor,true);
             observeAccess(actor,school,year,cls,true);
         }
+    }
+
+    AcademicTerm reviewCreateContext(String actor,UUID school,UUID year,UUID cls,NewHomework body){
         var term=db.sql("""
             select id,label,starts_on,ends_on from academic_term where school_id=:school and year_id=:year and id=:term
             """).param("school",school).param("year",year).param("term",body.termId()).query(AcademicTerm.class).optional();
@@ -155,21 +168,28 @@ class HomeworkService {
         observeAccess(actor,school,year,cls,true);
         if(!subject) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         observeCreateContext(actor,school,year,cls,body);
-        UUID item=UUID.randomUUID();
+        return selectedTerm;
+    }
+
+    // Called only in an existing READ_COMMITTED transaction after beginCreate.
+    // The legacy path still uses random identities at the original write points.
+    HomeworkView createWithIds(String actor,UUID school,UUID year,UUID cls,NewHomework body,UUID requestedId,UUID requestedAudit){
+        reviewCreateContext(actor,school,year,cls,body);
+        UUID item=requestedId==null?UUID.randomUUID():requestedId;
         scope("""
             insert into class_homework(school_id,year_id,class_id,term_id,subject_id,id,title,instructions,due_on)
             values(:school,:year,:class,:term,:subject,:id,:title,:instructions,:due)
             """,school,year,cls).param("term",body.termId()).param("subject",body.subjectId()).param("id",item)
             .param("title",body.title().strip()).param("instructions",body.instructions().strip()).param("due",body.dueOn()).update();
         observeCreateContext(actor,school,year,cls,body);
-        audit(actor,school,cls,item,"academic.homework.created");
+        auditWithId(actor,school,cls,item,"academic.homework.created",requestedAudit);
         observeCreateContext(actor,school,year,cls,body);
         var saved=find(school,year,cls,item);
         observeCreateContext(actor,school,year,cls,body);
         return saved;
     }
 
-    private void observeCreateContext(String actor,UUID school,UUID year,UUID cls,NewHomework body){
+    void observeCreateContext(String actor,UUID school,UUID year,UUID cls,NewHomework body){
         // Re-evaluate the existing due-date and subject predicates, without
         // imposing immutability on term labels or still-valid date changes.
         // A previously valid context that becomes invalid cannot commit.
@@ -316,10 +336,13 @@ class HomeworkService {
     }
 
     private void audit(String actor,UUID school,UUID cls,UUID id,String verb) {
+        auditWithId(actor,school,cls,id,verb,null);
+    }
+    private void auditWithId(String actor,UUID school,UUID cls,UUID id,String verb,UUID requestedAudit) {
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
             values(:audit,:school,:actor,:action,:id,:class)
-            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            """).param("audit",requestedAudit==null?UUID.randomUUID():requestedAudit).param("school",school).param("actor",actor)
             .param("action",verb).param("id",id).param("class",cls).update();
     }
 }

@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed exact homework draft creation
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/reviewed-creation/review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+      - $ref: '#/components/parameters/Class'
+    post:
+      operationId: reviewHomeworkDraftCreation
+      description: >-
+        Read-only review of a single exact intended draft, using the existing active
+        homework management and broad academic manager or exact assigned class authority.
+        Checks the existing term, subject and due date. Returns normalized native input,
+        observed term dates, an operation UUID and intent fingerprint. The observed term
+        dates are not immutable history or a reservation. The fingerprint is consistency
+        framing only, not authentication, authorization or proof of a prior review.
+        No query parameters; review makes no write or audit.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Intent'}
+      responses:
+        '200':
+          description: Private reviewed intent and current observed date context
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Review'}
+        '400': {description: Invalid exact input or due date outside the selected term}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing management scope required}
+        '404': {description: Exact class, term or subject unavailable}
+        '409': {description: A previously valid context is no longer valid}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/reviewed-creation/confirm:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+      - $ref: '#/components/parameters/Class'
+    post:
+      operationId: confirmReviewedHomeworkDraftCreation
+      description: >-
+        One explicitly reviewed creation under the existing current exact management
+        authority. A new creation rechecks native current term, subject and due-date
+        validity and writes one unpublished revision-zero draft and canonical creation
+        audit atomically. A deterministic operation-scoped record and audit marker permit
+        historical exact replay without another write, independently of later publication
+        or term-date changes. A different or partial operation conflicts. No unique-title
+        rule, auto-publication, new recipient, notification, automatic retry or causal
+        delivery claim. Review fingerprint confirms only canonical intent consistency.
+        No query parameters.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Confirmation'}
+      responses:
+        '201':
+          $ref: '#/components/responses/Receipt'
+        '200':
+          $ref: '#/components/responses/Receipt'
+        '400': {description: Malformed input or new draft date invalid under existing rules}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing management scope required}
+        '404': {description: Exact class, term or subject unavailable}
+        '409': {description: Changed or partial operation, fingerprint mismatch or current creation context drift}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/homework/reviewed-creation/receipts/{operation}:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+      - $ref: '#/components/parameters/Class'
+      - {name: operation, in: path, required: true, schema: {type: string, format: uuid}, description: Canonical UUIDv4 of the known operation}
+    get:
+      operationId: readReviewedHomeworkDraftCreationReceipt
+      description: >-
+        Read-only current authorized exact historical creation receipt for the original
+        actor and scope, before any further action, using the deterministic row and
+        canonical audit marker. No query parameters or body. No draft content, names,
+        publication/revision status, current term eligibility or actual delivery.
+        An absent result is not authorization to retry creation.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        '400': {description: Malformed exact operation or unsupported query/body}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing management scope required}
+        '404': {description: No exact receipt in the caller’s current scope}
+        '409': {description: Partial or conflicting recorded operation}
+components:
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Year: {name: year, in: path, required: true, schema: {type: string, format: uuid}}
+    Class: {name: cls, in: path, required: true, schema: {type: string, format: uuid}}
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Intent:
+      type: object
+      additionalProperties: false
+      required: [termId, subjectId, title, instructions, dueOn]
+      properties:
+        termId: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        title: {type: string, minLength: 1, maxLength: 140}
+        instructions: {type: string, minLength: 1, maxLength: 4000}
+        dueOn: {type: string, format: date}
+    Confirmation:
+      type: object
+      additionalProperties: false
+      required: [termId, subjectId, title, instructions, dueOn, operationId, expectedFingerprint]
+      properties:
+        termId: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        title: {type: string, minLength: 1, maxLength: 140}
+        instructions: {type: string, minLength: 1, maxLength: 4000}
+        dueOn: {type: string, format: date}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, termId, subjectId, termStartsOn, termEndsOn, dueOn, title, instructions, operationId, expectedFingerprint]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        subjectId: {type: string, format: uuid}
+        termStartsOn: {type: string, format: date}
+        termEndsOn: {type: string, format: date}
+        dueOn: {type: string, format: date}
+        title: {type: string, minLength: 1, maxLength: 140}
+        instructions: {type: string, minLength: 1, maxLength: 4000}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, operationId, homeworkId, intentFingerprint]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        operationId: {type: string, format: uuid}
+        homeworkId: {type: string, format: uuid, description: Operation-scoped UUIDv8}
+        intentFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+  responses:
+    Receipt:
+      description: Exact historical creation evidence only; not current publication or eligibility
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Receipt'}
