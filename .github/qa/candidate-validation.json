@@ -1,11 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "8e77bff63a1a099821199eee36f62813bcc950a3",
-  "candidate": "f9df75c960517f8ad34ebef697c4231bf83521a7",
-  "tree": "b5a1b5b2af51787a660c7d66c13913e4d17e2273",
+  "lane": "flutter",
+  "base": "41a6038187d2ce40032394995bf39e984e90409b",
+  "candidate": "506eaeca261b1dcec9dcaa745d683c2ed7b20e78",
+  "tree": "c229b6e2db3180d306fd5ace7de836c43c768399",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AdmissionCases.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionCaseReadAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_library_title_publication.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_library_title_publication_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_library_catalog_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_library_title_publication_test.dart"
   ]
 }
