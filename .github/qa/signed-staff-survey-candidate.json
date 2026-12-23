@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "8cb60ae258fe36b91a7c2c4da8201456d52dbce2",
+  "candidate": "fe7c09bf4faa244e723c15363d93df57fa9ca4b3",
+  "tree": "fd9672fe47ce6d69a1c44b6efc2416389b6047b3",
+  "paths": [
+    "apps/web/playwright.staff-survey-browser-live.config.ts",
+    "apps/web/qa-staff-survey-browser-live/survey.spec.ts",
+    "docs/SIGNED_STAFF_SURVEY_BROWSER_SCOPE.md",
+    "infra/postgres/live-staff-survey-browser-owner.sql",
+    "infra/postgres/live-staff-survey-browser.sql",
+    "scripts/qa/live-staff-survey-browser-identities.py",
+    "scripts/qa/run-signed-staff-survey-browser.sh"
+  ]
+}
