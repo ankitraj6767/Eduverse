@@ -1,14 +1,20 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "b360da2e93a7a4324f9bb40bcd44d263bd940847",
-  "candidate": "67e3aa08e7b5141d2e7c3667ad173a401695cf59",
-  "tree": "3d259143da086c9adffe058f78b6f70d088d9b21",
+  "lane": "flutter",
+  "base": "0ff9c4d4791edbadbe9a5db28a7acfd4d8d9d350",
+  "candidate": "d1bf2258af17395b607603602b7dd29b9edf804a",
+  "tree": "0f313788788a6e980b95f16064bd25dc79efde9c",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/page.tsx",
-    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/preflight/page.tsx",
-    "apps/web/lib/assigned-report-review-preflight.ts",
-    "apps/web/test/assigned-report-draft-entry.test.ts",
-    "apps/web/test/assigned-report-review-preflight.test.ts"
+    "apps/mobile/lib/features/workspace/data/private_homepage_preview.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/selected_curriculum_publication_summary.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/curriculum_objectives_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/private_homepage_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/selected_curriculum_publication_summary_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/curriculum_objectives_test.dart",
+    "apps/mobile/test/private_homepage_preview_test.dart",
+    "apps/mobile/test/selected_curriculum_publication_summary_test.dart"
   ]
 }
