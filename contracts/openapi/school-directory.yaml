@@ -2928,6 +2928,31 @@ paths:
         '403': {description: No management grant or module disabled}
         '404': {description: Exact event or academic scope not present}
         '409': {description: State is stale or the event is terminal}
+  /api/v1/schools/{school}/calendar-events/{id}:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactStaffCalendarEvent
+      description: >
+        Reads one known private staff calendar event using the same current calendar.read
+        or calendar.manage permission as the staff list, with active school and membership
+        and enabled calendar module. Returns the same draft, published or cancelled record
+        projection, regardless of a date window or list page. No query parameters or body.
+        Does not establish actual event delivery, closure effect, registration or family visibility.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Exact currently authorized private staff event
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SchoolCalendarEvent'}
+        '400': {description: Unsupported query or request body}
+        '401': {description: Sign-in required}
+        '403': {description: Current staff calendar authority unavailable; empty private no-store response}
+        '404': {description: Exact event absent in authorized school; empty private no-store response}
   /api/v1/schools/{school}/calendar-events/{id}/state:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}

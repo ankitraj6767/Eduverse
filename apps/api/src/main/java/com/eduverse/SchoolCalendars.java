@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.LocalDate;
@@ -36,6 +37,21 @@ class SchoolCalendars {
         @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .body(calendar.staff(SchoolDirectory.subject(jwt),school,from,to,limit,after));
+    }
+    @GetMapping("/calendar-events/{id}")
+    ResponseEntity<CalendarEvent> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty()||
+            request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null)
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        try{
+            return calendar.exactStaff(SchoolDirectory.subject(jwt),school,id)
+                .map(row->ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(row))
+                .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+        }catch(ResponseStatusException denied){
+            if(denied.getStatusCode().equals(HttpStatus.FORBIDDEN))
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build();
+            throw denied;
+        }
     }
     @PostMapping("/calendar-events")
     ResponseEntity<CalendarEvent> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewCalendarEvent input) {
@@ -98,22 +114,70 @@ class SchoolCalendarService {
             .query(CalendarEvent.class).list();
     }
 
-    @Transactional
+    /** Same exact private staff scope as the calendar list; no date/page inference. */
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    Optional<CalendarEvent> exactStaff(String actor,UUID school,UUID id){
+        schools.scope(school);
+        SchoolModuleService.lock(db,school,MODULE,true);
+        requireExactStaffRead(actor,school);
+        var row=db.sql(STAFF_SELECT+" and e.id=:id").param("school",school).param("id",id)
+            .query(CalendarEvent.class).optional();
+        // The event or its academic labels may wait. Observe current
+        // membership, enabled module and either existing grant together again,
+        // even if the exact row was absent. Never disclose a stale authority.
+        requireExactStaffRead(actor,school);
+        return row;
+    }
+
+    private void requireExactStaffRead(String actor,UUID school){
+        boolean permitted=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active and rp.permission in ('calendar.read','calendar.manage')
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CalendarEvent create(String actor,UUID school,NewCalendarEvent input) {
         authorize(actor,school,true);
-        return createWithId(actor,school,input,UUID.randomUUID(),UUID.randomUUID());
+        return createInternal(actor,school,input,UUID.randomUUID(),UUID.randomUUID(),input.kind().equals("EVENT"));
     }
 
     CalendarEvent createWithId(String actor,UUID school,NewCalendarEvent input,UUID id,UUID auditId) {
-        String label=validateDraft(school,input);
+        // The separate reviewed replacement retains its original own authority,
+        // operation locks, exact validation and historical readback.
+        return createInternal(actor,school,input,id,auditId,false);
+    }
+
+    private CalendarEvent createInternal(String actor,UUID school,NewCalendarEvent input,UUID id,UUID auditId,boolean ordinary){
+        final String label;
+        try{label=validateDraft(school,input);}
+        catch(ResponseStatusException invalid){
+            if(ordinary)schools.require(actor,school,MANAGE);
+            throw invalid;
+        }
+        if(ordinary)schools.require(actor,school,MANAGE);
         db.sql("""
             insert into school_calendar_event(school_id,id,year_id,class_id,title,event_kind,starts_on,ends_on)
             values(:school,:id,:year,:class,:title,:kind,:start,:end)
             """).param("school",school).param("id",id).param("year",input.yearId())
             .param("class",input.classId(),java.sql.Types.OTHER).param("title",label).param("kind",input.kind())
             .param("start",input.startsOn()).param("end",input.endsOn()).update();
+        if(ordinary)schools.require(actor,school,MANAGE);
         auditWithId(actor,school,id,"calendar.event.created",auditId);
-        return view(school,id);
+        if(ordinary)schools.require(actor,school,MANAGE);
+        var saved=view(school,id);
+        if(ordinary)schools.require(actor,school,MANAGE);
+        return saved;
     }
 
     String validateDraft(UUID school,NewCalendarEvent input) {
@@ -131,19 +195,31 @@ class SchoolCalendarService {
         return label;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CalendarEvent change(String actor,UUID school,UUID id,CalendarState input) {
         authorize(actor,school,true);
-        var row=view(school,id);
+        final CalendarEvent row;
+        try{row=view(school,id);}
+        catch(ResponseStatusException absent){
+            schools.require(actor,school,MANAGE);
+            throw absent;
+        }
         if(row.kind().equals("CLOSURE")) yearLock(db,school,row.yearId(),false);
         schools.require(actor,school,MANAGE);
+        boolean ordinary=row.kind().equals("EVENT");
         int count=db.sql("""
             update school_calendar_event set state=:state,revision=revision+1
             where school_id=:school and id=:id and revision=:expected and state<>'CANCELLED' and state<>:state
             """).param("school",school).param("id",id).param("expected",input.expectedRevision()).param("state",input.state()).update();
+        // Ordinary event state changes do not acquire any new lock after
+        // the row UPDATE. The existing closure year-lock branch is unchanged.
+        if(ordinary)schools.require(actor,school,MANAGE);
         if(count!=1) throw new ResponseStatusException(HttpStatus.CONFLICT);
         audit(actor,school,id,"calendar.event."+input.state().toLowerCase(Locale.ROOT));
-        return view(school,id);
+        if(ordinary)schools.require(actor,school,MANAGE);
+        var saved=view(school,id);
+        if(ordinary)schools.require(actor,school,MANAGE);
+        return saved;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
