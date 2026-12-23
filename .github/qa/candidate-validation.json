@@ -1,13 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "ac2263476a092eba2e2a42a56ab3c746cb3c00e3",
-  "candidate": "da446cd33d138ebd56304af5d2bb40f92292ad42",
-  "tree": "4af964b6c3d44c7104a71e97a99482d73ef15309",
+  "lane": "web",
+  "base": "1536f953bf87ed2b0141b6f2a0db7890fce7ac0e",
+  "candidate": "ef063ce4edec005eee9ebdce13ae9749616a233a",
+  "tree": "53895f638e0e9d6596d32c9f5eb72221c5f9a5ca",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/learner_day_timetable.dart",
-    "apps/mobile/lib/features/workspace/data/learner_day_timetable_wire.dart",
-    "apps/mobile/lib/features/workspace/presentation/learner_day_timetable_view.dart",
-    "apps/mobile/test/learner_day_timetable_test.dart"
+    "apps/web/app/workspace/[schoolId]/student/timetable/page.tsx",
+    "apps/web/app/workspace/[schoolId]/student/timetable/today/page.tsx",
+    "apps/web/lib/learner-today-timetable-api.ts",
+    "apps/web/test/learner-day-timetable-ssr.test.ts",
+    "apps/web/test/learner-today-timetable.test.ts"
   ]
 }
