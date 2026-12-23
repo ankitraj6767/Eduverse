@@ -1,15 +1,17 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "1deefe4e7d6ef0ff4339249908db316fe0fe2c1f",
-  "candidate": "9b16952bbf7eb23c0bdd6ed238e6c7703b5044ec",
-  "tree": "f570ebaae54870b5e008490ad3912138b38c4ef6",
+  "lane": "flutter",
+  "base": "3994c9cf58936be221c1b9b36816909810791e0c",
+  "candidate": "39a451e2634553ecfe9d13e6f6c758c8b0622e3e",
+  "tree": "672bcf4306738665f861228446f6f0921df87909",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/timetable/page.tsx",
-    "apps/web/app/workspace/[schoolId]/timetable/reviewed-placement/actions.ts",
-    "apps/web/app/workspace/[schoolId]/timetable/reviewed-placement/form.tsx",
-    "apps/web/app/workspace/[schoolId]/timetable/reviewed-placement/page.tsx",
-    "apps/web/lib/reviewed-manual-schedule.ts",
-    "apps/web/test/reviewed-manual-schedule.test.ts"
+    "apps/mobile/lib/features/workspace/data/manual_timetable_proof.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_period.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_period_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_manual_period_test.dart"
   ]
 }
