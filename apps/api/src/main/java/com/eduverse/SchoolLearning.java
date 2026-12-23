@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -141,9 +142,9 @@ class SchoolLearningService {
             """).param("school",school).param("actor",actor).query(Boolean.class).single()) throw forbidden();
         return new LearningMemberCapabilities(enabled(school));
     }
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     LearningStaffOptions options(String actor,UUID school,UUID year,UUID cls) {
-        boolean manage=access(actor,school,year,cls,false);
+        boolean initialManage=readAccess(actor,school,year,cls);
         var subjects=db.sql("""
             select id,code,label from academic_subject where school_id=:school and year_id=:year order by code,id limit 400
             """).param("school",school).param("year",year).query(AcademicSubject.class).list();
@@ -151,19 +152,45 @@ class SchoolLearningService {
             select c.label as class_label,c.section,y.label as year_label from academic_class c
             join academic_year y on y.school_id=c.school_id and y.id=c.year_id
             where c.school_id=:school and c.year_id=:year and c.id=:class
-            """),school,year,cls).query(LearningClassLabels.class).optional().orElseThrow(SchoolLearningService::notFound);
-        return new LearningStaffOptions(manage,labels.classLabel(),labels.section(),labels.yearLabel(),subjects);
+            """),school,year,cls).query(LearningClassLabels.class).optional();
+        boolean currentManage=observeReadAccess(actor,school,year,cls);
+        var exactLabels=labels.orElseThrow(SchoolLearningService::notFound);
+        return new LearningStaffOptions(initialManage&&currentManage,exactLabels.classLabel(),exactLabels.section(),exactLabels.yearLabel(),subjects);
     }
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<LearningCourse> staff(String actor,UUID school,UUID year,UUID cls,int limit,UUID after) {
-        boolean manages=access(actor,school,year,cls,false);
+        boolean initialManage=readAccess(actor,school,year,cls);
+        var rows=staffPage(school,year,cls,limit,after,initialManage);
+        boolean currentManage=observeReadAccess(actor,school,year,cls);
+        if(initialManage&&!currentManage){
+            // Reapply published visibility before the original cursor and
+            // limit: don't reveal private draft/archive presence via gaps.
+            rows=staffPage(school,year,cls,limit,after,false);
+            observeReadAccess(actor,school,year,cls);
+        }
+        return rows;
+    }
+    private List<LearningCourse> staffPage(UUID school,UUID year,UUID cls,int limit,UUID after,boolean manages){
         return classScope(db.sql(COURSE+EXACT_CLASS+(manages?"":" and c.state='PUBLISHED'")+page(after)),school,year,cls)
             .params(cursor(limit,after)).query(LearningCourse.class).list();
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningCourseDetail detail(String actor,UUID school,UUID year,UUID cls,UUID course) {
-        boolean manages=access(actor,school,year,cls,false);
-        return lessons(school,find(school,year,cls,course,manages,false));
+        boolean initialManage=readAccess(actor,school,year,cls);
+        final LearningCourse found;
+        try{found=find(school,year,cls,course,initialManage,false);}
+        catch(ResponseStatusException unavailable){
+            observeReadAccess(actor,school,year,cls);
+            throw unavailable;
+        }
+        boolean currentManage=observeReadAccess(actor,school,year,cls);
+        if(!(initialManage&&currentManage)&&!found.state().equals("PUBLISHED"))throw notFound();
+        var result=lessons(school,found);
+        // The existing course FOR SHARE still protects publication state.
+        // Lesson retrieval can wait independently of current authority.
+        boolean finalManage=observeReadAccess(actor,school,year,cls);
+        if(!(initialManage&&currentManage&&finalManage)&&!found.state().equals("PUBLISHED"))throw notFound();
+        return result;
     }
     @Transactional
     LearningCourse create(String actor,UUID school,UUID year,UUID cls,NewLearningCourse body) {
@@ -297,6 +324,60 @@ class SchoolLearningService {
             where c.module_key='learning'
             """).param("school",school).query(Boolean.class).single();
     }
+    private record StaffReadBasis(boolean wideManage,boolean wideRead,boolean canManage,boolean canRead,
+                                  boolean assigned,boolean classExists){}
+    private boolean readAccess(String actor,UUID school,UUID year,UUID cls){
+        scope(school);
+        var basis=staffReadBasis(actor,school,year,cls);
+        if(!basis.canRead())throw forbidden();
+        boolean initialManage=basis.canManage()&&(basis.wideManage()||basis.assigned());
+        // Same existing conditional scoped key, before any course read.
+        // A grant gained while waiting must not widen the original read.
+        if(!basis.wideRead()||(basis.canManage()&&!basis.wideManage())){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            basis=staffReadBasis(actor,school,year,cls);
+        }
+        boolean currentManage=requireStaffRead(basis);
+        return initialManage&&currentManage;
+    }
+    private boolean observeReadAccess(String actor,UUID school,UUID year,UUID cls){
+        // Existing course row may already be locked. Refresh current exact
+        // alternatives in one statement, never acquire a new scoped key.
+        return requireStaffRead(staffReadBasis(actor,school,year,cls));
+    }
+    private static boolean requireStaffRead(StaffReadBasis basis){
+        if(!basis.canRead()||(!basis.wideRead()&&!basis.assigned()))throw forbidden();
+        if(!basis.classExists())throw notFound();
+        return basis.canManage()&&(basis.wideManage()||basis.assigned());
+    }
+    private StaffReadBasis staffReadBasis(String actor,UUID school,UUID year,UUID cls){
+        return classScope(db.sql("""
+            with effective as materialized (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join school_module_catalog learning on learning.module_key='learning'
+                left join school_module_setting learning_setting on learning_setting.school_id=m.school_id
+                    and learning_setting.module_key=learning.module_key
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and coalesce(learning_setting.enabled,learning.default_enabled)
+                    and not exists(select 1 from school_module_catalog module
+                        left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                        where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select exists(select 1 from effective where permission='academics.manage') wide_manage,
+                   exists(select 1 from effective where permission in ('academics.manage','academics.read')) wide_read,
+                   exists(select 1 from effective where permission='learning.courses.manage') can_manage,
+                   exists(select 1 from effective where permission in ('learning.courses.manage','learning.courses.read')) can_read,
+                   exists(select 1 from class_staff a
+                       join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                       join school s on s.id=a.school_id and s.active
+                       where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor) assigned,
+                   exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class) class_exists
+            """),school,year,cls).param("actor",actor).query(StaffReadBasis.class).single();
+    }
+
     private boolean access(String actor,UUID school,UUID year,UUID cls,boolean write) {
         scope(school);
         boolean wideManage=schools.hasPermission(actor,school,"academics.manage");
