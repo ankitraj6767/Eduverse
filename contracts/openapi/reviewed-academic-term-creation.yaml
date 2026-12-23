@@ -1,0 +1,102 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact new academic-term review and observation
+  version: 0.1.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/terms/creation-review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: reviewUnusedExactAcademicTermLabel
+      description: >-
+        Read-only explicit term creation review. Requires current existing effective
+        academics.read and academics.manage. Native strip-normalized label and
+        existing inclusive selected-year date bounds (within that exact year and end on or after start), same
+        school/year/label identity, no query. An occupied label conflicts without disclosing
+        the existing term. Equal start and end and overlap with other differently
+        labeled terms retain existing semantics. Not a reservation or activation;
+        final ordinary POST independently requires current academics.manage, exact selected-year window and the
+        existing unique label. No enrollment, rollover, schedule, or fee change.
+      requestBody:
+        $ref: '#/components/requestBodies/TermInput'
+      responses:
+        '200':
+          description: Private exact canonical creation input observed unused
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, yearId, label, startsOn, endsOn, observation]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  yearId: {type: string, format: uuid}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  startsOn: {type: string, format: date}
+                  endsOn: {type: string, format: date}
+                  observation: {type: string, const: UNUSED_AT_REVIEW}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Exact authorized year unavailable}
+        '409': {description: Exact label already exists or observation changed}
+  /api/v1/schools/{school}/academic-years/{year}/terms/creation-observation:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: observeKnownExactAcademicTerm
+      description: >-
+        Read-only observation of one explicitly known canonical label and both
+        dates in the exact school and selected year, under the same existing joint grants. A successful
+        match is a currently configured AcademicTerm record only; neither its
+        author nor a particular prior request is proven. Observation does not
+        re-evaluate new term eligibility from current dates. Same label with different
+        dates conflicts. Missing record or conflict is not permission to resend.
+        No queries, broad discovery, creation, audit or enrollment changes.
+      requestBody:
+        $ref: '#/components/requestBodies/TermInput'
+      responses:
+        '200':
+          description: Current exact configured AcademicTerm metadata
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, label, startsOn, endsOn]
+                properties:
+                  id: {type: string, format: uuid}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  startsOn: {type: string, format: date}
+                  endsOn: {type: string, format: date}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Known exact authorized year or label unavailable}
+        '409': {description: Date mismatch or exact observation changed}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Year: {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    TermInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [label, startsOn, endsOn]
+            properties:
+              label: {type: string, minLength: 1, maxLength: 100}
+              startsOn: {type: string, format: date}
+              endsOn: {type: string, format: date}
