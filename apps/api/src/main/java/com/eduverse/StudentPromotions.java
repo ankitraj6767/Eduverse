@@ -7,6 +7,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -23,8 +25,12 @@ class StudentPromotions {
     StudentPromotions(StudentPromotionService promotions) { this.promotions=promotions; }
 
     @GetMapping("/students/{student}/placements")
-    List<StudentYearPlacement> placements(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
-        return promotions.placements(SchoolDirectory.subject(jwt),school,student);
+    ResponseEntity<List<StudentYearPlacement>> placements(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID student) {
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(promotions.placements(SchoolDirectory.subject(jwt),school,student));
+        } catch(ResponseStatusException denied) {
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+        }
     }
 
     @PutMapping("/academic-years/{source}/students/{student}/promotion")
@@ -48,20 +54,26 @@ class StudentPromotionService {
         this.db=db; this.schools=schools; this.academics=academics;
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<StudentYearPlacement> placements(String actor,UUID school,UUID student) {
-        schools.require(actor,school,"academics.read");
-        schools.require(actor,school,"students.read");
         schools.scope(school);
-        if(!db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
-            .param("school",school).param("student",student).query(Boolean.class).single())
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return db.sql("""
+        PlacementReadAuthority.require(db,actor,school,false);
+        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
+            .param("school",school).param("student",student).query(Boolean.class).single();
+        PlacementReadAuthority.require(db,actor,school,false);
+        if(!exists)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        var result=db.sql("""
             select y.id as year_id,y.label as year_label,y.starts_on,y.ends_on,c.id as class_id,c.label as class_label,c.section
             from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
             join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
             where p.school_id=:school and p.student_id=:student order by y.starts_on desc,y.id limit 100
             """).param("school",school).param("student",student).query(StudentYearPlacement.class).list();
+        PlacementReadAuthority.require(db,actor,school,false);
+        boolean stillExists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
+            .param("school",school).param("student",student).query(Boolean.class).single();
+        PlacementReadAuthority.require(db,actor,school,false);
+        if(!stillExists)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return result;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

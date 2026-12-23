@@ -1606,13 +1606,90 @@ paths:
                     code: {type: string, pattern: '^[A-Z]{3}$'}
                     currencyMinorDigits: {type: integer, minimum: 0, maximum: 3}
         '403': {description: School fee plan access required}
+  /api/v1/schools/{school}/academic-years/{year}/students/{student}/placement/review:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: reviewKnownManualPlacement
+      description: Observes only the known school/year/student/class under current academics.read, academics.manage and students.read. No eligibility, reservation, authorization token, or promise of later placement. No query parameters or additional body fields.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [classId]
+              properties:
+                classId: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      responses:
+        '200':
+          description: Private no-store exact scoped observation
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, studentId, yearId, yearLabel, startsOn, endsOn, classId, classLabel, section, observation]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  studentId: {type: string, format: uuid}
+                  yearId: {type: string, format: uuid}
+                  yearLabel: {type: string}
+                  startsOn: {type: string, format: date}
+                  endsOn: {type: string, format: date}
+                  classId: {type: string, format: uuid}
+                  classLabel: {type: string}
+                  section: {type: string}
+                  observation: {type: string, enum: [ABSENT_AT_REVIEW, SAME_CLASS_RECORDED]}
+        '400': {description: Malformed request}
+        '403': {description: Current exact grants required}
+        '404': {description: Exact target unavailable}
+        '409': {description: Conflicting placement or observation drift; no other class disclosed}
+  /api/v1/schools/{school}/academic-years/{year}/students/{student}/placement/recorded-observation:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: observeKnownManualPlacement
+      description: Read-only exact same-class recorded placement under current academics.read, academics.manage and students.read. A record does not demonstrate which caller or prior operation produced it. Never resend automatically. No query parameters or additional body fields.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [classId]
+              properties:
+                classId: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+      responses:
+        '200':
+          description: Private no-store exact scoped observation
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentPlacement'
+        '400': {description: Malformed request}
+        '403': {description: Current exact grants required}
+        '404': {description: Exact target unavailable or no exact record}
+        '409': {description: Conflicting placement or observation drift; no other class disclosed}
   /api/v1/schools/{school}/students/{student}/placements:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
       - {in: path, name: student, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: readStudentYearPlacements
-      description: Requires students.read and academics.read. Returns the student’s placements newest academic year first.
+      description: Requires current joint students.read and academics.read. Returns the student’s recorded placements newest academic year first, at most 100, private no-store; no current eligibility implied.
       security: [{bearerAuth: []}]
       responses:
         '200':
