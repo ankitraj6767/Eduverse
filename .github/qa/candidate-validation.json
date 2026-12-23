@@ -1,13 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "0a80fcbea0e761a5d49f4a81d02fbc605ec1bba8",
-  "candidate": "dc391c3f5611365ad38d00c76be1474114087ba4",
-  "tree": "ab1999b991fe4417a9abffadcd84ffbb425bce54",
+  "lane": "web",
+  "base": "9491259dcee7defe522ccd674f2ef6c51e2d9ac7",
+  "candidate": "57dff5db74bfd2177435c44fae48c8650b9f5850",
+  "tree": "0b789ca30da6d2df18a52f56c4be6572c8e15a6a",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Curriculum.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedAcademicTermCreation.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicTermCreationTest.java",
-    "contracts/openapi/reviewed-academic-term-creation.yaml"
+    "apps/web/app/workspace/[schoolId]/academics/page.tsx",
+    "apps/web/app/workspace/[schoolId]/academics/reviewed-year/actions.ts",
+    "apps/web/app/workspace/[schoolId]/academics/reviewed-year/form.tsx",
+    "apps/web/app/workspace/[schoolId]/academics/reviewed-year/page.tsx",
+    "apps/web/lib/reviewed-academic-year-creation.ts",
+    "apps/web/test/reviewed-academic-year-creation.test.ts"
   ]
 }
