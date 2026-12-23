@@ -1,11 +1,19 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "3c1d8b3ad348737e9fab4387df1c7052c3a3b1be",
-  "candidate": "5626ea3cf9244083773d5feff52edb55ac4d2e35",
-  "tree": "06b9a2b29fc8ca638b5e3bfce7f7f3983e8fbee2",
+  "lane": "flutter",
+  "base": "c41082b9b3b620e68b2be853871418f96a6ef23a",
+  "candidate": "71fb52d914a760c0f42acea5ad6623cc5ddead88",
+  "tree": "a124c4792c31c92f17d2d71880c1408106226ad7",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Homework.java",
-    "apps/api/src/test/java/com/eduverse/HomeworkListOptionsAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/staff_draft_invoice_pair.dart",
+    "apps/mobile/lib/features/workspace/data/staff_invoice_issue.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_draft_invoice_pair_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_invoice_issue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/student_placements_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/staff_draft_invoice_pair_test.dart",
+    "apps/mobile/test/staff_invoice_issue_test.dart"
   ]
 }
