@@ -14,6 +14,45 @@ class _ManagedTimetableView extends StatefulWidget {
 class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
   bool _started = false;
   bool _preview = false;
+  bool _creation = false;
+  ManagedPlacementProposal? _creationProposal;
+  int? _creationGeneration, _creationEpoch;
+  WorkspaceSession? _observedSession;
+
+  @override
+  void initState() {
+    super.initState();
+    _listenToSession();
+  }
+
+  void _listenToSession() {
+    _observedSession?.removeListener(_creationScopeChanged);
+    _observedSession = widget.runtime.session;
+    _observedSession?.addListener(_creationScopeChanged);
+  }
+
+  void _clearCreation() {
+    _creation = false;
+    _creationProposal = null;
+    _creationGeneration = null;
+    _creationEpoch = null;
+  }
+
+  void _creationScopeChanged() {
+    final session = widget.runtime.session;
+    if (mounted && _creation && (session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended || session.generation != _creationGeneration ||
+        session.protectedReadEpoch != _creationEpoch)) {
+      setState(_clearCreation);
+    }
+  }
+
+  @override
+  void dispose() {
+    _observedSession?.removeListener(_creationScopeChanged);
+    _clearCreation();
+    super.dispose();
+  }
   AcademicYear? _year;
   AcademicClass? _course;
   ManagedTimetableTerm? _term;
@@ -25,6 +64,8 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
         !identical(widget.runtime, oldWidget.runtime)) {
       _started = false;
       _preview = false;
+      _clearCreation();
+      _listenToSession();
       _year = null;
       _course = null;
       _term = null;
@@ -36,7 +77,9 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
       widget.onBack();
     } else {
       setState(() {
-        if (_preview) {
+        if (_creation) {
+          _clearCreation();
+        } else if (_preview) {
           _preview = false;
         } else if (_term != null) {
           _term = null;
@@ -107,6 +150,29 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
           onTap: () => setState(() => _term = item)),
       );
     }
+    if (_creation && _creationGeneration == session.generation &&
+        _creationEpoch == session.protectedReadEpoch && school.permissions.contains('academics.read')) {
+      final proposal = _creationProposal;
+      if (proposal != null) {
+        return _ReviewedManualPeriodView(
+          key: ValueKey(('reviewed-manual-period', scope, term, proposal)),
+          school: school, runtime: runtime, term: term, proposal: proposal,
+          onBack: _back,
+        );
+      }
+      return _ManagedPlacementPreviewView(
+        key: ValueKey(('choose-manual-period', scope, term)),
+        school: school, runtime: runtime, term: term, onBack: _back,
+        openReviewedCreation: (selected) {
+          if (mounted && _creation && identical(_term,term) &&
+              identical(widget.school,school) && identical(widget.runtime,runtime) &&
+              session.phase == SessionPhase.signedIn && !session.protectedReadsSuspended &&
+              session.generation == _creationGeneration && session.protectedReadEpoch == _creationEpoch) {
+            setState(() => _creationProposal = selected);
+          }
+        },
+      );
+    }
     if (_preview) {
       return _ManagedPlacementPreviewView(
         key: ValueKey(('managed-placement-preview', scope, term)),
@@ -136,6 +202,21 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
             setState(() => _preview = true);
           }
         }, child: const Text('Check proposed weekly placement')),
+        if (school.permissions.contains('academics.read'))
+          OutlinedButton(onPressed: () {
+            if (mounted && identical(_term,term) && identical(widget.school,school) &&
+                identical(widget.runtime,runtime) && school.canReadManagedTimetable &&
+                school.permissions.contains('academics.read') && session.phase == SessionPhase.signedIn &&
+                !session.protectedReadsSuspended) {
+              setState(() {
+                _clearCreation();
+                _preview = false;
+                _creation = true;
+                _creationGeneration = session.generation;
+                _creationEpoch = session.protectedReadEpoch;
+              });
+            }
+          }, child: const Text('Review creation of a recurring period')),
       ]),
       refreshLabel: 'Refresh this timetable',
       row: (_, item) => Card(child: ListTile(

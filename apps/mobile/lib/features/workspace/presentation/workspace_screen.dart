@@ -53,6 +53,7 @@ part 'school_role_definitions_view.dart';
 part 'assigned_timetable_view.dart';
 part 'managed_timetable_view.dart';
 part 'managed_timetable_placement_preview_view.dart';
+part 'reviewed_manual_period_view.dart';
 part 'own_teacher_day_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';

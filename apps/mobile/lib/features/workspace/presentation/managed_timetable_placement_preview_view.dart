@@ -3,12 +3,14 @@ part of 'workspace_screen.dart';
 class _ManagedPlacementPreviewView extends StatefulWidget {
   const _ManagedPlacementPreviewView({
     super.key, required this.school, required this.runtime,
-    required this.term, required this.onBack,
+    required this.term, required this.onBack, this.openReviewedCreation,
   });
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final ManagedTimetableTerm term;
   final VoidCallback onBack;
+  /// Only supplied from the separate creation entry, never from preview.
+  final ValueChanged<ManagedPlacementProposal>? openReviewedCreation;
 
   @override
   State<_ManagedPlacementPreviewView> createState() => _ManagedPlacementPreviewViewState();
@@ -109,6 +111,10 @@ class _ManagedPlacementPreviewViewState extends State<_ManagedPlacementPreviewVi
       return;
     }
     FocusScope.of(context).unfocus();
+    if (widget.openReviewedCreation case final open?) {
+      open(proposal);
+      return;
+    }
     final request = CancelToken();
     setState(() {
       _request = request; _observation = null; _failed = false; _invalidInput = false;
@@ -129,6 +135,7 @@ class _ManagedPlacementPreviewViewState extends State<_ManagedPlacementPreviewVi
     if (!_current) return const SizedBox.shrink();
     final selected = _subject, subjects = _subjects,
         busy = _request != null, observation = _observation;
+    final creation = widget.openReviewedCreation != null;
     const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
     Widget clock(TextEditingController controller, String label) => TextField(
       controller: controller, enabled: !busy, maxLength: 5,
@@ -137,10 +144,12 @@ class _ManagedPlacementPreviewViewState extends State<_ManagedPlacementPreviewVi
     );
     return ListView(padding: const EdgeInsets.all(16), children: [
       OutlinedButton(onPressed: widget.onBack, child: const Text('Return to weekly timetable')),
-      _Heading('Check proposed weekly placement',
+      _Heading(creation ? 'Choose a proposed period for reviewed creation' : 'Check proposed weekly placement',
         '${_term.yearLabel} · ${_term.classLabel} · Section ${_term.section} · ${_term.label}\n'
         '${_labelDateRange(context,_term.startsOn,_term.endsOn)}'),
-      const Text('Read-only observation using the existing scheduling rules. No teacher is selected or checked for this proposal. No period is reserved or created.'),
+      Text(creation
+        ? 'Choose one exact proposal. Continuing does not request a native review or create a period. No teacher is selected.'
+        : 'Read-only observation using the existing scheduling rules. No teacher is selected or checked for this proposal. No period is reserved or created.'),
       if (busy) const LinearProgressIndicator(semanticsLabel: 'Checking exact timetable placement scope'),
       if (_failed) Semantics(liveRegion:true,
         child: const Text('The exact placement could not be verified. No recorded observation is shown.')),
@@ -176,13 +185,13 @@ class _ManagedPlacementPreviewViewState extends State<_ManagedPlacementPreviewVi
         if (_invalidInput) Semantics(liveRegion:true,
           child: const Text('Choose a weekday, enter valid same-day school-local times and a valid optional room.')),
         FilledButton(onPressed: busy || _weekday == null ? null : _check,
-          child: const Text('Check exact proposed placement')),
+          child: Text(creation ? 'Continue to reviewed creation' : 'Check exact proposed placement')),
         if (observation != null)
           Semantics(liveRegion:true, child: Text(
             observation == ManagedPlacementObservation.clash
               ? 'A clash was recorded for this exact proposal. No conflicting record or cause is shown.'
               : 'No recorded clash was found at this check. This is not an availability guarantee or reservation.')),
-        const Text('Changing any proposal field clears the previous observation.'),
+        if (!creation) const Text('Changing any proposal field clears the previous observation.'),
       ],
     ]);
   }
