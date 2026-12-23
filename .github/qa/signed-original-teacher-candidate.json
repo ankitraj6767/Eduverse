@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "4f1c2d00ad1646b394395874e8a46cfddaff1d93",
+  "candidate": "5ec600febdd8dc80a65efadf60366d2689f2806d",
+  "tree": "886f80332a7fc07dc13cc7a6be7b1a7319841e65",
+  "paths": [
+    "apps/web/playwright.original-teacher-live.config.ts",
+    "apps/web/qa-original-teacher-browser-live/original-teacher.spec.ts",
+    "docs/SIGNED_ORIGINAL_TEACHER_BROWSER_SCOPE.md",
+    "infra/postgres/live-original-teacher-browser-owner.sql",
+    "infra/postgres/live-original-teacher-browser.sql",
+    "scripts/qa/run-signed-original-teacher-browser.sh"
+  ]
+}
