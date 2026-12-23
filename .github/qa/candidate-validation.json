@@ -1,14 +1,12 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "cbec8665f515cd06efc9c918e0f411820091249e",
-  "candidate": "97de621d7ecd72c22212e7762c4ed7551d711c67",
-  "tree": "2c4acf6031c304aac4e2445960d4c60e39d345f7",
+  "base": "775439d32abb847d54a54c67cc2fb4bbaf4df12e",
+  "candidate": "2ac39c085f01ad89642b59dd83928cf0f6c0df8e",
+  "tree": "f13b39a4f44e1b2539dab1dfdf5bea799808d49d",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolLearning.java",
-    "apps/api/src/test/java/com/eduverse/LearningDraftEditLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolLearningAppendAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolLearningCreateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolLearningTransitionAuthorityTest.java"
+    "apps/api/src/main/java/com/eduverse/OwnTeacherDayTimetable.java",
+    "apps/api/src/test/java/com/eduverse/OwnTeacherTodayTimetableTest.java",
+    "contracts/openapi/own-teacher-day-timetable.yaml"
   ]
 }
