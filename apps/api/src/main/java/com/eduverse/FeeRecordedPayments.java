@@ -26,6 +26,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -247,28 +248,32 @@ class FeeRecordedPaymentService {
         return new RecordedFeeLedger(balance(school,invoice,account.currency()),query.query(RecordedFeePayment.class).list());
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     RecordedPaymentResult record(String actor,UUID school,UUID invoice,NewRecordedFeePayment input) {
-        access(actor,school,RECORD);
-        var account=issued(school,invoice,true);
-        access(actor,school,RECORD);
-        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as fee_record_lock")
-            .param("key","eduverse:fee-record-operation:"+school+":"+input.operationId()).query(Integer.class).single();
-        // The final lock can also wait; require current authority before receipt replay or writing.
-        access(actor,school,RECORD);
-        var same=db.sql("""
-            select id,invoice_id,method,received_on,amount_minor from fee_recorded_payment where school_id=:school and operation_id=:operation
-            """).param("school",school).param("operation",input.operationId()).query(FeeOperation.class).optional();
+        schools.scope(school);
+        recordAuthority(actor,school);
+        var account=recordIssued(actor,school,invoice,true);
+        recordOperationLock(school,input.operationId());
+        recordAuthority(actor,school);
+        var same=recordOperation(school,input.operationId());
+        recordAuthority(actor,school);
         if(same.isPresent()) {
             var old=same.get();
-            if(!old.invoiceId().equals(invoice)||!old.method().equals(input.method())
-                ||!old.receivedOn().equals(input.receivedOn())||old.amountMinor()!=input.amountMinor()) throw conflict();
-            return new RecordedPaymentResult(find(school,invoice,old.id()),false);
+            if(!matches(old,invoice,input)) throw conflict();
+            return new RecordedPaymentResult(recordReceipt(actor,school,invoice,old.id()),false);
         }
         var zone=ZoneId.of(account.timezone());
         if(input.receivedOn().isAfter(LocalDate.now(zone))||input.receivedOn().isBefore(account.issuedAt().atZoneSameInstant(zone).toLocalDate()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        if(input.amountMinor()>balance(school,invoice,account.currency()).remainingMinor()) throw conflict();
+        RecordedFeeBalance available;
+        try {
+            available=balance(school,invoice,account.currency());
+        } catch(ResponseStatusException denied){
+            recordAuthority(actor,school);
+            throw denied;
+        }
+        recordAuthority(actor,school);
+        if(input.amountMinor()>available.remainingMinor()) throw conflict();
         UUID payment=UUID.randomUUID();
         key("""
             insert into fee_recorded_payment(school_id,invoice_id,id,operation_id,receipt_reference,method,received_on,amount_minor)
@@ -276,8 +281,73 @@ class FeeRecordedPaymentService {
             """,school,invoice).param("id",payment).param("operation",input.operationId())
             .param("reference","RCPT-"+payment.toString().replace("-","").toUpperCase(java.util.Locale.ROOT))
             .param("method",input.method()).param("day",input.receivedOn()).param("amount",input.amountMinor()).update();
+        recordAuthority(actor,school);
         audit(actor,school,invoice,payment,"fees.payment.offline-recorded");
-        return new RecordedPaymentResult(find(school,invoice,payment),true);
+        return new RecordedPaymentResult(recordReceipt(actor,school,invoice,payment),true);
+    }
+
+    /** Read-only business observation; the share lock orders against existing invoice writers.
+     * V42 operations are school-wide, not actor-bound. This is never proof of a caller's send. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    RecordedFeePayment observeRecorded(String actor,UUID school,UUID invoice,NewRecordedFeePayment input){
+        schools.scope(school);
+        recordAuthority(actor,school);
+        recordIssued(actor,school,invoice,false);
+        recordOperationLock(school,input.operationId());
+        recordAuthority(actor,school);
+        var same=recordOperation(school,input.operationId());
+        recordAuthority(actor,school);
+        var old=same.filter(row->matches(row,invoice,input))
+            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // No new receipt eligibility, balance or date test on recorded history.
+        return recordReceipt(actor,school,invoice,old.id());
+    }
+
+    private java.util.Optional<FeeOperation> recordOperation(UUID school,UUID operation){
+        return db.sql("""
+            select id,invoice_id,method,received_on,amount_minor from fee_recorded_payment where school_id=:school and operation_id=:operation
+            """).param("school",school).param("operation",operation).query(FeeOperation.class).optional();
+    }
+
+    private static boolean matches(FeeOperation old,UUID invoice,NewRecordedFeePayment input){
+        return old.invoiceId().equals(invoice)&&old.method().equals(input.method())
+            &&old.receivedOn().equals(input.receivedOn())&&old.amountMinor()==input.amountMinor();
+    }
+
+    private void recordOperationLock(UUID school,UUID operation){
+        db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as fee_record_lock")
+            .param("key","eduverse:fee-record-operation:"+school+":"+operation).query(Integer.class).single();
+    }
+
+    private RecordedFeeInvoice recordIssued(String actor,UUID school,UUID invoice,boolean lock){
+        var account=key("""
+            select f.currency,f.issued_at,s.timezone from fee_invoice f join school s on s.id=f.school_id and s.active
+            where f.school_id=:school and f.id=:invoice and f.state='ISSUED'
+            """+(lock?" for update of f":" for share of f"),school,invoice).query(RecordedFeeInvoice.class).optional();
+        recordAuthority(actor,school);
+        return account.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private RecordedFeePayment recordReceipt(String actor,UUID school,UUID invoice,UUID payment){
+        var row=key(PROJECTION+" and p.id=:payment",school,invoice).param("payment",payment)
+            .query(RecordedFeePayment.class).optional();
+        recordAuthority(actor,school);
+        return row.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private void recordAuthority(String actor,UUID school){
+        boolean permitted=db.sql("""
+            select count(distinct rp.permission)=2
+            from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+            left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+            where m.school_id=:school and m.subject=:actor and m.active
+              and rp.permission in ('fees.read','fees.payments.record') and coalesce(pref.enabled,mod.default_enabled,true)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     @Transactional

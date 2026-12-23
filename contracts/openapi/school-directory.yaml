@@ -3279,6 +3279,38 @@ paths:
         '403': {description: Separate recording grant required}
         '404': {description: Issued invoice not in scope}
         '409': {description: Payment exceeds remaining balance or operation key has different details}
+  /api/v1/schools/{school}/fee-invoices/{invoice}/recorded-payments/recorded-observation:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: invoice, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: observeKnownRecordedFeePayment
+      description: Read-only exact known school-wide operation and issued invoice with matching method, date and minor amount. Requires current fees.read and fees.payments.record jointly. Recorded receipt including current reversal observation is not actor-bound, proof of a prior caller's send, current balance, settlement or movement of money. Never resend automatically. No query parameters or additional body fields.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, method, amountMinor, receivedOn]
+              properties:
+                operationId: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                method: {type: string, enum: [CASH, BANK_TRANSFER, CHEQUE, OTHER]}
+                amountMinor: {type: integer, minimum: 1, maximum: 9007199254740991}
+                receivedOn: {type: string, format: date}
+      responses:
+        '200':
+          description: Exact existing recorded receipt; private no-store
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedFeePayment'}
+        '400': {description: Malformed intent}
+        '403': {description: Current joint recording and read grants required}
+        '404': {description: Exact issued invoice or matching recorded operation unavailable}
   /api/v1/schools/{school}/fee-invoices/{invoice}/recorded-payments/{payment}/reverse:
     parameters:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}

@@ -58,11 +58,13 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.expect("from fee_recorded_payment where school_id=:school and operation_id=:operation",
                 Map.of("school", SCHOOL, "operation", OPERATION), FeeOperation.class, "optional",
                 Optional.of(new FeeOperation(RECEIPT, INVOICE, "CASH", RECEIVED, 45)));
+        fixture.authority(true,true);
         var original = new RecordedFeePayment(RECEIPT, "RCPT-SYNTHETIC", "CASH", RECEIVED, 45,
                 ISSUED.plusDays(2), false, null);
         fixture.expect("p.school_id=:school and p.invoice_id=:invoice and p.id=:payment",
                 Map.of("school", SCHOOL, "invoice", INVOICE, "payment", RECEIPT), RecordedFeePayment.class, "optional",
                 Optional.of(original));
+        fixture.authority(true,true);
 
         assertEquals(new RecordedPaymentResult(original, false), fixture.record());
         fixture.done();
@@ -85,10 +87,12 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.authority(true, true);
         fixture.expect("from fee_recorded_payment where school_id=:school and operation_id=:operation",
                 Map.of("school", SCHOOL, "operation", OPERATION), FeeOperation.class, "optional", Optional.empty());
+        fixture.authority(true,true);
         fixture.expect("sum(amount_minor),0) from fee_invoice_line", Map.of("school", SCHOOL, "invoice", INVOICE),
                 Long.class, "single", 100L);
         fixture.expect("sum(p.amount_minor),0) from fee_recorded_payment p", Map.of("school", SCHOOL, "invoice", INVOICE),
                 BigDecimal.class, "single", BigDecimal.ZERO);
+        fixture.authority(true,true);
         var captured = new java.util.concurrent.atomic.AtomicReference<RecordedFeePayment>();
         fixture.write("insert into fee_recorded_payment(school_id,invoice_id,id,operation_id,receipt_reference,method,received_on,amount_minor)",
                 bindings -> {
@@ -98,8 +102,10 @@ final class RecordedFeeOperationAuthorityContractTest {
                             "reference", reference, "method", "CASH", "day", RECEIVED, "amount", 45L), bindings);
                     captured.set(new RecordedFeePayment(payment, reference, "CASH", RECEIVED, 45L, ISSUED, false, null));
                 });
+        fixture.authority(true,true);
         fixture.audit("fees.payment.offline-recorded", () -> captured.get().id());
         fixture.readReceipt(captured::get);
+        fixture.authority(true,true);
 
         var response = fixture.record();
         assertNotNull(captured.get());
@@ -260,6 +266,7 @@ final class RecordedFeeOperationAuthorityContractTest {
         }
 
         void invoiceLockCheck() {
+            if(operation.equals(RECORD))schoolScope();
             authority(true, true);
             expect("f.school_id=:school and f.id=:invoice and f.state='ISSUED' for update of f",
                     Map.of("school", SCHOOL, "invoice", INVOICE), RecordedFeeInvoice.class,
@@ -323,9 +330,14 @@ final class RecordedFeeOperationAuthorityContractTest {
         }
 
         void authority(boolean canRead, boolean canRecord) {
-            schoolScope();
-            permission(READ, canRead);
-            if (canRead) permission(operation, canRecord);
+            if(operation.equals(RECORD)){
+                expect("select count(distinct rp.permission)=2",Map.of("school",SCHOOL,"actor",ACTOR),
+                    Boolean.class,"single",canRead&&canRecord);
+            }else{
+                schoolScope();
+                permission(READ, canRead);
+                if (canRead) permission(operation, canRecord);
+            }
         }
 
         void permission(String permission, boolean allowed) {
