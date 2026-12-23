@@ -1,15 +1,13 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "d09e1d365ee3a40e4906843a5b2a77cf57b40ad0",
-  "candidate": "080883fc915e2cb8dda54eed3100747650e74c1b",
-  "tree": "cc53165f16d186c82cdfacac9a00c2b61535e236",
+  "lane": "flutter",
+  "base": "dc94caca0e93e76e345b0d702ebee954e80a0572",
+  "candidate": "231620f6ec5391b75f1583c1dd90bb24963eddb7",
+  "tree": "cbcd45aba843721e8eaf6e1bb28b6ac7145b79e9",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ClassActivities.java",
-    "apps/api/src/main/java/com/eduverse/ClassActivityHistory.java",
-    "apps/api/src/main/java/com/eduverse/SchoolInvitations.java",
-    "apps/api/src/test/java/com/eduverse/ClassActivityHistoryTest.java",
-    "apps/api/src/test/java/com/eduverse/ClassActivityLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/OrdinarySchoolInvitationAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
+    "apps/mobile/test/recorded_class_attendance_test.dart",
+    "apps/mobile/test/recorded_stock_summary_test.dart"
   ]
 }
