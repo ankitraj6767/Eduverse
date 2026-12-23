@@ -173,6 +173,7 @@ part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
 part 'assigned_private_homework_view.dart';
 part 'assigned_private_homework_publication_view.dart';
+part 'reviewed_homework_creation_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'reviewed_withdrawal_view.dart';

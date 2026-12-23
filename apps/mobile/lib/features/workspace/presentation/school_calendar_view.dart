@@ -24,6 +24,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   bool _staffRegister = false;
   bool _draftReplacementMode = false;
   StaffCalendarRegisterItem? _draftReplacement;
+  StaffCalendarRegisterItem? _staffPoint;
   SchoolCalendarRange? _staffMonth;
   bool _staffMonthInvalid = false;
   SchoolCalendarRange? _range;
@@ -34,6 +35,10 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_staffPoint != null) {
+      setState(() => _staffPoint = null);
+      return true;
+    }
     if (_draftReplacement != null) {
       setState(() => _draftReplacement = null);
       return true;
@@ -101,6 +106,14 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   }
   void _clearDraftReplacementOnLock() {
     final session = widget.runtime.session;
+    final point = _staffPoint;
+    if (mounted && point != null &&
+        !widget.runtime.directory.canCheckStaffCalendarEvent(widget.school,point)) {
+      setState(() {
+        _staffPoint = null;
+        _staffMonth = null;
+      });
+    }
     if ((_draftReplacement != null || _draftReplacementMode) &&
         (session.phase != SessionPhase.signedIn || session.protectedReadsSuspended)) {
       setState(() {
@@ -124,6 +137,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
       _staffRegister = false;
       _draftReplacementMode = false;
       _draftReplacement = null;
+      _staffPoint = null;
       _staffMonth = null;
       _staffMonthInvalid = false;
       _staffMonthInput.clear();
@@ -134,6 +148,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   void dispose() {
     widget.runtime.session.removeListener(_clearDraftReplacementOnLock);
     _draftReplacement = null;
+    _staffPoint = null;
     _start.dispose();
     _end.dispose();
     _staffMonthInput.dispose();
@@ -143,6 +158,12 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   @override
   Widget build(BuildContext context) {
     final replacementEnabled = ref.watch(calendarDraftReplacementFeatureProvider) && widget.school.permissions.contains('calendar.manage');
+    if (_staffPoint case final selected?) {
+      return _StaffCalendarEventPointPane(
+        key:ObjectKey(selected),school:widget.school,runtime:widget.runtime,
+        selection:selected,close:_returnToRange,
+      );
+    }
     if (replacementEnabled && _draftReplacement != null) {
       return _CalendarDraftReplacementPane(school: widget.school, runtime: widget.runtime,
           selection: _draftReplacement!, close: _returnToRange);
@@ -489,7 +510,20 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
               '${_labelDateRange(context, entry.startsOn, entry.endsOn)}',
             ),
           );
-          if (!replacementMode || !runtime.directory.canReviewCalendarDraftReplacement(school, entry)) return tile;
+          if (!replacementMode) {
+            if (!runtime.directory.canCheckStaffCalendarEvent(school,entry)) return tile;
+            return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              tile,
+              OutlinedButton(onPressed: () {
+                if (mounted && identical(widget.school,school) && identical(widget.runtime,runtime) &&
+                    identical(_staffMonth,month) && !_draftReplacementMode && _staffPoint==null &&
+                    runtime.directory.canCheckStaffCalendarEvent(school,entry)) {
+                  setState(() => _staffPoint = entry);
+                }
+              },child:const Text('Open exact staff calendar record')),
+            ]);
+          }
+          if (!runtime.directory.canReviewCalendarDraftReplacement(school, entry)) return tile;
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             tile,
             OutlinedButton(onPressed: () => setState(() => _draftReplacement = entry),
@@ -998,6 +1032,91 @@ class _CalendarDraftReplacementPaneState extends State<_CalendarDraftReplacement
         if (_unavailable) const Text('The exact original draft or proposed dates could not be verified. No replacement request was sent.'),
       ],
       OutlinedButton(onPressed: widget.close, child: const Text('Back to refreshed staff register')),
+    ]);
+  }
+}
+
+
+/// Explicit private point observation from a previously selected closed staff
+/// row. No automatic point read, and no stale details after a failed check.
+class _StaffCalendarEventPointPane extends StatefulWidget {
+  const _StaffCalendarEventPointPane({super.key,required this.school,required this.runtime,
+    required this.selection,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final StaffCalendarRegisterItem selection;
+  final VoidCallback close;
+  @override
+  State<_StaffCalendarEventPointPane> createState()=>_StaffCalendarEventPointPaneState();
+}
+class _StaffCalendarEventPointPaneState extends State<_StaffCalendarEventPointPane> {
+  late final _school=widget.school;
+  late final _runtime=widget.runtime;
+  late final _selection=widget.selection;
+  late final _session=_runtime.session;
+  late final _generation=_session.generation;
+  late final _epoch=_session.protectedReadEpoch;
+  CancelToken? _pending;
+  StaffCalendarEventObservation? _result;
+  VoidCallback? _cleanup;
+  bool _failed=false;
+  bool get _current=>mounted&&identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&
+      identical(widget.selection,_selection)&&_session.phase==SessionPhase.signedIn&&
+      !_session.protectedReadsSuspended&&_session.generation==_generation&&
+      _session.protectedReadEpoch==_epoch&&_runtime.directory.canCheckStaffCalendarEvent(_school,_selection);
+  @override
+  void initState(){super.initState();_session.addListener(_changed);}
+  void _clear(){
+    _cleanup?.call();_cleanup=null;
+    _pending?.cancel();_pending=null;_result=null;_failed=false;
+  }
+  void _changed(){if(mounted&&!_current) setState(_clear);}
+  @override
+  void didUpdateWidget(covariant _StaffCalendarEventPointPane oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_current) _clear();
+  }
+  @override
+  void dispose(){_session.removeListener(_changed);_clear();super.dispose();}
+  Future<void> _check()async{
+    if(!_current||_pending!=null) return;
+    final request=CancelToken();
+    setState((){_clear();_pending=request;});
+    try{
+      final lease=await _session.access();
+      if(!_current||!identical(_pending,request)||request.isCancelled) return;
+      _cleanup=_session.registerAccessCleanup(lease,(){
+        if(mounted) setState(_clear);
+      });
+      final observed=await _runtime.directory.checkStaffCalendarEvent(_school,_selection,cancel:request);
+      if(!_current||!identical(_pending,request)||request.isCancelled) return;
+      setState((){_pending=null;_result=observed;});
+    }catch(_){
+      if(!_current||!identical(_pending,request)) return;
+      setState((){_clear();_failed=true;});
+    }
+  }
+  @override
+  Widget build(BuildContext context){
+    if(!_current) return const SizedBox.shrink();
+    final result=_result;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      OutlinedButton(onPressed:widget.close,child:const Text('Return to staff calendar month')),
+      _Heading('Exact staff calendar record',_school.displayName),
+      const Text('Read only: verify this selected stored event or closure record. Nothing is changed or published.'),
+      FilledButton(onPressed:_pending==null?_check:null,child:const Text('Check this exact staff calendar record')),
+      if(_pending!=null) const LinearProgressIndicator(semanticsLabel:'Checking exact calendar record'),
+      if(_failed) Semantics(liveRegion:true,child:const Text(
+        'This exact record could not be verified or has changed. No current details are shown. Return to refresh the staff calendar month.')),
+      if(result!=null)...[
+        Text(result.title,style:Theme.of(context).textTheme.titleMedium),
+        Semantics(liveRegion:true,child:Text('Recorded ${result.state.label} · Revision ${result.revision}')),
+        Text(result.kind.label),
+        Text(_labelDateRange(context,result.startsOn,result.endsOn)),
+        Text('Academic year: ${result.yearLabel}'),
+        Text(result.classLabel==null?'School-wide':'${result.classLabel} · Section ${result.section}'),
+        const Text('This checks one stored staff calendar record, not delivery, registration, attendance, or whether school is open.'),
+      ],
     ]);
   }
 }

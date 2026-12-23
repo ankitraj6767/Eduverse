@@ -535,9 +535,11 @@ class StaffCalendarRegisterItem {
     this.startsOn,
     this.endsOn,
     this._replacement,
+    this._point,
   );
 
   final _CalendarDraftReplacementSelection? _replacement;
+  final _StaffCalendarEventSelection? _point;
   final String title;
   final PublishedCalendarKind kind;
   final StaffCalendarRegisterState state;
@@ -619,10 +621,22 @@ extension StaffSchoolCalendarRegister on SchoolDirectory {
         if (raw is! String) throw _invalid;
         final payload = includeDraftReplacement ? _calendarReplacementRows(raw, pageSize + 1) : jsonDecode(raw);
         if (payload is! List || payload.length > pageSize + 1) throw _invalid;
+        // Ordinary pages retain their existing tolerant projection. Only a
+        // separately closed, duplicate-free native row may become a point choice.
+        List<Map<String,Object?>>? exactRows;
+        try {
+          exactRows = _calendarReplacementRows(raw,pageSize + 1);
+          if (exactRows.length != payload.length) exactRows = null;
+        } on DirectoryFailure {
+          exactRows = null;
+        } on FormatException {
+          exactRows = null;
+        }
         final visible = <StaffCalendarRegisterItem>[];
         String? lastVisible;
         var previous = after?._after;
-        for (final row in payload) {
+        for (var index = 0; index < payload.length; index++) {
+          final row = payload[index];
           if (row is! Map<String, Object?>) throw _invalid;
           final id = _id(row);
           if (previous != null && id.compareTo(previous) <= 0) throw _invalid;
@@ -651,7 +665,8 @@ extension StaffSchoolCalendarRegister on SchoolDirectory {
             lastVisible = id;
             visible.add(
               StaffCalendarRegisterItem._(title, kind, state, starts, ends,
-                includeDraftReplacement ? _calendarReplacementSelection(scope, row, id, title, kind, state, starts, ends) : null),
+                includeDraftReplacement ? _calendarReplacementSelection(scope, row, id, title, kind, state, starts, ends) : null,
+                _tryStaffCalendarEventSelection(scope,exactRows?[index])),
             );
           }
         }
@@ -998,4 +1013,150 @@ extension ReviewedCalendarDraftReplacementDirectory on SchoolDirectory {
       return CalendarDraftReplacementOutcome.uncertain;
     }
   }
+}
+
+
+/// A selected staff calendar row can be checked without scanning a page or
+/// exposing a raw event ID. A changed row is not returned as the old selection.
+typedef _StaffCalendarEventBasis = ({
+  String id,String year,String? cls,String title,PublishedCalendarKind kind,
+  StaffCalendarRegisterState state,DateTime starts,DateTime ends,int revision,
+  String yearLabel,String? classLabel,String? section,
+});
+final class _StaffCalendarEventSelection {
+  const _StaffCalendarEventSelection(this.scope,this.basis);
+  final _SchoolCalendarScope scope;
+  final _StaffCalendarEventBasis basis;
+}
+final class StaffCalendarEventObservation {
+  StaffCalendarEventObservation._(_StaffCalendarEventBasis row)
+    :title=row.title,kind=row.kind,state=row.state,startsOn=row.starts,endsOn=row.ends,
+     revision=row.revision,yearLabel=row.yearLabel,classLabel=row.classLabel,section=row.section;
+  final String title,yearLabel;
+  final PublishedCalendarKind kind;
+  final StaffCalendarRegisterState state;
+  final DateTime startsOn,endsOn;
+  final int revision;
+  final String? classLabel,section;
+}
+_StaffCalendarEventBasis _staffCalendarEventBasis(Map<String,Object?> row) {
+  final id=_comparisonId(row['id']),year=_comparisonId(row['yearId']);
+  final cls=row['classId']==null?null:_comparisonId(row['classId']);
+  final title=_managedTimetableText(row['title'],120),yearLabel=_managedTimetableText(row['yearLabel'],100);
+  final classLabel=row['classLabel']==null?null:_managedTimetableText(row['classLabel'],100);
+  final section=row['section']==null?null:_managedTimetableText(row['section'],80);
+  if((cls==null)!=(classLabel==null)||(cls==null)!=(section==null)) throw _invalid;
+  final starts=_date(row,'startsOn'),ends=_date(row,'endsOn');
+  if(row['startsOn']!=_schoolDatePath(starts)||row['endsOn']!=_schoolDatePath(ends)||
+      starts.year<1900||ends.isBefore(starts)||ends.difference(starts).inDays>366) {
+    throw _invalid;
+  }
+  final revision=row['revision'];
+  if(revision is! int||revision<0||revision>9007199254740991) throw _invalid;
+  final kind=switch(row['kind']){
+    'EVENT'=>PublishedCalendarKind.event,'CLOSURE'=>PublishedCalendarKind.closure,_=>throw _invalid,
+  };
+  final state=switch(row['state']){
+    'DRAFT'=>StaffCalendarRegisterState.draft,'PUBLISHED'=>StaffCalendarRegisterState.published,
+    'CANCELLED'=>StaffCalendarRegisterState.cancelled,_=>throw _invalid,
+  };
+  return (id:id,year:year,cls:cls,title:title,kind:kind,state:state,starts:starts,ends:ends,
+    revision:revision,yearLabel:yearLabel,classLabel:classLabel,section:section);
+}
+_StaffCalendarEventSelection? _tryStaffCalendarEventSelection(_SchoolCalendarScope scope,
+    Map<String,Object?>? row) {
+  if(row==null) return null;
+  try{return _StaffCalendarEventSelection(scope,_staffCalendarEventBasis(row));}
+  on DirectoryFailure{return null;}
+  on FormatException{return null;}
+}
+_StaffCalendarEventBasis _staffCalendarPointWire(String raw) {
+  final wire=_StaffCategoryWire(raw);
+  final row=wire._object(12,(key)=>switch(key){
+    'id'||'yearId'||'title'||'kind'||'startsOn'||'endsOn'||'state'||'yearLabel'=>wire._string(),
+    'classId'||'classLabel'||'section'=>wire._staffClaimOptionalString(),
+    'revision'=>wire._revision(),_=>throw _invalid,
+  });
+  wire._end();
+  for(final field in ['classId','classLabel','section']){
+    if(identical(row[field],_staffClaimNull)) row[field]=null;
+  }
+  return _staffCalendarEventBasis(row);
+}
+
+extension StaffCalendarEventPointDirectory on SchoolDirectory {
+  bool canCheckStaffCalendarEvent(SchoolMembership school,StaffCalendarRegisterItem item) {
+    final selected=item._point;
+    return selected!=null&&school.canReadStaffCalendarRegister&&
+      _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended&&
+      selected.scope==_calendarScope(school,selected.scope.$5);
+  }
+  Future<StaffCalendarEventObservation> checkStaffCalendarEvent(SchoolMembership school,
+      StaffCalendarRegisterItem item,{required CancelToken cancel}) =>
+    _withStaffFollowupTransport(cancel,(request)async{
+      final selected=item._point;
+      if(selected==null||!canCheckStaffCalendarEvent(school,item)) throw _forbidden;
+      final AccessLease lease;
+      try{lease=await _session.access();}
+      on NoWorkspaceSession {throw _signedOut;}
+      void current(){
+        if(cancel.isCancelled||request.isCancelled||!_session.isCurrent(lease)) throw _signedOut;
+        if(!canCheckStaffCalendarEvent(school,item)||!identical(item._point,selected)) throw _forbidden;
+      }
+      Future<void> live()async{
+        current();
+        try{if((await _session.access()).token!=lease.token)throw _signedOut;}
+        on NoWorkspaceSession {throw _signedOut;}
+        current();
+      }
+      Future<void> prove()async{
+        await live();
+        final members=await _readMemberships(cancel:request,retryUnauthorized:false,
+          requireCompleteResponse:true,exactPrivateJson:true);
+        await live();
+        final exact=members.where((m)=>m.id==school.id);
+        if(members.map((m)=>_comparisonId(m.id)).toSet().length!=members.length||
+            exact.length!=1||!exact.single.canReadStaffCalendarRegister||
+            exact.single.slug.value!=school.slug.value||exact.single.displayName!=school.displayName) {
+          throw _forbidden;
+        }
+      }
+      await prove();
+      ResponseBody? remaining;
+      final String raw;
+      try{
+        await live();
+        // The exact native point checks current enabled calendar module and
+        // current existing calendar.read OR manage before and after its row read.
+        final reply=await _dio.get<ResponseBody>(
+          '/api/v1/schools/${school.id}/calendar-events/${selected.basis.id}',
+          cancelToken:request,options:Options(responseType:ResponseType.stream,
+            followRedirects:false,receiveDataWhenStatusError:false,validateStatus:(status)=>status==200,
+            headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+        remaining=reply.data;
+        await live();
+        final body=remaining,envelope=_managedPlacementEnvelope(reply.headers);
+        if(body==null||reply.statusCode!=200) throw _invalid;
+        remaining=null;
+        raw=await readBoundedUtf8Body(body.stream,maxBytes:4096,ensureCurrent:current,abort:request.cancel);
+        if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length) {
+          throw _invalid;
+        }
+        await live();
+      }on DioException catch(error){
+        await live();
+        throw switch(error.response?.statusCode){401=>_signedOut,403||404=>_forbidden,_=>_unavailable};
+      }on FormatException {throw _invalid;}
+      finally {
+        final body=remaining;
+        if(body!=null) {await body.stream.listen((_){}).cancel();}
+      }
+      final _StaffCalendarEventBasis observed;
+      try {observed=_staffCalendarPointWire(raw);}
+      on FormatException {throw _invalid;}
+      await prove();
+      await live();
+      if(observed!=selected.basis) throw _forbidden;
+      return StaffCalendarEventObservation._(observed);
+    });
 }

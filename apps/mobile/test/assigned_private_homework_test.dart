@@ -221,4 +221,48 @@ void main() {
     expect(adapter.requests.where((r)=>r.path=='$_list/${_id(1)}'),hasLength(1));
   });
 
+
+  testWidgets('explicit creation entry clears selected private detail and requires new list read on return', (tester) async {
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label,String expected) async {
+      final target=find.text(label);
+      if(target.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target,140,scrollable:find.byType(Scrollable).first);
+        await tester.pump();
+      }
+      expect(target.hitTestable(),findsOneWidget);
+      await tester.runAsync(()async{await tester.tap(target.hitTestable());});
+      for(var i=0;i<100;i++) {
+        await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+        await tester.pump(const Duration(milliseconds:10));
+        if(find.text(expected).evaluate().isNotEmpty) {
+          break;
+        }
+      }
+      expect(find.text(expected),findsOneWidget);
+    }
+    await tap('Oak Grove','My classes');
+    await tap('My classes','My assigned Grade One');
+    await tap('My assigned Grade One','Review private homework drafts');
+    await tap('Review private homework drafts','Load first homework page');
+    await tap('Load first homework page','Synthetic task 1');
+    await tap('Synthetic task 1',_instructions);
+    final before=adapter.requests.length;
+    await tap('Review creation of a private homework draft','Load current homework creation choices');
+    expect(adapter.requests.length,before);
+    expect(find.text(_instructions),findsNothing);
+    expect(find.text('Confirm reviewed draft creation'),findsNothing);
+    await tap('Load current homework creation choices','Term one');
+    expect(find.text('Selected term: Term one'),findsNothing);
+    expect(find.text('Request exact draft creation review'),findsNothing);
+    await tap('Return to private homework','Load first homework page');
+    expect(find.text(_instructions),findsNothing);
+    expect(find.text('Synthetic task 1'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==_list),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path=='$_list/${_id(1)}'),hasLength(1));
+    expect(adapter.requests.every((r)=>r.method=='GET'),isTrue);
+  });
 }

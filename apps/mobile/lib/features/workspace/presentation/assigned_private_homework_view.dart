@@ -23,14 +23,14 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
   CancelToken? _request;
   PrivateHomeworkTaskPage? _page;
   PrivateHomeworkTaskReview? _detail;
-  bool _failed=false,_publication=false;
+  bool _failed=false,_publication=false,_creation=false;
   bool get _current=>mounted&&identical(widget.school,_school)&&
     identical(widget.runtime,_runtime)&&identical(widget.assigned,_assigned)&&
     _school.canReviewAssignedPrivateHomework&&_session.phase==SessionPhase.signedIn&&
     !_session.protectedReadsSuspended&&_session.generation==_generation&&
     _session.protectedReadEpoch==_epoch;
   void _clear() {
-    _request?.cancel();_request=null;_page=null;_detail=null;_failed=false;_publication=false;
+    _request?.cancel();_request=null;_page=null;_detail=null;_failed=false;_publication=false;_creation=false;
   }
   void _scopeChanged() {
     if(mounted&&!_current) setState(_clear);
@@ -81,6 +81,17 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
   Widget build(BuildContext context) {
     if(!_current) return const SizedBox.shrink();
     final page=_page,detail=_detail,busy=_request!=null;
+    if (_creation) {
+      return _ReviewedHomeworkCreationView(
+        key: ValueKey(('private-homework-creation', _school, _assigned, _runtime)),
+        school: _school,
+        runtime: _runtime,
+        assigned: _assigned,
+        onBack: () {
+          if (_current) setState(_clear);
+        },
+      );
+    }
     if (_publication && detail != null) {
       return _PrivateHomeworkPublicationView(
         key: ValueKey(('private-homework-publication', _school, _assigned, _runtime, detail)),
@@ -101,10 +112,19 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
     return ListView(padding:const EdgeInsets.all(16),children:[
       OutlinedButton(onPressed:widget.onBack,child:const Text('Return to assigned class')),
       _Heading('Private homework drafts',scope),
-      const Text('Review existing unpublished homework for this exact assigned class. Read only; no draft, submission, publication or delivery is changed.'),
+      const Text('Review existing unpublished homework for this exact assigned class. Reading this list changes no draft, submission, publication or delivery.'),
       if(busy) const LinearProgressIndicator(semanticsLabel:'Checking exact private homework access'),
       if(_failed) Semantics(liveRegion:true,
         child:const Text('The exact homework information could not be verified. No private draft is shown.')),
+      if (!busy)
+        OutlinedButton(onPressed: () {
+          if (_current && _request == null) {
+            setState(() {
+              _clear();
+              _creation = true;
+            });
+          }
+        }, child: const Text('Review creation of a private homework draft')),
       if(!busy&&page==null&&detail==null)
         FilledButton(onPressed:()=>_load(),child:const Text('Load first homework page')),
       if(page!=null&&!busy)...[
