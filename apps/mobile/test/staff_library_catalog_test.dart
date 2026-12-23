@@ -2046,4 +2046,45 @@ void main() {
       expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
     });
   }
+  test('bounded private inventory stream cannot disclose a former-bearer response', () async {
+    final listening = Completer<void>();
+    final cancelled = Completer<void>();
+    final body = StreamController<Uint8List>(
+      onListen: () => listening.complete(),
+      onCancel: () { if(!cancelled.isCompleted) cancelled.complete(); },
+    );
+    final api = _StaffInventoryWire();
+    api.onInventory = () => ResponseBody(
+      body.stream,200,
+      headers: {'content-type':['application/json'],'cache-control':['no-store']},
+    );
+    await signIn(api);
+    final old = await session.access();
+    final pending = expectLater(
+      directory.staffLibraryInventorySummary(read,cancel:CancelToken()),
+      failure(DirectoryFailureKind.signInRequired),
+    );
+    try {
+      await listening.future;
+      final first = _summaryWire.substring(0,20);
+      body.add(Uint8List.fromList(utf8.encode(first)));
+      await Future<void>.delayed(Duration.zero);
+      expect((await session.access(rejected:old)).token,'access-refresh');
+      body.add(Uint8List.fromList(utf8.encode(_summaryWire.substring(20))));
+      // The chunk handler aborts the protected stream before accepting bytes.
+      await pending;
+      await cancelled.future;
+      expect(api.requests.map((r)=>r.path),[membershipPath,_inventoryRoot]);
+      expect(api.requests.last.cancelToken?.isCancelled,isTrue);
+      expect(api.summaryReads,1);
+    } finally {
+      await body.close();
+    }
+    api.onInventory=null;
+    final fresh = await directory.staffLibraryInventorySummary(read,cancel:CancelToken());
+    expect(fresh.draftTitles,BigInt.zero);
+    expect(api.summaryReads,2);
+    expect(api.requests.last.headers['Authorization'],'Bearer access-refresh');
+  });
+
 }

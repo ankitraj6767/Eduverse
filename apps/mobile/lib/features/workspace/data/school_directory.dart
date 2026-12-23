@@ -989,7 +989,7 @@ class SchoolDirectory {
         throw _unavailable;
       }
       try {
-        if (!_session.isCurrent(lease)) throw _signedOut;
+        if (!_session.isCurrentBearer(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
         final options = Options(
           followRedirects: false,
@@ -1020,7 +1020,7 @@ class SchoolDirectory {
             body.stream,
             maxBytes: rawJsonByteLimit,
             ensureCurrent: () {
-              if (!_session.isCurrent(lease)) throw _signedOut;
+              if (!_session.isCurrentBearer(lease)) throw _signedOut;
               if (request.isCancelled) throw _unavailable;
             },
             abort: () {
@@ -1044,7 +1044,7 @@ class SchoolDirectory {
           checkCompleteResponse(response);
           payload = response.data;
         }
-        if (!_session.isCurrent(lease)) throw _signedOut;
+        if (!_session.isCurrentBearer(lease)) throw _signedOut;
         if (cancel?.isCancelled ?? false) throw _unavailable;
         return parse(payload);
       } on DioException catch (error) {
@@ -1054,6 +1054,9 @@ class SchoolDirectory {
           rejected = lease;
           continue;
         }
+        // A stale bearer can trigger the established one-time 401 retry,
+        // but cannot supply an error-derived private result or empty state.
+        if (!_session.isCurrentBearer(lease)) throw _signedOut;
         if (status == 400 && badRequest != null) throw badRequest;
         if (status == 422 && unprocessable != null) throw unprocessable;
         if (status == 401) throw _signedOut;

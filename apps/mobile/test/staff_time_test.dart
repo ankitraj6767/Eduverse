@@ -742,4 +742,34 @@ void main() {
       expect(adapter.requests.where((r) => r.method == 'PUT'), hasLength(1));
     },
   );
+  test('a held old-bearer 404 cannot become a current empty own staff-time record', () async {
+    final started = Completer<void>();
+    final reply = Completer<(int, Object?)>();
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == _day && r.headers['Authorization'] == 'Bearer access-initial') {
+        started.complete();
+        return reply.future;
+      }
+      return _standard(r);
+    });
+    await signIn(adapter);
+    final date = StaffTimeDate.today(await directory.staffTimeWindow(school));
+    final old = await session.access();
+    final pending = expectLater(directory.ownStaffTime(school,date),
+        failure(DirectoryFailureKind.signInRequired));
+    await started.future;
+    expect((await session.access(rejected: old)).token,'access-refresh');
+    final before = adapter.requests.length;
+    reply.complete((404,null));
+    await pending;
+    // No current empty result, no post-proof read, and no automatic retry.
+    expect(adapter.requests,hasLength(before));
+    expect(adapter.requests.where((r)=>r.path==_day),hasLength(1));
+    final fresh = await directory.ownStaffTime(school,date);
+    expect(fresh.entry,isNull);
+    expect(fresh.canCheckIn,isTrue);
+    expect(adapter.requests.where((r)=>r.path==_day).last.headers['Authorization'],'Bearer access-refresh');
+    expect(adapter.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+
 }

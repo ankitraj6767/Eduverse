@@ -32,11 +32,12 @@ class NoWorkspaceSession implements Exception {
 }
 
 class AccessLease {
-  const AccessLease._(this.token, this.generation, this._readEpoch, this._owner);
+  const AccessLease._(this.token, this.generation, this._readEpoch, this._bearerRevision, this._owner);
   final WorkspaceSession _owner;
   final String token;
   final int generation;
   final int _readEpoch;
+  final int _bearerRevision;
 }
 
 class WorkspaceSession extends ChangeNotifier {
@@ -49,6 +50,7 @@ class WorkspaceSession extends ChangeNotifier {
   static final _bearer = RegExp(r'^[A-Za-z0-9._~+/-]+=*$');
   int _generation = 0;
   int _readEpoch = 0;
+  int _bearerRevision = 0;
   bool _readsSuspended = false;
   bool _disposed = false;
   bool _restoring = false;
@@ -151,7 +153,10 @@ class WorkspaceSession extends ChangeNotifier {
     final changed = _accessToken != result.accessToken;
     _accessToken = result.accessToken;
     _expiresAt = result.expiresAt;
-    if (changed) _invalidateAccessCleanups();
+    if (changed) {
+      ++_bearerRevision;
+      _invalidateAccessCleanups();
+    }
   }
 
   bool get protectedReadsSuspended => _readsSuspended;
@@ -193,14 +198,22 @@ class WorkspaceSession extends ChangeNotifier {
       !_readsSuspended &&
       lease._readEpoch == _readEpoch;
 
+  /// Unlike the epoch-only retry check, a response must still belong to the
+  /// exact current, unexpired bearer. A superseded lease cannot revive even
+  /// when a refresh later returns the same token text.
+  bool isCurrentBearer(AccessLease lease) =>
+      identical(lease._owner, this) &&
+      isCurrent(lease) &&
+      lease._bearerRevision == _bearerRevision &&
+      lease.token == _accessToken &&
+      (_expiresAt?.isAfter(_now()) ?? false);
+
   /// Register owned cleanup for this exact bearer and protected-read lease.
   /// Registration fails closed when a lease is stale or from another session.
   /// The returned unregister function is idempotent. Cleanup must be synchronous;
   /// it is called at most once on invalidation, without a UI notification.
   VoidCallback registerAccessCleanup(AccessLease lease, VoidCallback cleanup) {
-    if (_invalidatingAccess || !identical(lease._owner, this) ||
-        !isCurrent(lease) || lease.token != _accessToken ||
-        !(_expiresAt?.isAfter(_now()) ?? false)) {
+    if (_invalidatingAccess || !isCurrentBearer(lease)) {
       throw const NoWorkspaceSession();
     }
     final key = Object();
@@ -261,7 +274,7 @@ class WorkspaceSession extends ChangeNotifier {
         !expiresAt.isAfter(_now())) {
       throw const NoWorkspaceSession();
     }
-    return AccessLease._(token, generation, readEpoch, this);
+    return AccessLease._(token, generation, readEpoch, _bearerRevision, this);
   }
 
   Future<void> _coalescedRefresh(String token, int generation) async {

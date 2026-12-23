@@ -294,4 +294,55 @@ void main() {
     }
   });
 
+  test('exact bearer predicate denies foreign, expired and superseded leases even after token text reuse', () async {
+    var clock = now;
+    final scopedAuth = FakeAuth();
+    final scoped = WorkspaceSession(scopedAuth, MemoryVault(), now: () => clock);
+    final foreign = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
+    try {
+      await scoped.restore();
+      await scoped.signIn();
+      await foreign.restore();
+      await foreign.signIn();
+      final first = await scoped.access();
+      final alien = await foreign.access();
+      expect(alien.token, first.token);
+      expect(alien.generation, first.generation);
+      expect(scoped.isCurrentBearer(first), isTrue);
+      expect(scoped.isCurrentBearer(alien), isFalse);
+      var cleared = 0;
+      scoped.registerAccessCleanup(first, () => cleared++);
+      scopedAuth.onRefresh = (_) => issued('access-initial', expires: 600);
+      final unchanged = await scoped.access(rejected: first);
+      expect(scoped.isCurrentBearer(first), isTrue);
+      expect(scoped.isCurrentBearer(unchanged), isTrue);
+      expect(cleared, 0);
+
+      scopedAuth.onRefresh = (_) => issued('access-rotated', expires: 600);
+      final rotated = await scoped.access(rejected: unchanged);
+      expect(scoped.isCurrent(first), isTrue); // Retry epoch semantics unchanged.
+      expect(scoped.isCurrentBearer(first), isFalse);
+      expect(scoped.isCurrentBearer(rotated), isTrue);
+      expect(cleared, 1);
+      scopedAuth.onRefresh = (_) => issued('access-initial', expires: 600);
+      final reused = await scoped.access(rejected: rotated);
+      expect(reused.token, first.token);
+      expect(scoped.isCurrentBearer(first), isFalse);
+      expect(scoped.isCurrentBearer(unchanged), isFalse);
+      expect(scoped.isCurrentBearer(rotated), isFalse);
+      expect(scoped.isCurrentBearer(reused), isTrue);
+      expect(() => scoped.registerAccessCleanup(first, () {}),
+          throwsA(isA<NoWorkspaceSession>()));
+
+      clock = now.add(const Duration(seconds: 600));
+      expect(scoped.isCurrent(reused), isTrue);
+      expect(scoped.isCurrentBearer(reused), isFalse);
+      expect(() => scoped.registerAccessCleanup(reused, () {}),
+          throwsA(isA<NoWorkspaceSession>()));
+    } finally {
+      scoped.dispose();
+      foreign.dispose();
+    }
+  });
+
 }

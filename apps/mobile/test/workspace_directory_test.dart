@@ -432,4 +432,82 @@ void main() {
       expect(find.text('Example Student'), findsNothing);
     },
   );
+  test('held old-bearer success is denied after same-generation rotation without retry', () async {
+    final started = Completer<void>();
+    final reply = Completer<(int, Object?)>();
+    final adapter = DirectoryAdapter((_) {
+      started.complete();
+      return reply.future;
+    });
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+    final old = await session.access();
+    final generation = session.generation;
+    final pending = expectLater(directory.memberships(),
+        failure(DirectoryFailureKind.signInRequired));
+    await started.future;
+    final rotated = await session.access(rejected: old);
+    expect(session.generation, generation);
+    expect(rotated.token, 'access-refresh');
+    expect(session.isCurrent(old), isTrue);
+    expect(session.isCurrentBearer(old), isFalse);
+    reply.complete((200, [allowedSchool]));
+    await pending;
+    expect(adapter.requests, hasLength(1));
+    expect(auth.refreshes, ['refresh-initial']);
+  });
+
+  test('held old-bearer 401 may retry once with already rotated current token', () async {
+    final started = Completer<void>();
+    final reply = Completer<(int, Object?)>();
+    final adapter = DirectoryAdapter((r) {
+      if (r.headers['Authorization'] == 'Bearer access-initial') {
+        started.complete();
+        return reply.future;
+      }
+      expect(r.headers['Authorization'], 'Bearer access-refresh');
+      return (200, [allowedSchool]);
+    });
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+    final old = await session.access();
+    final pending = directory.memberships();
+    await started.future;
+    await session.access(rejected: old);
+    reply.complete((401, null));
+    expect((await pending).single.id, schoolId);
+    expect(adapter.requests.map((r) => r.headers['Authorization']),
+        ['Bearer access-initial', 'Bearer access-refresh']);
+    expect(auth.refreshes, ['refresh-initial']);
+  });
+
+  test('held response after its bearer expiry is denied without automatic refresh', () async {
+    session.dispose();
+    var clock = now;
+    session = WorkspaceSession(auth, MemoryVault(), now: () => clock);
+    directory = SchoolDirectory(dio, session);
+    final started = Completer<void>();
+    final reply = Completer<(int, Object?)>();
+    final adapter = DirectoryAdapter((_) {
+      started.complete();
+      return reply.future;
+    });
+    dio.httpClientAdapter = adapter;
+    await session.restore();
+    await session.signIn();
+    final lease = await session.access();
+    final pending = expectLater(directory.memberships(),
+        failure(DirectoryFailureKind.signInRequired));
+    await started.future;
+    clock = now.add(const Duration(seconds: 300));
+    expect(session.isCurrent(lease), isTrue);
+    expect(session.isCurrentBearer(lease), isFalse);
+    reply.complete((200, [allowedSchool]));
+    await pending;
+    expect(adapter.requests, hasLength(1));
+    expect(auth.refreshes, isEmpty);
+  });
+
 }
