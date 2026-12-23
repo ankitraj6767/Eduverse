@@ -123,7 +123,7 @@ test('an uncertain committed enrollment is checked once per explicit read before
     await submit.click();
     await expect(form.getByRole('alert')).toHaveText('Could not confirm enrollment. Check for a matching recorded enrollment before trying again.');
     await expect(submit).toBeDisabled();
-    await expect(form.getByText('Student enrolled.',{exact:true})).toHaveCount(0);
+    await expect(form.getByText('An enrollment is recorded for this case and student number.',{exact:true})).toHaveCount(0);
     const check = form.getByRole('link',{name:'Check recorded enrollment',exact:true});
     const href = await check.getAttribute('href');
     if (!href) throw new Error('Expected the private enrollment check link');
@@ -134,7 +134,7 @@ test('an uncertain committed enrollment is checked once per explicit read before
     expect(href).not.toContain(labels.number);
     expect(href).not.toContain(ids.student);
     const written = await counters();
-    expect(written.enrollment).toBe(before.enrollment);
+    expect(written.enrollment).toBe(before.enrollment+1); // Explicit marked absence before the single PUT.
     expect(written.student).toBe(before.student);
     expect(written.placement).toBe(before.placement);
     expect(written.writesAttempted).toBe(1);

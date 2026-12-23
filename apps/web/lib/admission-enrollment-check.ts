@@ -2,8 +2,9 @@ import 'server-only';
 import {createHash} from 'node:crypto';
 import {EncryptJWT,jwtDecrypt} from 'jose';
 import {z} from 'zod';
-import {ApiError,response} from './api';
-import {admissionEnrollment,admissionReturnScope} from './admission-contracts';
+import {ApiError} from './api';
+import {readCurrentEnrollment,EnrollmentNotSent} from './reviewed-admission-enrollment';
+import {admissionReturnScope} from './admission-contracts';
 
 const audience='eduverse-admission-enrollment-check-v1';
 const ttl=300;
@@ -42,20 +43,12 @@ export async function checkRecordedEnrollment(token:string,school:string,caseId:
   const expected=digest.parse(numberDigest);
   const exactSchool=id.parse(school),exactCase=id.parse(caseId);
   try{
-    const result=await response('/api/v1/schools/'+exactSchool+'/admission-cases/'+exactCase+'/enrollment',token);
-    if(result.status!==200||result.headers.has('content-range')||
-      result.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()!=='application/json'){
-      void result.body?.cancel().catch(()=>{});
-      return 'unverified' as const;
-    }
-    const row=admissionEnrollment.safeParse(await result.json());
-    // A match corroborates this current relationship, not who created it or
-    // whether the uncertain request was responsible. Never reveal other rows.
-    return row.success&&row.data.caseId===exactCase&&hash(row.data.studentNumber)===expected
-      ?'recorded' as const:'unverified' as const;
+    const row=await readCurrentEnrollment(token,exactSchool,exactCase);
+    // A match establishes a recorded relationship, not who created it.
+    return row&&hash(row.studentNumber)===expected?'recorded' as const:'unverified' as const;
   }catch(error){
-    if(error instanceof ApiError&&[404,502,503,504].includes(error.status))return 'unverified' as const;
-    if(error instanceof SyntaxError||error instanceof TypeError||(error instanceof DOMException&&error.name==='TimeoutError'))
+    if(error instanceof ApiError&&[404,409,422,502,503,504].includes(error.status))return 'unverified' as const;
+    if(error instanceof EnrollmentNotSent||error instanceof SyntaxError||error instanceof TypeError||(error instanceof DOMException&&error.name==='TimeoutError'))
       return 'unverified' as const;
     throw error;
   }

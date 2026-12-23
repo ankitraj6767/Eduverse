@@ -13,7 +13,7 @@ import { admissionNextSteps } from '../lib/admission-next-steps.ts';
 import { schoolIdSchema } from '../lib/contracts.ts';
 
 const external = createRequire(import.meta.url);
-function load<T>(path: string, dependencies: Record<string, unknown>, reload = () => {}) {
+function load<T>(path: string, dependencies: Record<string, unknown>, reload = () => {}, transport:unknown=fetch) {
   const source = new URL(path, import.meta.url);
   const {outputText, diagnostics} = ts.transpileModule(readFileSync(source, 'utf8'), {
     fileName: source.pathname, reportDiagnostics: true,
@@ -21,10 +21,10 @@ function load<T>(path: string, dependencies: Record<string, unknown>, reload = (
   });
   assert.deepEqual(diagnostics, []);
   const exports = {} as T;
-  compileFunction(outputText, ['require', 'exports', 'window'])((id: string) => {
+  compileFunction(outputText, ['require', 'exports', 'window','fetch','process'])((id: string) => {
     assert.ok(Object.hasOwn(dependencies, id), 'Unexpected dependency: ' + id);
     return dependencies[id];
-  }, exports, {location: {reload}});
+  }, exports, {location: {reload}},transport,{env:{EDUVERSE_API_ORIGIN:origin}});
   return exports;
 }
 
@@ -82,6 +82,31 @@ function fixture(reply: Reply, options: FixtureOptions = {}) {
   const admissions = load('../lib/admissions.ts', {
     'server-only': {}, zod: external('zod'), './api': api, './admission-contracts': contracts, './contracts': {schoolIdSchema},
   });
+  let saved:object|void;
+  const marker={'X-Eduverse-Enrollment-Scope':'current-v1','Cache-Control':'no-store'};
+  const sessionToken=async()=>options.signedOut?null:'fixture-token';
+  const reviewed=load('../lib/reviewed-admission-enrollment.ts',{
+    'server-only':{},zod:external('zod'),'./api':{ApiError,memberships:async()=>[{id:school,permissions:
+      ['admissions.read','admissions.enroll','students.read','students.create']}],
+    },'./auth':{sessionToken},'./admissions':{loadCase:async()=>({...reviewedCandidate,outcome:'ADMITTED',revision:7})},
+    './admission-contracts':contracts,
+  },()=>{},async(url:URL,request:RequestInit)=>{
+    assert.equal(url.pathname,apiUrl+'/enrollment');
+    assert.equal(new Headers(request.headers).get('authorization'),'Bearer fixture-token');
+    if(request.method==='GET')return saved?Response.json(saved,{headers:marker}):
+      Response.json({type:'about:blank',title:'Not Found',status:404,instance:url.pathname},
+        {status:404,headers:{...marker,'Content-Type':'application/problem+json'}});
+    assert.equal(request.method,'PUT');
+    writes.push([url.pathname,'fixture-token',JSON.parse(String(request.body)),'PUT']);
+    const headers=new Headers(marker),status=options.enrollmentStatus??200;
+    if(options.enrollmentRange)headers.set('Content-Range',options.enrollmentRange);
+    if(options.enrollmentMedia!==null)headers.set('Content-Type',options.enrollmentMedia??'application/json');
+    if(status!==200||options.enrollmentRange||options.enrollmentMedia===null||
+      (options.enrollmentMedia&&!options.enrollmentMedia.toLowerCase().startsWith('application/json')))
+      return new Response('{}',{status,headers});
+    saved=reply('enroll');
+    return new Response(JSON.stringify(saved),{status,headers});
+  });
   const actions = load<typeof import('../app/workspace/[schoolId]/admissions/actions.ts')>(root + 'actions.ts', {
     'next/cache': {revalidatePath: (path: string) => revalidations.push(path)},
     'next/headers': {headers: async () => new Headers({origin: options.origin ?? origin})},
@@ -92,6 +117,7 @@ function fixture(reply: Reply, options: FixtureOptions = {}) {
     '../../../../lib/contracts': {schoolIdSchema},
     '../../../../lib/admission-contracts': contracts,
     '../../../../lib/admissions': admissions,
+    '../../../../lib/reviewed-admission-enrollment': reviewed,
     '../../../../lib/admission-enrollment-check': {
       sealEnrollmentCheck: async () => { throw new Error('Legacy reload fixture without an exact check ticket'); },
     },
@@ -311,7 +337,7 @@ for (const [label, enrollmentMedia] of [['wrong media', 'text/plain'], ['missing
 
 test('a standard parameterized JSON enrollment receipt confirms only the tested case and submitted number', async () => {
   const f = fixture(success, {enrollmentMedia:'Application/JSON; charset=utf-8'});
-  assert.deepEqual(await f.update('enroll'), {kind:'success',message:'Student enrolled.'});
+  assert.deepEqual(await f.update('enroll'), {kind:'success',message:'An enrollment is recorded for this case and student number.'});
   assert.deepEqual(f.writes, [[apiUrl + '/enrollment','fixture-token',{studentNumber:'QA.123',expectedRevision:7},'PUT']]);
   assert.deepEqual(f.revalidations, [queueUrl, caseUrl, '/workspace/' + school]);
 });

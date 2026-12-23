@@ -231,8 +231,12 @@ export function createAdmissionPlacementFixture({ familyToken, reportPdf }) {
       ].filter(({ revision }) => revision > Number(path.searchParams.get('after') ?? '-1')));
       else if (target === admission + '/enrollment') {
         counts.enrollment++;
-        if (enrollmentScenario && !enrollmentRecorded) json(404, {});
-        else json(200, contradictoryEnrollment ? {...receipt,studentNumber:'FIX-CONTRADICTORY-OTHER'} : receipt);
+        if (path.search) { json(404, {}); return true; }
+        response.setHeader('X-Eduverse-Enrollment-Scope','current-v1');
+        if (enrollmentScenario && !enrollmentRecorded) {
+          response.writeHead(404,{'Content-Type':'application/problem+json','Cache-Control':'no-store'});
+          response.end(JSON.stringify({type:'about:blank',title:'Not Found',status:404,instance:admission+'/enrollment'}));
+        } else json(200, contradictoryEnrollment ? {...receipt,studentNumber:'FIX-CONTRADICTORY-OTHER'} : receipt);
       }
       else if (target === studentRoute) {
         counts.student++;

@@ -7,7 +7,8 @@ import { ApiError } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
 import { schoolIdSchema } from '../../../../lib/contracts';
 import { intake, moveInput, enrollmentInput } from '../../../../lib/admission-contracts';
-import { createCase, moveCase, enrollCase } from '../../../../lib/admissions';
+import { createCase, moveCase } from '../../../../lib/admissions';
+import { enrollReviewedCase } from '../../../../lib/reviewed-admission-enrollment';
 import { enrollmentCheckPath, sealEnrollmentCheck } from '../../../../lib/admission-enrollment-check';
 
 export type AdmissionState = { message?: string; enrollmentCheck?: string; kind: 'idle' | 'error' | 'success' | 'conflict' | 'unconfirmed' };
@@ -57,14 +58,13 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
     } else if (operation === 'enroll') {
       const input = enrollmentInput.safeParse({studentNumber: form.get('studentNumber'), expectedRevision: form.get('revision')});
       if (!input.success) return error('Enter a valid student number.');
-      attemptedNumber=input.data.studentNumber;
-      await enrollCase(token, school, caseId, input.data);
+      await enrollReviewedCase(token, school, caseId, input.data, () => { attemptedNumber=input.data.studentNumber; });
     } else return error('Request not allowed.');
     const root = '/workspace/' + school + '/admissions';
     revalidatePath(root);
     revalidatePath(root + '/' + caseId);
     if (operation === 'enroll') revalidatePath('/workspace/' + school);
-    return {kind: 'success', message: operation === 'move' ? 'Admission case updated.' : 'Student enrolled.'};
+    return {kind: 'success', message: operation === 'move' ? 'Admission case updated.' : 'An enrollment is recorded for this case and student number.'};
   } catch (cause) {
     if (cause instanceof ApiError) {
       if (cause.status === 409) return {kind: 'conflict', message: 'The case changed or the student number is already in use. Reload before retrying.'};
@@ -72,6 +72,7 @@ export async function changeAdmissionCase(school: string, caseId: string, operat
       if (cause.status === 403) return error('You do not have permission to save this change.');
       if (cause.status === 404) return error('This case is not available in this school.');
     }
+    if(operation==='enroll'&&!attemptedNumber)return error('Current enrollment could not be verified. No enrollment was sent. Reload this case before continuing.');
     // The request may have committed even though no verified response reached us.
     if(attemptedNumber&&(!(cause instanceof ApiError)||cause.status>=500)){
       try{
