@@ -1,12 +1,20 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "a8c2b48fd2ce324f33440d60b0da2db63e016ffd",
-  "candidate": "9d23bbba1289c6f2b3362900b1a6e001936f9c6c",
-  "tree": "6a8fa7f786e5533c970a30e612028f30fd17759e",
+  "lane": "web",
+  "base": "84a5a4ac4f18ab6b0042ac81fd0d7bafe300f7be",
+  "candidate": "1f2446e4782b1987aea95547d06f9f30fc0564e1",
+  "tree": "cefb14eb48f76cf78d3113dc1108450b3f41b11f",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolHelpdesk.java",
-    "apps/api/src/test/java/com/eduverse/HelpdeskCategoryCurrentAuthorityTest.java",
-    "contracts/openapi/school-helpdesk.yaml"
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-subject/actions.ts",
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-subject/form.tsx",
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-subject/page.tsx",
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/actions.ts",
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/form.tsx",
+    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/page.tsx",
+    "apps/web/app/workspace/[schoolId]/curriculum/page.tsx",
+    "apps/web/lib/reviewed-academic-subject-creation.ts",
+    "apps/web/lib/reviewed-academic-term-creation.ts",
+    "apps/web/test/reviewed-academic-subject-creation.test.ts",
+    "apps/web/test/reviewed-academic-term-creation.test.ts"
   ]
 }
