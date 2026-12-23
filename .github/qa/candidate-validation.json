@@ -1,15 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "25fa02e6b7c30609d29fcb4b453c315c35d10f70",
-  "candidate": "9ff60a6a69705acf9a45c4e0ce3146ad1c62d28d",
-  "tree": "7a325e12b224816ce88b6031d41eb2d8cbeb8e84",
+  "lane": "web",
+  "base": "a73c49f9073ca937f3ab9e9ea51c3d096934c095",
+  "candidate": "8c2fd6c16ac74ce25f4713e4dde19c003d286e09",
+  "tree": "2d5fc0bfa55fb42a3dab366b583d493b20b0eea0",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_school_accent.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_school_accent_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_school_accent_test.dart"
+    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/page.tsx",
+    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/preflight/page.tsx",
+    "apps/web/lib/assigned-report-review-preflight.ts",
+    "apps/web/test/assigned-report-draft-entry.test.ts",
+    "apps/web/test/assigned-report-review-preflight.test.ts"
   ]
 }
