@@ -1,13 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "6034c62d70052ac1ce3a9d5fde111b39cbd9db3a",
-  "candidate": "4e008a8a78a2048b66f55073cd0127dc877b64a0",
-  "tree": "41914d85031bb8351374060f2a6d70db0b311808",
+  "lane": "api",
+  "base": "18ed78a35617e92e2c74c4c0918629c3055f18bb",
+  "candidate": "36851388bcddb340eca847e3f53f983b9ebf87b9",
+  "tree": "7e8a31ca88abf3d113e243f72bb41dafd800a562",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
-    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
-    "apps/mobile/test/assigned_timetable_test.dart",
-    "apps/mobile/test/own_teacher_day_timetable_test.dart"
+    "apps/api/src/main/java/com/eduverse/Homework.java",
+    "apps/api/src/test/java/com/eduverse/HomeworkCreateAuthorityTest.java"
   ]
 }
