@@ -76,6 +76,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffLeaveLabels,
     required this.staffSurveys,
     required this.staffSurveyDrafts,
+    required this.staffSurveyPublication,
     required this.staffSurveyResults,
     required this.staffEventCapacity,
     required this.staffTime,
@@ -156,6 +157,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffLeaveLabels;
   final VoidCallback staffSurveys;
   final VoidCallback staffSurveyDrafts;
+  final VoidCallback staffSurveyPublication;
   final VoidCallback staffSurveyResults;
   final VoidCallback staffEventCapacity;
   final VoidCallback staffTime;
@@ -622,6 +624,14 @@ class _SchoolTools extends StatelessWidget {
               'Revise an existing unpublished confidential staff survey.',
           allowed: true,
           open: staffSurveyDrafts,
+        ),
+      if (school.canEditStaffSurveyDrafts)
+        _tool(
+          icon: Icons.poll_outlined,
+          label: 'Review staff survey publication',
+          description: 'Review opening one existing unchanged private staff survey.',
+          allowed: true,
+          open: staffSurveyPublication,
         ),
       if (school.canRespondStaffSurveys)
         _tool(

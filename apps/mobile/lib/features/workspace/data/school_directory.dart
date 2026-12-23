@@ -183,6 +183,7 @@ part 'report_card_availability.dart';
 part 'school_calendar.dart';
 part 'staff_surveys.dart';
 part 'staff_survey_draft_editor.dart';
+part 'reviewed_staff_survey_publication.dart';
 part 'staff_survey_closure.dart';
 part 'staff_survey_results.dart';
 part 'teacher_cover.dart';

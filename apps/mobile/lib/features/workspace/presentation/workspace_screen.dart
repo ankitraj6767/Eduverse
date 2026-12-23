@@ -142,6 +142,7 @@ part 'school_calendar_view.dart';
 part 'staff_audit_timeline_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_survey_draft_editor_view.dart';
+part 'reviewed_staff_survey_publication_view.dart';
 part 'staff_survey_closure_view.dart';
 part 'staff_survey_results_view.dart';
 part 'staff_time_view.dart';
@@ -264,6 +265,7 @@ enum _WorkspaceArea {
   staffLeaveLabels,
   staffSurveys,
   staffSurveyDrafts,
+  staffSurveyPublication,
   staffSurveyResults,
   staffEventCapacity,
   staffTime,
@@ -1232,6 +1234,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffSurveyPublication => _ReviewedStaffSurveyPublicationView(
+                  key: ValueKey(('staff-survey-publication', school, widget.runtime, session.generation, session.protectedReadEpoch)),
+                  school: school,
+                  runtime: widget.runtime,
+                  close: () => setState(() => _area = null),
+                ),
                 _WorkspaceArea.staffSurveys => _StaffSurveysView(
                   key: _staffSurveys,
                   school: school,
@@ -1413,6 +1421,15 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(() => _area = _WorkspaceArea.staffSurveyResults),
                   staffSurveyDrafts: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveyDrafts),
+                  staffSurveyPublication: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        !session.protectedReadsSuspended &&
+                        widget.runtime.directory.canReviewStaffSurveyPublication(school)) {
+                      setState(() => _area = _WorkspaceArea.staffSurveyPublication);
+                    }
+                  },
                   staffSurveys: () =>
                       setState(() => _area = _WorkspaceArea.staffSurveys),
                   staffTime: () =>
