@@ -1,19 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "d1ac62568a07419c31cff20c4895e998f3f499e0",
-  "candidate": "57f9ab4c814fb6fcadc1d104841dd06c7e9ce6f3",
-  "tree": "ebbf0d1ddcd85d317cbc1c1d89399e142ec481aa",
+  "lane": "api",
+  "base": "f7eeadf9db70bb578e725f69e0238753d45279ae",
+  "candidate": "49a91286781dbbeabaa66112f2902a8346b4bbb7",
+  "tree": "5710d6ca06f3bd05a4b83a3aaf386e2ff046faea",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_draft_invoice_pair.dart",
-    "apps/mobile/lib/features/workspace/data/staff_invoice_issue.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_draft_invoice_pair_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_invoice_issue_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_placements_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/staff_draft_invoice_pair_test.dart",
-    "apps/mobile/test/staff_invoice_issue_test.dart"
+    "apps/api/src/main/java/com/eduverse/ExamMarks.java",
+    "apps/api/src/test/java/com/eduverse/ExamMarkWriterAuthorityTest.java"
   ]
 }
