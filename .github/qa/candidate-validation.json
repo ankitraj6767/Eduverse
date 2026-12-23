@@ -1,12 +1,23 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "6b2e46ad862fd9dc8dd61ed6afc5519246e4b842",
-  "candidate": "bd45b297868bd638b3b24fe291061cae6e9ea26a",
-  "tree": "789e41aeb29374b026f83261f3c6a36b11110435",
+  "lane": "flutter",
+  "base": "ead4c3a911cd86594d06eff10d7f4e797dc23366",
+  "candidate": "68390b44ebb7594010ad757ef238d78ce6dc586c",
+  "tree": "1d93492a84973b99d69ea8c75b5c436958ebcf39",
   "paths": [
-    "apps/web/lib/reviewed-admission-enrollment.ts",
-    "apps/web/test/admission-enrollment-check.test.ts",
-    "apps/web/test/admission-update-recovery.test.ts"
+    "apps/mobile/lib/features/workspace/data/managed_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/managed_timetable_placement_preview.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/selected_academic_rollover_preview.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/selected_academic_rollover_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/academic_rollover_preview_test.dart",
+    "apps/mobile/test/managed_timetable_placement_preview_test.dart",
+    "apps/mobile/test/managed_timetable_test.dart",
+    "apps/mobile/test/selected_academic_rollover_preview_test.dart"
   ]
 }
