@@ -69,9 +69,26 @@ LearnerRecordedDay parseLearnerRecordedDay(
   required String schoolId,
   required String on,
 }) {
-  if (wire.length > maxLearnerDayTimetableWireBytes ||
-      !_matches(_uuid, schoolId) ||
-      !isCanonicalLearnerTimetableDay(on)) {
+  if (!isCanonicalLearnerTimetableDay(on)) throw _invalid;
+  return _parseLearnerRecordedDay(wire,schoolId:schoolId,expectedOn:on);
+}
+
+/// Only for the separate server-authoritative Today endpoint. There is no
+/// local/default date; the canonical returned civil day is the date at check.
+LearnerRecordedDay parseLearnerRecordedToday(String wire,{required String schoolId}) {
+  final result=_parseLearnerRecordedDay(wire,schoolId:schoolId);
+  const nil='00000000-0000-0000-0000-000000000000';
+  if ([result.schoolId,result.yearId,result.classId,result.termId,
+      ...result.regularPeriods.map((p)=>p.id)].contains(nil)) {
+    throw _invalid;
+  }
+  return result;
+}
+
+LearnerRecordedDay _parseLearnerRecordedDay(String wire,{
+  required String schoolId,String? expectedOn,
+}) {
+  if (wire.length > maxLearnerDayTimetableWireBytes || !_matches(_uuid,schoolId)) {
     throw _invalid;
   }
   final input = _LearnerDayWire(wire);
@@ -84,10 +101,14 @@ LearnerRecordedDay parseLearnerRecordedDay(
     },
   );
   input.finish();
-  if (root['schoolId'] != schoolId || root['on'] != on) throw _invalid;
+  final returnedOn=root['on'] as String;
+  if (root['schoolId']!=schoolId||!isCanonicalLearnerTimetableDay(returnedOn)||
+      (expectedOn!=null&&returnedOn!=expectedOn)) {
+    throw _invalid;
+  }
   return LearnerRecordedDay._(
     schoolId,
-    on,
+    returnedOn,
     _identifier(root['yearId']),
     _identifier(root['classId']),
     _identifier(root['termId']),

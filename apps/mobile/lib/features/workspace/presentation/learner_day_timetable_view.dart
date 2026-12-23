@@ -127,6 +127,7 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
   LearnerRecordedDay? _recorded;
   String? _validation;
   bool _unavailable = false;
+  bool _todayAttempt = false;
   late int _account;
   late int _epoch;
 
@@ -198,12 +199,13 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
     _active?.cancel();
     _active = null;
     _recorded = null;
+    _todayAttempt = false;
   }
 
-  Future<void> _check() async {
+  Future<void> _check({bool today = false}) async {
     if (_active != null) return;
     final on = _date.text;
-    if (!isCanonicalLearnerTimetableDay(on)) {
+    if (!today && !isCanonicalLearnerTimetableDay(on)) {
       setState(() {
         _reset();
         _unavailable = false;
@@ -229,28 +231,29 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
     setState(() {
       _reset();
       _active = cancel;
+      _todayAttempt = today;
+      if (today) _date.clear();
       _unavailable = false;
       _validation = null;
     });
     bool inFlight() => mounted && identical(_active, cancel);
     try {
-      final reply = await runtime.directory.learnerRecordedRegularPeriods(
-        school,
-        on,
-        cancel: cancel,
-      );
+      final reply = today
+          ? await runtime.directory.learnerRecordedRegularPeriodsToday(school,cancel:cancel)
+          : await runtime.directory.learnerRecordedRegularPeriods(
+              school,on,cancel:cancel);
       if (!inFlight()) return;
       final usable =
           !cancel.isCancelled &&
           identical(widget.runtime, runtime) &&
-          widget.school.id == school.id &&
-          _date.text == on &&
+          identical(widget.school,school) &&
+          (today || _date.text == on) &&
           _sessionCurrent &&
           _account == account &&
           _epoch == epoch &&
           reply != null &&
           reply.schoolId == school.id &&
-          reply.on == on;
+          (today ? isCanonicalLearnerTimetableDay(reply.on) : reply.on == on);
       setState(() {
         _active = null;
         _recorded = usable ? reply : null;
@@ -291,7 +294,8 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
         const SizedBox(height: 12),
         const Text(
           'Choose a school date. This shows recorded regular periods only '
-          'and does not confirm changes to the schedule.',
+          'and does not confirm changes to the schedule or a complete day. '
+          'Today uses the current school date at check, not the device date.',
         ),
         const SizedBox(height: 12),
         TextField(
@@ -310,9 +314,18 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
         const SizedBox(height: 12),
         Align(
           alignment: AlignmentDirectional.centerStart,
-          child: FilledButton(
-            onPressed: _active == null ? _check : null,
-            child: const Text('Check recorded periods'),
+          child: Wrap(
+            spacing:8,runSpacing:8,
+            children:[
+              FilledButton(
+                onPressed: _active == null ? () => _check() : null,
+                child: const Text('Check recorded periods'),
+              ),
+              OutlinedButton(
+                onPressed: _active == null ? () => _check(today:true) : null,
+                child: const Text("Check today's recorded periods"),
+              ),
+            ],
           ),
         ),
         if (_active != null)
@@ -320,13 +333,15 @@ class _LearnerDayTimetableViewState extends State<LearnerDayTimetableView>
             semanticsLabel: 'Checking recorded periods',
           ),
         if (displayUnavailable)
-          const Text(
-            'Recorded periods are unavailable for this date. '
-            'This does not mean there were no recorded periods.',
-          ),
+          Text(_todayAttempt
+            ? "Today's recorded periods are unavailable. This does not mean there were no recorded periods."
+            : 'Recorded periods are unavailable for this date. '
+                'This does not mean there were no recorded periods.'),
         if (recorded != null) ...[
           const SizedBox(height: 12),
-          Text('Recorded regular periods for ${recorded.on}'),
+          Text(_todayAttempt
+            ? 'School today at check: ${recorded.on}'
+            : 'Recorded regular periods for ${recorded.on}'),
           if (recorded.regularPeriods.isEmpty)
             const Text('No recorded regular periods for this date.'),
           for (final period in recorded.regularPeriods)

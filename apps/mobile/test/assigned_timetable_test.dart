@@ -8,7 +8,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show TextField;
+import 'package:material_ui/material_ui.dart' show ListView, Scrollable, TextField;
 
 import 'assigned_classes_test.dart'
     show firstAssignment, myClassesPath, secondAssignment, staffMember;
@@ -371,6 +371,67 @@ void main() {
       expect(adapter.requests.where((r) => r.path == firstTable), isEmpty);
     },
   );
+
+  testWidgets('own recorded date tool uses explicit date and no class-wide fallback',
+      (tester) async {
+    const dayPath = '$_ownRegular/day';
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      '/api/v1/me/schools' => (200, [staffMember]),
+      myClassesPath => (200, [firstAssignment]),
+      termsPath => (200, [earlyTerm, laterTerm]),
+      _ownRegular => (200, _ownRegularEnvelope),
+      dayPath => (200, {
+        'schoolId': schoolId,
+        'yearId': firstId,
+        'classId': firstClassId,
+        'termId': firstTermId,
+        'termStartsOn': '2028-02-28',
+        'termEndsOn': '2028-02-28',
+        'on': '2028-02-28',
+        'regularPeriods': [_ownRegularRow],
+      }),
+      _ => (404, null),
+    });
+    _coverPrivateFixture(dio);
+    await openTimetable(tester, adapter);
+    // Scope scrolling to the visible route's ListView, not the editable
+    // date field's nested scrollable.
+    Finder pageScroll() => find.descendant(
+      of: find.byType(ListView).first,
+      matching: find.byType(Scrollable),
+    ).first;
+    Future<void> press(String label) async {
+      final target = find.text(label);
+      await tester.scrollUntilVisible(target, 140, scrollable: pageScroll());
+      await tester.pump();
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    await press('My regular periods: Early term');
+    await press('Check my recorded regular periods on a date');
+    expect(adapter.requests.where((r) => r.path == dayPath), isEmpty);
+    final input = find.byType(TextField);
+    await tester.scrollUntilVisible(input, 130, scrollable: pageScroll());
+    await tester.pump();
+    await tester.enterText(input, '2028-02-28');
+    await press('Check my recorded regular periods');
+    final check = adapter.requests.where((r) => r.path == dayPath).single;
+    expect(check.method, 'GET');
+    expect(check.queryParameters, {'on': '2028-02-28'});
+    expect(adapter.requests.where((r) => r.path == firstTable), isEmpty);
+    final row = find.text('Synthetic own scheduled period');
+    await tester.scrollUntilVisible(row, 140, scrollable: pageScroll());
+    await tester.pump();
+    expect(row, findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Return to my regular periods'), -140,
+      scrollable: pageScroll());
+    await tester.pump();
+    await tester.tap(find.text('Return to my regular periods').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Early term: my regular periods'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.path == dayPath), hasLength(1));
+  });
 
   for (final mode in ['late assignment loss', 'wrong term', 'cacheable']) {
     test('own regular periods withhold $mode and do not fall back', () async {

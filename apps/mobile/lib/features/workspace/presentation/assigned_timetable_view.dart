@@ -76,29 +76,12 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
       );
     }
     if (_showOwnRegularTimetable) {
-      return _AcademicBrowse<OwnRegularTimetablePeriod>(
+      return _OwnRegularTimetableWithDate(
         key: ValueKey(('own-regular-periods', term, school, assigned, runtime)),
-        title: '${term.label}: my regular periods',
-        subtitle: 'Only your recurring periods for this class and term. '
-            'Times are local to the school. Dated closures and substitutions '
-            'are not included.',
-        empty: 'You have no recurring periods for this class and term.',
-        load: (cancel) => runtime.directory.currentOwnRegularTimetable(
-          school,
-          assigned,
-          term,
-          cancel: cancel,
-        ),
-        signOut: runtime.session.signOut,
-        row: (context, period) => Card(
-          child: ListTile(
-            title: Text(period.subjectLabel),
-            subtitle: Text(
-              '${_weekdays[period.weekday - 1]} · ${period.subjectCode} · '
-              '${period.startsAt} to ${period.endsAt}',
-            ),
-          ),
-        ),
+        school: school,
+        assigned: assigned,
+        term: term,
+        runtime: runtime,
       );
     }
     return _AssignedWeeklyTimetable(
@@ -109,6 +92,86 @@ extension _AssignedTimetableRoute on _SchoolPickerState {
       runtime: runtime,
       selectPlan: _selectLessonPeriod,
       initialDay: _lessonPlanPrefill?.day,
+    );
+  }
+}
+
+class _OwnRegularTimetableWithDate extends StatefulWidget {
+  const _OwnRegularTimetableWithDate({
+    required super.key,
+    required this.school,
+    required this.assigned,
+    required this.term,
+    required this.runtime,
+  });
+
+  final SchoolMembership school;
+  final AssignedClass assigned;
+  final AssignedTimetableTerm term;
+  final WorkspaceRuntime runtime;
+
+  @override
+  State<_OwnRegularTimetableWithDate> createState() =>
+      _OwnRegularTimetableWithDateState();
+}
+
+class _OwnRegularTimetableWithDateState
+    extends State<_OwnRegularTimetableWithDate> {
+  bool _showDate = false;
+
+  @override
+  void didUpdateWidget(covariant _OwnRegularTimetableWithDate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.assigned, widget.assigned) ||
+        !identical(oldWidget.term, widget.term) ||
+        !identical(oldWidget.runtime, widget.runtime)) {
+      _showDate = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school;
+    final assigned = widget.assigned;
+    final term = widget.term;
+    final runtime = widget.runtime;
+    if (_showDate) {
+      return _OwnTeacherDayTimetableView(
+        school: school,
+        assigned: assigned,
+        term: term,
+        runtime: runtime,
+        onBack: () => setState(() => _showDate = false),
+      );
+    }
+    return _AcademicBrowse<OwnRegularTimetablePeriod>(
+      key: ValueKey(('own-regular-periods', term, school, assigned, runtime)),
+      title: '${term.label}: my regular periods',
+      subtitle: 'Only your recurring periods for this class and term. '
+          'Times are local to the school. Dated closures and substitutions '
+          'are not included.',
+      empty: 'You have no recurring periods for this class and term.',
+      load: (cancel) => runtime.directory.currentOwnRegularTimetable(
+        school,
+        assigned,
+        term,
+        cancel: cancel,
+      ),
+      headerAction: OutlinedButton(
+        onPressed: () => setState(() => _showDate = true),
+        child: const Text('Check my recorded regular periods on a date'),
+      ),
+      signOut: runtime.session.signOut,
+      row: (context, period) => Card(
+        child: ListTile(
+          title: Text(period.subjectLabel),
+          subtitle: Text(
+            '${_weekdays[period.weekday - 1]} · ${period.subjectCode} · '
+            '${period.startsAt} to ${period.endsAt}',
+          ),
+        ),
+      ),
     );
   }
 }

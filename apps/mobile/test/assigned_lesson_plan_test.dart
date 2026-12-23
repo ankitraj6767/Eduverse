@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart'
     show
         AppLifecycleState,
         FilledButton,
+        LinearProgressIndicator,
         Focus,
         Scrollable,
         Semantics,
@@ -178,6 +179,78 @@ void main() {
     await tester.enterText(field, value);
     await tap(tester, 'Show weekly plan for date');
   }
+
+  testWidgets('original draft entry fails closed without native marker, then checks exact authority',
+      (tester) async {
+    var marker = false;
+    dio.interceptors.add(InterceptorsWrapper(onResponse: (r, h) {
+      r.headers.set('Cache-Control', 'no-store');
+      if (marker && r.requestOptions.path == _context) {
+        r.headers.set('X-Eduverse-Lesson-Write-Scope', 'original-v1');
+      }
+      h.next(r);
+    }));
+    final adapter = DirectoryAdapter((r) {
+      expect(r.method, 'GET');
+      if (r.path == _context) {
+        return (200, {..._review(), 'schoolToday': '2028-02-21', 'canDraft': true});
+      }
+      if (r.path == _planPath) {
+        return (200, {..._plan(), 'plannedTimezone': 'Asia/Kolkata'});
+      }
+      return _standard(r);
+    });
+    await open(tester, adapter);
+    await dateEntry(tester, _day);
+    await tap(tester, 'Review original assigned draft authority');
+    expect(find.byType(TextField), findsNothing);
+    final before = adapter.requests.length;
+    // Stream rejection cancels the unconsumed Dio response. Start this
+    // asynchronous transport in the real event loop rather than spinning
+    // simulated frames while an indeterminate progress indicator is active.
+    Future<void> checkAuthority(Finder outcome) async {
+      final action = find.text('Check exact current draft authority');
+      await tester.scrollUntilVisible(action, 120,
+        scrollable: find.byType(Scrollable).first);
+      await tester.pump();
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.runAsync(() async {
+        await tester.tap(action.hitTestable());
+      });
+      for (var attempt = 0; attempt < 100; attempt++) {
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+        await tester.pump();
+        if (outcome.evaluate().isNotEmpty) break;
+      }
+      expect(outcome, findsWidgets);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+    final denied = find.textContaining('Exact current draft authority could not be verified');
+    await checkAuthority(denied);
+    expect(find.byType(TextField), findsNothing);
+    final oldTrace = adapter.requests.skip(before).toList();
+    expect(oldTrace.where((r) => r.path == _context), hasLength(1));
+    expect(oldTrace.where((r) => r.path == _planPath), isEmpty);
+    expect(oldTrace.singleWhere((r) => r.path == _context).queryParameters,
+      {'originalAssignmentOnly': 'true'});
+    marker = true;
+    final markedBefore = adapter.requests.length;
+    final editor = find.byType(TextField);
+    await checkAuthority(find.text('Current draft revision: 3'));
+    expect(denied, findsNothing);
+    final markedTrace = adapter.requests.skip(markedBefore).where(
+      (r) => r.path == _context || r.path == _planPath);
+    expect(markedTrace.map((r) => r.path), [_context, _planPath, _context]);
+    expect(markedTrace.map((r) => r.queryParameters),
+      everyElement({'originalAssignmentOnly': 'true'}));
+    await tester.scrollUntilVisible(editor.first, 120,
+      scrollable: find.byType(Scrollable).first);
+    await tester.pump();
+    expect(editor, findsWidgets);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 
   const datedAction = 'Check own lesson plan for this date';
 

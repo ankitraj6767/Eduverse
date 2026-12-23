@@ -12,15 +12,16 @@ import 'package:eduverse_mobile/features/workspace/presentation/learner_day_time
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show Key, MaterialApp, Scaffold, Scrollable;
+    show AppLifecycleState, Key, MaterialApp, Scaffold, Scrollable, TextField;
 
 import 'workspace_directory_test.dart'
     show allowedSchool, failure, restrictedSchool, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _on = '2028-02-29';
 const _own = '/api/v1/schools/$schoolId/my-student';
 const _exact = '/api/v1/schools/$schoolId/my-timetable/day';
+const _today = '$_exact/today';
 const _periodId = '43a895db-8db1-4d41-aa8b-e42a47e19120';
 const _course = 'Synthetic algebra';
 
@@ -490,4 +491,170 @@ void main() {
       ); // A school switch cannot silently fetch or reuse the old day.
     },
   );
+  test('explicit Today uses one server-selected date, same bearer and own proof; empty and unavailable differ',()async{
+    var exact=_json(200,_wire(on:'2028-03-01'));
+    final adapter=_TimetableAdapter((r){
+      expect(r.queryParameters,isEmpty);
+      expect(r.headers['Authorization'],'Bearer access-initial');
+      if(r.path==_own)return _json(200,{'displayName':'Synthetic learner'});
+      expect(r.path,_today);
+      return exact;
+    });
+    dio.httpClientAdapter=adapter;
+    Future<LearnerRecordedDay?> read()=>directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken());
+    final result=await read();
+    expect(result?.on,'2028-03-01'); // Different from the synthetic device clock.
+    expect(result?.regularPeriods.single.subjectLabel,_course);
+    expect(adapter.requests.map((r)=>r.path),[_own,_today,_own]);
+    exact=_json(200,_wire(on:'2028-03-02',empty:true));
+    expect((await read())?.regularPeriods,isEmpty);
+    exact=_json(404,null);
+    expect(await read(),isNull);
+    expect(adapter.requests.where((r)=>r.path==_exact),isEmpty);
+  });
+
+  test('Today strict private wire and server date, no false empty or malformed own proof',()async{
+    final good=_json(200,_wire());
+    final cases=[
+      _json(200,_wire(on:'2027-02-29')),
+      _json(200,_wire(on:'2028-2-29')),
+      _json(200,_wire(school:otherSchool.id)),
+      _json(200,{..._wire(),'termId':'00000000-0000-0000-0000-000000000000'}),
+      _json(200,{..._wire(),'subject':'private'}),
+      (status:200,body:good.body,headers:{...good.headers,'cache-control':['no-store','no-store']}),
+      (status:200,body:good.body,headers:{...good.headers,'cache-control':['public']}),
+      (status:200,body:good.body,headers:{...good.headers,'age':['9']}),
+      (status:200,body:good.body,headers:{...good.headers,'content-length':['1']}),
+      (status:200,body:good.body,headers:{...good.headers,'content-encoding':['br']}),
+      (status:200,body:good.body,headers:{...good.headers,'content-range':['bytes 0-10/11']}),
+      (status:200,body:good.body,headers:{...good.headers,'content-type':['text/plain']}),
+      (status:206,body:good.body,headers:good.headers),
+      (status:302,body:good.body,headers:good.headers),
+    ];
+    for(final exact in cases){
+      final adapter=_TimetableAdapter((r){
+        if(r.path==_own)return _json(200,{'displayName':'Synthetic learner'});
+        expect(r.path,_today);
+        return exact;
+      });
+      dio.httpClientAdapter=adapter;
+      await expectLater(directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken()),
+        throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.map((r)=>r.path),[_own,_today]);
+    }
+    for(final own in [_json(404,null),_json(200,{'displayName':'Synthetic learner','email':'private'})]){
+      final adapter=_TimetableAdapter((r){expect(r.path,_own);return own;});
+      dio.httpClientAdapter=adapter;
+      await expectLater(directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken()),
+        throwsA(isA<DirectoryFailure>()));
+      expect(adapter.requests.map((r)=>r.path),[_own]);
+    }
+  });
+
+  test('Today result cannot survive late own link loss or changed account projection',()async{
+    for(final different in [false,true]){
+      var returned=false;
+      final adapter=_TimetableAdapter((r){
+        if(r.path==_own) {
+          return returned
+              ?different?_json(200,{'displayName':'Different learner'}):_json(404,null)
+              :_json(200,{'displayName':'Synthetic learner'});
+        }
+        expect(r.path,_today);
+        returned=true;
+        return _json(200,_wire());
+      });
+      dio.httpClientAdapter=adapter;
+      await expectLater(directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken()),
+        failure(DirectoryFailureKind.forbidden));
+      expect(adapter.requests.map((r)=>r.path),[_own,_today,_own]);
+    }
+  });
+
+  test('Today same-generation bearer rotation and protected-read relock cannot show late results',()async{
+    session.dispose();
+    var clock=now;
+    final auth=FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600);
+    session=WorkspaceSession(auth,MemoryVault(),now:()=>clock);
+    directory=SchoolDirectory(dio,session);
+    await session.restore();await session.signIn();
+    final generation=session.generation;
+    final adapter=_TimetableAdapter((r){
+      if(r.path==_own)return _json(200,{'displayName':'Synthetic learner'});
+      expect(r.path,_today);
+      clock=now.add(const Duration(seconds:280));
+      return _json(200,_wire());
+    });
+    dio.httpClientAdapter=adapter;
+    await expectLater(directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken()),
+      failure(DirectoryFailureKind.signInRequired));
+    expect(session.generation,generation);
+    expect((await session.access()).token,'access-rotated');
+    expect(adapter.requests.map((r)=>r.path),[_own,_today]);
+    final started=Completer<void>(),lateReply=Completer<_Response>();
+    dio.httpClientAdapter=_TimetableAdapter((r){
+      if(r.path==_own)return _json(200,{'displayName':'Synthetic learner'});
+      expect(r.path,_today);
+      started.complete();return lateReply.future;
+    });
+    final result=expectLater(directory.learnerRecordedRegularPeriodsToday(school,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    await started.future;
+    session.suspendProtectedReads();
+    lateReply.complete(_json(200,_wire()));
+    await result;
+  });
+
+  testWidgets('Today is an explicit learner tool; server date shown and denied/empty are distinct with no manual fallback or resume fetch',(tester)async{
+    var exact=_json(200,_wire(on:'2028-03-01'));
+    final adapter=_TimetableAdapter((r){
+      if(r.path=='/api/v1/me/schools')return _json(200,[{...allowedSchool,'permissions':<String>[]}]);
+      if(r.path==_own)return _json(200,{'displayName':'Synthetic learner'});
+      if(r.path=='/api/v1/schools/$schoolId/my-student-homework')return _json(200,[]);
+      expect(r.path,_today);
+      expect(r.queryParameters,isEmpty);
+      return exact;
+    });
+    dio.httpClientAdapter=adapter;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await openOwnHomework(tester);
+    await tester.tap(find.text('Open my regular periods'));
+    await tester.pumpAndSettle();
+    expect(adapter.requests.where((r)=>r.path==_today||r.path==_exact),isEmpty);
+    final field=find.byKey(const Key('learner-recorded-periods-date'));
+    await tester.enterText(field,'2028-02-29');
+    expect(adapter.requests.where((r)=>r.path==_today||r.path==_exact),isEmpty);
+    final today=find.text("Check today's recorded periods");
+    Future<void> checkToday()async{
+      await tester.scrollUntilVisible(today,100,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+      expect(today.hitTestable(),findsOneWidget);
+      await tester.tap(today.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    await checkToday();
+    expect(tester.widget<TextField>(field).controller!.text,isEmpty);
+    expect(find.text('School today at check: 2028-03-01'),findsOneWidget);
+    expect(find.text(_course),findsOneWidget);
+    exact=_json(404,null);
+    await checkToday();
+    expect(find.text(_course),findsNothing);
+    expect(find.textContaining("Today's recorded periods are unavailable"),findsOneWidget);
+    expect(find.text('No recorded regular periods for this date.'),findsNothing);
+    exact=_json(200,_wire(on:'2028-03-02',empty:true));
+    await checkToday();
+    expect(find.text('School today at check: 2028-03-02'),findsOneWidget);
+    expect(find.text('No recorded regular periods for this date.'),findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==_today),hasLength(3));
+    expect(adapter.requests.where((r)=>r.path==_exact),isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Workspace hidden'),findsOneWidget);
+    expect(find.text('School today at check: 2028-03-02'),findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Oak Grove'),findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==_today),hasLength(3));
+  });
+
 }

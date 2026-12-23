@@ -28,6 +28,7 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   final _reviewFocus = FocusNode();
   AssignedLessonDate? _selection;
   AssignedLessonRead? _objectivesPlan;
+  bool _showDraftAuthor = false;
   DateTime? _browsedDate;
   bool _invalid = false;
   int? _browseOffset;
@@ -52,6 +53,10 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   }
 
   bool _back() {
+    if (_showDraftAuthor) {
+      _backFromDraftAuthor();
+      return true;
+    }
     if (_objectivesPlan != null) {
       _backFromObjectives();
       return true;
@@ -61,9 +66,12 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
     return true;
   }
 
+  void _backFromDraftAuthor() => setState(() => _showDraftAuthor = false);
+
   void _backFromObjectives() => setState(() => _objectivesPlan = null);
 
   void _changeDate() => setState(() {
+    _showDraftAuthor = false;
     _objectivesPlan = null;
     _selection = null;
     _browsedDate = null;
@@ -93,6 +101,14 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
   @override
   void didUpdateWidget(covariant _AssignedLessonPlanView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.assigned, widget.assigned) ||
+        !identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.term, widget.term) ||
+        !identical(oldWidget.period, widget.period) ||
+        !identical(oldWidget.prefill, widget.prefill)) {
+      _showDraftAuthor = false;
+    }
     if (!identical(oldWidget.runtime, widget.runtime) ||
         !identical(oldWidget.assigned, widget.assigned) ||
         !identical(oldWidget.school, widget.school)) {
@@ -291,6 +307,15 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
         },
       );
     }
+    if (_showDraftAuthor) {
+      return _AssignedLessonDraftAuthorView(
+        school: widget.school,
+        assigned: widget.assigned,
+        selection: selection,
+        runtime: widget.runtime,
+        onBack: _backFromDraftAuthor,
+      );
+    }
     final opened = _objectivesPlan;
     if (opened != null) {
       final day = MaterialLocalizations.of(
@@ -394,6 +419,11 @@ class _AssignedLessonPlanViewState extends State<_AssignedLessonPlanView> {
                     onPressed: _changeDate,
                     child: const Text('Change school date'),
                   ),
+                  if (!result.closed && widget.school.canReadAssignedLessonPlans)
+                    OutlinedButton(
+                      onPressed: () => setState(() => _showDraftAuthor = true),
+                      child: const Text('Review original assigned draft authority'),
+                    ),
                   if (plan != null &&
                       !result.closed &&
                       widget.school.canReadCurriculumObjectives)
