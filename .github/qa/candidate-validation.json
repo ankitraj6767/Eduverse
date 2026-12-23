@@ -1,14 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "a73c49f9073ca937f3ab9e9ea51c3d096934c095",
-  "candidate": "8c2fd6c16ac74ce25f4713e4dde19c003d286e09",
-  "tree": "2d5fc0bfa55fb42a3dab366b583d493b20b0eea0",
+  "lane": "api",
+  "base": "79d777f1e31decca168c8db367c53578f9874fb1",
+  "candidate": "59855495ac15a3223593993c061ecffcc9f5dd4d",
+  "tree": "66b96fb018e32ac2a92a26d2b717e517cb448989",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/page.tsx",
-    "apps/web/app/workspace/[schoolId]/assigned-report-drafts/preflight/page.tsx",
-    "apps/web/lib/assigned-report-review-preflight.ts",
-    "apps/web/test/assigned-report-draft-entry.test.ts",
-    "apps/web/test/assigned-report-review-preflight.test.ts"
+    "apps/api/src/main/java/com/eduverse/SchoolHomepageSnapshots.java",
+    "apps/api/src/test/java/com/eduverse/SchoolHomepageReadAuthorityTest.java",
+    "contracts/openapi/school-homepage.yaml"
   ]
 }
