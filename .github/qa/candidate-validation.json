@@ -1,13 +1,16 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "40a1df4b355066f4be0b622f93d4aec684f72d2f",
-  "candidate": "6d5142ce3a84663d79e000395779e3840906348f",
-  "tree": "4d181622ff544d4bd98a5220febb47c75f4c11e6",
+  "base": "544c058aaeec9be677b675cc7dbd2814b5ae4d31",
+  "candidate": "1e3247ec09687bbf138dc5d1d3dfa57f59363659",
+  "tree": "2986fd2fc1d2c1831b2783cb471576762ecf6cc7",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/LearnerDayTimetable.java",
-    "apps/api/src/test/java/com/eduverse/LearnerDayTimetableTest.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalLearnerDayTimetableGuardTest.java",
-    "contracts/openapi/learner-day-timetable.yaml"
+    "apps/api/src/main/java/com/eduverse/AdmissionEnrollments.java",
+    "apps/api/src/main/java/com/eduverse/RecordedFeeReceiptSummaries.java",
+    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentCurrentAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentReplayContractTest.java",
+    "apps/api/src/test/java/com/eduverse/RecordedFeeReceiptSummaryTest.java",
+    "contracts/openapi/admission-enrollment.yaml",
+    "contracts/openapi/recorded-fee-receipt-summary.yaml"
   ]
 }
