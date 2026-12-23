@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "base": "51e0237d14d6229f96df97cc07c67e43b29bc1c4",
+  "candidate": "cb7bd65151ba69649ce10617721b152ae0c4a8fc",
+  "tree": "8ddd6d74fa17b79b8a54f44f181ff221b17ccb54",
+  "paths": [
+    "apps/api/src/test/java/com/eduverse/ReviewedRolloverSignedScopeTest.java",
+    "docs/SIGNED_REVIEWED_ROLLOVER_SCOPE.md",
+    "scripts/qa/run-signed-reviewed-rollover.py"
+  ]
+}
