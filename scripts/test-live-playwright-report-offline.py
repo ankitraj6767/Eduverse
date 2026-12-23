@@ -232,7 +232,8 @@ class NoRawReporter(unittest.TestCase):
             t=r["suites"][index]["specs"][0]["tests"][0]
             t.update(status="unexpected" if index==0 else "expected")
             attempt(r,suite=index)["status"]=status
-        labels=("admission-review","admission-accept","admission-enrollment-submit","admission-enrollment-readback")
+        labels=("admission-review","admission-accept","admission-enrollment-submit",
+                "admission-enrollment-confirmation","admission-enrollment-readback","admission-enrollment-learner-navigation")
         for label in labels:
             pos=REGISTRAR.index(label)
             steps=[dict(title="diag:"+item,duration=2) for item in REGISTRAR[:pos+1]]

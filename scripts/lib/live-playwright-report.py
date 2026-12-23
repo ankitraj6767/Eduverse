@@ -20,7 +20,8 @@ _REGISTRAR_CHECKPOINTS = (
     "public-schools", "school-sign-in", "signed-workspace", "create-student",
     "academic-placement", "attendance", "module-controls", "admissions",
     "admission-review", "admission-accept", "admission-enrollment-submit",
-    "admission-enrollment-readback", "invitations",
+    "admission-enrollment-confirmation", "admission-enrollment-readback",
+    "admission-enrollment-learner-navigation", "invitations",
 )
 _PLATFORM_CHECKPOINTS = (
     "body-entered", "context-ready", "initial-navigation", "auth-control",

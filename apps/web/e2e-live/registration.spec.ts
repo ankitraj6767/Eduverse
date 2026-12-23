@@ -197,13 +197,36 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       await page.getByRole('button', {name: 'Move case', exact: true}).click();
       await expect(page.getByText('Family meeting → Offer approved', {exact: true})).toBeVisible();
     });
-    const newNumber = await test.step('diag:admission-enrollment-submit', async () => {
+    const {newNumber, caseUrl} = await test.step('diag:admission-enrollment-submit', async () => {
       const newNumber = 'LIVE-ADMIT-' + crypto.randomUUID().slice(0, 8);
       await page.getByLabel('New student number', {exact: true}).fill(newNumber);
-      await page.getByRole('button', {name: 'Enroll student', exact: true}).click();
-      return newNumber;
+      const caseUrl=page.url();
+      const [response]=await Promise.all([
+        page.waitForResponse(reply=>reply.url()===caseUrl&&reply.request().method()==='POST'),
+        page.getByRole('button', {name: 'Enroll student', exact: true}).click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      expect(await response.finished()).toBeNull();
+      return {newNumber,caseUrl};
+    });
+    await test.step('diag:admission-enrollment-confirmation', async () => {
+      // Require visible confirmation or a precise read-only recovery affordance
+      // before the durable GET. An HTTP action response alone is not confirmation.
+      const student=page.getByRole('link',{name:newNumber,exact:true});
+      const recorded=page.getByRole('status').filter({hasText:/^An enrollment is recorded for this case and student number\.$/});
+      const check=page.getByRole('link',{name:'Check recorded enrollment',exact:true})
+        .or(page.getByRole('link',{name:'Check enrollment status',exact:true}))
+        .or(page.getByRole('button',{name:'Check enrolled student',exact:true}));
+      await expect(student.or(recorded).or(check).filter({visible:true}).first()).toBeVisible();
     });
     await test.step('diag:admission-enrollment-readback', async () => {
+      // A fresh read is the durable evidence, never an automatic second enrollment.
+      expect((await page.reload())?.status()).toBe(200);
+      expect(page.url()===caseUrl).toBe(true);
+      await expect(page.getByRole('link',{name:newNumber,exact:true})).toHaveCount(1);
+      await expect(page.getByRole('form',{name:'Enroll student',exact:true})).toHaveCount(0);
+    });
+    await test.step('diag:admission-enrollment-learner-navigation', async () => {
       await page.getByRole('link', {name: newNumber, exact: true}).click();
       await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
     });
