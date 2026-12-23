@@ -1,14 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "ebcc2abf288f1956ae433614467c7c88eb9cdec2",
-  "candidate": "d2b585b6121d5b711b1469c9b6d4b8146ba98390",
-  "tree": "88f2e07a66466c601e6c6a05c1113a563df90386",
+  "lane": "flutter",
+  "base": "96333b73c7b63ddb01544ccb377f7d54faf6dc7a",
+  "candidate": "684f261d6398f906dc0a64b68963229f95d46aff",
+  "tree": "49348d09a339d32107b09d3fd1bd14b53afe4581",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/inventory-stock/movement-summary/page.tsx",
-    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
-    "apps/web/lib/recorded-stock-summary-api.ts",
-    "apps/web/lib/recorded-stock-summary-contracts.ts",
-    "apps/web/test/recorded-stock-summary.test.ts"
+    "apps/mobile/lib/features/workspace/data/school_stock.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
+    "apps/mobile/test/recorded_stock_summary_test.dart"
   ]
 }
