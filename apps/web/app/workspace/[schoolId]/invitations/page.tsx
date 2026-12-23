@@ -1,25 +1,24 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { ApiError, memberships } from '../../../../lib/api';
+import { ApiError } from '../../../../lib/api';
+import { currentOrdinaryInvitationManager, ordinaryInviteId } from '../../../../lib/ordinary-invitation-wire';
 import { sessionToken } from '../../../../lib/auth';
-import { schoolIdSchema } from '../../../../lib/contracts';
 import { EduverseMark } from '../../../mark';
 import { InvitationForms } from './form';
 
-export const metadata: Metadata = { title: 'School invitations', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'School invitations', robots: { index: false, follow: false }, referrer:'same-origin' };
 
 export default async function InvitationPage({ params }: { params: Promise<{ schoolId: string }> }) {
-  const schoolId = schoolIdSchema.safeParse((await params).schoolId);
+  const schoolId = ordinaryInviteId.safeParse((await params).schoolId);
   if (!schoolId.success) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
-  const schools = await memberships(token).catch((error) => {
+  const school = await currentOrdinaryInvitationManager(token,schoolId.data).catch((error) => {
     if (error instanceof ApiError && error.status === 401) redirect('/workspace');
-    throw error;
+    return null;
   });
-  const school = schools.find(({id}) => id === schoolId.data);
-  if (!school?.permissions.includes('schools.roles.manage')) notFound();
+  if (!school || await sessionToken()!==token) notFound();
 
   return <div className="page-shell">
     <header className="masthead"><Link className="wordmark" href="/"><EduverseMark />Eduverse</Link>
@@ -30,7 +29,7 @@ export default async function InvitationPage({ params }: { params: Promise<{ sch
         <span aria-hidden="true">/</span><Link href={'/workspace/' + school.id}>{school.displayName}</Link></nav>
       <h1>School invitations</h1>
       <p className="lead">Invite a new member using their verified account email. Assign their permissions separately after they join.</p>
-      <InvitationForms school={school.id} />
+      <InvitationForms key={school.id} school={school.id} />
     </main>
   </div>;
 }

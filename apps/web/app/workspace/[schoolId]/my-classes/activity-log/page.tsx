@@ -58,6 +58,7 @@ export default async function ClassActivityLog({params,searchParams}:{
     {result&&day&&<section className="panel" aria-labelledby="class-activity-recorded">
       <h2 id="class-activity-recorded">Group activities for <time dateTime={day}>{day}</time></h2>
       <p>School timezone: {result.timezone}</p>
+      <p><a className="text-link" href={base+'/activity-history/'+row.yearId+'/'+row.classId}>View historical group activity log</a></p>
       {result.categories.length?<ul aria-label="Recorded group activities">
         {result.categories.map(category=><li key={category}>{activityLabels[category]}</li>)}
       </ul>:<p>No group activity categories are recorded for this date.</p>}
