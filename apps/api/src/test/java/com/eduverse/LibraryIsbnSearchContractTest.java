@@ -63,6 +63,7 @@ final class LibraryIsbnSearchContractTest {
         var staff=new Fixture(true);
         staff.published=false;
         assertEquals(1,staff.size(ISBN,null));
+        assertEquals(List.of("scope","titleAuthority","lock","titleAuthority","books","titleAuthority"),staff.calls);
         var memberDenied=new Fixture(false);
         memberDenied.allowed=false;
         memberDenied.request("0306406152",null).andExpect(status().isForbidden());
@@ -70,7 +71,7 @@ final class LibraryIsbnSearchContractTest {
         var staffDenied=new Fixture(true);
         staffDenied.allowed=false;
         staffDenied.request("0306406152",null).andExpect(status().isForbidden());
-        assertEquals(List.of("scope","lock","library.manage","library.read"),staffDenied.calls);
+        assertEquals(List.of("scope","titleAuthority"),staffDenied.calls);
     }
 
     private static void alias(boolean staff,String raw) throws Exception {
@@ -125,6 +126,7 @@ final class LibraryIsbnSearchContractTest {
         JdbcClient.StatementSpec statement(String sql) {
             var bound=new HashMap<String,Object>();
             var kind=sql.contains("pg_advisory_xact_lock_shared(")?"lock":
+                sql.contains("rp.permission='library.manage'")?"titleAuthority":
                 sql.stripLeading().startsWith("select exists(select 1 from school_membership")?"membership":
                 sql.contains("from library_book b")?"books":null;
             if(kind==null) throw new AssertionError("Unexpected SQL: "+sql);
@@ -141,6 +143,7 @@ final class LibraryIsbnSearchContractTest {
                 (proxy,method,args)->switch(kind+"/"+method.getName()) {
                     case "lock/single" -> { assertEquals("eduverse:school-module:"+SCHOOL+":library",bound.get("key")); yield 1; }
                     case "membership/single" -> { assertEquals(Map.of("school",SCHOOL,"actor",ACTOR),bound); yield allowed; }
+                    case "titleAuthority/single" -> { assertEquals(Map.of("school",SCHOOL,"actor",ACTOR,"write",false),bound); yield allowed; }
                     case "books/list" -> records(sql,bound);
                     default -> throw new AssertionError("Unexpected query: "+kind+"/"+method.getName());
                 });

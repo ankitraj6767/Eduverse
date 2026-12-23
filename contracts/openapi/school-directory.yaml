@@ -3329,7 +3329,7 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listStaffLibraryBooks
-      description: Lists scoped library inventory and active copy totals. When supplied, the lifecycle filter is applied before keyset paging.
+      description: Lists scoped library inventory and active copy totals under current library.read or library.manage and an active library module. Current authority is rechecked after the title/count read. When supplied, the lifecycle filter is applied before keyset paging.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
@@ -3371,7 +3371,7 @@ paths:
       - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: getStaffLibraryBook
-      description: Reads one exact staff library book.
+      description: Reads one exact staff library book under current library.read or library.manage and an active library module. Rechecks current authority after the exact title/count read, including a missing row.
       security: [{bearerAuth: []}]
       responses:
         '200':
@@ -3389,7 +3389,7 @@ paths:
       - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
     put:
       operationId: changeStaffLibraryBookState
-      description: Publishes, withdraws or permanently archives the current version.
+      description: Publishes, withdraws or permanently archives the current version under current library.manage and an active library module. Existing revision and outstanding-loan checks are unchanged. Current authority is rechecked after title/loan waits, mutation, audit and exact readback; a late loss rolls back the transition. Copy totals are observations at readback, not a guarantee of current availability.
       security: [{bearerAuth: []}]
       requestBody:
         required: true

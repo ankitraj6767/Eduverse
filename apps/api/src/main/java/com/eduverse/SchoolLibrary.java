@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -13,6 +14,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -119,11 +121,13 @@ class SchoolLibraryService {
     private final SchoolService schools;
     SchoolLibraryService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<StaffLibraryBook> inventory(String actor,UUID school,String search,int limit,UUID after,String state) {
-        access(actor,school,false);
-        return listing("select "+STAFF_FIELDS+","+COUNT+" from library_book b where b.school_id=:school",
+        beginTitleAccess(actor,school,false);
+        var selected=listing("select "+STAFF_FIELDS+","+COUNT+" from library_book b where b.school_id=:school",
             school,search,limit,after,state).query(StaffLibraryBook.class).list();
+        titleAuthority(actor,school,false);
+        return selected;
     }
 
     @Transactional(readOnly=true)
@@ -176,10 +180,12 @@ class SchoolLibraryService {
         if(!member) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffLibraryBook staffBook(String actor,UUID school,UUID id) {
-        access(actor,school,false);
-        return book(school,id,false);
+        beginTitleAccess(actor,school,false);
+        var selected=titleRow(school,id);
+        titleAuthority(actor,school,false);
+        return selected.orElseThrow(SchoolLibraryService::notFound);
     }
 
     @Transactional
@@ -197,21 +203,62 @@ class SchoolLibraryService {
         return book(school,id,false);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffLibraryBook change(String actor,UUID school,UUID id,LibraryBookState input) {
-        access(actor,school,true);
-        key("select state from library_book where school_id=:school and id=:book for update",school,id).query(String.class)
-            .optional().orElseThrow(SchoolLibraryService::notFound);
-        if(input.state().equals("ARCHIVED")&&key("""
-            select exists(select 1 from library_loan where school_id=:school and book_id=:book and returned_at is null)
-            """,school,id).query(Boolean.class).single()) throw conflict();
+        beginTitleAccess(actor,school,true);
+        var locked=key("select state from library_book where school_id=:school and id=:book for update",school,id)
+            .query(String.class).optional();
+        titleAuthority(actor,school,true);
+        locked.orElseThrow(SchoolLibraryService::notFound);
+        if(input.state().equals("ARCHIVED")) {
+            boolean outstanding=key("""
+                select exists(select 1 from library_loan where school_id=:school and book_id=:book and returned_at is null)
+                """,school,id).query(Boolean.class).single();
+            titleAuthority(actor,school,true);
+            if(outstanding) throw conflict();
+        }
         int changed=key("""
             update library_book set state=:state,revision=revision+1
             where school_id=:school and id=:book and revision=:expected and state<>'ARCHIVED' and state<>:state
             """,school,id).param("state",input.state()).param("expected",input.expectedRevision()).update();
+        titleAuthority(actor,school,true);
         if(changed!=1) throw conflict();
         audit(actor,school,id,"library.book."+input.state().toLowerCase(Locale.ROOT));
-        return book(school,id,false);
+        titleAuthority(actor,school,true);
+        var saved=titleRow(school,id);
+        titleAuthority(actor,school,true);
+        var recorded=saved.orElseThrow(SchoolLibraryService::conflict);
+        if(!recorded.id().equals(id)||!recorded.state().equals(input.state())||
+            recorded.revision()!=input.expectedRevision()+1) throw conflict();
+        return recorded;
+    }
+
+    private Optional<StaffLibraryBook> titleRow(UUID school,UUID id) {
+        return key("select "+STAFF_FIELDS+","+COUNT+" from library_book b where b.school_id=:school and b.id=:book",
+            school,id).query(StaffLibraryBook.class).optional();
+    }
+
+    private void beginTitleAccess(String actor,UUID school,boolean write) {
+        schools.scope(school);
+        titleAuthority(actor,school,write);
+        // Same module -> title row lock order as the ordinary state action.
+        SchoolModuleService.lock(db,school,MODULE,true);
+        titleAuthority(actor,school,write);
+    }
+
+    private void titleAuthority(String actor,UUID school,boolean write) {
+        boolean permitted=db.sql("""
+            select exists(select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog catalog on catalog.module_key='library'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=catalog.module_key
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and (rp.permission='library.manage' or (not :write and rp.permission='library.read'))
+                  and coalesce(setting.enabled,catalog.default_enabled))
+            """).param("school",school).param("actor",actor).param("write",write).query(Boolean.class).single();
+        if(!permitted) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     @Transactional
