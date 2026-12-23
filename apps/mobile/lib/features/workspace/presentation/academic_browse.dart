@@ -41,6 +41,7 @@ class _SchoolTools extends StatelessWidget {
     required this.notices,
     required this.schoolNoticeDraft,
     required this.privateAcademicProgramsDraft,
+    required this.privateHomepagePreview,
     required this.privateAcademicProgramsPublication,
     required this.schoolModuleOverview,
     required this.reviewedSchoolAccent,
@@ -117,6 +118,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback notices;
   final VoidCallback schoolNoticeDraft;
   final VoidCallback privateAcademicProgramsDraft;
+  final VoidCallback privateHomepagePreview;
   final VoidCallback privateAcademicProgramsPublication;
   final VoidCallback schoolModuleOverview;
   final VoidCallback reviewedSchoolAccent;
@@ -276,6 +278,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Inspect the current role capability catalogue without editing.',
           allowed: true,
           open: schoolRoleCapabilities,
+        ),
+      if (school.canPreviewPrivateHomepage)
+        _tool(
+          icon: Icons.school_outlined,
+          label: 'Preview private homepage snapshots',
+          description: 'Compare the stored draft and published homepage content without editing.',
+          allowed: true,
+          open: privateHomepagePreview,
         ),
       if (school.canReadPrivateAcademicProgramsDraft)
         _tool(

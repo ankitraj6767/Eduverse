@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size, TextField;
+    show AppLifecycleState, FilledButton, Scrollable, Size, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -332,6 +332,60 @@ void main() {
   Future<ReviewedCurriculumPublishOutcome> confirm(CurriculumSelection selected,
       CurriculumDraftReview review) => directory.publishReviewedCurriculumDraft(
           publisher, selected, review, cancel: CancelToken());
+
+  testWidgets('explicit known subjects select only reviewed count request and preserve null', (tester) async {
+    final path='$_years/${_id(1)}/terms/${_id(21)}/classes/${_id(11)}/curriculum-objectives/selected-publication-summary';
+    final adapter=DirectoryAdapter((request){
+      if(request.path==_subjects(1))return (200,[_subject(1),_subject(2),_subject(3)]);
+      if(request.path==path){
+        return (200,{'schoolId':schoolId,'yearId':_id(1),'termId':_id(21),'classId':_id(11),
+          'subjects':[{'subjectId':_id(31),'publishedObjectiveCount':2},
+            {'subjectId':_id(32),'publishedObjectiveCount':null}]});
+      }
+      return _standard(request);
+    });
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
+      r.headers.set('Cache-Control','no-store');h.next(r);
+    }));
+    await open(tester,adapter);
+    await tap(tester,'Learning year 1');
+    await tap(tester,'Learning class 1 · Section East');
+    await tap(tester,'Spring term 1');
+    final catalogueReads=adapter.requests.where((r)=>r.path==_subjects(1)).length;
+    expect(catalogueReads,1);
+    await tap(tester,'Review selected published objective counts');
+    expect(adapter.requests.where((r)=>r.path==path),isEmpty);
+    expect(adapter.requests.where((r)=>r.path==_subjects(1)),hasLength(catalogueReads));
+    final check=find.widgetWithText(FilledButton,'Check exact selected publication counts');
+    expect(tester.widget<FilledButton>(check).onPressed,isNull);
+    await tap(tester,'Geometry 1');
+    await tap(tester,'Geometry 2');
+    expect(adapter.requests.where((r)=>r.path==path),isEmpty);
+    expect(tester.widget<FilledButton>(check).onPressed,isNotNull);
+    await tap(tester,'Check exact selected publication counts');
+    final request=adapter.requests.where((r)=>r.path==path).single;
+    expect(request.method,'POST');
+    expect(request.queryParameters,isEmpty);
+    expect(request.data,{'subjectIds':[_id(31),_id(32)]});
+    final count=find.text('Published objectives: 2');
+    await tester.scrollUntilVisible(count,120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(count,findsOneWidget);
+    final absent=find.text('No current published snapshot');
+    await tester.scrollUntilVisible(absent,120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(absent,findsOneWidget);
+    expect(find.text('Geometry 3 · MATH-3'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path.endsWith('/published')||r.path.endsWith('/draft')),isEmpty);
+    await tester.scrollUntilVisible(find.text('Return to subject selection'),-140,
+      scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    await tester.tap(find.text('Return to subject selection').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Choose configured subject'),findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==path),hasLength(1));
+    expect(adapter.requests.where((r)=>r.method=='POST'),hasLength(1));
+  });
 
   testWidgets('publisher explicitly confirms exact immutable draft, observes receipt and pointer', (tester) async {
     final adapter = _PublishAdapter();

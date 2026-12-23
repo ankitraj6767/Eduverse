@@ -46,6 +46,7 @@ part 'attendance_correction_review_view.dart';
 part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
 part 'private_academic_programs_draft_view.dart';
+part 'private_homepage_preview_view.dart';
 part 'school_module_overview_view.dart';
 part 'school_role_capabilities_view.dart';
 part 'school_role_definitions_view.dart';
@@ -140,6 +141,7 @@ part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
 part 'reviewed_learner_rollover_apply_view.dart';
 part 'curriculum_objectives_view.dart';
+part 'selected_curriculum_publication_summary_view.dart';
 part 'subject_groups_view.dart';
 part 'subject_group_order_view.dart';
 part 'student_recognition_view.dart';
@@ -207,6 +209,7 @@ enum _WorkspaceArea {
   notices,
   schoolNoticeDraft,
   privateAcademicProgramsDraft,
+  privateHomepagePreview,
   privateAcademicProgramsPublication,
   schoolModuleOverview,
   reviewedSchoolAccent,
@@ -1001,6 +1004,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.privateHomepagePreview =>
+                  _PrivateHomepagePreviewView(
+                    key: ValueKey(('private-homepage-preview', school, widget.runtime)),
+                    school: school,
+                    runtime: widget.runtime,
+                    onBack: () {
+                      if (identical(_school, school) &&
+                          _area == _WorkspaceArea.privateHomepagePreview) {
+                        setState(() => _area = null);
+                      }
+                    },
+                  ),
                 _WorkspaceArea.privateAcademicProgramsDraft =>
                   _PrivateAcademicProgramsDraftView(
                     key: ObjectKey(school),
@@ -1356,6 +1371,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   hostel: () => setState(() => _area = _WorkspaceArea.hostel),
                   notices: () => setState(() => _area = _WorkspaceArea.notices),
                   schoolNoticeDraft: () => setState(() => _area = _WorkspaceArea.schoolNoticeDraft),
+                  privateHomepagePreview: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canPreviewPrivateHomepage &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.privateHomepagePreview);
+                    }
+                  },
                   privateAcademicProgramsDraft: () => setState(
                     () => _area = _WorkspaceArea.privateAcademicProgramsDraft,
                   ),

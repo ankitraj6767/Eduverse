@@ -23,9 +23,28 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
   CurriculumSelection? _selection;
   bool _draft = false;
   bool _author = false;
+  List<CurriculumSubject>? _summarySubjects;
+
+  @override
+  void didUpdateWidget(covariant _CurriculumObjectivesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_summarySubjects != null && (!identical(oldWidget.school,widget.school) ||
+        !identical(oldWidget.runtime,widget.runtime) || !widget.school.canReadCurriculumObjectives)) {
+      _summarySubjects = null;
+      _year = null;
+      _course = null;
+      _term = null;
+      _subject = null;
+      _selection = null;
+      _draft = false;
+      _author = false;
+    }
+  }
 
   bool _back() {
-    if (_selection != null) {
+    if (_summarySubjects != null) {
+      setState(() => _summarySubjects = null);
+    } else if (_selection != null) {
       setState(() {
         _selection = null;
         _draft = false;
@@ -69,6 +88,14 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
     final course = _course;
     final term = _term;
     final subject = _subject;
+    final summarySubjects = _summarySubjects;
+    if (course != null && term != null && summarySubjects != null &&
+        school.canReadCurriculumObjectives) {
+      return _SelectedCurriculumPublicationSummaryView(
+        school:school,runtime:runtime,course:course,term:term,subjects:summarySubjects,
+        onBack:_back,
+      );
+    }
     if (course != null && term != null && subject != null) {
       final selected = CurriculumSelection.review(course, term, subject);
       return _List(
@@ -107,15 +134,16 @@ class _CurriculumObjectivesViewState extends State<_CurriculumObjectivesView> {
       );
     }
     if (course != null && term != null) {
-      return _AcademicBrowse<CurriculumSubject>(
-        title: 'Choose configured subject',
-        subtitle: '${course.year.label} · ${term.label}',
-        empty: 'No subjects are configured for this academic year.',
-        load: (cancel) =>
-            directory.curriculumSubjects(school, course, term, cancel: cancel),
-        signOut: runtime.session.signOut,
-        row: (_, item) =>
-            _pick(item.label, item.code, () => setState(() => _subject = item)),
+      return _CurriculumKnownSubjectPicker(
+        key:ValueKey((school,runtime,course,term)),
+        school:school,runtime:runtime,course:course,term:term,
+        openSubject:(item)=>setState(()=>_subject=item),
+        openSummary:(rows) {
+          if (mounted && identical(widget.school,school) && identical(widget.runtime,runtime) &&
+              identical(_course,course) && identical(_term,term) && school.canReadCurriculumObjectives) {
+            setState(()=>_summarySubjects=rows);
+          }
+        },
       );
     }
     if (course != null) {
@@ -542,4 +570,63 @@ class _CurriculumAuthorViewState extends State<_CurriculumAuthorView> {
       OutlinedButton(onPressed: widget.close, child: const Text('Back to review selection')),
     ]);
   }
+}
+
+/// Reuses the same authorized catalogue load as the original single-subject
+/// picker. The summary entry receives that exact loaded list, never an
+/// independently enumerated catalogue or preselected set.
+class _CurriculumKnownSubjectPicker extends StatefulWidget {
+  const _CurriculumKnownSubjectPicker({
+    required super.key,required this.school,required this.runtime,
+    required this.course,required this.term,required this.openSubject,required this.openSummary,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final CurriculumClass course;
+  final CurriculumTerm term;
+  final ValueChanged<CurriculumSubject> openSubject;
+  final ValueChanged<List<CurriculumSubject>> openSummary;
+  @override
+  State<_CurriculumKnownSubjectPicker> createState()=>_CurriculumKnownSubjectPickerState();
+}
+
+class _CurriculumKnownSubjectPickerState extends State<_CurriculumKnownSubjectPicker> {
+  CancelToken? _request;
+  late Future<(List<CurriculumSubject>?,Object?)> _records;
+  @override
+  void initState(){super.initState();_reload();}
+  void _reload(){
+    _request?.cancel();
+    final token=_request=CancelToken();
+    _records=Future<List<CurriculumSubject>>.sync(()=>widget.runtime.directory.curriculumSubjects(
+      widget.school,widget.course,widget.term,cancel:token)).then<(List<CurriculumSubject>?,Object?)>(
+        (rows)=>(List<CurriculumSubject>.unmodifiable(rows),null),
+        onError:(Object error,StackTrace _)=>(null,error));
+  }
+  @override
+  void dispose(){_request?.cancel();super.dispose();}
+  @override
+  Widget build(BuildContext context)=>FutureBuilder(
+    future:_records,builder:(_,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done)return const _Busy();
+      final (known,error)=snapshot.requireData;
+      if(error!=null){
+        return _ErrorNotice(error,retry:()=>setState(_reload),signOut:widget.runtime.session.signOut);
+      }
+      final rows=known!;
+      final showSummary=widget.school.canReadCurriculumObjectives&&rows.isNotEmpty;
+      final headingCount=showSummary?2:1;
+      return _List(count:headingCount+(rows.isEmpty?1:rows.length),item:(_,index){
+        if(index==0)return _Heading('Choose configured subject','${widget.course.year.label} · ${widget.term.label}');
+        if(showSummary&&index==1){
+          return Align(alignment:AlignmentDirectional.centerStart,
+            child:OutlinedButton(onPressed:()=>widget.openSummary(rows),
+              child:const Text('Review selected published objective counts')));
+        }
+        if(rows.isEmpty)return const Text('No subjects are configured for this academic year.');
+        final row=rows[index-headingCount];
+        return Card(child:ListTile(title:Text(row.label),subtitle:Text(row.code),
+          trailing:const Icon(Icons.chevron_right),onTap:()=>widget.openSubject(row)));
+      });
+    });
 }
