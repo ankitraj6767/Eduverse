@@ -1,10 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "f5c291e6711ffe7a8b91cb159c6e89553453d7db",
-  "candidate": "a95c8bd05f302bf73223a7e935e65ea848bf7893",
-  "tree": "cd22b6a9bc306a945c87315146c04d3bb6c47de4",
+  "lane": "web",
+  "base": "6b2e46ad862fd9dc8dd61ed6afc5519246e4b842",
+  "candidate": "bd45b297868bd638b3b24fe291061cae6e9ea26a",
+  "tree": "789e41aeb29374b026f83261f3c6a36b11110435",
   "paths": [
-    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentCurrentAuthorityTest.java"
+    "apps/web/lib/reviewed-admission-enrollment.ts",
+    "apps/web/test/admission-enrollment-check.test.ts",
+    "apps/web/test/admission-update-recovery.test.ts"
   ]
 }
