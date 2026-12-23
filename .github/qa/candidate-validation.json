@@ -1,15 +1,15 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "995d232679083c73b8c8a0317b74bb0fbc8a69d6",
-  "candidate": "e32be33b066ac6b52a2b41a38fb75d3f4eb8ebe6",
-  "tree": "546a6b7d589637f46ed78211b60cb5ab82c319b5",
+  "base": "4dde5ad8ecddc2b92a0ea769c965ebc056e24402",
+  "candidate": "11205bbda6a1acafef6bd4ea16247b8dd11dda50",
+  "tree": "f6b9e90f8f9e3f510b8e75727cf4297aa4e8daf4",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_stock_movement.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_staff_survey_publication.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_stock_movement_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_staff_survey_publication_view.dart",
     "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_stock_movement_test.dart"
+    "apps/mobile/test/reviewed_staff_survey_publication_test.dart"
   ]
 }
