@@ -1,12 +1,13 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "2cd4d333e447c727cb5065bd8737decc9bd7ebf2",
-  "candidate": "f92a136aef3fc6ae95bcf946d28feb9b43325561",
-  "tree": "245884569b04449ca45e9d442186f7ffa1373271",
+  "lane": "web",
+  "base": "2ac3fd73e7a4b2d60ae7ef1e8015f89fb6170f96",
+  "candidate": "675726486f4caa42ce73ea3d56ff32bb5b7e8f18",
+  "tree": "d2e0a4d51c187244c6155a73806b4fc907a5627c",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/RecordedStockSummaries.java",
-    "apps/api/src/test/java/com/eduverse/RecordedStockSummaryTest.java",
-    "contracts/openapi/recorded-stock-summary.yaml"
+    "apps/web/app/workspace/[schoolId]/academics/class-agenda/page.tsx",
+    "apps/web/lib/class-homework-agenda-api.ts",
+    "apps/web/lib/class-homework-agenda-contracts.ts",
+    "apps/web/test/staff-class-agenda-form.test.ts"
   ]
 }
