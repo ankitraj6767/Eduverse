@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -28,19 +30,19 @@ class AdmissionCases {
     AdmissionCases(AdmissionCaseService cases) { this.cases=cases; }
 
     @GetMapping
-    List<AdmissionCase> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<List<AdmissionCase>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return cases.list(SchoolDirectory.subject(jwt),school,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cases.list(SchoolDirectory.subject(jwt),school,limit,after));
     }
     @GetMapping("/{id}")
-    AdmissionCase read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
-        return cases.read(SchoolDirectory.subject(jwt),school,id);
+    ResponseEntity<AdmissionCase> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cases.read(SchoolDirectory.subject(jwt),school,id));
     }
     @GetMapping("/{id}/history")
-    List<CaseHistory> history(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
+    ResponseEntity<List<CaseHistory>> history(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,
             @RequestParam(defaultValue="-1") @Min(-1) long after) {
-        return cases.history(SchoolDirectory.subject(jwt),school,id,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cases.history(SchoolDirectory.subject(jwt),school,id,limit,after));
     }
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -74,30 +76,46 @@ class AdmissionCaseService {
     private final SchoolService schools;
     AdmissionCaseService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<AdmissionCase> list(String actor,UUID school,int limit,UUID after) {
         authorize(actor,school,"admissions.read");
         var query=db.sql(SELECT+(after==null?"":" and a.id>:after")+" order by a.id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(AdmissionCase.class).list();
+        var result=query.query(AdmissionCase.class).list();
+        schools.require(actor,school,"admissions.read");
+        return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AdmissionCase read(String actor,UUID school,UUID id) {
         authorize(actor,school,"admissions.read");
-        return find(school,id);
+        return currentRead(actor,school,id);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<CaseHistory> history(String actor,UUID school,UUID id,int limit,long after) {
         authorize(actor,school,"admissions.read");
-        find(school,id);
-        return db.sql("""
+        currentRead(actor,school,id);
+        var result=db.sql("""
             select revision,previous_stage,next_stage,occurred_at from admission_case_history
             where school_id=:school and case_id=:case and revision>:after order by revision limit :limit
             """).param("school",school).param("case",id).param("after",after).param("limit",limit)
             .query(CaseHistory.class).list();
+        schools.require(actor,school,"admissions.read");
+        return result;
+    }
+
+    private AdmissionCase currentRead(String actor,UUID school,UUID id) {
+        final AdmissionCase result;
+        try {
+            result=find(school,id);
+        } catch(ResponseStatusException absent) {
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND) schools.require(actor,school,"admissions.read");
+            throw absent;
+        }
+        schools.require(actor,school,"admissions.read");
+        return result;
     }
 
     @Transactional
