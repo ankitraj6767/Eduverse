@@ -16,6 +16,7 @@ final _school=SchoolMembership.fromJson(_member);
 final _assigned={...firstAssignment,'attendanceAvailable':false,'canMarkAttendance':false};
 final _term={...earlyTerm,'endsOn':_next};
 final _path='$firstTable/day'.replaceFirst('/timetable/day','/my-regular-timetable/day');
+final _todayPath='$_path/today';
 Map<String,Object?> _period(int n,String start,String end,{int weekday=1,String label='Mathematics'})=> {
   'id':'29c75a92-959c-4f9b-ac30-${n.toString().padLeft(12,'0')}',
   'subjectCode':mathematics['subjectCode'],'subjectLabel':label,
@@ -48,7 +49,7 @@ void main(){
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
       r.headers.set('Cache-Control','no-store');
-      if(r.requestOptions.path==_path){
+      if(r.requestOptions.path==_path||r.requestOptions.path==_todayPath){
         if(wireFault=='cache')r.headers.set('Cache-Control','public');
         if(wireFault=='duplicate')r.headers.set('Cache-Control',['no-store','no-store']);
         if(wireFault=='age')r.headers.set('Age','8');
@@ -68,10 +69,11 @@ void main(){
       if(r.path==membershipPath)return (200,missing?[]:[_member,if(duplicate)_member]);
       if(r.path==myClassesPath)return (200,unassigned?[]:[stale?{..._assigned,'section':'Other'}:_assigned]);
       if(r.path==termsPath)return (200,[_term]);
-      if(r.path==_path){
-        expect(r.queryParameters.keys,['on']);
+      if(r.path==_path||r.path==_todayPath){
+        final today=r.path==_todayPath;
+        expect(r.queryParameters.keys,today?isEmpty:equals(['on']));
         expect(r.followRedirects,isFalse);
-        final date=r.queryParameters['on'] as String;
+        final date=today?_next:r.queryParameters['on'] as String;
         expect([_day,_next],contains(date));
         started?.complete();
         await hold?.future;
@@ -96,6 +98,9 @@ void main(){
       {String on=_day,CancelToken? cancel})=>directory.currentOwnTeacherDayTimetable(
         _school,row.$1,row.$2,on,cancel:cancel??CancelToken());
   int gets()=>adapter.requests.where((r)=>r.path==_path).length;
+  int todayGets()=>adapter.requests.where((r)=>r.path==_todayPath).length;
+  Future<OwnTeacherRecordedToday> today((AssignedClass,AssignedTimetableTerm) row)=>
+    directory.currentOwnTeacherDayTimetableToday(_school,row.$1,row.$2,cancel:CancelToken());
 
   test('own recorded exact selected day and empty date are distinct, no broad academic permission or weekly fallback',()async{
     final row=await select();
@@ -188,5 +193,48 @@ void main(){
     hold!.complete();
     await result;
     expect(gets(),2);
+  });
+
+  test('explicit Today uses server date and exact known term, no date query or manual fallback',()async{
+    final row=await select();adapter.requests.clear();
+    final result=await today(row);
+    expect(result.on,_next);expect(result.periods,isEmpty);
+    expect(adapter.requests.map((r)=>r.path),[
+      membershipPath,myClassesPath,_todayPath,membershipPath,myClassesPath]);
+    raw=_body(_day);
+    final recorded=await today(row);
+    expect(recorded.on,_day);expect(recorded.periods,hasLength(2));
+    expect(gets(),0);expect(todayGets(),2);
+    expect(adapter.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+  test('Today malformed server date, wrong term/weekday or unavailable never becomes empty or fallback',()async{
+    final row=await select();
+    for(final bad in [
+      {..._body(_day),'on':'2028-02-30'},
+      {..._body(_day),'on':'2028-03-04'},
+      {..._body(_day),'termId':schoolId},
+      {..._body(_next),'regularPeriods':[_first]},
+      {..._body(_day),'regularPeriods':[ {..._first,'teacherSubject':'private'}]},
+    ]){
+      raw=bad;
+      await expectLater(today(row),failure(DirectoryFailureKind.invalidResponse));
+    }
+    raw=null;status=404;
+    await expectLater(today(row),failure(DirectoryFailureKind.forbidden));
+    status=200;wireFault='age';
+    await expectLater(today(row),failure(DirectoryFailureKind.invalidResponse));
+    expect(todayGets(),7);expect(gets(),0);
+  });
+  test('Today late assignment loss, rotated bearer and prior epoch reject result',()async{
+    final row=await select();
+    lateLoss=true;
+    await expectLater(today(row),failure(DirectoryFailureKind.forbidden));
+    lateLoss=false;unassigned=false;rotate=true;
+    await expectLater(today(row),failure(DirectoryFailureKind.signInRequired));
+    rotate=false;
+    final epoch=session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch,revalidate:false);
+    await expectLater(today(row),throwsA(isA<DirectoryFailure>()));
+    expect(todayGets(),2);expect(gets(),0);
   });
 }

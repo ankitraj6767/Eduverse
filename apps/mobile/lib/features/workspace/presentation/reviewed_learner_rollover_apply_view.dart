@@ -126,6 +126,10 @@ class _ReviewedLearnerRolloverApplyViewState extends State<_ReviewedLearnerRollo
         })),
         const Text('Recorded placement history is not proof of current enrollment, attendance, '
             'or other access.'),
+        if (outcome == ReviewedLearnerRolloverOutcome.uncertain)
+          _RecordedPromotionObservationView(
+            school:_school,runtime:_runtime,placement:_placement,selection:_selection,
+          ),
       ] else if(review==null) ...[
         if(_failed)
           Semantics(liveRegion:true, child:const Text(

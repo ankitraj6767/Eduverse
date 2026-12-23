@@ -32,6 +32,7 @@ final _student=studentAt(1);
 final _placement='$_students/${_student['id']}/placements';
 final _reviewPath='${_classes(1)}/${_id(11)}/rollover-review/students/${_student['id']}';
 final _apply='$_reviewPath/apply';
+final _recordedPath='${_classes(1)}/${_id(11)}/rollover-preview/students/${_student['id']}';
 final _fingerprint=List.filled(64,'d').join();
 const _entry='Review exact single-learner apply';
 const _check='Check exact apply review';
@@ -75,6 +76,12 @@ class _Fixture {
         'schoolDay':'2027-05-31','schoolTimezone':'Asia/Kolkata',
         'reason':existing?'READY_EXISTING_TARGET_PLACEMENT':'READY_NEW_PLACEMENT',
         'applyAvailable':available,if(malformed)'learner':'hidden'});
+    }
+    if(r.path==_recordedPath){
+      expect(r.method,'GET');
+      expect(r.queryParameters,{'targetYearId':_id(2),'targetClassId':_id(12)});
+      return (200,{'reason':applied?'ALREADY_PROMOTED':'READY_NEW_PLACEMENT',
+        'canUseManualPromotion':true,'snapshot':_fingerprint});
     }
     if(r.path==_apply && r.method=='POST'){
       final data=r.data;
@@ -234,6 +241,11 @@ void main(){
     expect(find.textContaining('Known learner:'),findsNothing);
     expect(fixture.posts,hasLength(1));
     expect(fixture.adapter.requests.where((r)=>r.path.contains('/rollover-preview')),isEmpty);
+    await tap(tester,'Check matching recorded promotion only');
+    expect(find.textContaining('A matching recorded promotion to this exact target was observed.'),findsOneWidget);
+    expect(fixture.adapter.requests.where((r)=>r.path==_recordedPath),hasLength(1));
+    expect(fixture.posts,hasLength(1));
+    expect(find.text(_confirm),findsNothing);
     expect(tester.takeException(),isNull);
   });
 

@@ -15,18 +15,32 @@ DateTime? ownTeacherDayTimetableDate(
 
 const _ownTeacherDayByteLimit = 512 * 1024;
 
+typedef OwnTeacherRecordedToday = ({String on,List<OwnRegularTimetablePeriod> periods});
+
 extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
   Future<List<OwnRegularTimetablePeriod>> currentOwnTeacherDayTimetable(
       SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
-      String on, {required CancelToken cancel}) async {
+      String on, {required CancelToken cancel}) async =>
+    (await _currentOwnTeacherDay(school,assigned,term,on,cancel:cancel)).periods;
+
+  /// An explicit server-clock read for the already-selected class and term.
+  /// No device date, guessed term, or dated/weekly fallback.
+  Future<OwnTeacherRecordedToday> currentOwnTeacherDayTimetableToday(
+      SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
+      {required CancelToken cancel}) =>
+    _currentOwnTeacherDay(school,assigned,term,null,cancel:cancel);
+
+  Future<OwnTeacherRecordedToday> _currentOwnTeacherDay(
+      SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
+      String? on, {required CancelToken cancel}) async {
+    final today=on==null;
     final path = _assignedPath(school, assigned);
     final scope = _timetableScope(school, assigned);
     if (term._scope != scope) throw _forbidden;
     for (final id in [school.id, assigned.yearId, assigned.classId, term._entityId]) {
       _comparisonId(id);
     }
-    final date = ownTeacherDayTimetableDate(assigned, term, on);
-    if (date == null) throw _invalidDate;
+    if(on!=null&&ownTeacherDayTimetableDate(assigned,term,on)==null) throw _invalidDate;
 
     // The current assigned-class native read requires no new role or broad
     // academic grant. Do not fall back to a class-wide/weekly/learner read.
@@ -64,7 +78,9 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
         await live();
         final exact = memberships.where((row) => row.id == school.id);
         if (memberships.map((row) => row.id).toSet().length != memberships.length ||
-            exact.length != 1 || exact.single.displayName != school.displayName) {
+            exact.length != 1 || exact.single.displayName != school.displayName ||
+            (today&&(exact.single.slug.value!=school.slug.value||
+              memberships.map((row)=>_comparisonId(row.id)).toSet().length!=memberships.length))) {
           throw _forbidden;
         }
         final assignments = await _readAssignedClasses(exact.single,
@@ -85,8 +101,8 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
       try {
         await live();
         final reply = await _dio.get<ResponseBody>(
-          '$path/terms/${term._entityId}/my-regular-timetable/day',
-          queryParameters: {'on': on}, cancelToken: request,
+          '$path/terms/${term._entityId}/my-regular-timetable/day${today?'/today':''}',
+          queryParameters: today?null:{'on': on}, cancelToken: request,
           options: Options(responseType: ResponseType.stream,
             followRedirects: false, receiveDataWhenStatusError: false,
             validateStatus: (code) => code == 200,
@@ -130,10 +146,13 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
       wire._end();
       if (row['schoolId'] != school.id || row['yearId'] != assigned.yearId ||
           row['classId'] != assigned.classId || row['termId'] != term._entityId ||
-          row['on'] != on || _date(row, 'termStartsOn') != term.startsOn ||
+          (!today&&row['on'] != on) || _date(row, 'termStartsOn') != term.startsOn ||
           _date(row, 'termEndsOn') != term.endsOn) {
         throw _invalid;
       }
+      final selectedDay=row['on'] as String;
+      final date=ownTeacherDayTimetableDate(assigned,term,selectedDay);
+      if(date==null) throw _invalid;
       final entries = row['regularPeriods'] as List<(String,OwnRegularTimetablePeriod)>;
       final ids = <String>{}, labels = <String,String>{};
       final periods = <OwnRegularTimetablePeriod>[];
@@ -152,7 +171,7 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
       }
       await prove();
       await live();
-      return List<OwnRegularTimetablePeriod>.unmodifiable(periods);
+      return (on:selectedDay,periods:List<OwnRegularTimetablePeriod>.unmodifiable(periods));
     });
   }
 }

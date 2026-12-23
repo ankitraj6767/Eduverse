@@ -27,6 +27,8 @@ class _StaffAssignedLearningViewState
   CancelToken? _request;
   bool _busy = true;
   bool _browsingQuizStatus = false;
+  bool _editingPrivateDraft = false;
+  bool _freshAfterEdit = false;
 
   bool get _current =>
       mounted &&
@@ -38,6 +40,17 @@ class _StaffAssignedLearningViewState
   void initState() {
     super.initState();
     _loadPage();
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffAssignedLearningView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_editingPrivateDraft &&
+        (!identical(widget.school, oldWidget.school) ||
+         !identical(widget.assigned, oldWidget.assigned) ||
+         !identical(widget.runtime, oldWidget.runtime))) {
+      _clearEditReturn();
+    }
   }
 
   @override
@@ -61,6 +74,8 @@ class _StaffAssignedLearningViewState
       _selection = null;
       _detail = null;
       _browsingQuizStatus = false;
+      _editingPrivateDraft = false;
+      _freshAfterEdit = false;
       _page = null;
     });
     StaffAssignedCoursesPage? loaded;
@@ -108,8 +123,32 @@ class _StaffAssignedLearningViewState
     });
   }
 
+  void _clearEditReturn() {
+    _request?.cancel();
+    _request = null;
+    _editingPrivateDraft = false;
+    _browsingQuizStatus = false;
+    _selection = null;
+    _detail = null;
+    _page = null;
+    _pages
+      ..clear()
+      ..add(null);
+    _busy = false;
+    _freshAfterEdit = true;
+  }
+
+  void _leavePrivateDraftEdit() {
+    if (!mounted) return;
+    setState(_clearEditReturn);
+  }
+
   bool _back() {
     if (!_current) return false;
+    if (_editingPrivateDraft) {
+      _leavePrivateDraftEdit();
+      return true;
+    }
     if (_browsingQuizStatus) {
       setState(() => _browsingQuizStatus = false);
       return true;
@@ -140,6 +179,17 @@ class _StaffAssignedLearningViewState
     final page = _page;
     final selection = _selection;
     final opened = selection != null;
+    if (_editingPrivateDraft && selection != null && detail != null) {
+      return _AssignedCourseDraftEditView(
+        key: ValueKey(('assigned-course-draft-edit', widget.school,
+          widget.assigned, widget.runtime, selection)),
+        school: widget.school,
+        assigned: widget.assigned,
+        choice: selection,
+        runtime: widget.runtime,
+        onBack: _leavePrivateDraftEdit,
+      );
+    }
     if (_browsingQuizStatus && selection != null && detail != null) {
       return _ManagedCourseQuizStatusView(
         school: widget.school,
@@ -175,12 +225,22 @@ class _StaffAssignedLearningViewState
               ],
             ),
           ),
+        if (selection != null &&
+            widget.runtime.directory.canReviewAssignedCourseDraft(
+              widget.school, widget.assigned, selection,
+            ))
+          OutlinedButton(
+            onPressed: () => setState(() => _editingPrivateDraft = true),
+            child: const Text('Review private course title and summary edit'),
+          ),
         TextButton(onPressed: _loadPage, child: const Text('Back to courses')),
       ] else ...[
         const _Heading('Class courses', 'Read-only review'),
         if (opened)
           const Text('This course could not be verified. Reload its list.'),
-        if (!opened && page == null)
+        if (_freshAfterEdit)
+          const Text('Load a fresh course page before reviewing another private course.'),
+        if (!_freshAfterEdit && !opened && page == null)
           const Text('This class course page could not be verified.'),
         if (!opened && page?.items.isEmpty == true)
           const Text('No courses are available on this page.'),
@@ -199,7 +259,8 @@ class _StaffAssignedLearningViewState
         if (opened || page == null)
           TextButton(
             onPressed: _loadPage,
-            child: Text(opened ? 'Back to courses' : 'Retry this page'),
+            child: Text(_freshAfterEdit ? 'Load fresh course page' :
+              opened ? 'Back to courses' : 'Retry this page'),
           ),
         if (page?.next case final next?)
           TextButton(

@@ -433,6 +433,87 @@ void main() {
     expect(adapter.requests.where((r) => r.path == dayPath), hasLength(1));
   });
 
+  testWidgets('explicit teacher Today selection clears manual result and unavailable is not empty',
+      (tester) async {
+    const dayPath = '$_ownRegular/day', todayPath = '$dayPath/today';
+    var unavailable = false;
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      '/api/v1/me/schools' => (200, [staffMember]),
+      myClassesPath => (200, [firstAssignment]),
+      termsPath => (200, [earlyTerm, laterTerm]),
+      _ownRegular => (200, _ownRegularEnvelope),
+      dayPath || todayPath => r.path==todayPath&&unavailable ? (404,null) : (200, {
+        'schoolId': schoolId,'yearId': firstId,'classId': firstClassId,'termId': firstTermId,
+        'termStartsOn':'2028-02-28','termEndsOn':'2028-02-28','on':'2028-02-28',
+        'regularPeriods': r.path==dayPath ? [_ownRegularRow] : [],
+      }),
+      _ => (404,null),
+    });
+    _coverPrivateFixture(dio);
+    await openTimetable(tester,adapter);
+    Finder pageScroll()=>find.descendant(of:find.byType(ListView).first,
+      matching:find.byType(Scrollable)).first;
+    Future<void> press(String label,{double step=140})async{
+      final target=find.text(label);
+      if(target.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(target,step,scrollable:pageScroll());
+        await tester.pump();
+      }
+      expect(target.hitTestable(),findsOneWidget);
+      await tester.tap(target.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    await press('My regular periods: Early term');
+    await press('Check my recorded regular periods on a date');
+    expect(adapter.requests.where((r)=>r.path==dayPath||r.path==todayPath),isEmpty);
+    final input=find.byType(TextField);
+    await tester.scrollUntilVisible(input,130,scrollable:pageScroll());
+    await tester.pump();
+    await tester.enterText(input,'2028-02-28');
+    await press('Check my recorded regular periods');
+    final row=find.text('Synthetic own scheduled period');
+    await tester.scrollUntilVisible(row,140,scrollable:pageScroll());
+    await tester.pump();
+    expect(row,findsOneWidget);
+    await press('Check my recorded regular periods today',step:-140);
+    expect(tester.widget<TextField>(input).controller?.text,isEmpty);
+    expect(find.text('School today at check: 2028-02-28'),findsOneWidget);
+    expect(find.text('No recorded regular periods were returned for this exact class, term and date.'),findsOneWidget);
+    expect(row,findsNothing);
+    final oldLease=(await tester.runAsync(()=>session.access()))!;
+    await tester.runAsync(()=>session.access(rejected:oldLease));
+    await tester.pumpAndSettle();
+    expect(find.text('School today at check: 2028-02-28'),findsNothing);
+    expect(find.text('No recorded regular periods were returned for this exact class, term and date.'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==todayPath),hasLength(1));
+    unavailable=true;
+    await press('Check my recorded regular periods today',step:-140);
+    expect(find.textContaining('Today’s recorded regular periods are unavailable'),findsOneWidget);
+    expect(find.text('School today at check: 2028-02-28'),findsNothing);
+    expect(find.text('No recorded regular periods were returned for this exact class, term and date.'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==dayPath),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path==todayPath),hasLength(2));
+    expect(adapter.requests.where((r)=>r.path==todayPath).every((r)=>r.method=='GET'&&r.queryParameters.isEmpty),isTrue);
+    expect(adapter.requests.where((r)=>r.path==firstTable),isEmpty);
+    await tester.scrollUntilVisible(input,-100,scrollable:pageScroll());
+    await tester.pump();
+    await tester.enterText(input,'2028-02-28');
+    await tester.pump();
+    expect(find.textContaining('Today’s recorded regular periods are unavailable'),findsNothing);
+    await press('Check my recorded regular periods');
+    await tester.scrollUntilVisible(row,140,scrollable:pageScroll());
+    await tester.pump();
+    expect(row,findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==dayPath),hasLength(2));
+    expect(adapter.requests.where((r)=>r.path==todayPath),hasLength(2));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Workspace hidden'),findsOneWidget);
+    expect(row,findsNothing);
+    expect(find.textContaining('Today’s recorded regular periods are unavailable'),findsNothing);
+    expect(adapter.requests.where((r)=>r.path==todayPath),hasLength(2));
+  });
+
   for (final mode in ['late assignment loss', 'wrong term', 'cacheable']) {
     test('own regular periods withhold $mode and do not fall back', () async {
       var ownRead = false;

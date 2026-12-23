@@ -30,16 +30,19 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   RolloverSelection? _singleReadyReview;
   RolloverSelection? _applyReadySelection;
   RolloverSelection? _selectedCohort;
+  RolloverSelection? _recordedPromotionSelection;
 
   @override
   void didUpdateWidget(covariant _AcademicRolloverView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_selectedCohort != null && (!identical(oldWidget.school, widget.school) ||
+    if ((_selectedCohort != null || _recordedPromotionSelection != null) &&
+        (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime) ||
         !identical(oldWidget.knownSource, widget.knownSource) ||
         !identical(oldWidget.knownPlacement, widget.knownPlacement) ||
         !widget.school.canPreviewAcademicRollover)) {
       _selectedCohort = null;
+      _recordedPromotionSelection = null;
       _selection = null;
       _sourceYear = null;
       _sourceClass = widget.knownSource;
@@ -57,6 +60,8 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   bool _back() {
     if (_selectedCohort != null) {
       setState(() => _selectedCohort = null);
+    } else if (_recordedPromotionSelection != null) {
+      setState(() => _recordedPromotionSelection = null);
     } else if (_applyReadySelection != null) {
       setState(() => _applyReadySelection = null);
     } else if (_singleReadyReview != null) {
@@ -89,6 +94,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
     _singleReadyReview = null;
     _applyReadySelection = null;
     _selectedCohort = null;
+    _recordedPromotionSelection = null;
   });
 
   @override
@@ -97,6 +103,16 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
       return _SelectedAcademicRolloverPreviewView(
         school: widget.school, runtime: widget.runtime, selection: selected,
         onBack: _back,
+      );
+    }
+    if (_recordedPromotionSelection case final selected?) {
+      final placement = widget.knownPlacement;
+      if (placement == null || !widget.school.canPreviewAcademicRollover) {
+        return const SizedBox.shrink();
+      }
+      return _RecordedPromotionObservationView(
+        key: ObjectKey(selected), school: widget.school, runtime: widget.runtime,
+        placement: placement, selection: selected, onBack: _back,
       );
     }
     if (_applyReadySelection case final selected?) {
@@ -123,7 +139,7 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
       return _List(
         count: widget.knownPlacement == null ?
             (widget.school.canPreviewAcademicRollover ? 6 : 5) :
-            widget.school.canApplyReviewedLearnerRollover ? 7 : 6,
+            widget.school.canApplyReviewedLearnerRollover ? 8 : 7,
         item: (context, index) => switch (index) {
           0 => _Heading('Review preview selection', widget.school.displayName),
           1 => _RolloverClassLabel(source, descriptor: 'Source class'),
@@ -162,11 +178,23 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
                 : () => setState(() => _singleReadyReview = selection),
             child: const Text('Read exact single-learner review'),
           ),
-          _ => OutlinedButton(
+          6 when widget.school.canApplyReviewedLearnerRollover => OutlinedButton(
             onPressed: selection == null
                 ? null
                 : () => setState(() => _applyReadySelection = selection),
             child: const Text('Review exact single-learner apply'),
+          ),
+          _ => OutlinedButton(
+            onPressed: selection == null ? null : () {
+              final session = widget.runtime.session;
+              if (mounted && widget.knownPlacement != null &&
+                  widget.school.canPreviewAcademicRollover &&
+                  identical(_sourceClass,source) && identical(_targetClass,target) &&
+                  session.phase == SessionPhase.signedIn && !session.protectedReadsSuspended) {
+                setState(() => _recordedPromotionSelection = selection);
+              }
+            },
+            child: const Text('Observe recorded promotion independently'),
           ),
         },
       );
