@@ -1,13 +1,14 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "2ac3fd73e7a4b2d60ae7ef1e8015f89fb6170f96",
-  "candidate": "675726486f4caa42ce73ea3d56ff32bb5b7e8f18",
-  "tree": "d2e0a4d51c187244c6155a73806b4fc907a5627c",
+  "lane": "flutter",
+  "base": "cac586a3ce3cb1b1f8a13d99a8e0ed269a33fead",
+  "candidate": "0a15e0e5bc59762d514af24b42a0890256d5e3e2",
+  "tree": "4f37e3383ff85215f3bffe2b74e83a448ce9029a",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/academics/class-agenda/page.tsx",
-    "apps/web/lib/class-homework-agenda-api.ts",
-    "apps/web/lib/class-homework-agenda-contracts.ts",
-    "apps/web/test/staff-class-agenda-form.test.ts"
+    "apps/mobile/lib/features/workspace/data/staff_class_agenda.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_agenda_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/staff_homework_agenda_test.dart"
   ]
 }
