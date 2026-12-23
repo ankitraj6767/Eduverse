@@ -1,16 +1,11 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "705630ad4366fc3bbaedf28e47950e5c67de1f4a",
-  "candidate": "883187ba3b2210a7e95ea9f3d2a096abf3486daa",
-  "tree": "af32d796e9e5564ac24fb13a5976e1fbb8863782",
+  "base": "3c1d8b3ad348737e9fab4387df1c7052c3a3b1be",
+  "candidate": "5626ea3cf9244083773d5feff52edb55ac4d2e35",
+  "tree": "06b9a2b29fc8ca638b5e3bfce7f7f3983e8fbee2",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/FeeInvoices.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedManualTimetablePlacements.java",
-    "apps/api/src/main/java/com/eduverse/Timetable.java",
-    "apps/api/src/test/java/com/eduverse/FeeInvoiceIssueLineContractTest.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedManualTimetablePlacementTest.java",
-    "apps/api/src/test/java/com/eduverse/StaffFeeInvoiceWriterAuthorityTest.java",
-    "contracts/openapi/reviewed-manual-timetable-placement.yaml"
+    "apps/api/src/main/java/com/eduverse/Homework.java",
+    "apps/api/src/test/java/com/eduverse/HomeworkListOptionsAuthorityTest.java"
   ]
 }
