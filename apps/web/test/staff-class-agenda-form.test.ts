@@ -9,6 +9,7 @@ import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {sealClassAgenda,openClassAgenda} from '../lib/class-agenda-ticket.ts';
+import {classHomeworkAgenda,exactHomeworkAgenda,mayReadHomeworkAgenda} from '../lib/class-homework-agenda-contracts.ts';
 
 type Query=Record<string,string|string[]|undefined>;
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
@@ -17,19 +18,22 @@ const school={id:id(1),slug:'synthetic-school',displayName:'Synthetic school'};
 const year={id:id(20),label:'Synthetic year',startsOn:'2026-10-01',endsOn:'2026-12-31'};
 const cls={id:id(30),yearId:year.id,label:'Synthetic class',section:'A'};
 const yearApi='/api/v1/schools/'+school.id+'/academic-years',classApi=yearApi+'/'+year.id+'/classes',agendaApi=classApi+'/'+cls.id+'/agenda';
-const rosterApi=classApi+'/'+cls.id+'/students';
+const rosterApi=classApi+'/'+cls.id+'/students',homeworkApi=agendaApi+'/homework';
 const rosterView='app/workspace/[schoolId]/academics/page.tsx';
 const member='/api/v1/me/schools',origin='http://127.0.0.1:8080',token='synthetic-only';
 const view='app/workspace/[schoolId]/academics/class-agenda/page.tsx';
 const denied=new Error('Synthetic not found');
 const from='2026-11-25',to='2026-11-30';
 
-async function fixture({permission=true,tokenSchool=school.id,newActor=false,canReadRoster=false}:{
+type HomeworkFixture={homeworkGrant?:string;membership?:(call:number)=>string[];homeworkReply?:(query:Record<string,string>)=>Response;
+  legacyFailure?:boolean;current?:()=>string};
+async function fixture({permission=true,tokenSchool=school.id,newActor=false,canReadRoster=false,homeworkGrant,membership,homeworkReply,legacyFailure,current}:{
   permission?:boolean;tokenSchool?:string;newActor?:boolean;canReadRoster?:boolean;
-}={}){
+}&HomeworkFixture={}){
   const key=new Uint8Array(32).fill(37),sessionToken=newActor?'other-synthetic-session':token;
   const selection=await sealClassAgenda(key,token,{school:tokenSchool,year:year.id,cls:cls.id});
   const calls:{path:string;query:Record<string,string>}[]=[];
+  let memberReads=0;
   const modules=new Map<string,Record<string,unknown>>();
   const fetchFixture:typeof fetch=async(url,options)=>{
     assert.ok(url instanceof URL);
@@ -40,7 +44,7 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false,can
     assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer '+sessionToken);
     const path=url.pathname,query=Object.fromEntries(url.searchParams);
     calls.push({path,query});
-    if(path===member)return Response.json([{...school,permissions:permission?['academics.read',...(canReadRoster?['students.read']:[])]:[]}]);
+    if(path===member)return Response.json([{...school,permissions:membership?.(++memberReads)??(permission?['academics.read',...(canReadRoster?['students.read']:[]),...(homeworkGrant?[homeworkGrant]:[])]:[])}]);
     if(path===yearApi)return Response.json([year]);
     if(path===classApi)return Response.json([cls]);
     if(path===rosterApi){
@@ -48,7 +52,13 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false,can
       assert.deepEqual(query,{after:'',limit:'25'});
       return Response.json([{id:id(50),studentNumber:'SYNTHETIC-50',displayName:'Synthetic roster learner'}]);
     }
+    if(path===homeworkApi){
+      assert.ok(homeworkGrant||membership);assert.deepEqual(Object.keys(query).sort(),['from','to']);
+      return homeworkReply?.(query)??Response.json({schoolId:school.id,yearId:year.id,classId:cls.id,...query,timezone:'Asia/Kolkata',
+        items:[{id:id(55),title:'Synthetic published homework',dueOn:query.from}],truncated:false},{headers:{'Cache-Control':'no-store'}});
+    }
     assert.equal(path,agendaApi);
+    if(legacyFailure)return new Response(null,{status:503});
     if(query.from==='2026-11-28'||query.from==='2026-12-29'){
       const expected={from:query.from,to:query.from==='2026-11-28'?'2026-11-28':'2026-12-31'};
       assert.deepEqual(query,expected);
@@ -74,7 +84,7 @@ async function fixture({permission=true,tokenSchool=school.id,newActor=false,can
       if(name.endsWith('.module.css'))return {items:'items',picker:'picker'};
       if(!name.startsWith('.'))return external(name);
       const path=resolve(dirname(file),name);
-      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>sessionToken,key:()=>key};
+      if(path===resolve(web,'lib/auth'))return {sessionToken:async()=>current?.()??sessionToken,key:()=>key};
       if(path===resolve(web,'lib/class-agenda-ticket'))return {openClassAgenda,sealClassAgenda};
       if(path===resolve(web,'app/workspace/[schoolId]/my-report-cards/print-controls'))return {RevalidatePrivatePage:()=>null};
       return load([path,path+'.ts',path+'.tsx'].find(existsSync)??path);
@@ -217,4 +227,66 @@ test('mixed range and date-only modes, missing/repeated dates, and ambiguous vie
     await assert.rejects(f.render({view,on:'2026-11-28'}),denied);
   }
   assert.deepEqual(f.calls.map(({path})=>path),Array.from({length:5},()=>safeReads).flat());
+});
+
+const homeworkRead='academics.assignments.read',homeworkManage='academics.assignments.manage',privateHeaders={'Cache-Control':'no-store'};
+function homeworkBody(query:Record<string,string>,items:unknown[]=[]){
+ return {schoolId:school.id,yearId:year.id,classId:cls.id,from:query.from,to:query.to,timezone:'Asia/Kolkata',items,truncated:false};
+}
+test('independent published homework contract keeps exact scope, closed item fields, unique order and truncation',()=>{
+ const item={id:id(55),title:'Synthetic homework',dueOn:from},value=classHomeworkAgenda.parse(homeworkBody({from,to},[item]));
+ assert.equal(mayReadHomeworkAgenda(['academics.read',homeworkRead]),true);assert.equal(mayReadHomeworkAgenda(['academics.read',homeworkManage]),true);
+ assert.equal(mayReadHomeworkAgenda([homeworkRead]),false);assert.equal(mayReadHomeworkAgenda(['academics.read']),false);
+ assert.equal(exactHomeworkAgenda(value,{school:school.id,year:year.id,cls:cls.id},{from,to},'Asia/Kolkata'),true);
+ assert.equal(exactHomeworkAgenda(value,{school:id(2),year:year.id,cls:cls.id},{from,to}),false);
+ for(const invalid of [
+   {...value,items:[item,item]}, {...value,items:[{...item,instructions:'Hidden'}]}, {...value,items:[{...item,dueOn:'2026-12-01'}]},
+   {...value,items:[{...item,id:id(56)},item]}, {...value,truncated:true}, {...value,timezone:'Asia/Kolkata\n'},
+ ])assert.equal(classHomeworkAgenda.safeParse(invalid).success,false);
+});
+test('staff selected range/day/week adds separate homework due dates only for current existing intersection',async()=>{
+ for(const grant of [homeworkRead,homeworkManage]){
+   const f=await fixture({homeworkGrant:grant}),html=await f.render({from,to});
+   assert.match(html,/Published homework due dates/);assert.match(html,/Synthetic published homework/);
+   assert.match(html,/No published calendar entries/);assert.match(html,/Exam information is unavailable/);
+   assert.deepEqual(f.calls.filter(c=>c.path===homeworkApi),[{path:homeworkApi,query:{from,to}}]);
+ }
+ const none=await fixture(),html=await none.render({from,to});assert.doesNotMatch(html,/Published homework due dates/);assert.ok(!none.calls.some(c=>c.path===homeworkApi));
+ for(const [view,on,expected] of [['day','2026-11-28',{from:'2026-11-28',to:'2026-11-28'}],['week','2026-12-29',{from:'2026-12-29',to:'2026-12-31'}]] as const){
+   const f=await fixture({homeworkGrant:homeworkRead}),html=await f.render({view,on});
+   assert.match(html,/Published homework due dates/);assert.match(html,/This view includes published calendar events, closures and exams only/);
+   assert.deepEqual(f.calls.filter(c=>c.path===homeworkApi),[{path:homeworkApi,query:expected}]);
+ }
+ const invalid=await fixture({homeworkGrant:homeworkRead});assert.doesNotMatch(await invalid.render({from,to:'bad'}),/Published homework due dates/);
+ assert.ok(!invalid.calls.some(c=>c.path===homeworkApi));
+});
+test('authorized empty, limited, unavailable and independent legacy failure stay distinct',async()=>{
+ const empty=await fixture({homeworkGrant:homeworkRead,homeworkReply:q=>Response.json(homeworkBody(q),{headers:privateHeaders})});
+ assert.match(await empty.render({from,to}),/No published homework due dates/);
+ const limited=await fixture({homeworkGrant:homeworkRead,homeworkReply:q=>Response.json({...homeworkBody(q,Array.from({length:50},(_,n)=>({id:id(n+100),title:'Published homework '+n,dueOn:q.from}))),truncated:true},{headers:privateHeaders})});
+ assert.match(await limited.render({from,to}),/Only the first 50 published homework entries/);
+ for(const reply of [
+   (q:Record<string,string>)=>Response.json(homeworkBody(q)),
+   (q:Record<string,string>)=>Response.json({...homeworkBody(q),schoolId:id(2)},{headers:privateHeaders}),
+   (q:Record<string,string>)=>Response.json({...homeworkBody(q),timezone:'UTC'},{headers:privateHeaders}),
+   (q:Record<string,string>)=>Response.json(homeworkBody(q,[{id:id(55),title:'Do not show',instructions:'Private',dueOn:q.from}]),{headers:privateHeaders}),
+   (q:Record<string,string>)=>new Response(JSON.stringify(homeworkBody(q)).replace('"truncated":false','"truncated":false,"truncated":true'),{headers:{...privateHeaders,'Content-Type':'application/json'}}),
+   (q:Record<string,string>)=>Response.json(homeworkBody(q),{status:206,headers:privateHeaders}),
+   ()=>new Response(null,{status:403}),
+ ]){
+   const f=await fixture({homeworkGrant:homeworkRead,homeworkReply:reply}),html=await f.render({from,to});
+   assert.match(html,/Homework due-date information is unavailable/);assert.match(html,/No published calendar entries/);
+   assert.doesNotMatch(html,/No published homework due dates|Do not show/);
+ }
+ const legacy=await fixture({homeworkGrant:homeworkRead,legacyFailure:true});
+ const html=await legacy.render({from,to});assert.match(html,/Calendar and exam information could not be loaded/);assert.match(html,/Synthetic published homework/);
+ assert.doesNotMatch(html,/No source results are shown/);
+});
+test('late permission loss or bearer swap denies homework output without reusing old token',async()=>{
+ const revoked=await fixture({homeworkGrant:homeworkRead,membership:n=>n<3?['academics.read',homeworkRead]:['academics.read']});
+ const html=await revoked.render({from,to});assert.match(html,/Homework due-date information is unavailable/);assert.doesNotMatch(html,/Synthetic published homework/);
+ const lost=await fixture({homeworkGrant:homeworkRead,membership:n=>n<3?['academics.read',homeworkRead]:[]});
+ await assert.rejects(()=>lost.render({from,to}),denied);
+ let actor=token;const swapped=await fixture({homeworkGrant:homeworkRead,current:()=>actor,homeworkReply:q=>{actor='new-session';return Response.json(homeworkBody(q),{headers:privateHeaders});}});
+ await assert.rejects(()=>swapped.render({from,to}),denied);assert.equal(swapped.calls.at(-1)?.path,homeworkApi);
 });

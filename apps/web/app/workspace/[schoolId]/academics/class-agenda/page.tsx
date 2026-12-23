@@ -2,7 +2,9 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {academicClasses,academicYears,ApiError} from '../../../../../lib/api';
-import {key} from '../../../../../lib/auth';
+import {key,sessionToken} from '../../../../../lib/auth';
+import {currentHomeworkAgendaAuthority,readClassHomeworkAgenda} from '../../../../../lib/class-homework-agenda-api';
+import {mayReadHomeworkAgenda,type ClassHomeworkAgenda} from '../../../../../lib/class-homework-agenda-contracts';
 import {ACADEMICS_READ} from '../../../../../lib/contracts';
 import {fetchClassAgenda} from '../../../../../lib/class-agenda-api';
 import {classAgendaDay,classAgendaQuery,classAgendaRange,classAgendaRangeAllowed,CLASS_AGENDA_DAYS,type ClassAgenda} from '../../../../../lib/class-agenda-contracts';
@@ -42,6 +44,19 @@ function ExamSource({source}:{source:ClassAgenda['exams']}) {
           <p><SchoolDate value={examOn}/> · <time dateTime={startsAt}>{startsAt}</time> to <time dateTime={endsAt}>{endsAt}</time></p>
         </li>)}</ul>
       {source.truncated&&<p>Only the first 50 exams are shown. Choose a shorter date range to narrow the results.</p>}
+    </>}
+  </section>;
+}
+
+function HomeworkSource({source}:{source:ClassHomeworkAgenda|null}){
+  return <section className="panel" aria-labelledby="agenda-homework">
+    <h2 id="agenda-homework">Published homework due dates</h2>
+    {!source?<p>Homework due-date information is unavailable.</p>:<>
+      <p>School timezone {source.timezone}. Dates only, no due time or learner completion is inferred.</p>
+      {!source.items.length?<p>No published homework due dates for these dates.</p>:
+        <ul className={styles.items} role="list">{source.items.map(({id,title,dueOn})=>
+          <li key={'homework:'+id}><h3>{title}</h3><p>Due <SchoolDate value={dueOn}/></p></li>)}</ul>}
+      {source.truncated&&<p>Only the first 50 published homework entries are shown. Choose a shorter date range to narrow the results.</p>}
     </>}
   </section>;
 }
@@ -110,6 +125,19 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
     if(cause instanceof ApiError&&[401,403,404].includes(cause.status))throw cause;
     failed=true;return null;
   })):null;
+  const showHomework=!!selectedRange&&mayReadHomeworkAgenda(school.permissions);
+  let homework:ClassHomeworkAgenda|null=null;
+  if(showHomework&&selectedRange){
+    const before=await currentHomeworkAgendaAuthority(token,scope.school).catch(()=>null);
+    if(!before||await sessionToken()!==token)notFound();
+    if(before.homework){
+      homework=await readClassHomeworkAgenda(token,scope,selectedRange,result?.timezone).catch(()=>null);
+      if(await sessionToken()!==token)notFound();
+      const after=await currentHomeworkAgendaAuthority(token,scope.school).catch(()=>null);
+      if(!after||await sessionToken()!==token)notFound();
+      if(!after.homework)homework=null;
+    }
+  }
   const base='/workspace/'+school.id+'/academics';
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private academic staff view" title="Staff class agenda">
     <RevalidatePrivatePage/>
@@ -138,12 +166,13 @@ export default async function StaffClassAgendaPage({params,searchParams}:{
       </form>
       <p className="hint">The week shows up to seven days from the selected date, within this academic year.</p>
       {invalidLayout&&<p id="agenda-layout-error" role="alert" className="alert">Choose only one day or week start within this academic year.</p>}
-      {failed&&<p role="alert" className="alert">The agenda could not be loaded for these dates. No source results are shown.</p>}
+      {failed&&<p role="alert" className="alert">{homework?'Calendar and exam information could not be loaded for these dates.':'The agenda could not be loaded for these dates. No source results are shown.'}</p>}
     </section>
     {result&&<>
       <p>Showing <SchoolDate value={result.from}/> through <SchoolDate value={result.to}/> in school timezone {result.timezone}. Times are school-local.</p>
       {view?<ScopedDays result={result} view={view}/>:
         <div className={styles.sources}><CalendarSource source={result.calendar}/><ExamSource source={result.exams}/></div>}
     </>}
+    {showHomework&&<HomeworkSource source={homework}/>}
   </HomeworkFrame>;
 }
