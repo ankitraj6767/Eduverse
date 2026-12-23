@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "d3aee1c099f81e4bddff6e3aeb12f25a5b93b07b",
-  "candidate": "705e1d551f9078346fcace48bc74b0e992ea9a52",
-  "tree": "18fc200ddc93c932846a390851d8a75451b1af00",
+  "base": "af37cc88f89502496d281b4c85b65c07c98c0269",
+  "candidate": "0664a4169321b7be99a01ea2e2d2655a67bbdf8b",
+  "tree": "2bfaf2842a9a280cfdbf5c7145d2c5e59ff41e3f",
   "paths": [
     "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
     "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
