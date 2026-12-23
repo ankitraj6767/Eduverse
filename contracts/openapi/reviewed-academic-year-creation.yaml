@@ -1,0 +1,96 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact new academic-year review and observation
+  version: 0.1.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/creation-review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    post:
+      operationId: reviewUnusedExactAcademicYearLabel
+      description: >-
+        Read-only explicit year creation review. Requires current existing effective
+        academics.read and academics.manage. Native strip-normalized label and
+        existing inclusive date bounds (1900–9999 and end on or after start), same
+        school/label identity, no query. An occupied label conflicts without disclosing
+        the existing year. Equal start and end and overlap with other differently
+        labeled years retain existing semantics. Not a reservation or activation;
+        final ordinary POST independently requires current academics.manage and the
+        existing unique label. No enrollment, rollover, schedule, or fee change.
+      requestBody:
+        $ref: '#/components/requestBodies/YearInput'
+      responses:
+        '200':
+          description: Private exact canonical creation input observed unused
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, label, startsOn, endsOn, observation]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  startsOn: {type: string, format: date}
+                  endsOn: {type: string, format: date}
+                  observation: {type: string, const: UNUSED_AT_REVIEW}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '409': {description: Exact label already exists or observation changed}
+  /api/v1/schools/{school}/academic-years/creation-observation:
+    parameters:
+      - $ref: '#/components/parameters/School'
+    post:
+      operationId: observeKnownExactAcademicYear
+      description: >-
+        Read-only observation of one explicitly known canonical label and both
+        dates in the exact school, under the same existing joint grants. A successful
+        match is a currently configured AcademicYear record only; neither its
+        author nor a particular prior request is proven. Same label with different
+        dates conflicts. Missing record or conflict is not permission to resend.
+        No queries, broad discovery, creation, audit or enrollment changes.
+      requestBody:
+        $ref: '#/components/requestBodies/YearInput'
+      responses:
+        '200':
+          description: Current exact configured AcademicYear metadata
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, label, startsOn, endsOn]
+                properties:
+                  id: {type: string, format: uuid}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  startsOn: {type: string, format: date}
+                  endsOn: {type: string, format: date}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Known exact label not currently configured}
+        '409': {description: Date mismatch or exact observation changed}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    YearInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [label, startsOn, endsOn]
+            properties:
+              label: {type: string, minLength: 1, maxLength: 100}
+              startsOn: {type: string, format: date}
+              endsOn: {type: string, format: date}

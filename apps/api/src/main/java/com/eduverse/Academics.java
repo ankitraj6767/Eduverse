@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -35,9 +37,9 @@ class Academics {
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    AcademicYear addYear(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewYear body) {
-        try { return academics.addYear(SchoolDirectory.subject(jwt),school,body); }
+    ResponseEntity<AcademicYear> addYear(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewYear body) {
+        try { return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(academics.addYear(SchoolDirectory.subject(jwt),school,body)); }
         catch (DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT,"Year label already exists"); }
     }
 
@@ -103,22 +105,34 @@ class AcademicService {
     AcademicYear addYear(String actor,UUID school,NewYear body) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
-        if (body.endsOn().isBefore(body.startsOn())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Academic year must end on or after its start");
-        }
-        if (body.startsOn().getYear()<1900 || body.endsOn().getYear()>9999) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Academic year dates are outside the supported range");
-        }
+        validateYearDates(body.startsOn(),body.endsOn());
         AcademicCatalogueLock.writer(db,school);
         schools.require(actor,school,"academics.manage");
         var year=new AcademicYear(UUID.randomUUID(),body.label().strip(),body.startsOn(),body.endsOn());
-        db.sql("""
+        int inserted=db.sql("""
             insert into academic_year(school_id,id,label,starts_on,ends_on)
-            values(:school,:id,:label,:starts,:ends)
+            values(:school,:id,:label,:starts,:ends) on conflict do nothing
             """).param("school",school).param("id",year.id()).param("label",year.label())
             .param("starts",year.startsOn()).param("ends",year.endsOn()).update();
+        schools.require(actor,school,"academics.manage");
+        if(inserted!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Year label already exists");
         audit(actor,school,year.id(),"academic.year.created");
-        return year;
+        schools.require(actor,school,"academics.manage");
+        var recorded=db.sql("""
+            select id,label,starts_on,ends_on from academic_year where school_id=:school and id=:id
+            """).param("school",school).param("id",year.id()).query(AcademicYear.class).optional();
+        schools.require(actor,school,"academics.manage");
+        if(recorded.isEmpty()||!year.equals(recorded.get()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return recorded.get();
+    }
+
+    static void validateYearDates(LocalDate startsOn,LocalDate endsOn) {
+        if (endsOn.isBefore(startsOn)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Academic year must end on or after its start");
+        }
+        if (startsOn.getYear()<1900 || endsOn.getYear()>9999) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Academic year dates are outside the supported range");
+        }
     }
 
     @Transactional
