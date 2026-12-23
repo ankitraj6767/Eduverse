@@ -1,14 +1,18 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useState, useSyncExternalStore } from 'react';
 import type { z } from 'zod';
 import { MAX_ROLE_PERMISSIONS, type roleSchema } from '../../../../lib/contracts';
 import { groupRoleCapabilities, type RoleCapability } from '../../../../lib/role-capabilities';
 import { saveRole, type RoleSaveState } from './actions';
 
 type Role = z.infer<typeof roleSchema>;
+const subscribe = () => () => {};
+const readySnapshot = () => true;
+const serverSnapshot = () => false;
 
 export function RoleForm({ schoolId, catalog, role }: { schoolId: string; catalog: RoleCapability[]; role?: Role }) {
+  const ready = useSyncExternalStore(subscribe, readySnapshot, serverSnapshot);
   const [label, setLabel] = useState(role?.label ?? '');
   const [selected, setSelected] = useState(role?.permissions ?? []);
   const [revision, setRevision] = useState(role?.revision);
@@ -22,9 +26,10 @@ export function RoleForm({ schoolId, catalog, role }: { schoolId: string; catalo
     }
     return result;
   }, { kind: 'idle' });
-  return <form action={action} className="panel role-form" aria-labelledby="role-edit-label">
+  const unavailable = !ready || pending;
+  return <form action={action} className="panel role-form" onSubmit={(event) => { if (unavailable) event.preventDefault(); }} aria-labelledby="role-edit-label">
     <h2 id="role-edit-label">{role ? 'Role details' : 'Create a role'}</h2>
-    <fieldset disabled={pending} className="role-fields" aria-label="Role fields">
+    <fieldset disabled={unavailable} className="role-fields" aria-label="Role fields">
       {role && <input type="hidden" name="expectedRevision" value={revision} />}
       <div>
         <label htmlFor="role-name">Role name</label>
@@ -51,7 +56,7 @@ export function RoleForm({ schoolId, catalog, role }: { schoolId: string; catalo
       </fieldset>
     </fieldset>
     <div className="branding-buttons">
-      <button className="button" disabled={pending || state.kind === 'conflict'}>{pending ? 'Saving…' : role ? 'Save role' : 'Create role'}</button>
+      <button className="button" type="submit" disabled={unavailable || state.kind === 'conflict'}>{pending ? 'Saving…' : role ? 'Save role' : 'Create role'}</button>
       {state.kind === 'conflict' && <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload latest role</button>}
     </div>
     {state.message && <p className={state.kind === 'success' ? 'success' : 'alert'} role={state.kind === 'success' ? 'status' : 'alert'}>{state.message}</p>}
