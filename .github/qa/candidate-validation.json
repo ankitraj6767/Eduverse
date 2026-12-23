@@ -1,19 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "47af5c66e1a7f0e34b111b8c450fe7c99ff57bc5",
-  "candidate": "af0dcac78e5b5bf72396993babc176f405bacdab",
-  "tree": "2db2037408ae519e0eee76ed431357169fb83eb4",
+  "lane": "api",
+  "base": "5740a6b871cd86a9e225a1989a5591e37ddf3467",
+  "candidate": "3a7c0fe016fc1153cbfaa7ae7ae5ff2aa606bdf2",
+  "tree": "8a915b11569e03a5deed60bf4011203c3e458ef0",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/admissions/pipelines/[pipelineId]/page.tsx",
-    "apps/web/app/workspace/[schoolId]/admissions/pipelines/[pipelineId]/stage-summary/page.tsx",
-    "apps/web/app/workspace/[schoolId]/fees/page.tsx",
-    "apps/web/app/workspace/[schoolId]/fees/recorded-receipt-summary/page.tsx",
-    "apps/web/lib/recorded-admission-stage-summary-api.ts",
-    "apps/web/lib/recorded-admission-stage-summary-contracts.ts",
-    "apps/web/lib/recorded-fee-receipt-summary-api.ts",
-    "apps/web/lib/recorded-fee-receipt-summary-contracts.ts",
-    "apps/web/test/recorded-admission-stage-summary.test.ts",
-    "apps/web/test/recorded-fee-receipt-summary.test.ts"
+    "apps/api/src/main/java/com/eduverse/ReviewedSchoolAccents.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedSchoolAccentTest.java",
+    "contracts/openapi/reviewed-school-accent.yaml"
   ]
 }
