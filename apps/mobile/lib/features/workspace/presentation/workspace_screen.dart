@@ -36,6 +36,8 @@ part 'academic_configuration_comparison_view.dart';
 part 'reviewed_subject_catalogue_view.dart';
 part 'reviewed_class_catalogue_view.dart';
 part 'reviewed_manual_class_creation_view.dart';
+part 'reviewed_manual_year_creation_view.dart';
+part 'reviewed_manual_term_creation_view.dart';
 part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
 part 'reviewed_admission_enrollment_view.dart';
@@ -155,6 +157,7 @@ part 'selected_curriculum_publication_summary_view.dart';
 part 'subject_groups_view.dart';
 part 'subject_group_order_view.dart';
 part 'reviewed_subject_group_creation_view.dart';
+part 'reviewed_subject_group_membership_view.dart';
 part 'student_recognition_view.dart';
 part 'staff_sport_achievement_release_view.dart';
 part 'staff_recorded_recognition_view.dart';
@@ -335,6 +338,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _WorkspaceArea? _area;
   AcademicYear? _year;
   bool _showManualClassCreation = false;
+  bool _showManualYearCreation = false;
+  bool _showManualTermCreation = false;
   SubjectGroupYear? _subjectGroupYear;
   _AcademicCatalogueArea? _academicCatalogueArea;
   bool _showStaffTerminologySettings = false;
@@ -790,8 +795,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _subjectGroupYear = null;
       } else if (_showStaffTerminologySettings) {
         _showStaffTerminologySettings = false;
+      } else if (_showManualTermCreation) {
+        _showManualTermCreation = false;
+        _academicCatalogueArea = null;
+        _year = null;
       } else if (_academicCatalogueArea != null) {
         _academicCatalogueArea = null;
+      } else if (_showManualYearCreation) {
+        _showManualYearCreation = false;
+        _year = null;
+        _area = null;
       } else if (_showManualClassCreation) {
         _showManualClassCreation = false;
         _year = null;
@@ -2364,6 +2377,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _academicPage(SchoolMembership school) {
+    if (_showManualYearCreation) {
+      final runtime = widget.runtime;
+      return _ReviewedManualYearCreationView(
+        key: ValueKey(('manual-year-creation', school, runtime, runtime.session.generation, runtime.session.protectedReadEpoch)),
+        school: school,
+        runtime: runtime,
+        close: () {
+          if (mounted && identical(_school, school) && identical(widget.runtime, runtime) &&
+              _area == _WorkspaceArea.academics && _showManualYearCreation) {
+            setState(() {
+              _showManualYearCreation = false;
+              _year = null;
+              // Reopen the year picker explicitly for a fresh list. No default
+              // current year or hidden class/term/rollover selection.
+              _area = null;
+            });
+          }
+        },
+      );
+    }
     if (_showStaffTerminologySettings && school.canConfigureStaffTerminology) {
       return _StaffTerminologySettingsView(
         key: ObjectKey(school),
@@ -2532,6 +2565,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         );
       }
       final catalogueArea = _academicCatalogueArea;
+      if (_showManualTermCreation && catalogueArea == _AcademicCatalogueArea.terms) {
+        return _ReviewedManualTermCreationView(
+          key: ValueKey(('manual-term-creation', school, year, runtime, runtime.session.generation, runtime.session.protectedReadEpoch)),
+          school: school,
+          year: year,
+          runtime: runtime,
+          close: () {
+            if (mounted && identical(_school, school) && identical(_year, year) &&
+                identical(widget.runtime, runtime) && _area == _WorkspaceArea.academics &&
+                _showManualTermCreation && _academicCatalogueArea == _AcademicCatalogueArea.terms) {
+              setState(() {
+                _showManualTermCreation = false;
+                _academicCatalogueArea = null;
+                // Reopen a year and then its read-only terms explicitly.
+                _year = null;
+              });
+            }
+          },
+        );
+      }
       if (catalogueArea != null) {
         return _AcademicCatalogueView(
           key: ValueKey((catalogueArea, school, year)),
@@ -2539,6 +2592,17 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           year: year,
           runtime: runtime,
           area: catalogueArea,
+          reviewManualTerm: catalogueArea == _AcademicCatalogueArea.terms &&
+                  runtime.directory.canReviewTermCreation(school, year)
+              ? () {
+                  if (mounted && identical(_school, school) && identical(_year, year) &&
+                      identical(widget.runtime, runtime) && _area == _WorkspaceArea.academics &&
+                      _academicCatalogueArea == _AcademicCatalogueArea.terms &&
+                      !_showManualTermCreation && runtime.directory.canReviewTermCreation(school, year)) {
+                    setState(() => _showManualTermCreation = true);
+                  }
+                }
+              : null,
         );
       }
       final groupYear = _subjectGroupYear;
@@ -2650,13 +2714,27 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       key: ValueKey(('years', school.id)),
       title: 'Academic years',
       subtitle: school.displayName,
-      headerAction: school.canConfigureStaffTerminology
+      headerAction: school.canConfigureStaffTerminology || runtime.directory.canReviewYearCreation(school)
           ? Align(
               alignment: AlignmentDirectional.centerStart,
-              child: OutlinedButton(
-                onPressed: () => setState(() => _showStaffTerminologySettings = true),
-                child: const Text('Configure staff academic labels'),
-              ),
+              child: Wrap(spacing: 8, runSpacing: 8, children: [
+                if (school.canConfigureStaffTerminology)
+                  OutlinedButton(
+                    onPressed: () => setState(() => _showStaffTerminologySettings = true),
+                    child: const Text('Configure staff academic labels'),
+                  ),
+                if (runtime.directory.canReviewYearCreation(school))
+                  OutlinedButton(
+                    onPressed: () {
+                      if (mounted && identical(_school, school) && _year == null &&
+                          identical(widget.runtime, runtime) && _area == _WorkspaceArea.academics &&
+                          runtime.directory.canReviewYearCreation(school)) {
+                        setState(() => _showManualYearCreation = true);
+                      }
+                    },
+                    child: const Text('Review creation of a new academic year'),
+                  ),
+              ]),
             )
           : null,
       empty: 'No academic years are listed for this school.',

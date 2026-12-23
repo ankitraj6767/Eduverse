@@ -8,6 +8,7 @@ class _AcademicCatalogueView extends StatelessWidget {
     required this.year,
     required this.runtime,
     required this.area,
+    this.reviewManualTerm,
     super.key,
   });
 
@@ -15,6 +16,7 @@ class _AcademicCatalogueView extends StatelessWidget {
   final AcademicYear year;
   final WorkspaceRuntime runtime;
   final _AcademicCatalogueArea area;
+  final VoidCallback? reviewManualTerm;
 
   @override
   Widget build(BuildContext context) => switch (area) {
@@ -27,6 +29,13 @@ class _AcademicCatalogueView extends StatelessWidget {
       subtitle: '${year.label} · Read only · School dates',
       empty: 'No academic terms were found for this academic year.',
       refreshLabel: 'Refresh academic terms',
+      headerAction: reviewManualTerm == null ? null : Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton(
+          onPressed: reviewManualTerm,
+          child: const Text('Review creation of a new academic term'),
+        ),
+      ),
       load: (cancel) => runtime.directory.academicCatalogueTerms(
         school,
         year,

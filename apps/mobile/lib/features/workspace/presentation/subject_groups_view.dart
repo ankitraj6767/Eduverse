@@ -17,7 +17,7 @@ class _SubjectGroupsView extends StatefulWidget {
 
 class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   SubjectGroupHeader? _selected;
-  SubjectGroupDetail? _ordering, _retiring;
+  SubjectGroupDetail? _ordering, _retiring, _membership;
   bool _creating = false;
   final _order = GlobalKey<_PreparedSubjectGroupOrderState>();
 
@@ -35,7 +35,16 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     _retiring = null;
   }
 
+  void _clearMembership() {
+    _membership = null;
+    _clearCreation();
+  }
+
   bool _back() {
+    if (_membership != null) {
+      setState(_clearMembership);
+      return true;
+    }
     if (_creating) {
       setState(_clearCreation);
       return true;
@@ -61,16 +70,17 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   @override
   void didUpdateWidget(covariant _SubjectGroupsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_creating && (!identical(widget.school, oldWidget.school) ||
+    if ((_creating || _membership != null) && (!identical(widget.school, oldWidget.school) ||
         !identical(widget.year, oldWidget.year) ||
         !identical(widget.runtime, oldWidget.runtime))) {
-      _clearCreation();
+      _clearMembership();
     }
   }
 
   @override
   void dispose() {
     _creating = false;
+    _membership = null;
     _selected = null;
     _ordering = null;
     _retiring = null;
@@ -85,6 +95,19 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     final selected = _selected;
     final ordering = _ordering;
     final retiring = _retiring;
+    final membership = _membership;
+    if (membership != null) {
+      return _ReviewedSubjectGroupMembershipView(
+        key: ObjectKey(membership),
+        school: school,
+        year: year,
+        group: membership,
+        runtime: runtime,
+        close: () {
+          if (mounted && identical(_membership, membership)) setState(_clearMembership);
+        },
+      );
+    }
     if (_creating) {
       return _ReviewedSubjectGroupCreationView(
         key: ValueKey(('subject-group-creation', school, year, runtime)),
@@ -135,7 +158,9 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
               !result.header.retired &&
               result.subjects.length > 1;
           final canRetire = runtime.directory.canReviewSubjectGroupRetirement(school, result);
-          final start = 5 + (canReview ? 1 : 0) + (canRetire ? 1 : 0);
+          final canMembership = runtime.directory.canReviewSubjectGroupMembership(school, result);
+          final membershipIndex = 5 + (canReview ? 1 : 0) + (canRetire ? 1 : 0);
+          final start = membershipIndex + (canMembership ? 1 : 0);
           return _List(
             count: result.subjects.length + start,
             item: (context, index) {
@@ -171,6 +196,20 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
               if (canRetire && index == (canReview ? 6 : 5)) {
                 return OutlinedButton(onPressed: () => setState(() => _retiring = result),
                     child: const Text('Review subject group retirement'));
+              }
+              if (canMembership && index == membershipIndex) {
+                return OutlinedButton(
+                  onPressed: () {
+                    if (mounted && identical(widget.school, school) &&
+                        identical(widget.year, year) && identical(widget.runtime, runtime) &&
+                        identical(_selected, selected) && _ordering == null &&
+                        _retiring == null && _membership == null && !_creating &&
+                        runtime.directory.canReviewSubjectGroupMembership(school, result)) {
+                      setState(() => _membership = result);
+                    }
+                  },
+                  child: const Text('Review subject membership change'),
+                );
               }
               final item = result.subjects[index - start];
               return Card(

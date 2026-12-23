@@ -26,6 +26,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -52,6 +53,21 @@ class SchoolHelpdesk {
     ResponseEntity<List<StaffHelpdeskCategory>> staffCategories(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @RequestParam(defaultValue="30") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
         return ok(service.staffCategories(SchoolDirectory.subject(jwt),school,limit,after));
+    }
+
+    @GetMapping(CATEGORIES+"/{category}")
+    ResponseEntity<StaffHelpdeskCategory> staffCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID category,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty()
+            ||request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null)
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        try {
+            return ok(service.staffCategory(SchoolDirectory.subject(jwt),school,category));
+        } catch(ResponseStatusException unavailable) {
+            if(unavailable.getStatusCode().equals(HttpStatus.FORBIDDEN)||unavailable.getStatusCode().equals(HttpStatus.NOT_FOUND))
+                return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+            throw unavailable;
+        }
     }
 
     @PostMapping(CATEGORIES)
@@ -260,11 +276,20 @@ class HelpdeskService {
         return new MemberHelpdeskCapability(enabled(school));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<StaffHelpdeskCategory> staffCategories(String actor,UUID school,int limit,UUID after) {
-        module(school);
-        schools.require(actor,school,CATEGORIES);
-        return page("select "+CATEGORY_FIELDS+CATEGORY,school,limit,after).query(StaffHelpdeskCategory.class).list();
+        beginCategory(actor,school);
+        var selected=page("select "+CATEGORY_FIELDS+CATEGORY,school,limit,after).query(StaffHelpdeskCategory.class).list();
+        categoryAuthority(actor,school);
+        return selected;
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    StaffHelpdeskCategory staffCategory(String actor,UUID school,UUID category) {
+        beginCategory(actor,school);
+        var selected=categoryRow(school,category,false);
+        categoryAuthority(actor,school);
+        return selected.orElseThrow(HelpdeskService::notFound);
     }
 
     @Transactional
@@ -289,21 +314,57 @@ class HelpdeskService {
         return item;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffHelpdeskCategory saveCategory(String actor,UUID school,UUID category,SaveHelpdeskCategory input) {
-        module(school);
-        schools.require(actor,school,CATEGORIES);
-        long revision=exact(db.sql("select revision"+CATEGORY+" and id=:id for update"),school,category)
-            .query(Long.class).optional().orElseThrow(HelpdeskService::notFound);
-        schools.require(actor,school,CATEGORIES);
-        if(revision!=input.expectedRevision()) throw conflict();
+        beginCategory(actor,school);
+        var selected=categoryRow(school,category,true);
+        categoryAuthority(actor,school);
+        var previous=selected.orElseThrow(HelpdeskService::notFound);
+        if(previous.revision()!=input.expectedRevision()) throw conflict();
+        String label=plain(input.label(),false);
         var item=exact(db.sql("""
             update helpdesk_category set enabled=:enabled,label=:label,revision=revision+1
             where school_id=:school and id=:id returning
-            """+CATEGORY_FIELDS),school,category).param("enabled",input.enabled()).param("label",plain(input.label(),false))
+            """+CATEGORY_FIELDS),school,category).param("enabled",input.enabled()).param("label",label)
             .query(StaffHelpdeskCategory.class).single();
+        categoryAuthority(actor,school);
         audit(actor,school,category,"helpdesk.category.updated");
-        return item;
+        categoryAuthority(actor,school);
+        var saved=categoryRow(school,category,false);
+        categoryAuthority(actor,school);
+        var expected=new StaffHelpdeskCategory(category,previous.code(),label,input.enabled(),previous.revision()+1);
+        if(!expected.equals(item)||saved.isEmpty()||!expected.equals(saved.get()))throw conflict();
+        return saved.get();
+    }
+
+    private Optional<StaffHelpdeskCategory> categoryRow(UUID school,UUID category,boolean lock) {
+        return exact(db.sql("select "+CATEGORY_FIELDS+CATEGORY+" and id=:id"+(lock?" for update":"")),school,category)
+            .query(StaffHelpdeskCategory.class).optional();
+    }
+
+    private void beginCategory(String actor,UUID school) {
+        schools.scope(school);
+        categoryAuthority(actor,school);
+        // Preserve the existing module -> category row order. Never acquire a new
+        // lock during final scope checks, including after an actual audit wait.
+        SchoolModuleService.lock(db,school,"helpdesk",true);
+        categoryAuthority(actor,school);
+    }
+
+    private void categoryAuthority(String actor,UUID school) {
+        boolean permitted=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog catalog on catalog.module_key='helpdesk'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=catalog.module_key
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and rp.permission='helpdesk.categories.manage' and coalesce(setting.enabled,catalog.default_enabled)
+            )
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw forbidden();
     }
 
     @Transactional

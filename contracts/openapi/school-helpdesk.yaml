@@ -128,6 +128,34 @@ paths:
     parameters:
     - $ref: '#/components/parameters/school'
     - $ref: '#/components/parameters/category'
+    get:
+      operationId: readKnownHelpdeskCategory
+      summary: Read one exact known category under current category configuration authority
+      description: >-
+        Requires current effective helpdesk.categories.manage and active helpdesk
+        module in the exact school. No query or request body. Returns current
+        category metadata only, including immutable code and current revision,
+        not ticket access or causal evidence of a prior save.
+      responses:
+        '200':
+          description: Authorized no-store result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffHelpdeskCategory'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     put:
       operationId: saveHelpdeskCategory
       summary: Update an exact category label or enabled flag; code remains immutable
