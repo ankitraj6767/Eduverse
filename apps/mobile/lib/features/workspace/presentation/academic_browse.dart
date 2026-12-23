@@ -43,6 +43,7 @@ class _SchoolTools extends StatelessWidget {
     required this.privateAcademicProgramsDraft,
     required this.privateAcademicProgramsPublication,
     required this.schoolModuleOverview,
+    required this.reviewedSchoolAccent,
     required this.schoolRoleCapabilities,
     required this.schoolRoleDefinitions,
     required this.workspaceQuickLinkConfiguration,
@@ -118,6 +119,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback privateAcademicProgramsPublication;
   final VoidCallback schoolModuleOverview;
+  final VoidCallback reviewedSchoolAccent;
   final VoidCallback schoolRoleCapabilities;
   final VoidCallback schoolRoleDefinitions;
   final VoidCallback workspaceQuickLinkConfiguration;
@@ -250,6 +252,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Read the default or saved setting for this school.',
           allowed: true,
           open: schoolModuleOverview,
+        ),
+      if (school.permissions.contains('schools.brand.configure'))
+        _tool(
+          icon: Icons.settings_outlined,
+          label: 'Review school accent settings',
+          description: 'Check the exact current color and review a color-only change.',
+          allowed: true,
+          open: reviewedSchoolAccent,
         ),
       if (school.canReadSchoolRoleCapabilities)
         _tool(

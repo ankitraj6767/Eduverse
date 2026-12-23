@@ -27,6 +27,7 @@ import 'learner_day_timetable_view.dart';
 import 'reviewed_class_staff_view.dart';
 
 part 'workspace_appearance_view.dart';
+part 'reviewed_school_accent_view.dart';
 part 'workspace_quick_links_view.dart';
 part 'workspace_quick_link_configuration_view.dart';
 part 'academic_browse.dart';
@@ -208,6 +209,7 @@ enum _WorkspaceArea {
   privateAcademicProgramsDraft,
   privateAcademicProgramsPublication,
   schoolModuleOverview,
+  reviewedSchoolAccent,
   schoolRoleCapabilities,
   schoolRoleDefinitions,
   workspaceQuickLinkConfiguration,
@@ -1013,6 +1015,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.reviewedSchoolAccent =>
+                  _ReviewedSchoolAccentView(
+                    key: ValueKey(('reviewed-school-accent', school, widget.runtime)),
+                    school: school,
+                    runtime: widget.runtime,
+                    onBack: () {
+                      if (identical(_school, school) &&
+                          _area == _WorkspaceArea.reviewedSchoolAccent) {
+                        setState(() => _area = null);
+                      }
+                    },
+                  ),
                 _WorkspaceArea.schoolRoleDefinitions =>
                   _SchoolRoleDefinitionsView(
                     key: ObjectKey(school),
@@ -1358,6 +1372,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(
                         () => _area = _WorkspaceArea.schoolModuleOverview,
                       );
+                    }
+                  },
+                  reviewedSchoolAccent: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.permissions.contains('schools.brand.configure') &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.reviewedSchoolAccent);
                     }
                   },
                   schoolRoleDefinitions: () {
