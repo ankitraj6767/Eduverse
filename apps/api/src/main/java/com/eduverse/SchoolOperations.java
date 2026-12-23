@@ -1,18 +1,22 @@
 package com.eduverse;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.LocalDate;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -28,7 +32,8 @@ class SchoolOperations {
     }
     @GetMapping("/overview")
     ResponseEntity<SchoolOperationsOverview> overview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
-        @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate day) {
+        @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate day,HttpServletResponse output) {
+        output.setHeader(HttpHeaders.CACHE_CONTROL,CacheControl.noStore().getHeaderValue());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .body(operations.overview(SchoolDirectory.subject(jwt),school,day));
     }
@@ -58,7 +63,7 @@ class SchoolOperationsService {
         var day=day(school);
         return new SchoolOperationsCapability(true,day.schoolToday(),day.schoolToday().minusDays(30),day.timezone());
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     SchoolOperationsOverview overview(String actor,UUID school,LocalDate requested) {
         scope(actor,school);
         var clock=day(school);
@@ -104,10 +109,42 @@ class SchoolOperationsService {
             join hostel_building b on b.school_id=r.school_id and b.id=r.building_id
             where d.school_id=:school and d.active and r.active and b.active
             """));
-        // A base-module lock may wait. Do not return assembled counts after
-        // the caller's independent overview entitlement has been removed.
-        schools.require(actor,school,"analytics.overview.read");
+        // A subsequent card query/lock may wait while an earlier card's
+        // authority is removed. Check the entire assembled projection against
+        // one fresh effective-permission snapshot; never substitute zero for
+        // an unauthorized card or disclose a partially stale observation.
+        var finalPermissions=effectivePermissions(actor,school);
+        if(!finalPermissions.contains("analytics.overview.read")
+            || (learners!=null&&!(finalPermissions.contains("students.read")&&finalPermissions.contains("academics.read")))
+            || (attendance!=null&&!(finalPermissions.contains("attendance.read")&&
+                hasAny(finalPermissions,"academics.read","academics.manage")))
+            || (admissions!=null&&!finalPermissions.contains("admissions.read"))
+            || (inventory!=null&&!hasAny(finalPermissions,"library.read","library.manage"))
+            || (circulation!=null&&!hasAny(finalPermissions,"library.loans.read","library.loans.manage"))
+            || (transport!=null&&!hasAny(finalPermissions,"transport.routes.read","transport.routes.manage"))
+            || (hostel!=null&&!finalPermissions.contains("hostel.inventory.read")))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return new SchoolOperationsOverview(today,earliest,date,clock.timezone(),learners,attendance,admissions,inventory,circulation,transport,hostel);
+    }
+    private Set<String> effectivePermissions(String actor,UUID school){
+        // Match SchoolService.hasPermission's current active school/membership,
+        // role grants and permission-prefix module availability in one statement.
+        // No new late lock, write, or entitlement.
+        return Set.copyOf(db.sql("""
+            select distinct rp.permission from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+              and not exists(
+                select 1 from school_module_catalog module
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            """).param("school",school).param("actor",actor).query(String.class).list());
+    }
+    private static boolean hasAny(Set<String> permissions,String... keys){
+        for(String key:keys) if(permissions.contains(key)) return true;
+        return false;
     }
     private OperationsDay day(UUID school) {
         return db.sql("""

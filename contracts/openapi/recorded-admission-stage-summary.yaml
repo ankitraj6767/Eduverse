@@ -1,0 +1,61 @@
+openapi: 3.1.0
+info:
+  title: Recorded private admission pipeline stage summary
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/admission-pipelines/{pipeline}/recorded-stage-summary:
+    get:
+      summary: Current recorded case counts for one existing exact configured pipeline
+      description: >
+        Requires current same-school effective admissions.read. Does not grant
+        pipeline configuration or intake, transition, decision or enrollment.
+        One statement observes exact current configured stages and recorded cases.
+        Only a known configured stage with no matching case rows is reported as
+        zero. Counts are current case records, not historical status, funnel,
+        conversion, movement velocity, applicant people, or learner enrollment.
+        ADMITTED is a recorded case outcome, not proof of enrollment. No case
+        identities, references, applicant names, documents, or history. Only
+        complete observations up to 10000 current cases and 24 configured stages
+        are supported. No query parameters, writes or audits.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: pipeline, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Complete current recorded counts, in configured stage order
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, pipelineId, recordedCaseCount, stages]
+                properties:
+                  schoolId: { type: string, format: uuid }
+                  pipelineId: { type: string, format: uuid }
+                  recordedCaseCount: { $ref: '#/components/schemas/Count' }
+                  stages:
+                    type: array
+                    minItems: 2
+                    maxItems: 24
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [stageKey, stageLabel, outcome, recordedCaseCount]
+                      properties:
+                        stageKey: { type: string, pattern: '^[a-z][a-z0-9-]{0,23}$' }
+                        stageLabel: { type: string, minLength: 1, maxLength: 100 }
+                        outcome: { type: string, enum: [OPEN, ADMITTED, REJECTED, WITHDRAWN] }
+                        recordedCaseCount: { $ref: '#/components/schemas/Count' }
+        '400': { description: Malformed request; no query parameters supported }
+        '401': { description: Authentication required }
+        '403': { description: Current effective admission read authority unavailable }
+        '404': { description: Exact pipeline unavailable }
+        '409': { description: Incomplete or inconsistent observation, or cap exceeded; no partial counts }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Count: { type: integer, minimum: 0, maximum: 10000 }

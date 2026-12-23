@@ -7,6 +7,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -33,6 +35,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(SchoolOperationsTest.SyntheticJwt.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
+@EnabledIfEnvironmentVariable(named="EDU_DB_URL",matches="jdbc:postgresql://(?:localhost|127\\.0\\.0\\.1):5432/eduverse_test")
+@EnabledIfEnvironmentVariable(named="EDU_DB_USER",matches="edu_app")
+@EnabledIfEnvironmentVariable(named="EDU_MIGRATION_USER",matches="edu_migrate")
 class SchoolOperationsTest {
     private static final UUID SCHOOL=id(1), OTHER=id(2), CLASS=id(3), YEAR=id(4), LEARNER=id(5), UNPLACED=id(6);
     private static final String ROOT="/api/v1/schools/"+SCHOOL+"/operations";
@@ -195,6 +200,72 @@ class SchoolOperationsTest {
         request(get(ROOT.replace(SCHOOL.toString(),OTHER.toString())+"/overview"),"full")
             .andExpect(status().isOk()).andExpect(jsonPath("$.learners.rostered").value(1))
             .andExpect(jsonPath("$.attendance.marked").value(1)).andExpect(jsonPath("$.attendance.absent").value(1));
+    }
+
+    @Test
+    void laterCardTableWaitRechecksEarlierAssembledGrantBeforeDisclosure() throws Exception {
+        // Independent synthetic school/actor avoids ordering or mutation of
+        // the long-standing overview fixture.
+        UUID school=UUID.randomUUID();
+        String root="/api/v1/schools/"+school+"/operations";
+        try(var c=db();var s=c.createStatement()){
+            s.execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values ('"
+                +school+"','operations-race-"+school.toString().substring(0,8)+"','Synthetic operations race','#164E63','UTC','en-IN',false)");
+            s.execute("insert into school_module_setting(school_id,module_key,enabled,revision) values ('"
+                +school+"','analytics',true,1),('"+school+"','hostel',true,1)");
+            actor(s,school,"race",List.of("library.read","hostel.inventory.read"));
+            s.execute("insert into library_book(school_id,id,title,state) values ('"
+                +school+"','"+UUID.randomUUID()+"','Synthetic private book','PUBLISHED')");
+        }
+        request(get(root+"/overview"),"race").andExpect(status().isOk())
+            .andExpect(jsonPath("$.libraryInventory.publishedTitles").value(1))
+            .andExpect(jsonPath("$.hostel.activeBeds").value(0));
+        try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            long pid;
+            try(var q=blocker.createStatement();var r=q.executeQuery("select pg_backend_pid()")){
+                assertThat(r.next()).isTrue();pid=r.getLong(1);
+            }
+            try(var q=blocker.createStatement()){
+                q.execute("lock table hostel_bed in access exclusive mode");
+            }
+            var pending=pool.submit(()->request(get(root+"/overview"),"race").andReturn().getResponse());
+            try{
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
+                while(true){
+                    try(var q=blocker.prepareStatement("""
+                        select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid and l.database=a.datid
+                        where l.locktype='relation' and l.relation='hostel_bed'::regclass and l.mode='AccessShareLock'
+                          and not l.granted and a.usename='edu_app' and a.wait_event_type='Lock'
+                          and ?=any(pg_blocking_pids(a.pid))
+                        """)){
+                        q.setLong(1,pid);
+                        try(var r=q.executeQuery()){
+                            assertThat(r.next()).isTrue();if(r.getLong(1)>0)break;
+                        }
+                    }
+                    if(System.nanoTime()>=deadline)throw new AssertionError("Expected later hostel card wait after library aggregate");
+                    Thread.sleep(20);
+                    try(var q=blocker.createStatement()){q.execute("select pg_stat_clear_snapshot()");}
+                }
+                // Base analytics and later hostel grant remain; only the
+                // already assembled earlier library card loses authority.
+                try(var owner=db();var q=owner.prepareStatement("""
+                    delete from role_permission rp using membership_role mr
+                    where rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                      and mr.school_id=? and mr.subject='ops-test-race' and rp.permission='library.read'
+                    """)){
+                    q.setObject(1,school);assertThat(q.executeUpdate()).isEqualTo(1);
+                }
+            }finally{blocker.rollback();}
+            var response=pending.get(30,TimeUnit.SECONDS);
+            assertThat(response.getStatus()).isEqualTo(403);
+            assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+            assertThat(response.getContentAsString()).doesNotContain("libraryInventory","publishedTitles","activeBeds","Synthetic");
+        }
+        var fresh=parse(request(get(root+"/overview"),"race").andExpect(status().isOk()));
+        assertThat(fresh.get("libraryInventory").isNull()).isTrue();
+        assertThat(fresh.path("hostel").path("activeBeds").longValue()).isZero();
     }
 
     private ResultActions request(MockHttpServletRequestBuilder method,String actor) throws Exception {
