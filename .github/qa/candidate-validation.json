@@ -1,19 +1,12 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "418d8fb321dafb5d8714f247a2ca4241abdc74b7",
-  "candidate": "ed1ec13c315d30b88459f87b796550f768cc2fef",
-  "tree": "ad15ed76e6a62e065a6a38e83d93a654a1ff6c8c",
+  "lane": "api",
+  "base": "dbb776801f66315c202a65656951fe56ad21381e",
+  "candidate": "66bb7512c8bff609a10fc77d216c6b211bb2130d",
+  "tree": "4782250f7590a33bfb1427e3923ec52adde0f8af",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_manual_subject_creation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_catalogue_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_helpdesk_category_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_subject_creation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_helpdesk_categories_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_helpdesk_category_test.dart",
-    "apps/mobile/test/reviewed_manual_subject_creation_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolStock.java",
+    "apps/api/src/test/java/com/eduverse/StockMovementCurrentAuthorityTest.java",
+    "contracts/openapi/school-stock.yaml"
   ]
 }
