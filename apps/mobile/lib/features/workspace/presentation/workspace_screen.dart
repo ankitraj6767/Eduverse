@@ -51,6 +51,8 @@ part 'school_module_overview_view.dart';
 part 'school_role_capabilities_view.dart';
 part 'school_role_definitions_view.dart';
 part 'assigned_timetable_view.dart';
+part 'managed_timetable_view.dart';
+part 'managed_timetable_placement_preview_view.dart';
 part 'own_teacher_day_timetable_view.dart';
 part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
@@ -139,6 +141,7 @@ part 'operational_checklists_view.dart';
 part 'operational_template_order_view.dart';
 part 'teacher_cover_view.dart';
 part 'academic_rollover_preview_view.dart';
+part 'selected_academic_rollover_preview_view.dart';
 part 'reviewed_learner_rollover_apply_view.dart';
 part 'curriculum_objectives_view.dart';
 part 'selected_curriculum_publication_summary_view.dart';
@@ -211,6 +214,7 @@ enum _WorkspaceArea {
   privateAcademicProgramsDraft,
   privateHomepagePreview,
   privateAcademicProgramsPublication,
+  managedTimetable,
   schoolModuleOverview,
   reviewedSchoolAccent,
   schoolRoleCapabilities,
@@ -1024,6 +1028,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                 _WorkspaceArea.privateAcademicProgramsPublication =>
                   _PrivateProgramsPublisherView(key: ObjectKey(school), school: school, runtime: widget.runtime),
+                _WorkspaceArea.managedTimetable =>
+                  _ManagedTimetableView(
+                    key: ValueKey(('managed-timetable', school, widget.runtime)),
+                    school: school,
+                    runtime: widget.runtime,
+                    onBack: () {
+                      if (identical(_school, school) &&
+                          _area == _WorkspaceArea.managedTimetable) {
+                        setState(() => _area = null);
+                      }
+                    },
+                  ),
                 _WorkspaceArea.schoolModuleOverview =>
                   _SchoolModuleOverviewView(
                     key: ObjectKey(school),
@@ -1387,6 +1403,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   privateAcademicProgramsPublication: () => setState(
                     () => _area = _WorkspaceArea.privateAcademicProgramsPublication,
                   ),
+                  managedTimetable: () {
+                    if (identical(_school, school) &&
+                        _area == null &&
+                        !_showInvite &&
+                        school.canReadManagedTimetable &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.managedTimetable);
+                    }
+                  },
                   schoolModuleOverview: () {
                     if (identical(_school, school) &&
                         _area == null &&

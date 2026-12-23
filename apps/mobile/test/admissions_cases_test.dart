@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart' show Scrollable, Offset;
-import 'package:material_ui/material_ui.dart' show TextField;
+import 'package:material_ui/material_ui.dart' show ListTile, TextField;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'workspace_directory_test.dart'
@@ -388,8 +388,14 @@ void main() {
   Future<void> openCases(WidgetTester tester, DirectoryAdapter adapter) async {
     await openSchool(tester, adapter);
     final button = find.text('Admissions cases');
-    await tester.scrollUntilVisible(button, 140);
-    await tester.tap(button);
+    await tester.scrollUntilVisible(button, 140,
+      scrollable: find.byType(Scrollable).first);
+    final tile = find.ancestor(of: button, matching: find.byType(ListTile));
+    expect(tile, findsOneWidget);
+    await Scrollable.ensureVisible(tester.element(tile), alignment: 0.5);
+    await tester.pumpAndSettle();
+    expect(tile.hitTestable(), findsOneWidget);
+    await tester.tap(tile.hitTestable());
     await tester.pumpAndSettle();
   }
 

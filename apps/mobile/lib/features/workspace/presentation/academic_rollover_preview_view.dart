@@ -29,6 +29,24 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   ReviewedLearnerRollover? _reviewedLearner;
   RolloverSelection? _singleReadyReview;
   RolloverSelection? _applyReadySelection;
+  RolloverSelection? _selectedCohort;
+
+  @override
+  void didUpdateWidget(covariant _AcademicRolloverView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedCohort != null && (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.knownSource, widget.knownSource) ||
+        !identical(oldWidget.knownPlacement, widget.knownPlacement) ||
+        !widget.school.canPreviewAcademicRollover)) {
+      _selectedCohort = null;
+      _selection = null;
+      _sourceYear = null;
+      _sourceClass = widget.knownSource;
+      _targetYear = null;
+      _targetClass = null;
+    }
+  }
 
   @override
   void initState() {
@@ -37,7 +55,9 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
   }
 
   bool _back() {
-    if (_applyReadySelection != null) {
+    if (_selectedCohort != null) {
+      setState(() => _selectedCohort = null);
+    } else if (_applyReadySelection != null) {
       setState(() => _applyReadySelection = null);
     } else if (_singleReadyReview != null) {
       setState(() => _singleReadyReview = null);
@@ -68,10 +88,17 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
     _reviewedLearner = null;
     _singleReadyReview = null;
     _applyReadySelection = null;
+    _selectedCohort = null;
   });
 
   @override
   Widget build(BuildContext context) {
+    if (_selectedCohort case final selected?) {
+      return _SelectedAcademicRolloverPreviewView(
+        school: widget.school, runtime: widget.runtime, selection: selected,
+        onBack: _back,
+      );
+    }
     if (_applyReadySelection case final selected?) {
       return _ReviewedLearnerRolloverApplyView(
         school: widget.school, runtime: widget.runtime,
@@ -94,7 +121,8 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
       final source = _sourceClass!;
       final selection = RolloverSelection.review(source, target);
       return _List(
-        count: widget.knownPlacement == null ? 5 :
+        count: widget.knownPlacement == null ?
+            (widget.school.canPreviewAcademicRollover ? 6 : 5) :
             widget.school.canApplyReviewedLearnerRollover ? 7 : 6,
         item: (context, index) => switch (index) {
           0 => _Heading('Review preview selection', widget.school.displayName),
@@ -115,6 +143,18 @@ class _AcademicRolloverViewState extends State<_AcademicRolloverView> {
                   ? 'Run cohort preview'
                   : 'Review this rollover context',
             ),
+          ),
+          5 when widget.knownPlacement == null => OutlinedButton(
+            onPressed: selection == null ? null : () {
+              final session = widget.runtime.session;
+              if (mounted && widget.knownPlacement == null &&
+                  widget.school.canPreviewAcademicRollover &&
+                  identical(_sourceClass, source) && identical(_targetClass, target) &&
+                  session.phase == SessionPhase.signedIn && !session.protectedReadsSuspended) {
+                setState(() => _selectedCohort = selection);
+              }
+            },
+            child: const Text('Review selected known learner reasons'),
           ),
           5 => OutlinedButton(
             onPressed: selection == null

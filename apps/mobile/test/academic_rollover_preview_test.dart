@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, Size;
+    show AppLifecycleState, FilledButton, Scrollable, Size;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'class_roster_test.dart' show studentAt;
@@ -461,6 +461,86 @@ void main() {
     },
   );
 
+  testWidgets('selected rollover route loads only explicit first page and observes selected reasons, then clears on relock', (tester) async {
+    final rosterPath='${_classes(1)}/${_id(11)}/students',selectedPath='$_preview/selected';
+    Map<String,Object?> learner(int n)=>{'id':_id(30+n),
+      'studentNumber':'S-$n','displayName':'Synthetic rollover learner $n'};
+    final adapter=_PrivateRolloverAdapter((r){
+      if(r.path==rosterPath){
+        expect(r.method,'GET');expect(r.queryParameters,{'limit':50});
+        return (200,[learner(1),learner(2),learner(3)]);
+      }
+      if(r.path==selectedPath){
+        expect(r.method,'POST');expect(r.queryParameters,isEmpty);
+        expect(r.data,{'targetYearId':_id(2),'targetClassId':_id(12),'studentIds':[_id(31),_id(33)]});
+        return (200,{'schoolId':schoolId,'sourceYearId':_id(1),'sourceClassId':_id(11),
+          'targetYearId':_id(2),'targetClassId':_id(12),'schoolDay':'2027-05-31',
+          'policy':'manual-next-year-v1','targetIsNextYear':true,
+          'rows':[{'studentId':_id(31),'reason':'READY_NEW_PLACEMENT'},
+            {'studentId':_id(33),'reason':'OTHER_PROMOTION'}],
+          'counts':{'total':2,'readyNewPlacement':1,'readyExistingTargetPlacement':0,
+            'alreadyPromoted':0,'otherPromotion':1,'targetClassConflict':0,'targetNotNextYear':0}});
+      }
+      return _standard(r);
+    });
+    List<RequestOptions> requests(String path)=>adapter.requests.where((r)=>r.path==path).toList();
+    await open(tester,adapter);
+    await choose(tester);
+    expect(requests(rosterPath),isEmpty);expect(requests(selectedPath),isEmpty);
+    await tap(tester,'Review selected known learner reasons');
+    expect(find.text('Selected learner rollover reason preview'),findsOneWidget);
+    expect(requests(rosterPath),isEmpty);expect(requests(selectedPath),isEmpty);
+    Future<void> perform(String label,Finder ready) async {
+      final button=find.text(label);
+      await tester.scrollUntilVisible(button,125,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+      expect(button.hitTestable(),findsOneWidget);
+      await tester.runAsync(()async{await tester.tap(button.hitTestable());});
+      for(var attempt=0;attempt<100;attempt++){
+        await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+        await tester.pump();
+        if(ready.evaluate().isNotEmpty)break;
+      }
+      expect(ready,findsOneWidget);
+    }
+    await perform('Load first authorized roster page',find.text('Selected learners: 0 of at most 50'));
+    expect(requests(rosterPath),hasLength(1));expect(requests(selectedPath),isEmpty);
+    final check=find.widgetWithText(FilledButton,'Check exact selected recorded reasons');
+    await tester.scrollUntilVisible(check,125,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(check).onPressed,isNull);
+    await tester.scrollUntilVisible(find.text('Synthetic rollover learner 1'),-125,
+      scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    await tap(tester,'Synthetic rollover learner 1');
+    await tap(tester,'Synthetic rollover learner 3');
+    expect(requests(selectedPath),isEmpty);
+    await tester.scrollUntilVisible(check,125,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(check).onPressed,isNotNull);
+    await perform('Check exact selected recorded reasons',
+      find.text('Change selected learners'));
+    expect(requests(selectedPath),hasLength(1));
+    expect(requests(rosterPath),hasLength(3));
+    expect(requests(_preview),isEmpty);
+    final reason=find.text(RecordedLearnerRolloverReason.otherPromotion.label);
+    await tester.scrollUntilVisible(reason,-120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(reason,findsOneWidget);
+    expect(find.text('Synthetic rollover learner 2 · S-2'),findsNothing);
+    expect(find.text(_id(31)),findsNothing);
+    expect(find.text('Review exact single-learner apply'),findsNothing);
+    expect(adapter.requests.where((r)=>r.method!='GET'),hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Workspace hidden'),findsOneWidget);
+    expect(reason,findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Oak Grove'),findsOneWidget);
+    expect(requests(selectedPath),hasLength(1));
+  });
+
   testWidgets('a known placement opens one deliberate exact rollover read', (
     tester,
   ) async {
@@ -539,6 +619,7 @@ void main() {
     expect(find.text('Choose source academic year'), findsNothing);
     await tap(tester, _labels.$2);
     await tap(tester, 'Grade Eight · Section B');
+    expect(find.text('Review selected known learner reasons'),findsNothing);
     wrongTarget = true;
     await tap(tester, 'Review this rollover context');
     expect(find.text(check), findsNothing);

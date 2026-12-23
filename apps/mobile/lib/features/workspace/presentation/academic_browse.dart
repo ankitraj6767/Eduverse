@@ -43,6 +43,7 @@ class _SchoolTools extends StatelessWidget {
     required this.privateAcademicProgramsDraft,
     required this.privateHomepagePreview,
     required this.privateAcademicProgramsPublication,
+    required this.managedTimetable,
     required this.schoolModuleOverview,
     required this.reviewedSchoolAccent,
     required this.schoolRoleCapabilities,
@@ -120,6 +121,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback privateAcademicProgramsDraft;
   final VoidCallback privateHomepagePreview;
   final VoidCallback privateAcademicProgramsPublication;
+  final VoidCallback managedTimetable;
   final VoidCallback schoolModuleOverview;
   final VoidCallback reviewedSchoolAccent;
   final VoidCallback schoolRoleCapabilities;
@@ -175,6 +177,14 @@ class _SchoolTools extends StatelessWidget {
         allowed: school.canReadAcademics,
         open: academics,
       ),
+      if (school.canReadManagedTimetable)
+        _tool(
+          icon: Icons.calendar_month_outlined,
+          label: 'Read school timetable',
+          description: 'Choose a year, class and term to inspect stored weekly periods.',
+          allowed: true,
+          open: managedTimetable,
+        ),
       _tool(
         icon: Icons.badge_outlined,
         label: 'My classes',
