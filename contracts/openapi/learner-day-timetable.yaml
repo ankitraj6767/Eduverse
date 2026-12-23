@@ -42,6 +42,45 @@ paths:
           description: Empty-body unavailable response for unproven, ambiguous, changed or oversized scope.
           headers:
             Cache-Control: {schema: {type: string, const: no-store}}
+  /api/v1/schools/{school}/my-timetable/day/today:
+    get:
+      summary: Explicitly read recorded regular periods for the current school-local date
+      description: >
+        This separate deliberate Today request uses the selected active school's
+        current database clock and time zone, not a caller/device date or a default
+        on the explicit-date route. Requires the same exact unrevoked own learner
+        link, active membership, one covering recorded placement and one covering
+        term. Staff and guardians are not authorized by their other relationships
+        or grants. The minimal existing projection returns the server-selected civil
+        date in on. A current school date, time zone, link generation or exact
+        placement/term change while reading returns unavailable, never yesterday's
+        data or a false empty day. The separately default-off prospective withdrawal
+        guard, if approved and enabled, applies to Today as a current date under the
+        existing cutover lock; no historical fallback. Recorded recurring periods
+        only, not a published or complete daily schedule, substitutions, closure,
+        attendance, enrollment status or teaching delivery.
+      security:
+        - bearer: []
+      parameters:
+        - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: The same complete private minimal projection for the server's exact today.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordedLearnerDay'}
+        '400':
+          description: Any query parameter is invalid; the caller must not specify a date here.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+        '401': {description: No valid authentication.}
+        '404':
+          description: Empty-body unavailable response for unproven, ambiguous, changed, excluded or oversized exact today scope.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}

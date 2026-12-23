@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class WithdrawalLearnerDayTimetableGuardTest {
     private static final UUID A=id(1),B=id(2),RACE_LINK=id(3),RACE_MEMBER=id(4),RACE_ZONE=id(5),YEAR=id(6),NEXT_YEAR=id(7),
-        CLASS=id(8),NEXT_CLASS=id(9),TERM=id(10),SUBJECT=id(11),SHADOW=id(12),EXIT=id(13),PLACEMENT_EXIT=id(14),SIBLING=id(15),BAD=id(16);
+        CLASS=id(8),NEXT_CLASS=id(9),TERM=id(10),SUBJECT=id(11),SHADOW=id(12),EXIT=id(13),PLACEMENT_EXIT=id(14),SIBLING=id(15),BAD=id(16),
+        RACE_TODAY=id(17);
     private static final String GUARDIAN="synthetic-withdrawal-timetable-guardian",STAFF="synthetic-withdrawal-timetable-staff";
     private static final String TABLES="school_withdrawal_intent,school_withdrawal_intent_revision,school_withdrawal_approval_evidence";
     @TestConfiguration(proxyBeanMethods=false)
@@ -54,13 +55,17 @@ class WithdrawalLearnerDayTimetableGuardTest {
             assertThat(original.classId()).isEqualTo(CLASS);
             assertThat(original.regularPeriods()).hasSize(1);
             var past=available(endpoint,actor(EXIT),A,today.minusDays(2));
+            assertThat(availableToday(endpoint,actor(EXIT),A)).isEqualTo(available(endpoint,actor(EXIT),A,today));
             flags(service,true,false);
             assertThat(available(endpoint,actor(EXIT),A,today.minusDays(2))).isEqualTo(past);
             unavailable(endpoint,actor(EXIT),A,today);
+            unavailableToday(endpoint,actor(EXIT),A);
+            unavailableToday(endpoint,actor(SIBLING),A);
             flags(service,true,true);
             // Incomplete guard denies only prospective data, not historical
             // patterns whose selected day is still before current school day.
             unavailable(endpoint,actor(SIBLING),A,today.plusDays(1));
+            unavailableToday(endpoint,actor(SIBLING),A);
             assertThat(available(endpoint,actor(EXIT),A,today.minusDays(2))).isEqualTo(past);
             role(owner,false);
             execute(owner,"grant select on "+TABLES+" to edu_app");
@@ -74,6 +79,11 @@ class WithdrawalLearnerDayTimetableGuardTest {
             unavailable(endpoint,actor(PLACEMENT_EXIT),A,today.plusDays(2));
             assertThat(available(endpoint,actor(PLACEMENT_EXIT),A,today.plusDays(17)).classId()).isEqualTo(NEXT_CLASS);
             assertThat(available(endpoint,actor(SIBLING),A,today).regularPeriods()).hasSize(1);
+            unavailableToday(endpoint,actor(EXIT),A);
+            assertThat(availableToday(endpoint,actor(PLACEMENT_EXIT),A)).isEqualTo(available(endpoint,actor(PLACEMENT_EXIT),A,today));
+            assertThat(availableToday(endpoint,actor(SIBLING),A)).isEqualTo(available(endpoint,actor(SIBLING),A,today));
+            assertThat(availableToday(endpoint,actor(EXIT),B)).isEqualTo(available(endpoint,actor(EXIT),B,today));
+            unavailableToday(endpoint,GUARDIAN,A);unavailableToday(endpoint,STAFF,A);
             assertThat(available(endpoint,actor(EXIT),B,today.plusDays(1))).isEqualTo(
                 new RecordedLearnerDay(B,original.on(),original.yearId(),original.classId(),original.termId(),original.regularPeriods()));
             unavailable(endpoint,actor(BAD),A,today.plusDays(1));
@@ -85,6 +95,7 @@ class WithdrawalLearnerDayTimetableGuardTest {
             execute(owner,"insert into academic_term(school_id,year_id,id,label,starts_on,ends_on) values (?,?,?,'Shadow',?,?)",
                 A,YEAR,SHADOW,today,today.plusDays(1));
             role(owner,true);unavailable(endpoint,actor(SIBLING),A,today);
+            unavailableToday(endpoint,actor(SIBLING),A);
             assertThat(available(endpoint,actor(SIBLING),A,today.minusDays(2)).regularPeriods()).hasSize(1);
             role(owner,false);
             assertThat(count(owner,"select count(*) from audit_event where school_id=?",A)).isZero();
@@ -92,7 +103,7 @@ class WithdrawalLearnerDayTimetableGuardTest {
     }
 
     @Test void realCutoverBeforePeriodWaitAndLateLinkMembershipOrZoneChangeReturnGenericUnavailable()throws Exception{
-        for(UUID school:List.of(RACE_LINK,RACE_MEMBER,RACE_ZONE)){
+        for(UUID school:List.of(RACE_LINK,RACE_MEMBER,RACE_ZONE,RACE_TODAY)){
             try(var setup=owner()){
                 setup.setAutoCommit(false);seed(setup,school,LocalDate.now(ZoneOffset.UTC));setup.commit();
             }
@@ -111,7 +122,8 @@ class WithdrawalLearnerDayTimetableGuardTest {
                                     var db=JdbcClient.create(ds);var service=new LearnerDayTimetableService(db,new SchoolService(db));
                                     flags(service,true,true);
                                     var date=db.sql("select (clock_timestamp() at time zone 'UTC')::date").query(LocalDate.class).single().plusDays(1);
-                                    return selected(new LearnerDayTimetable(service),actor(SIBLING),school,date);
+                                    return school.equals(RACE_TODAY)?selectedToday(new LearnerDayTimetable(service),actor(SIBLING),school):
+                                        selected(new LearnerDayTimetable(service),actor(SIBLING),school,date);
                                 }finally{status.setRollbackOnly();}
                             });
                         }
@@ -152,6 +164,20 @@ class WithdrawalLearnerDayTimetableGuardTest {
     private static org.springframework.http.ResponseEntity<RecordedLearnerDay> selected(LearnerDayTimetable endpoint,String actor,UUID school,LocalDate date){
         var request=new MockHttpServletRequest();request.setParameter("on",date.toString());
         return endpoint.read(Jwt.withTokenValue("synthetic").header("alg","none").subject(actor).build(),school,request);
+    }
+    private static org.springframework.http.ResponseEntity<RecordedLearnerDay> selectedToday(LearnerDayTimetable endpoint,String actor,UUID school){
+        var request=new MockHttpServletRequest();
+        return endpoint.today(Jwt.withTokenValue("synthetic").header("alg","none").subject(actor).build(),school,request);
+    }
+    private static RecordedLearnerDay availableToday(LearnerDayTimetable endpoint,String actor,UUID school){
+        var result=selectedToday(endpoint,actor,school);
+        assertThat(result.getStatusCode().value()).isEqualTo(200);assertThat(result.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(result.getBody()).isNotNull();return result.getBody();
+    }
+    private static void unavailableToday(LearnerDayTimetable endpoint,String actor,UUID school){
+        var result=selectedToday(endpoint,actor,school);
+        assertThat(result.getStatusCode().value()).isEqualTo(404);assertThat(result.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(result.getBody()).isNull();
     }
     private static RecordedLearnerDay available(LearnerDayTimetable endpoint,String actor,UUID school,LocalDate date){
         var result=selected(endpoint,actor,school,date);

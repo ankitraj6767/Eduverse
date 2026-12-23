@@ -1,5 +1,6 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.LocalDate;
@@ -37,6 +38,7 @@ class LearnerDayTimetableTest {
     private static final String MONDAY="2028-02-28", LEAP="2028-02-29", NEXT_MONDAY="2028-03-06";
 
     @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
 
     @Test
     void onlyExactOwnPlacementTermAndWeekdayWithCanonicalDateAndNeutralGaps() throws Exception {
@@ -134,6 +136,151 @@ class LearnerDayTimetableTest {
         unavailable(school,MONDAY,OWN);
         selected(school,MONDAY,PEER).andExpect(status().isOk());
         assertThat(audits(school)).isEqualTo(before);
+    }
+
+
+    @Test
+    void serverTodayUsesEachExactOwnSchoolClockWithoutDefaultOrFamilyAccess()throws Exception{
+        var east=seedToday(OWN,"Pacific/Kiritimati",false,false);
+        var west=seedToday(OWN,"Etc/GMT+12",false,false);
+        var foreign=seedToday(FOREIGN,"Pacific/Kiritimati",false,false);
+        var empty=seedToday(OWN,"UTC",true,false);
+        var gap=seedToday(OWN,"UTC",false,true);
+        long before=audits(east)+audits(west)+audits(foreign)+audits(empty)+audits(gap);
+        mvc.perform(get(todayPath(east))).andExpect(status().isUnauthorized());
+        var eastDay=verifiedToday(east);
+        var westDay=verifiedToday(west);
+        assertThat(eastDay).isAfter(westDay);
+        for(UUID school:java.util.List.of(east,west)){
+            today(school,PEER).andExpect(status().isOk())
+                .andExpect(jsonPath("$.classId").value(PEER_CLASS.toString()))
+                .andExpect(jsonPath("$.regularPeriods[0].subjectCode").value("TODAY"));
+            for(String actor:new String[]{GUARDIAN,BROAD,UNPLACED,FOREIGN})unavailableToday(school,actor);
+            mvc.perform(get(todayPath(school)).queryParam("on",MONDAY).with(jwt().jwt(j->j.subject(OWN))))
+                .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control","no-store"));
+            mvc.perform(get(todayPath(school)).queryParam("classId",PEER_CLASS.toString()).with(jwt().jwt(j->j.subject(OWN))))
+                .andExpect(status().isBadRequest()).andExpect(header().string("Cache-Control","no-store"));
+            mvc.perform(get(path(school)).with(jwt().jwt(j->j.subject(OWN)))).andExpect(status().isBadRequest());
+        }
+        unavailableToday(foreign,OWN);
+        unavailableToday(gap,OWN);
+        today(empty,OWN).andExpect(status().isOk()).andExpect(jsonPath("$.regularPeriods").isEmpty());
+        // A second overlapping term is not a valid empty or arbitrary Today.
+        try(var c=db()){
+            term(c,east,YEAR,SHADOW_TERM,"Shadow",eastDay.minusDays(1).toString(),eastDay.plusDays(1).toString());
+        }
+        unavailableToday(east,OWN);
+        assertThat(audits(east)+audits(west)+audits(foreign)+audits(empty)+audits(gap)).isEqualTo(before);
+    }
+
+    @Test
+    void serverTodayRejectsChangedZoneDayOrOwnLinkAfterActualPeriodWait()throws Exception{
+        for(String change:java.util.List.of("zone","link","member")){
+            var school=seedToday(OWN,"Pacific/Kiritimati",false,false);
+            var beforeDay=schoolToday(school);
+            long before=audits(school);
+            var worker=Executors.newSingleThreadExecutor();
+            try(var holder=db();var observer=db()){
+                holder.setAutoCommit(false);
+                int blocker;
+                try(var statement=holder.createStatement();var ids=statement.executeQuery("select pg_backend_pid()")){
+                    assertThat(ids.next()).isTrue();blocker=ids.getInt(1);
+                }
+                try(var statement=holder.createStatement()){
+                    statement.execute("lock table class_timetable_period in access exclusive mode");
+                }
+                var pending=worker.submit(()->today(school,OWN).andReturn().getResponse());
+                try{
+                    waitForPeriods(observer,blocker,pending);
+                    if(change.equals("zone"))insert(holder,"update school set timezone='Etc/GMT+12' where id=?",school);
+                    else if(change.equals("link"))insert(holder,
+                        "update student_account set revoked_at=clock_timestamp() where school_id=? and subject=?",school,OWN);
+                    else insert(holder,"update school_membership set active=false where school_id=? and subject=?",school,OWN);
+                    holder.commit();
+                }finally{holder.rollback();}
+                var response=pending.get(10,TimeUnit.SECONDS);
+                assertThat(response.getStatus()).isEqualTo(404);
+                assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+                assertThat(response.getContentAsString()).isEmpty();
+                if(change.equals("zone")){
+                    assertThat(schoolToday(school)).isBefore(beforeDay);
+                    verifiedToday(school); // A fresh deliberate check resolves the new school day.
+                }else unavailableToday(school,OWN);
+                today(school,PEER).andExpect(status().isOk());
+                assertThat(audits(school)).isEqualTo(before);
+            }finally{worker.shutdownNow();}
+        }
+    }
+
+    private LocalDate verifiedToday(UUID school)throws Exception{
+        LocalDate before=schoolToday(school);
+        var response=today(school,OWN).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.schoolId").value(school.toString()))
+            .andExpect(jsonPath("$.yearId").value(YEAR.toString())).andExpect(jsonPath("$.classId").value(CLASS.toString()))
+            .andExpect(jsonPath("$.termId").value(TERM.toString())).andExpect(jsonPath("$.regularPeriods.length()").value(1))
+            .andExpect(jsonPath("$.regularPeriods[0].room").doesNotExist())
+            .andExpect(jsonPath("$.regularPeriods[0].teacherSubject").doesNotExist())
+            .andExpect(jsonPath("$.studentId").doesNotExist()).andReturn().getResponse();
+        var body=json.readTree(response.getContentAsString());
+        var day=LocalDate.parse(body.path("on").asText());
+        assertThat(day).isBetween(before,schoolToday(school));
+        assertThat(body.path("regularPeriods").get(0).path("id").asText()).isEqualTo(id(100+day.getDayOfWeek().getValue()).toString());
+        var explicit=selected(school,day.toString(),OWN).andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(json.readTree(explicit.getContentAsString())).isEqualTo(body);
+        assertThat(response.getContentAsString()).doesNotContain("Private room",PEER,GUARDIAN);
+        return day;
+    }
+
+    private ResultActions today(UUID school,String actor)throws Exception{
+        return mvc.perform(get(todayPath(school)).with(jwt().jwt(j->j.subject(actor))));
+    }
+    private void unavailableToday(UUID school,String actor)throws Exception{
+        today(school,actor).andExpect(status().isNotFound())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(content().string(""));
+    }
+    private static String todayPath(UUID school){return path(school)+"/today";}
+    private static LocalDate schoolToday(UUID school)throws Exception{
+        try(var c=db()){return schoolToday(c,school);}
+    }
+    private static LocalDate schoolToday(Connection c,UUID school)throws Exception{
+        try(var p=c.prepareStatement("select (clock_timestamp() at time zone timezone)::date from school where id=?")){
+            p.setObject(1,school);
+            try(var rows=p.executeQuery()){assertThat(rows.next()).isTrue();return rows.getObject(1,LocalDate.class);}
+        }
+    }
+
+    private static UUID seedToday(String actor,String zone,boolean empty,boolean termGap)throws Exception{
+        var school=UUID.randomUUID();
+        try(var c=db()){
+            insert(c,"""
+                insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
+                values(?,?,'Synthetic server today','#164E63',?,'en-IN',false)
+                """,school,"learner-today-"+school,zone);
+            var day=schoolToday(c,school);
+            year(c,school,YEAR,"Main",day.minusDays(40).toString(),day.plusDays(40).toString());
+            group(c,school,YEAR,CLASS,"A");group(c,school,YEAR,PEER_CLASS,"B");
+            term(c,school,YEAR,TERM,"Current",(termGap?day.plusDays(3):day.minusDays(20)).toString(),day.plusDays(20).toString());
+            insert(c,"insert into academic_subject(school_id,year_id,id,code,label) values(?,?,?,'TODAY','Synthetic subject')",
+                school,YEAR,SUBJECT);
+            for(String name:new String[]{actor,PEER,GUARDIAN,BROAD,UNPLACED})
+                insert(c,"insert into school_membership(school_id,subject) values (?,?)",school,name);
+            for(var learner:new UUID[]{OWN_STUDENT,PEER_STUDENT,UNPLACED_STUDENT})
+                insert(c,"insert into student(school_id,id,student_number,display_name) values (?,?,?,'Synthetic learner')",
+                    school,learner,learner.toString());
+            link(c,school,OWN_STUDENT,actor);link(c,school,PEER_STUDENT,PEER);link(c,school,UNPLACED_STUDENT,UNPLACED);
+            insert(c,"insert into student_placement(school_id,year_id,student_id,class_id) values (?,?,?,?),(?,?,?,?)",
+                school,YEAR,OWN_STUDENT,CLASS,school,YEAR,PEER_STUDENT,PEER_CLASS);
+            insert(c,"insert into guardian_relationship(school_id,student_id,subject) values (?,?,?),(?,?,?)",
+                school,OWN_STUDENT,GUARDIAN,school,PEER_STUDENT,actor);
+            insert(c,"insert into school_role(school_id,id,label) values(?,?,'Synthetic academics reader')",school,ROLE);
+            insert(c,"insert into membership_role(school_id,subject,role_id) values(?,?,?)",school,BROAD,ROLE);
+            insert(c,"insert into role_permission(school_id,role_id,permission) values(?,?,'academics.read')",school,ROLE);
+            for(int weekday=1;weekday<=7;weekday++){
+                if(!empty)period(c,school,CLASS,TERM,id(100+weekday),weekday);
+                period(c,school,PEER_CLASS,TERM,id(200+weekday),weekday);
+            }
+        }
+        return school;
     }
 
     private static void waitForPeriods(Connection observer,int blocker,Future<?> request) throws Exception {

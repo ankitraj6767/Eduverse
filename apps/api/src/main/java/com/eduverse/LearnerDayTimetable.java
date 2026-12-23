@@ -52,6 +52,18 @@ class LearnerDayTimetable {
             .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
     }
 
+    /** A deliberate server-clock selection; the explicit-date route has no default. */
+    @GetMapping(path="/today",produces=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<RecordedLearnerDay> today(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty()) return badDate();
+        var actor=SchoolDirectory.subject(jwt);
+        var result=service.withdrawalGuardEnabled()?service.readTodayGuarded(actor,school):service.readToday(actor,school);
+        return result
+            .map(value->ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value))
+            .orElseGet(()->ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build());
+    }
+
     private static ResponseEntity<RecordedLearnerDay> badDate() {
         return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
     }
@@ -110,6 +122,20 @@ class LearnerDayTimetableService {
         var initial=ownScope(actor,school,day);
         if(initial.isEmpty()) return Optional.empty();
         return readPeriods(actor,school,day,initial);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    Optional<RecordedLearnerDay> readToday(String actor,UUID school) {
+        schools.scope(school);
+        var initial=todayScope(actor,school);
+        if(initial.isEmpty())return Optional.empty();
+        var basis=initial.get();
+        var result=readPeriods(actor,school,basis.schoolToday(),Optional.of(basis.scope()));
+        if(result.isEmpty())return Optional.empty();
+        // Unlike an explicit civil date, Today must not become yesterday if
+        // the period statement waited across midnight or a school zone change.
+        var fresh=todayScope(actor,school);
+        return fresh.isPresent()&&basis.sameBasis(fresh.get())?result:Optional.empty();
     }
 
     private Optional<RecordedLearnerDay> readPeriods(String actor,UUID school,LocalDate day,Optional<DayScope> initial){
@@ -189,6 +215,35 @@ class LearnerDayTimetableService {
         return result;
     }
 
+    // Today is always current/prospective for the selected exact school.
+    // Never let a midnight transition take the historical-only guard branch.
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    Optional<RecordedLearnerDay> readTodayGuarded(String actor,UUID school){
+        try{
+            schools.scope(school);
+            var initial=todayScope(actor,school);
+            if(initial.isEmpty())return Optional.empty();
+            EnrollmentCutoverLock.prospectiveWriter(db,school);
+            var fresh=todayScope(actor,school);
+            if(fresh.isEmpty()||!initial.get().sameBasis(fresh.get()))return Optional.empty();
+            var selected=fresh.get();
+            var day=selected.schoolToday();
+            var window=withdrawalWindow(school,selected);
+            if(window.isEmpty()||!futureDateAvailable(window.get(),day))return Optional.empty();
+            var result=readPeriods(actor,school,day,Optional.of(selected.scope()));
+            if(result.isEmpty())return Optional.empty();
+            var finalScope=todayScope(actor,school);
+            if(finalScope.isEmpty()||!selected.sameBasis(finalScope.get()))return Optional.empty();
+            var finalWindow=withdrawalWindow(school,finalScope.get());
+            if(finalWindow.isEmpty()||!window.equals(finalWindow)||!futureDateAvailable(finalWindow.get(),day))
+                return Optional.empty();
+            // Require current school-local date/link again after the separate
+            // prospective evidence read. Do not return a past pattern.
+            var observed=todayScope(actor,school);
+            return observed.isPresent()&&selected.sameBasis(observed.get())?result:Optional.empty();
+        }catch(DataAccessException unavailable){return Optional.empty();}
+    }
+
     private record GuardedDayScope(DayScope scope,OffsetDateTime linkedAt,LocalDate schoolToday,String timezone,OffsetDateTime observedAt){
         boolean sameLinkAndScope(GuardedDayScope other){
             return scope.equals(other.scope)&&linkedAt.equals(other.linkedAt);
@@ -209,6 +264,43 @@ class LearnerDayTimetableService {
             join school s on s.id=a.school_id and s.active
             cross join wall
             """,actor,school,day).query((row,n)->new GuardedDayScope(
+                new DayScope(row.getObject("student_id",UUID.class),row.getObject("year_id",UUID.class),
+                    row.getObject("class_id",UUID.class),row.getObject("term_id",UUID.class)),
+                row.getObject("linked_at",OffsetDateTime.class),row.getObject("school_today",LocalDate.class),
+                row.getString("timezone"),row.getObject("observed_at",OffsetDateTime.class))).optional();
+    }
+
+    /** One fresh statement: the exact own live link, school-local clock,
+     * unique covering placement and unique covering term are observed together.
+     * No public school-zone lookup or caller/device date can select this day. */
+    private Optional<GuardedDayScope> todayScope(String actor,UUID school){
+        return db.sql("""
+            with wall as materialized(select clock_timestamp() observed_at),
+            own_placements as materialized (
+                select p.student_id,p.year_id,p.class_id,a.linked_at,s.timezone,
+                    (wall.observed_at at time zone s.timezone)::date school_today,wall.observed_at
+                from student_account a
+                join school s on s.id=a.school_id and s.active
+                join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                join student_placement p on p.school_id=a.school_id and p.student_id=a.student_id
+                join academic_year y on y.school_id=p.school_id and y.id=p.year_id
+                cross join wall
+                where a.school_id=:school and a.subject=:actor and a.revoked_at is null
+                  and (wall.observed_at at time zone s.timezone)::date between y.starts_on and y.ends_on
+                limit 2
+            ),
+            own_terms as materialized (
+                select p.student_id,p.year_id,p.class_id,t.id term_id,p.linked_at,
+                    p.school_today,p.timezone,p.observed_at
+                from own_placements p
+                join academic_term t on t.school_id=:school and t.year_id=p.year_id
+                    and p.school_today between t.starts_on and t.ends_on
+                where (select count(*) from own_placements)=1
+                limit 2
+            )
+            select student_id,year_id,class_id,term_id,linked_at,school_today,timezone,observed_at
+            from own_terms where (select count(*) from own_terms)=1
+            """).param("school",school).param("actor",actor).query((row,n)->new GuardedDayScope(
                 new DayScope(row.getObject("student_id",UUID.class),row.getObject("year_id",UUID.class),
                     row.getObject("class_id",UUID.class),row.getObject("term_id",UUID.class)),
                 row.getObject("linked_at",OffsetDateTime.class),row.getObject("school_today",LocalDate.class),
