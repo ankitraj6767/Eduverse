@@ -48,6 +48,7 @@ function fixture({activeSchool=school,activeActor=actor,canRead=true,allowed=tru
   },async(url:URL,request:RequestInit)=>{
     assert.equal(url.pathname,'/api/v1/schools/'+activeSchool+'/admission-cases/'+caseId+'/enrollment');
     assert.equal(new Headers(request.headers).get('authorization'),'Bearer '+activeActor);
+    assert.equal(new Headers(request.headers).get('accept'),'application/json, application/problem+json');
     if(request.method==='PUT'){
       trace.push(['PUT',activeActor,activeSchool,caseId,JSON.parse(String(request.body))]);
       sent=true;write();return recordedResponse(receipt);
@@ -227,6 +228,7 @@ test('current marked exact absence is required before dispatch, and lost current
     },async(url:URL,request:RequestInit)=>{
       assert.equal(url.pathname,native);assert.equal(request.cache,'no-store');assert.equal(request.redirect,'error');
       assert.equal(new Headers(request.headers).get('authorization'),'Bearer '+actor);
+      assert.equal(new Headers(request.headers).get('accept'),'application/json, application/problem+json');
       trace.push(String(request.method));
       if(request.method==='PUT'){
         assert.deepEqual(JSON.parse(String(request.body)),{studentNumber:number,expectedRevision:4});

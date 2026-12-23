@@ -80,7 +80,7 @@ async function enrollmentResponse(token:string,school:string,caseId:string,input
   if(!['http:','https:'].includes(base.protocol))throw new EnrollmentNotSent();
   const path=pathFor(school,caseId);
   const res=await fetch(new URL(path,base.origin),{
-    method:input?'PUT':'GET',headers:{Accept:'application/json',Authorization:'Bearer '+token,
+    method:input?'PUT':'GET',headers:{Accept:'application/json, application/problem+json',Authorization:'Bearer '+token,
       ...(input?{'Content-Type':'application/json'}:{})},
     cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000),body:input?JSON.stringify(input):undefined,
   });

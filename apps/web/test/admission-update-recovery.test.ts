@@ -93,6 +93,7 @@ function fixture(reply: Reply, options: FixtureOptions = {}) {
   },()=>{},async(url:URL,request:RequestInit)=>{
     assert.equal(url.pathname,apiUrl+'/enrollment');
     assert.equal(new Headers(request.headers).get('authorization'),'Bearer fixture-token');
+    assert.equal(new Headers(request.headers).get('accept'),'application/json, application/problem+json');
     if(request.method==='GET')return saved?Response.json(saved,{headers:marker}):
       Response.json({type:'about:blank',title:'Not Found',status:404,instance:url.pathname},
         {status:404,headers:{...marker,'Content-Type':'application/problem+json'}});
