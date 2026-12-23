@@ -65,6 +65,7 @@ export default async function Curriculum({ params, searchParams }: {
             {yearSubjects.length ? <ul className="academic-list">{yearSubjects.map((subject) => <li key={subject.id}><strong>{subject.label}</strong>
               <span>{subject.code}</span></li>)}</ul> : <p className="hint">No subjects have been added.</p>}
           </section>
+          {canCreate && <p><a className="button secondary" href={base+'/curriculum/'+year.id+'/reviewed-subject'}>Review a new subject for this academic year</a></p>}
           {canCreate && <CurriculumForm key={year.id + ':subject'} kind="subject" schoolId={school.id} year={year} />}
         </div>
       </>}
