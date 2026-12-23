@@ -1,17 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "3994c9cf58936be221c1b9b36816909810791e0c",
-  "candidate": "39a451e2634553ecfe9d13e6f6c758c8b0622e3e",
-  "tree": "672bcf4306738665f861228446f6f0921df87909",
+  "lane": "api",
+  "base": "cbec8665f515cd06efc9c918e0f411820091249e",
+  "candidate": "97de621d7ecd72c22212e7762c4ed7551d711c67",
+  "tree": "2c4acf6031c304aac4e2445960d4c60e39d345f7",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/manual_timetable_proof.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_manual_period.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_period_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_manual_period_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolLearning.java",
+    "apps/api/src/test/java/com/eduverse/LearningDraftEditLateAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/SchoolLearningAppendAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/SchoolLearningCreateAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/SchoolLearningTransitionAuthorityTest.java"
   ]
 }
