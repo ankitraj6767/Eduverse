@@ -1,6 +1,7 @@
 package com.eduverse;
 
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -15,12 +16,14 @@ import java.util.Locale;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -49,6 +52,14 @@ class Timetable {
             .body(service.ownRegular(SchoolDirectory.subject(jwt),school,year,cls,term));
     }
 
+    @PostMapping(value="/terms/{term}/timetable/placement-preview",consumes=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<TimetablePlacementPreview> preview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+            @PathVariable UUID cls,@PathVariable UUID term,@Valid @RequestBody SchedulePeriod input,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.previewPlacement(SchoolDirectory.subject(jwt),school,year,cls,term,input));
+    }
+
     @PostMapping("/terms/{term}/timetable")
     @ResponseStatus(HttpStatus.CREATED)
     TimetablePeriod schedule(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
@@ -62,6 +73,11 @@ record TimetablePeriod(UUID id,UUID subjectId,String subjectCode,String subjectL
 record OwnRegularTimetable(UUID schoolId,UUID yearId,UUID classId,UUID termId,LocalDate termStartsOn,LocalDate termEndsOn,
                            List<OwnRegularPeriod> periods) {}
 record OwnRegularPeriod(UUID id,String subjectCode,String subjectLabel,int weekday,String startsAt,String endsAt) {}
+
+record TimetablePlacementPreview(UUID schoolId,UUID yearId,UUID classId,UUID termId,String observation) {}
+record TimetablePlacementBasis(AcademicTerm window,AcademicSubject subject,int start,int end,int weekday,
+                                String teacher,String room,String roomKey,boolean clashes) {}
+record TimetablePreviewAuthority(boolean permitted,boolean exactScope,boolean targetAllowed) {}
 
 record SchedulePeriod(@NotNull UUID subjectId,@NotNull @Min(1) @Max(7) Integer weekday,
                       @NotBlank @Pattern(regexp="^([01][0-9]|2[0-3]):[0-5][0-9]$") String startsAt,
@@ -142,6 +158,41 @@ class TimetableService {
     // copy only. The public create route never accepts a caller-supplied ID.
     @Transactional
     TimetablePeriod scheduleWithId(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input,UUID id) {
+        var basis=inspectPlacement(actor,school,year,cls,term,input);
+        if(basis.clashes())throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
+        var subject=basis.subject();
+        int start=basis.start(),end=basis.end(),weekday=basis.weekday();
+        String teacher=basis.teacher(),room=basis.room(),roomKey=basis.roomKey();
+        scoped("""
+            insert into class_timetable_period(school_id,year_id,class_id,term_id,id,subject_id,
+                teacher_subject,room,room_key,weekday,starts_minute,ends_minute)
+            values(:school,:year,:class,:term,:id,:subject,:teacher,:room,:room_key,:weekday,:starts,:ends)
+            """,school,year,cls,term).param("id",id).param("subject",subject.id()).param("teacher",teacher)
+            .param("room",room).param("room_key",roomKey).param("weekday",weekday).param("starts",start).param("ends",end).update();
+        db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:audit,:school,:actor,'academic.timetable.period-created',:id,:class)
+            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            .param("id",id).param("class",cls).update();
+        return new TimetablePeriod(id,subject.id(),subject.code(),subject.label(),weekday,input.startsAt(),input.endsAt(),room);
+    }
+
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    TimetablePlacementPreview previewPlacement(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
+        final TimetablePlacementBasis basis;
+        try {
+            basis=inspectPlacement(actor,school,year,cls,term,input);
+        } catch (ResponseStatusException denied) {
+            // A failed scope or assignment lookup can itself have waited.
+            // Do not expose its outcome after current scheduling authority is lost.
+            schools.require(actor,school,"academics.manage");
+            throw denied;
+        }
+        requirePreviewBasis(actor,school,year,cls,term,basis);
+        return new TimetablePlacementPreview(school,year,cls,term,basis.clashes()?"CLASH":"NO_RECORDED_CLASH");
+    }
+
+    private TimetablePlacementBasis inspectPlacement(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
         var window=validateScope(school,year,cls,term);
@@ -188,21 +239,37 @@ class TimetableService {
             schools.require(actor,school,"academics.manage");
             if(!staff.assigned(teacher,school,year,cls,false))throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        if (conflict||(teacher!=null&&SchoolTimetableSubstitutionService.clashesWithCover(
-            db,school,teacher,weekday,start,end,window.startsOn(),window.endsOn())))
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
-        scoped("""
-            insert into class_timetable_period(school_id,year_id,class_id,term_id,id,subject_id,
-                teacher_subject,room,room_key,weekday,starts_minute,ends_minute)
-            values(:school,:year,:class,:term,:id,:subject,:teacher,:room,:room_key,:weekday,:starts,:ends)
-            """,school,year,cls,term).param("id",id).param("subject",subject.id()).param("teacher",teacher)
-            .param("room",room).param("room_key",roomKey).param("weekday",weekday).param("starts",start).param("ends",end).update();
-        db.sql("""
-            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
-            values(:audit,:school,:actor,'academic.timetable.period-created',:id,:class)
-            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
-            .param("id",id).param("class",cls).update();
-        return new TimetablePeriod(id,subject.id(),subject.code(),subject.label(),weekday,input.startsAt(),input.endsAt(),room);
+        boolean clashes=conflict||(teacher!=null&&SchoolTimetableSubstitutionService.clashesWithCover(
+            db,school,teacher,weekday,start,end,window.startsOn(),window.endsOn()));
+        return new TimetablePlacementBasis(window,subject,start,end,weekday,teacher,room,roomKey,clashes);
+    }
+
+    // Fresh joint observation after every possible relation/lock wait. No new
+    // locks or teacher details are acquired after the native scheduling keys.
+    private void requirePreviewBasis(String actor,UUID school,UUID year,UUID cls,UUID term,TimetablePlacementBasis basis){
+        var current=db.sql("""
+            select exists(select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active and rp.permission='academics.manage'
+                  and not exists(select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key='academics' and not coalesce(setting.enabled,module.default_enabled))) permitted,
+                exists(select 1 from academic_term t
+                    join academic_class c on c.school_id=t.school_id and c.year_id=t.year_id and c.id=:class
+                    join academic_subject sub on sub.school_id=t.school_id and sub.year_id=t.year_id and sub.id=:subject
+                    where t.school_id=:school and t.year_id=:year and t.id=:term
+                      and t.starts_on=:from and t.ends_on=:to) exact_scope,
+                (cast(:teacher as varchar) is null or exists(select 1 from class_staff a
+                    join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                    join school s on s.id=a.school_id and s.active
+                    where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:teacher)) target_allowed
+            """).param("school",school).param("actor",actor).param("year",year).param("class",cls).param("term",term)
+            .param("subject",basis.subject().id()).param("from",basis.window().startsOn()).param("to",basis.window().endsOn())
+            .param("teacher",basis.teacher()).query(TimetablePreviewAuthority.class).single();
+        if(!current.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.exactScope()||!current.targetAllowed())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     private void allowRead(String actor,UUID school,UUID year,UUID cls) {
