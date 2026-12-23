@@ -32,6 +32,7 @@ export default async function BrandingSettings({ params }: { params: Promise<{ s
       <nav aria-label="Breadcrumb" className="breadcrumb"><Link href="/workspace">School workspaces</Link><span aria-hidden="true">/</span><Link href={'/workspace/' + id.data}>{brand.displayName}</Link></nav>
       <p className="eyebrow">School settings</p><h1>Branding settings</h1>
       <p className="lead">Manage how your school appears on Eduverse. Publishing controls whether anyone can open your public school page.</p>
+      <p><Link href={'/workspace/' + id.data + '/branding/accent'}>Review a color-only accent change</Link></p>
       <BrandingForm schoolId={id.data} initial={brand} />
     </main>
   </div>;
