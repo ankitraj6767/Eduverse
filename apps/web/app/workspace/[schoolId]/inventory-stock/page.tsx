@@ -183,6 +183,7 @@ export default async function StockRegisterPage({ params, searchParams }: {
         <h2 id="stock-ledger">Movement history</h2>
         <p>{item.label} ({item.code})</p>
         {detail && <p><a href={detail}>Back to item details</a></p>}
+        {selection&&school.permissions.includes('inventory.stock.read')&&<p><a className="button secondary" href={root+'/movement-summary?'+new URLSearchParams({selection})}>Recorded historical movement summary</a></p>}
         {ledger === undefined ? <>
           <p role="alert">This movement history page could not be verified. No movements are shown.</p>
           <p><a href={stockRegisterUrl(school.id, selection)}>Check this history page again</a></p>
