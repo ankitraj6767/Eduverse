@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "d6f50a3797b64db7167ab339eebb797121c446e4",
-  "candidate": "0f049deaa5e0af68f1ea852ba88aff67ba182f4a",
-  "tree": "4b748692f5bf64a9ff2c300eb113ae5b2cc2ef3c",
+  "lane": "web",
+  "base": "2601e0a89c09b61f40c0eaa6b715b531779f3673",
+  "candidate": "cea932b3ef2c735eb806e6870a9540ef787ae72b",
+  "tree": "d5bee6478157b074ef72e05f334b1eaf1a9ddf4d",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SelectedCurriculumPublicationSummaries.java",
-    "apps/api/src/test/java/com/eduverse/SelectedCurriculumPublicationSummaryTest.java",
-    "contracts/openapi/selected-curriculum-publication-summary.yaml"
+    "apps/web/app/workspace/[schoolId]/branding/accent/actions.ts",
+    "apps/web/app/workspace/[schoolId]/branding/accent/form.tsx",
+    "apps/web/app/workspace/[schoolId]/branding/accent/page.tsx",
+    "apps/web/app/workspace/[schoolId]/branding/page.tsx",
+    "apps/web/lib/reviewed-school-accent.ts",
+    "apps/web/test/reviewed-school-accent.test.ts"
   ]
 }
