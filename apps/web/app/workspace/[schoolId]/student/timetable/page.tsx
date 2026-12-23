@@ -47,6 +47,7 @@ export default async function LearnerDayPage({ params, searchParams }: {
       <p><a className="button secondary" href={learnerDayPagePath(school.id, date)}>Check student access again</a></p>
     </section> : <section className="panel" aria-labelledby="learner-timetable-date">
       <h2 id="learner-timetable-date">Choose a school-local date</h2>
+      <p><a className="button secondary" href={base+'/today'}>Check recorded periods for school today</a></p>
       <form method="get" action={base} aria-label="Choose one date">
         <label>School-local date <input name="on" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={date} /></label>
         {' '}<button className="button" type="submit">Check recorded periods</button>

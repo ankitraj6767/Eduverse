@@ -145,7 +145,9 @@ test('a verified learner day links to its separate published calendar without fe
     assert.deepEqual(verified.calls, [membership, own, day, own]);
   }
   const unselected = fixture();
-  assert.doesNotMatch(await unselected.open({}), /Check published school calendar/);
+  const picker=await unselected.open({});
+  assert.doesNotMatch(picker, /Check published school calendar/);
+  assert.ok(picker.includes('href="/workspace/'+schoolId+'/student/timetable/today">Check recorded periods for school today</a>'));
   assert.deepEqual(unselected.calls, [membership, own]);
   const malformed = fixture();
   await assert.rejects(malformed.open({ on: ['2028-02-29', '2028-03-04'] }), denied);
