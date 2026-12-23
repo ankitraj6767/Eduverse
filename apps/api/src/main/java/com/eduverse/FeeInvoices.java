@@ -36,14 +36,16 @@ class FeeInvoices {
     FeeInvoices(FeeInvoiceService service) { this.service=service; }
 
     @GetMapping("/fee-invoices")
-    List<FeeDraftSummary> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<List<FeeDraftSummary>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return service.list(SchoolDirectory.subject(jwt),school,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.list(SchoolDirectory.subject(jwt),school,limit,after));
     }
 
     @GetMapping("/fee-invoices/{id}")
-    FeeDraft read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
-        return service.read(SchoolDirectory.subject(jwt),school,id);
+    ResponseEntity<FeeDraft> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.read(SchoolDirectory.subject(jwt),school,id));
     }
 
     // Read-only body lookup: the issued reference does not enter URL or proxy query logs.
@@ -118,19 +120,32 @@ class FeeInvoiceService {
     private boolean withdrawalCrossDomainGatesApproved;
     FeeInvoiceService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<FeeDraftSummary> list(String actor,UUID school,int limit,UUID after) {
         access(actor,school);
         var query=db.sql(VIEW+(after==null?"":" and id>:after")+" order by id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(FeeDraftSummary.class).list();
+        var rows=query.query(FeeDraftSummary.class).list();
+        // The relation read may wait. Prove current effective fees.read before disclosure.
+        schools.require(actor,school,"fees.read");
+        return rows;
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     FeeDraft read(String actor,UUID school,UUID id) {
         access(actor,school);
-        return view(school,id);
+        final FeeDraft result;
+        try {
+            result=view(school,id);
+        } catch(ResponseStatusException unavailable) {
+            // A missing exact invoice can itself follow a relation wait.
+            // Do not reveal even its absence to a no-longer authorized reader.
+            schools.require(actor,school,"fees.read");
+            throw unavailable;
+        }
+        schools.require(actor,school,"fees.read");
+        return result;
     }
 
     @Transactional(readOnly=true)

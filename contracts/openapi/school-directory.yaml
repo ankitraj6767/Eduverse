@@ -1526,7 +1526,7 @@ paths:
       - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: listFeeInvoiceDrafts
-      description: Requires fees.read. Returns internal draft and issued invoice metadata.
+      description: Requires current fees.read before and after the scoped read. Returns private draft and issued invoice metadata.
       security: [{bearerAuth: []}]
       parameters:
         - {in: query, name: after, schema: {type: string, format: uuid}}
@@ -1534,6 +1534,9 @@ paths:
       responses:
         '200':
           description: School invoices ordered by ID
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
           content:
             application/json:
               schema: {type: array, items: {$ref: '#/components/schemas/FeeDraftSummary'}}
@@ -1544,10 +1547,14 @@ paths:
       - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
     get:
       operationId: readFeeInvoiceDraft
+      description: Requires current fees.read after the exact invoice and installment reads, including absent invoices.
       security: [{bearerAuth: []}]
       responses:
         '200':
           description: Invoice and immutable installment snapshot
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FeeDraft'}
