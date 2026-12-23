@@ -158,6 +158,14 @@ class TimetableService {
     // copy only. The public create route never accepts a caller-supplied ID.
     @Transactional
     TimetablePeriod scheduleWithId(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input,UUID id) {
+        return scheduleWithIds(actor,school,year,cls,term,input,id,null);
+    }
+
+    // Only the exact reviewed one-period operation supplies the deterministic
+    // audit id. Existing ordinary create and term-copy callers still generate
+    // the original random audit id at the same point in the native write.
+    @Transactional
+    TimetablePeriod scheduleWithIds(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input,UUID id,UUID auditId) {
         var basis=inspectPlacement(actor,school,year,cls,term,input);
         if(basis.clashes())throw new ResponseStatusException(HttpStatus.CONFLICT,"Timetable clash");
         var subject=basis.subject();
@@ -172,7 +180,7 @@ class TimetableService {
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
             values(:audit,:school,:actor,'academic.timetable.period-created',:id,:class)
-            """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
+            """).param("audit",auditId==null?UUID.randomUUID():auditId).param("school",school).param("actor",actor)
             .param("id",id).param("class",cls).update();
         return new TimetablePeriod(id,subject.id(),subject.code(),subject.label(),weekday,input.startsAt(),input.endsAt(),room);
     }
@@ -192,7 +200,7 @@ class TimetableService {
         return new TimetablePlacementPreview(school,year,cls,term,basis.clashes()?"CLASH":"NO_RECORDED_CLASH");
     }
 
-    private TimetablePlacementBasis inspectPlacement(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
+    TimetablePlacementBasis inspectPlacement(String actor,UUID school,UUID year,UUID cls,UUID term,SchedulePeriod input) {
         schools.require(actor,school,"academics.manage");
         schools.scope(school);
         var window=validateScope(school,year,cls,term);
@@ -246,7 +254,7 @@ class TimetableService {
 
     // Fresh joint observation after every possible relation/lock wait. No new
     // locks or teacher details are acquired after the native scheduling keys.
-    private void requirePreviewBasis(String actor,UUID school,UUID year,UUID cls,UUID term,TimetablePlacementBasis basis){
+    void requirePreviewBasis(String actor,UUID school,UUID year,UUID cls,UUID term,TimetablePlacementBasis basis){
         var current=db.sql("""
             select exists(select 1 from school_membership m
                 join school s on s.id=m.school_id and s.active

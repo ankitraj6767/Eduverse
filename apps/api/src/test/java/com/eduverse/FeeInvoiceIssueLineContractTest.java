@@ -45,6 +45,7 @@ final class FeeInvoiceIssueLineContractTest {
         fixture.view(DRAFT,lines);
         fixture.write("where school_id=:school and id=:id and state='DRAFT' and revision=:expected",
             bindings -> assertEquals(Map.of("school",SCHOOL,"id",INVOICE,"expected",0L),bindings));
+        fixture.joint();
         fixture.write("'fees.invoice.issued',:invoice,:student",bindings -> {
             assertInstanceOf(UUID.class,bindings.get("audit"));
             assertEquals(Map.of("audit",bindings.get("audit"),"school",SCHOOL,"actor",ACTOR,
@@ -58,9 +59,9 @@ final class FeeInvoiceIssueLineContractTest {
     @Test void exactDraftReplayRequiresCurrentReadAndIssueButDoesNotWriteAgain() {
         var fixture=new Fixture();
         fixture.draftLock();
-        fixture.require("fees.read");
-        fixture.require("fees.issue");
+        fixture.joint();
         fixture.existing(Optional.of(INVOICE));
+        fixture.joint();
         var lines=List.of(new FeeLine("Synthetic tuition",123L,LocalDate.of(2026,12,1)));
         fixture.view(DRAFT,lines);
         assertEquals(new FeeDraft(DRAFT,lines,123L),fixture.draft());
@@ -68,26 +69,22 @@ final class FeeInvoiceIssueLineContractTest {
     }
 
     @Test void draftAdvisoryBoundaryDoesNotContinueWithoutCurrentReadAndIssue() {
-        for (boolean read : List.of(false,true)) {
-            var fixture=new Fixture();
-            fixture.draftLock();
-            fixture.require("fees.read",read);
-            if(read) fixture.require("fees.issue",false);
-            assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,fixture::draft).getStatusCode());
-            fixture.done();
-        }
+        var fixture=new Fixture();
+        fixture.draftLock();
+        fixture.joint(false);
+        assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,fixture::draft).getStatusCode());
+        fixture.done();
     }
 
     @Test void lockedPlanReadStillRequiresCurrentIssueBeforePlanDecisionOrWrite() {
         for (boolean planExists : List.of(false,true)) {
             var fixture=new Fixture();
             fixture.draftLock();
-            fixture.require("fees.read");
-            fixture.require("fees.issue");
+            fixture.joint();
             fixture.existing(Optional.empty());
+            fixture.joint();
             fixture.plan(planExists);
-            fixture.require("fees.read");
-            fixture.require("fees.issue",false);
+            fixture.joint(false);
             assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,fixture::draft).getStatusCode());
             fixture.done();
         }
@@ -96,12 +93,11 @@ final class FeeInvoiceIssueLineContractTest {
     @Test void validRetainedPlanWithDifferentRevisionStillReturnsConflict() {
         var fixture=new Fixture();
         fixture.draftLock();
-        fixture.require("fees.read");
-        fixture.require("fees.issue");
+        fixture.joint();
         fixture.existing(Optional.empty());
+        fixture.joint();
         fixture.plan(true);
-        fixture.require("fees.read");
-        fixture.require("fees.issue");
+        fixture.joint();
         assertEquals(HttpStatus.CONFLICT,assertThrows(ResponseStatusException.class,fixture::draft).getStatusCode());
         fixture.done();
     }
@@ -109,14 +105,14 @@ final class FeeInvoiceIssueLineContractTest {
     @Test void freshCurrentPlanUsesExactOriginalPlacementAndCopiesLinesOnce() {
         var fixture=new Fixture();
         fixture.draftLock();
-        fixture.require("fees.read");
-        fixture.require("fees.issue");
+        fixture.joint();
         fixture.existing(Optional.empty());
+        fixture.joint();
         fixture.plan(true);
-        fixture.require("fees.read");
-        fixture.require("fees.issue");
+        fixture.joint();
         fixture.query("where school_id=:school and year_id=:year and student_id=:student and class_id=:class)",
             Map.of("school",SCHOOL,"year",YEAR,"student",STUDENT,"class",CLASS),Boolean.class,"single",true);
+        fixture.joint();
         var created=new java.util.concurrent.atomic.AtomicReference<UUID>();
         var reference=new java.util.concurrent.atomic.AtomicReference<String>();
         var lines=List.of(new FeeLine("Synthetic tuition",123L,LocalDate.of(2026,12,1)));
@@ -129,6 +125,7 @@ final class FeeInvoiceIssueLineContractTest {
         });
         fixture.write("where school_id=:school and plan_id=:plan",bindings ->
             assertEquals(Map.of("school",SCHOOL,"plan",PLAN,"id",created.get()),bindings));
+        fixture.joint();
         fixture.write("'fees.invoice.drafted',:id,:student",bindings -> {
             var audit=assertInstanceOf(UUID.class,bindings.get("audit"));
             assertEquals(Map.of("school",SCHOOL,"id",created.get(),"actor",ACTOR,"student",STUDENT,"audit",audit),bindings);
@@ -151,7 +148,7 @@ final class FeeInvoiceIssueLineContractTest {
             require("fees.read");
             query("select set_config('eduverse.school_id', :school, true)",Map.of("school",SCHOOL.toString()),
                 String.class,"single",SCHOOL.toString());
-            require("fees.issue");
+            joint();
         }
 
         FeeDraft issue() { return service.issue(ACTOR,SCHOOL,INVOICE,0); }
@@ -175,11 +172,17 @@ final class FeeInvoiceIssueLineContractTest {
                 Map.of("school",SCHOOL,"subject",ACTOR,"permission",permission,"ignoreAvailability",false),
                 Boolean.class,"single",allowed);
         }
+        void joint() { joint(true); }
+        void joint(boolean allowed) {
+            query("rp.permission in ('fees.read','fees.issue') and coalesce(pref.enabled,mod.default_enabled,true) )=2)",
+                Map.of("school",SCHOOL,"actor",ACTOR),Boolean.class,"single",allowed);
+        }
         void view(FeeDraftSummary header,List<FeeLine> lines) {
             query("from fee_invoice where school_id=:school and id=:id",Map.of("school",SCHOOL,"id",header.id()),
                 FeeDraftSummary.class,"optional",Optional.of(header));
             query("where school_id=:school and invoice_id=:id order by position",Map.of("school",SCHOOL,"id",header.id()),
                 FeeLine.class,"list",lines);
+            joint();
         }
         void query(String sql,Map<String,Object> binds,Class<?> projection,String mode,Object result) {
             steps.add(new Step(sql,bindings -> assertEquals(binds,bindings),projection,mode,result));

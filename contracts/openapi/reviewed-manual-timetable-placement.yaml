@@ -1,0 +1,177 @@
+openapi: 3.1.0
+info:
+  title: Eduverse reviewed manual recurring timetable placement
+  version: 0.1.0
+  description: >
+    Existing academics.manage only. Exact manual recurring period, same native class/teacher/room and retained
+    confirmed cover clash rules and native canonical audit, no new scheduling policy or reservation. Opaque
+    nonce and fingerprint bind actor, exact scope, term dates and normalized proposed input for consistency;
+    not authenticated proof of prior review, an authorization token or a guaranteed later create. The client
+    deliberately reviews one exact input and confirms once. If uncertain, check only the exact receipt GET.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/reviewed-placement/review:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Year'
+    - $ref: '#/components/parameters/Class'
+    - $ref: '#/components/parameters/Term'
+    post:
+      operationId: reviewExactManualTimetablePlacement
+      description: >
+        Read-only explicit observation using existing exact known schedule input, existing native lock order
+        and current manager/assignment proof. No query parameters or operation fields on this request.
+        NO_RECORDED_CLASH is not a reservation or future availability. No teacher identity is returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Proposal'}
+      responses:
+        '200':
+          description: Exact reviewed normalized scope, nonce and consistency fingerprint.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Review'}
+        '400': {description: Invalid exact scheduling input.}
+        '401': {description: Missing or invalid authentication.}
+        '403': {description: Current exact academic management authority absent.}
+        '404': {description: Exact known class, term, subject or assigned teacher unavailable.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/reviewed-placement/confirm:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Year'
+    - $ref: '#/components/parameters/Class'
+    - $ref: '#/components/parameters/Term'
+    post:
+      operationId: confirmExactReviewedManualTimetablePlacement
+      description: >
+        One explicitly confirmed exact proposal. For new creation the native rules and current authority
+        are revalidated under the existing scheduling keys. The native period and its single canonical
+        creation audit are recorded atomically. After row and audit waits, exact current manager and
+        teacher assignment are jointly re-proved before commit; late denial rolls back both.
+        Historical exact same-operation replay may observe the recorded immutable period, not current
+        eligibility or delivery. Different input, stale proof, partial operation evidence or collision
+        conflicts; no automatic retry. Teacher identity never leaves the response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Confirmation'}
+      responses:
+        '201':
+          description: One recorded period and its canonical creation audit.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '200':
+          description: Previously recorded exact historical operation.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Invalid exact confirmation.}
+        '401': {description: Missing or invalid authentication.}
+        '403': {description: Current exact academic management authority absent.}
+        '404': {description: Exact scope or current assigned teacher unavailable.}
+        '409': {description: Scheduling clash, stale or inconsistent proof, partial operation or collision.}
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/timetable/reviewed-placement/receipts/{operation}:
+    parameters:
+    - $ref: '#/components/parameters/School'
+    - $ref: '#/components/parameters/Year'
+    - $ref: '#/components/parameters/Class'
+    - $ref: '#/components/parameters/Term'
+    - {name: operation, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readExactRecordedManualTimetablePlacement
+      description: >
+        Read-only exact original current-manager, school/year/class/term and nonce observation. No
+        query parameters or body. No teacher identity, current eligibility, schedule delivery, other
+        periods or write authority; absent/unavailable never implies permission to retry.
+      responses:
+        '200':
+          description: Exact immutable recorded operation locator only.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Invalid exact operation.}
+        '401': {description: Missing or invalid authentication.}
+        '403': {description: Current academic management authority absent.}
+        '404': {description: No currently verifiable exact recorded receipt.}
+        '409': {description: Inconsistent or partial operation evidence.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+    Year: {name: year, in: path, required: true, schema: {type: string, format: uuid}}
+    Class: {name: cls, in: path, required: true, schema: {type: string, format: uuid}}
+    Term: {name: term, in: path, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Proposal:
+      type: object
+      additionalProperties: false
+      required: [subjectId, weekday, startsAt, endsAt]
+      properties:
+        subjectId: {type: string, format: uuid}
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        startsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        room: {type: [string, 'null'], maxLength: 100}
+        teacherSubject: {type: [string, 'null'], maxLength: 255}
+    Confirmation:
+      type: object
+      additionalProperties: false
+      required: [subjectId, weekday, startsAt, endsAt, operationId, expectedFingerprint]
+      properties:
+        subjectId: {type: string, format: uuid}
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        startsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        endsAt: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        room: {type: [string, 'null'], maxLength: 100}
+        teacherSubject: {type: [string, 'null'], maxLength: 255}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, termId, termStartsOn, termEndsOn, subjectId, weekday, startsAt, endsAt, room, teacherSelected, operationId, expectedFingerprint, observation]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        termStartsOn: {type: string, format: date}
+        termEndsOn: {type: string, format: date}
+        subjectId: {type: string, format: uuid}
+        weekday: {type: integer, minimum: 1, maximum: 7}
+        startsAt: {type: string}
+        endsAt: {type: string}
+        room: {type: [string, 'null'], maxLength: 100}
+        teacherSelected: {type: boolean}
+        operationId: {type: string, format: uuid}
+        expectedFingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        observation: {type: string, enum: [NO_RECORDED_CLASH, CLASH]}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, yearId, classId, termId, operationId, periodId]
+      properties:
+        schoolId: {type: string, format: uuid}
+        yearId: {type: string, format: uuid}
+        classId: {type: string, format: uuid}
+        termId: {type: string, format: uuid}
+        operationId: {type: string, format: uuid}
+        periodId: {type: string, format: uuid}

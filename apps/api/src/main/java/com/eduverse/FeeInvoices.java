@@ -162,7 +162,7 @@ class FeeInvoiceService {
     @Transactional(isolation=Isolation.READ_COMMITTED)
     FeeDraft draft(String actor,UUID school,UUID plan,UUID student,long expected) {
         access(actor,school);
-        schools.require(actor,school,"fees.issue");
+        requireCurrentIssuer(actor,school);
         prospectiveGate(school);
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as draft_lock")
             .param("key","eduverse:fee-invoice:"+school+":"+plan+":"+student).query(Integer.class).single();
@@ -171,7 +171,8 @@ class FeeInvoiceService {
         var existing=db.sql("""
             select id from fee_invoice where school_id=:school and plan_id=:plan and student_id=:student
             """).param("school",school).param("plan",plan).param("student",student).query(UUID.class).optional();
-        if(existing.isPresent()) return view(school,existing.get());
+        requireCurrentIssuer(actor,school);
+        if(existing.isPresent()) return viewForIssuer(actor,school,existing.get());
         var reviewedPlan=db.sql("""
             select year_id,class_id,currency,published,revision from fee_plan
             where school_id=:school and id=:plan for share
@@ -187,7 +188,9 @@ class FeeInvoiceService {
         var placement=db.sql(eligible+(schedule.classId()==null?")":" and class_id=:class)"))
             .param("school",school).param("year",schedule.yearId()).param("student",student);
         if(schedule.classId()!=null) placement.param("class",schedule.classId());
-        if(!placement.query(Boolean.class).single()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        boolean eligiblePlacement=placement.query(Boolean.class).single();
+        requireCurrentIssuer(actor,school);
+        if(!eligiblePlacement) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         var exact=withdrawalFeesGuardEnabled?guardNewBilling(actor,school,plan,student,schedule,null):null;
         UUID id=UUID.randomUUID();
         String ref="FEE-"+UUID.randomUUID().toString().replace("-","").toUpperCase(Locale.ROOT);
@@ -201,6 +204,7 @@ class FeeInvoiceService {
             select school_id,:id,position,label,amount_minor,due_on from fee_plan_line
             where school_id=:school and plan_id=:plan
             """).param("school",school).param("id",id).param("plan",plan).update();
+        requireCurrentIssuer(actor,school);
         if(copied==0) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
@@ -208,15 +212,15 @@ class FeeInvoiceService {
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("id",id).param("student",student).update();
         if(withdrawalFeesGuardEnabled)guardNewBilling(actor,school,plan,student,schedule,exact);
-        return view(school,id);
+        return viewForIssuer(actor,school,id);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
     FeeDraft issue(String actor,UUID school,UUID id,long expected) {
         access(actor,school);
-        schools.require(actor,school,"fees.issue");
+        requireCurrentIssuer(actor,school);
         prospectiveGate(school);
-        var before=view(school,id);
+        var before=viewForIssuer(actor,school,id);
         if(before.invoice().revision()!=expected || !before.invoice().state().equals("DRAFT"))
             throw new ResponseStatusException(HttpStatus.CONFLICT);
         if(before.lines().isEmpty())
@@ -226,17 +230,19 @@ class FeeInvoiceService {
         BillablePlan schedule=null;
         WithdrawalParticipationEvidence.Scope exact=null;
         if(withdrawalFeesGuardEnabled){
-            schedule=db.sql("""
+            var reviewedPlan=db.sql("""
                 select year_id,class_id,currency,published,revision from fee_plan
                 where school_id=:school and id=:plan for share
-                """).param("school",school).param("plan",before.invoice().planId()).query(BillablePlan.class)
-                .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+                """).param("school",school).param("plan",before.invoice().planId()).query(BillablePlan.class).optional();
+            requireCurrentIssuer(actor,school);
+            schedule=reviewedPlan.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
             exact=guardNewBilling(actor,school,before.invoice().planId(),before.invoice().studentId(),schedule,null);
         }
         int changed=db.sql("""
             update fee_invoice set state='ISSUED',issued_at=now(),revision=revision+1
             where school_id=:school and id=:id and state='DRAFT' and revision=:expected
             """).param("school",school).param("id",id).param("expected",expected).update();
+        requireCurrentIssuer(actor,school);
         if(changed==0) throw new ResponseStatusException(HttpStatus.CONFLICT);
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
@@ -245,7 +251,7 @@ class FeeInvoiceService {
             .param("invoice",id).param("student",before.invoice().studentId()).update();
         if(withdrawalFeesGuardEnabled)
             guardNewBilling(actor,school,before.invoice().planId(),before.invoice().studentId(),schedule,exact);
-        return view(school,id);
+        return viewForIssuer(actor,school,id);
     }
 
     private void prospectiveGate(UUID school){
@@ -320,9 +326,37 @@ class FeeInvoiceService {
         return new FeeDraft(summary,lines,lines.stream().mapToLong(FeeLine::amountMinor).sum());
     }
 
+    private FeeDraft viewForIssuer(String actor,UUID school,UUID invoice) {
+        final FeeDraft result;
+        try {
+            result=view(school,invoice);
+        }catch(ResponseStatusException unavailable){
+            requireCurrentIssuer(actor,school);
+            throw unavailable;
+        }
+        // Includes the exact replay branch and the final readback after all
+        // row, line and audit writes. A denial rolls the entire transaction back.
+        requireCurrentIssuer(actor,school);
+        return result;
+    }
+
     private void requireCurrentIssuer(String actor,UUID school) {
-        schools.require(actor,school,"fees.read");
-        schools.require(actor,school,"fees.issue");
+        // Both effective grants must exist in the same current statement.
+        // Preserve the existing module-availability semantics and tenant scope.
+        boolean current=db.sql("""
+            select exists(select 1 from school sc
+                join school_membership m on m.school_id=sc.id and m.subject=:actor and m.active
+                where sc.id=:school and sc.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                      and rp.permission in ('fees.read','fees.issue')
+                      and coalesce(pref.enabled,mod.default_enabled,true)
+                )=2)
+            """).param("actor",actor).param("school",school).query(Boolean.class).single();
+        if(!current)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private void access(String actor,UUID school) {
