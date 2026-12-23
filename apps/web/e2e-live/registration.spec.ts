@@ -285,9 +285,11 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       } finally {
         await memberContext.close();
       }
-      await page.getByRole('form', {name: 'Revoke an invitation'}).getByLabel('Invitation ID').fill(inviteId);
-      await page.getByRole('button', {name: 'Revoke invitation'}).click();
-      await expect(page.getByRole('alert').filter({hasText: 'no longer pending'})).toBeVisible();
+      const revokeForm = page.getByRole('form', {name: 'Revoke an invitation'});
+      await revokeForm.getByLabel('Invitation ID').fill(inviteId);
+      await revokeForm.getByLabel('Confirm revoking this exact pending invitation', {exact: true}).check();
+      await revokeForm.getByRole('button', {name: 'Revoke invitation', exact: true}).click();
+      await expect(revokeForm.getByRole('alert')).toHaveText('This invitation is not currently pending in this school.');
     });
   }
 });
