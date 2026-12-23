@@ -1,11 +1,19 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "f7eeadf9db70bb578e725f69e0238753d45279ae",
-  "candidate": "49a91286781dbbeabaa66112f2902a8346b4bbb7",
-  "tree": "5710d6ca06f3bd05a4b83a3aaf386e2ff046faea",
+  "lane": "flutter",
+  "base": "bb2b4fd3e250f62aaf10bcfca42b61b75079917a",
+  "candidate": "c347ed748188d4477b11f3d7d0f8c1225b2c4b5b",
+  "tree": "5ebee8d726065eb488f07df363d644e656b1b3ed",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ExamMarks.java",
-    "apps/api/src/test/java/com/eduverse/ExamMarkWriterAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/assigned_private_homework.dart",
+    "apps/mobile/lib/features/workspace/data/assigned_private_homework_publication.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_publication_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/assigned_private_homework_publication_test.dart",
+    "apps/mobile/test/assigned_private_homework_test.dart"
   ]
 }
