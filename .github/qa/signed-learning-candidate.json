@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "a81c9abd0ef7fe2085c7e4a7759738769cb471f9",
+  "candidate": "c1a828102e9922993cee4b22216603a4c53894c4",
+  "tree": "118d253a928ea92c1c0b6a7ee47415c0cf5093d2",
+  "paths": [
+    "apps/web/playwright.learning-browser-live.config.ts",
+    "apps/web/qa-learning-browser-live/learning.spec.ts",
+    "docs/SIGNED_LEARNING_BROWSER_SCOPE.md",
+    "infra/postgres/live-learning-browser-owner.sql",
+    "infra/postgres/live-learning-browser.sql",
+    "scripts/qa/live-learning-browser-identities.py",
+    "scripts/qa/run-signed-learning-browser.sh"
+  ]
+}
