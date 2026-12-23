@@ -1,0 +1,167 @@
+name: Exact signed student lifecycle candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/signed-student-lifecycle-candidate.json
+permissions:
+  contents: read
+jobs:
+  verified-signed-student-lifecycle:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main advance
+        id: review
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_student_lifecycle_candidate.py manifest --control "$GITHUB_WORKSPACE/control" >> "$GITHUB_OUTPUT"
+      - name: Check isolated verifier against synthetic local Git objects
+        run: /usr/bin/python3 -B -I control/scripts/qa/test_signed_student_lifecycle_candidate.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ steps.review.outputs.candidate }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify separate exact candidate and three additions and retained inputs
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_student_lifecycle_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - name: Qualify exact native signed student lifecycle in disposable PostgreSQL and Keycloak
+        env:
+          APPROVED_SHA: ${{ steps.review.outputs.candidate }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && $(id -u) != 0 && $(uname -m) == x86_64 && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-student-lifecycle.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          ownership=$(openssl rand -hex 16)
+          name="eduverse-student-lifecycle-$ownership"
+          volume="$name-data"
+          socket=$(readlink -f /var/run/docker.sock)
+          [[ -S "$socket" ]]
+          docker_bin=$(type -P docker)
+          [[ "$docker_bin" = /* ]]
+          mkdir -m 700 "$private/home"
+          local_env=(env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 CI=true JAVA_HOME="$JAVA_HOME"
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 MAVEN_SKIP_RC=1)
+          local_docker=("${local_env[@]}" "$docker_bin" --host "unix://$socket")
+          success=0
+          cleanup() {
+            local code=$? names label volumes
+            trap - EXIT
+            trap '' INT TERM
+            if names=$(timeout -k 5s 20s "${local_docker[@]}" container ls -a --format '{{.Names}}' 2>"$private/cleanup.log"); then
+              if grep -Fxq -- "$name" <<<"$names"; then
+                if label=$(timeout -k 5s 15s "${local_docker[@]}" container inspect --format '{{index .Config.Labels "eduverse.synthetic"}}' "$name" 2>>"$private/cleanup.log") && [[ "$label" == "$ownership" ]]; then
+                  timeout -k 5s 45s "${local_docker[@]}" container rm -f "$name" >>"$private/cleanup.log" 2>&1 || code=1
+                else code=1; fi
+              fi
+            else code=1; fi
+            if volumes=$(timeout -k 5s 20s "${local_docker[@]}" volume ls --format '{{.Name}}' 2>>"$private/cleanup.log"); then
+              if grep -Fxq -- "$volume" <<<"$volumes"; then
+                if label=$(timeout -k 5s 15s "${local_docker[@]}" volume inspect --format '{{index .Labels "eduverse.synthetic"}}' "$volume" 2>>"$private/cleanup.log") && [[ "$label" == "$ownership" ]]; then
+                  timeout -k 5s 45s "${local_docker[@]}" volume rm "$volume" >>"$private/cleanup.log" 2>&1 || code=1
+                else code=1; fi
+              fi
+            else code=1; fi
+            names=$(timeout -k 5s 15s "${local_docker[@]}" container ls -a --format '{{.Names}}' 2>>"$private/cleanup.log") || code=1
+            volumes=$(timeout -k 5s 15s "${local_docker[@]}" volume ls --format '{{.Name}}' 2>>"$private/cleanup.log") || code=1
+            if grep -Fxq -- "$name" <<<"$names" || grep -Fxq -- "$volume" <<<"$volumes"; then code=1; fi
+            rm -rf -- "$private" || code=1
+            if [[ -e "$private" || -L "$private" ]]; then code=1; fi
+            if [[ "$code" == 0 && "$success" == 1 ]]; then
+              printf '%s\n' 'Exact signed student lifecycle qualified; named native case and owner assertions passed, disposable Keycloak and PostgreSQL cleanup verified.'
+            else
+              printf '%s\n' 'Exact signed student lifecycle did not qualify or scoped cleanup failed.' >&2
+              code=1
+            fi
+            exit "$code"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          engine=$(timeout -k 5s 15s "${local_docker[@]}" version --format '{{.Server.Version}}')
+          [[ "$engine" =~ ^([0-9]+)\.[0-9]+\.[0-9]+ && "${BASH_REMATCH[1]}" -ge 28 ]]
+          command -v psql >/dev/null
+          mkdir -m 700 "$private/maven" "$private/warm"
+          candidate="$GITHUB_WORKSPACE/candidate"
+          cd "$candidate"
+          # Pristine upstream release asset, independently reviewed SHA-256.
+          # https://github.com/keycloak/keycloak/releases/expanded_assets/26.8.2
+          "${local_env[@]}" curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            https://github.com/keycloak/keycloak/releases/download/26.8.2/keycloak-26.8.2.tar.gz \
+            --output "$private/keycloak.tar.gz"
+          echo "dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f  $private/keycloak.tar.gz" | sha256sum -c -
+          tar -xzf "$private/keycloak.tar.gz" -C "$private" --no-same-owner --no-same-permissions
+          rm -- "$private/keycloak.tar.gz"
+          "${local_env[@]}" /usr/bin/git archive "$APPROVED_SHA" apps/api infra/postgres/01-role.sh | /usr/bin/tar -x -C "$private/warm"
+          chmod 444 "$private/warm/infra/postgres/01-role.sh"
+          printf '%s\n' '<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"/>' > "$private/maven-settings.xml"
+          # No PG environment/identity exists during the dependency prewarm.
+          # The exact conditional test is skipped here; this is not evidence.
+          if ! (cd "$private/warm/apps/api" && "${local_env[@]}" mvn -B \
+              -s "$private/maven-settings.xml" -gs "$private/maven-settings.xml" \
+              "-Dmaven.repo.local=$private/maven" -f pom.xml -Dtest=SignedStudentLifecycleTest \
+              -Dsurefire.failIfNoSpecifiedTests=true test) >"$private/warm-api.log" 2>&1; then
+            printf '%s\n' 'Exact Maven dependency prewarm failed.' >&2
+            exit 1
+          fi
+          rm -rf -- "$private/warm/apps"
+          # The conventional native suite uses this exact version. Pull before
+          # generating credentials; the disposable container never pulls.
+          timeout -k 5s 4m "${local_docker[@]}" pull --platform linux/amd64 docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03 >"$private/image.log" 2>&1
+          [[ $(timeout -k 2s 10s "${local_docker[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03) == linux/amd64 ]]
+          "${local_docker[@]}" volume create --label "eduverse.synthetic=$ownership" "$volume" >"$private/volume.log" 2>&1
+          migration=$(openssl rand -hex 32)
+          app=$(openssl rand -hex 32)
+          printf '%s\n' "POSTGRES_DB=eduverse_test" "POSTGRES_USER=edu_migrate" \
+            "POSTGRES_PASSWORD=$migration" "EDU_MIGRATION_PASSWORD=$migration" "EDU_DB_PASSWORD=$app" > "$private/db.env"
+          unset migration app
+          timeout -k 5s 2m "${local_docker[@]}" run --detach --platform linux/amd64 --pull never --name "$name" \
+            --label "eduverse.synthetic=$ownership" --publish '127.0.0.1::5432' --env-file "$private/db.env" \
+            --mount "type=volume,source=$volume,target=/var/lib/postgresql/data" \
+            --mount "type=bind,source=$private/warm/infra/postgres/01-role.sh,target=/docker-entrypoint-initdb.d/01-role.sh,readonly" \
+            --log-driver json-file --log-opt max-size=10m --log-opt max-file=1 docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03 >"$private/container.log" 2>&1
+          mapping=$("${local_docker[@]}" port "$name" 5432/tcp)
+          [[ "$mapping" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]
+          port="${BASH_REMATCH[1]}"
+          [[ "$port" -le 65535 ]]
+          ready=0
+          for _ in {1..90}; do
+            if timeout -k 2s 4s "${local_docker[@]}" exec "$name" pg_isready -h 127.0.0.1 -U edu_migrate -d eduverse_test >"$private/ready.log" 2>&1; then ready=1; break; fi
+            sleep 1
+          done
+          [[ "$ready" == 1 ]]
+          api_tree=$("${local_env[@]}" /usr/bin/git rev-parse "$APPROVED_SHA:apps/api")
+          [[ "$api_tree" =~ ^[a-f0-9]{40}$ ]]
+          # Secrets are read only from private file in a clean subshell,
+          # never exposed in env command-line arguments or logs.
+          timeout -k 25s 15m "${local_env[@]}" /usr/bin/bash -euc '
+            set +x
+            set -a
+            source "$1"
+            set +a
+            export EDU_RUN_PG_TESTS=true EDU_DB_USER=edu_app EDU_MIGRATION_USER=edu_migrate
+            export EDU_DB_URL="jdbc:postgresql://127.0.0.1:$2/eduverse_test"
+            export EDUVERSE_RUN_SIGNED_STUDENT_LIFECYCLE=1
+            exec /usr/bin/python3 -B -I scripts/qa/run-signed-student-lifecycle.py "$3" "$4" "$5" "$6"
+          ' bash "$private/db.env" "$port" "$APPROVED_SHA" "$api_tree" "$private/keycloak-26.8.2" "$private/maven"
+          success=1
