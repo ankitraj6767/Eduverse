@@ -203,6 +203,81 @@ class StaffSurveyTransitionAuthorityTest {
         }
     }
 
+    @Test void managerListPreservesExactKeysetPageShapeAndSchoolScope()throws Exception{
+        var f=fixture(MANAGER,false);var peer=fixture(PEER,true);
+        try(var c=owner()){
+            execute(c,"insert into school_staff_survey(school_id,id,title,definition) values (?,?,?,cast(? as jsonb))",
+                f.school(),UNKNOWN,"Synthetic second draft",DEFINITION);
+        }
+        var before=stored(f);var peerBefore=stored(peer);
+        list(f,MANAGER,1,null).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].length()").value(4)).andExpect(jsonPath("$[0].id").value(SURVEY.toString()))
+            .andExpect(jsonPath("$[0].title").value(TITLE)).andExpect(jsonPath("$[0].state").value("DRAFT"))
+            .andExpect(jsonPath("$[0].revision").value(0));
+        list(f,MANAGER,1,SURVEY).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].length()").value(4)).andExpect(jsonPath("$[0].id").value(UNKNOWN.toString()))
+            .andExpect(jsonPath("$[0].title").value("Synthetic second draft"));
+        list(f,MANAGER,1,UNKNOWN).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        list(f,READER,1,null).andExpect(status().isForbidden());
+        list(peer,MANAGER,1,null).andExpect(status().isForbidden());
+        assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    @Test void managerListReprovesNonemptyAndEmptyPageAfterActualRelationWait()throws Exception{
+        for(boolean empty:List.of(false,true)){
+            var f=fixture(MANAGER,false);var peer=fixture(PEER,false);var before=stored(f);var peerBefore=stored(peer);
+            try(var blocker=owner();var observer=owner();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                execute(blocker,"lock table school_staff_survey in access exclusive mode");
+                var pending=pool.submit(()->list(f,MANAGER,1,empty?UNKNOWN:null).andReturn().getResponse().getStatus());
+                try{
+                    await(observer,pid,"%select id,title,state,revision%from school_staff_survey%",pending);
+                    revoke(f,empty?"member":"manage");
+                }finally{blocker.rollback();}
+                assertThat(pending.get(30,TimeUnit.SECONDS)).isEqualTo(403);
+            }
+            assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+        }
+    }
+
+    @Test void managerListChecksBeforeAndAfterExistingModuleKey()throws Exception{
+        var denied=fixture(MANAGER,false);var deniedBefore=stored(denied);
+        try(var blocker=owner();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);moduleExclusive(blocker,denied.school());
+            var pending=pool.submit(()->list(denied,READER,1,null).andReturn().getResponse().getStatus());
+            try{
+                assertThat(pending.get(10,TimeUnit.SECONDS)).isEqualTo(403);
+            }finally{blocker.rollback();}
+        }
+        assertThat(stored(denied)).isEqualTo(deniedBefore);
+        for(String loss:List.of("manage","module")){
+            var f=fixture(MANAGER,false);var before=stored(f);
+            try(var blocker=owner();var observer=owner();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                moduleExclusive(blocker,f.school());
+                var pending=pool.submit(()->list(f,MANAGER,1,null).andReturn().getResponse().getStatus());
+                try{
+                    await(observer,pid,"%pg_advisory_xact_lock_shared%module_lock%",pending);
+                    if(loss.equals("module")){
+                        execute(blocker,"update school_module_setting set enabled=false,revision=revision+1 where school_id=? and module_key='surveys'",f.school());
+                        blocker.commit();
+                    }else revoke(f,loss);
+                }finally{blocker.rollback();}
+                assertThat(pending.get(30,TimeUnit.SECONDS)).isEqualTo(403);
+            }
+            assertThat(stored(f)).isEqualTo(before);
+        }
+    }
+
+    private ResultActions list(Fixture f,String actor,int limit,UUID after)throws Exception{
+        var request=get("/api/v1/schools/"+f.school()+"/staff-surveys")
+            .with(jwt().jwt(j->j.subject(actor))).param("limit",Integer.toString(limit));
+        if(after!=null)request.param("after",after.toString());
+        return mvc.perform(request);
+    }
+
     private ResultActions author(Fixture f,UUID survey,String actor)throws Exception{
         return mvc.perform(get("/api/v1/schools/"+f.school()+"/staff-surveys/"+survey)
             .with(jwt().jwt(j->j.subject(actor))));

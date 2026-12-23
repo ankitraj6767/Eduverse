@@ -228,10 +228,12 @@ class SchoolStaffSurveyService {
         if(!manage&&!respond&&!read)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
         return new StaffSurveyCapabilities(manage,respond,read,NOTICE,GUIDANCE);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<StaffSurveySummary> list(String actor,UUID school,int limit,UUID after) {
-        access(actor,school,MANAGE);
-        return page("select id,title,state,revision"+SURVEY,school,limit,after).query(StaffSurveySummary.class).list();
+        currentManageScope(actor,school);
+        var rows=page("select id,title,state,revision"+SURVEY,school,limit,after).query(StaffSurveySummary.class).list();
+        schools.require(actor,school,MANAGE);
+        return rows;
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffSurveyDefinition author(String actor,UUID school,UUID survey){
