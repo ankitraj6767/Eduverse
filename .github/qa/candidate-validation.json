@@ -1,13 +1,11 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "ee994b52a96bc9de8fb198e8284c6c8885f61926",
-  "candidate": "a55247595568c41058f2265085bd096203cf2a26",
-  "tree": "9d2f3da8554255b8d961eb00145cd07d2b1b17f0",
+  "base": "8e77bff63a1a099821199eee36f62813bcc950a3",
+  "candidate": "f9df75c960517f8ad34ebef697c4231bf83521a7",
+  "tree": "b5a1b5b2af51787a660c7d66c13913e4d17e2273",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ReviewedManualPlacement.java",
-    "apps/api/src/main/java/com/eduverse/StudentPromotions.java",
-    "apps/api/src/test/java/com/eduverse/ManualPlacementReadAuthorityTest.java",
-    "contracts/openapi/school-directory.yaml"
+    "apps/api/src/main/java/com/eduverse/AdmissionCases.java",
+    "apps/api/src/test/java/com/eduverse/AdmissionCaseReadAuthorityTest.java"
   ]
 }
