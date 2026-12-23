@@ -2472,12 +2472,17 @@ paths:
         - {in: query, name: version, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
       responses:
         '200':
-          description: Private current draft or explicitly versioned historical snapshot, not cacheable
+          description: Private current draft or explicitly versioned historical snapshot, not cacheable. The marker applies only to an exact default or canonical version query.
+          headers:
+            X-Eduverse-Report-Draft-Scope: {schema: {type: string, const: current-v1}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReportCardDraft'}
         '403': {description: Staff capability required}
-        '404': {description: Draft not found in permitted scope}
+        '404':
+          description: Only exact default GET with current authorized extant scope and no card row has the current-v1 marker, no-store and empty body. Missing version, invalid scope and generic unavailable responses are unmarked.
+          headers:
+            X-Eduverse-Report-Draft-Scope: {schema: {type: string, const: current-v1}}
     put:
       operationId: recordReportCardDraft
       description: Captures only released exam versions and recorded attendance for the selected term and exactly placed student. Does not approve, publish or notify.
@@ -2489,7 +2494,9 @@ paths:
             schema: {$ref: '#/components/schemas/NewReportCardDraft'}
       responses:
         '200':
-          description: New private immutable draft revision
+          description: New private immutable draft revision after current authority and exact readback. Not independent causal recovery or approval.
+          headers:
+            X-Eduverse-Report-Draft-Scope: {schema: {type: string, const: current-v1}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReportCardDraft'}
@@ -2510,6 +2517,8 @@ paths:
       responses:
         '200':
           description: Exact private response with Cache-Control no-store
+          headers:
+            X-Eduverse-Report-Draft-Scope: {schema: {type: string, const: current-v1}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReportDraftContext'}

@@ -57,6 +57,12 @@ final class ReportDraftNoteLineageContractTest {
             assertEquals(Map.of("audit", bindings.get("audit"), "school", SCHOOL, "actor", ACTOR,
                 "card", CARD, "student", STUDENT), bindings);
         });
+        fixture.steps.add(new Step("and year_id=:year and term_id=:term and student_id=:student",
+            bindings -> assertEquals(Map.of("school", SCHOOL, "year", YEAR, "term", TERM, "student", STUDENT), bindings),
+            ReportCardIdentity.class, "optional", Optional.of(new ReportCardIdentity(CARD, 2))));
+        fixture.steps.add(new Step("where school_id=:school and card_id=:card and version=:version",
+            bindings -> assertEquals(Map.of("school", SCHOOL, "card", CARD, "version", 2L), bindings),
+            RowMapper.class, "optional", expected));
         assertEquals(new ReportCardDraft(CARD, NEXT_TEMPLATE, 2, 2, expected), fixture.draft());
         fixture.done();
     }
@@ -117,10 +123,16 @@ final class ReportDraftNoteLineageContractTest {
                 }
             };
             service=new ReportCardDraftService(db, schools, null, templates, JSON) {
-                @Override ReportCardScope scope(String actor, UUID school, UUID year, UUID term, UUID student, String permission) {
-                    assertEquals(List.of(ACTOR, SCHOOL, YEAR, TERM, STUDENT, "reports.cards.draft"),
-                        List.of(actor, school, year, term, student, permission));
-                    return new ReportCardScope(CLASS, "Class", "A", "Learner", "Term", START, END);
+                @Override ReportDraftBasis draftScope(String actor,UUID school,UUID year,UUID term,UUID student) {
+                    assertEquals(List.of(ACTOR,SCHOOL,YEAR,TERM,STUDENT),List.of(actor,school,year,term,student));
+                    return new ReportDraftBasis(new ReportCardScope(CLASS,"Class","A","Learner","Term",START,END),false);
+                }
+                @Override ReportDraftAuthority reproveDraft(String actor,UUID school,UUID year,UUID term,UUID student,
+                        ReportDraftBasis basis,boolean needsApprove) {
+                    assertEquals(List.of(ACTOR,SCHOOL,YEAR,TERM,STUDENT),List.of(actor,school,year,term,student));
+                    assertFalse(needsApprove);
+                    assertFalse(basis.approve());
+                    return new ReportDraftAuthority(true,false,false,true,false,false);
                 }
             };
             if (!expectCapturedRevision) return;
@@ -146,7 +158,7 @@ final class ReportDraftNoteLineageContractTest {
         ReportCardDraft draft(NewReportCardDraft input) { return service.draft(ACTOR, SCHOOL, YEAR, TERM, STUDENT, input); }
         void write(String sql, CheckedBindings verify) { steps.add(new Step(sql, verify, null, "update", 1)); }
         void done() {
-            assertEquals(1, approveDecisions);
+            assertEquals(0, approveDecisions);
             assertTrue(steps.isEmpty(), "expected report operations not completed");
         }
 
@@ -181,8 +193,8 @@ final class ReportDraftNoteLineageContractTest {
                         assertEquals(RowMapper.class, step.projection());
                         String content=JSON.writeValueAsString(step.value());
                         var row=proxy(ResultSet.class, (r, col, arg) -> switch (col.getName()) {
-                            case "getObject" -> { assertEquals(List.of("template_id", UUID.class), List.of(arg)); yield PRIOR_TEMPLATE; }
-                            case "getLong" -> { assertEquals("version",arg[0]); yield 1L; }
+                            case "getObject" -> { assertEquals(List.of("template_id", UUID.class), List.of(arg)); yield values.get("version").equals(2L)?NEXT_TEMPLATE:PRIOR_TEMPLATE; }
+                            case "getLong" -> { assertEquals("version",arg[0]); yield values.get("version"); }
                             case "getString" -> { assertEquals("content",arg[0]); yield content; }
                             default -> throw new AssertionError("Unexpected snapshot row method");
                         });
