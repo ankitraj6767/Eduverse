@@ -12,6 +12,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffAdmissionPipelines,
     required this.fees,
     required this.issuedInvoiceReference,
+    required this.staffInvoiceIssue,
     required this.studentHomework,
     required this.examinations,
     required this.staffExamSchedule,
@@ -90,6 +91,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffAdmissionPipelines;
   final VoidCallback fees;
   final VoidCallback issuedInvoiceReference;
+  final VoidCallback staffInvoiceIssue;
   final VoidCallback studentHomework;
   final VoidCallback examinations;
   final VoidCallback staffExamSchedule;
@@ -233,6 +235,14 @@ class _SchoolTools extends StatelessWidget {
               'Check one known reference without opening invoice details.',
           allowed: true,
           open: issuedInvoiceReference,
+        ),
+      if (school.canReviewStaffInvoiceIssue)
+        _tool(
+          icon: Icons.receipt_long_outlined,
+          label: 'Issue an existing draft invoice',
+          description: 'Select a stored draft and review its exact immutable fee details.',
+          allowed: true,
+          open: staffInvoiceIssue,
         ),
       _tool(
         icon: Icons.campaign_outlined,

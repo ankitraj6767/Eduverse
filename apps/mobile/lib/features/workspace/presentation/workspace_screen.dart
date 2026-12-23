@@ -77,6 +77,8 @@ part 'staff_event_capacity_view.dart';
 part 'facility_maintenance_view.dart';
 part 'staff_facility_triage_view.dart';
 part 'fee_plans_view.dart';
+part 'staff_invoice_issue_view.dart';
+part 'staff_draft_invoice_pair_view.dart';
 part 'recorded_fee_receipt_summary_view.dart';
 part 'issued_invoice_reference_view.dart';
 part 'admission_invoice_ownership_view.dart';
@@ -184,6 +186,7 @@ enum _WorkspaceArea {
   staffAdmissionPipelines,
   fees,
   issuedInvoiceReference,
+  staffInvoiceIssue,
   studentHomework,
   personalExams,
   staffExamSchedule,
@@ -365,6 +368,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _GuardianExamChooserReturn? _guardianExamChooserReturn;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  ({StudentPlacement placement, StudentPlacementLink student, int actor, int epoch})? _staffDraftPairPlacement;
   StaffRecognitionStudent? _recognitionStudent;
   final _recordedRecognition = GlobalKey<_StaffRecordedRecognitionViewState>();
   StudentPlacement? _placementProvenance;
@@ -694,6 +698,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyInvoiceReturnPage = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_staffDraftPairPlacement != null) {
+        _staffDraftPairPlacement = null;
       } else if (_placementRollover != null) {
         if (_knownRollover.currentState?._back() ?? false) return;
         _placementRollover = null;
@@ -881,6 +887,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     runtime: widget.runtime,
                   ),
                 _WorkspaceArea.fees => _feesPage(school),
+                _WorkspaceArea.staffInvoiceIssue =>
+                  _StaffInvoiceIssueView(
+                    key: ValueKey(('staff-invoice-issue', school, widget.runtime)),
+                    school: school,
+                    runtime: widget.runtime,
+                    onBack: () {
+                      if (identical(_school,school) &&
+                          _area == _WorkspaceArea.staffInvoiceIssue) {
+                        setState(() => _area = null);
+                      }
+                    },
+                  ),
                 _WorkspaceArea.issuedInvoiceReference =>
                   _IssuedInvoiceReferenceView(
                     key: ValueKey(('issued-invoice-reference', school.id)),
@@ -1279,6 +1297,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   issuedInvoiceReference: () => setState(
                     () => _area = _WorkspaceArea.issuedInvoiceReference,
                   ),
+                  staffInvoiceIssue: () {
+                    if (identical(_school,school) && _area == null &&
+                        !_showInvite && school.canReviewStaffInvoiceIssue &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.staffInvoiceIssue);
+                    }
+                  },
                   studentHomework: () => setState(() {
                     _learnerDayTimetable = null;
                     _studentHomeworkReturnPage = null;
@@ -2138,6 +2164,23 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     if (placement != null) {
       final rollover = _placementRollover;
       final session = widget.runtime.session;
+      final draftPair = _staffDraftPairPlacement;
+      if (draftPair != null && identical(draftPair.student,placement) &&
+          school.canSelectStaffDraftPair && session.phase == SessionPhase.signedIn &&
+          !session.protectedReadsSuspended && session.generation == draftPair.actor &&
+          session.protectedReadEpoch == draftPair.epoch) {
+        return _StaffDraftPairView(
+          key: ValueKey(('staff-draft-pair',school,widget.runtime,draftPair.placement)),
+          school: school,
+          runtime: widget.runtime,
+          placement: draftPair.placement,
+          onBack: () {
+            if (identical(_school,school) && identical(_studentPlacement,placement)) {
+              setState(() => _staffDraftPairPlacement = null);
+            }
+          },
+        );
+      }
       if (rollover != null &&
           school.canPreviewAcademicRollover &&
           !session.protectedReadsSuspended &&
@@ -2195,6 +2238,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         student: placement,
         runtime: widget.runtime,
+        openDraftPair: school.canSelectStaffDraftPair ? (record) {
+          if (identical(_school,school) && identical(_studentPlacement,placement) &&
+              _staffDraftPairPlacement == null && school.canSelectStaffDraftPair &&
+              session.phase == SessionPhase.signedIn && !session.protectedReadsSuspended) {
+            setState(() => _staffDraftPairPlacement = (placement: record,
+              student: placement,actor: session.generation,epoch: session.protectedReadEpoch));
+          }
+        } : null,
         openTransitionContext: school.canReadPlacementTransitionContext
             ? (record) => setState(() => _placementTransitionContext = record)
             : null,
