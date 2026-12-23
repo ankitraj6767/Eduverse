@@ -1,15 +1,13 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "03963139fe3a4fc21b78eaf1a45860c6fd64e0ac",
-  "candidate": "8e65c26da291f360a6990cee5b4e2ac7e9b2bbd9",
-  "tree": "a65b4faa2cc8758063464557243afe392a317604",
+  "lane": "api",
+  "base": "74bb5c1254ff6d2c1a8007d81d1898f44af53f10",
+  "candidate": "45cd7274a9962ee91a141f160ab5c5bc828e36b3",
+  "tree": "51b67dda9bd7361aca4e7c2b8127e2d484f94f38",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/actions.ts",
-    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/form.tsx",
-    "apps/web/app/workspace/[schoolId]/curriculum/[yearId]/reviewed-term/page.tsx",
-    "apps/web/app/workspace/[schoolId]/curriculum/page.tsx",
-    "apps/web/lib/reviewed-academic-term-creation.ts",
-    "apps/web/test/reviewed-academic-term-creation.test.ts"
+    "apps/api/src/main/java/com/eduverse/Curriculum.java",
+    "apps/api/src/main/java/com/eduverse/ReviewedAcademicSubjectCreation.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedAcademicSubjectCreationTest.java",
+    "contracts/openapi/reviewed-academic-subject-creation.yaml"
   ]
 }
