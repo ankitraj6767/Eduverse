@@ -1,17 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "c8ea783a484611098f952c8c3523413d28cd6480",
-  "candidate": "2cbf1a369fb98b8a8bbc87fd12518da594c28197",
-  "tree": "80428b9a933be119cc581ff239c86f15249e46f2",
+  "lane": "api",
+  "base": "c931f55a1d0c6328cb182672c5652ece2860f374",
+  "candidate": "adbfe64aecdc97450fec4a76601f8bd5e1e1a960",
+  "tree": "513025a70b5ece4dfb14937c67df1f41672302d7",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_subject_group_creation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_recorded_marks.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_subject_group_creation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/subject_groups_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_subject_group_creation_test.dart",
-    "apps/mobile/test/staff_recorded_marks_test.dart"
+    "apps/api/src/main/java/com/eduverse/Academics.java",
+    "apps/api/src/main/java/com/eduverse/ReviewedAcademicClassCreation.java",
+    "apps/api/src/test/java/com/eduverse/AcademicClassCreateAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedAcademicClassCreationTest.java",
+    "contracts/openapi/reviewed-academic-class-creation.yaml"
   ]
 }
