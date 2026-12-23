@@ -1,14 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "79f6437810ed5cf86cb67b9f1eb5ea88c0e8ee06",
-  "candidate": "9b843417c8c5b90d90695bfbd098d390b6114f01",
-  "tree": "6f2eb654fd1c72affe3896fe02452cf49a6e0700",
+  "lane": "flutter",
+  "base": "fad7f1a3180592cbf3d8aafccdc9dcda2b51711c",
+  "candidate": "795e19ef2222fc0feebf8962d6420961b0b53c88",
+  "tree": "a55ba05259fa48117d63bbf1781fc16f3f20d356",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/FeeRecordedPayments.java",
-    "apps/api/src/main/java/com/eduverse/RecordedFeeIntentObservation.java",
-    "apps/api/src/test/java/com/eduverse/RecordedFeeIntentCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/RecordedFeeOperationAuthorityContractTest.java",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/workspace/auth/workspace_session.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/test/staff_library_catalog_test.dart",
+    "apps/mobile/test/staff_time_test.dart",
+    "apps/mobile/test/workspace_directory_test.dart",
+    "apps/mobile/test/workspace_session_test.dart"
   ]
 }
