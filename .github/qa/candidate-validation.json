@@ -1,27 +1,21 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "25498fb7d8b3017df572173a43dab0ffb3d9d6e2",
-  "candidate": "e973d0d4a24daf9ea0abecb72d28fa1c176e1ff7",
-  "tree": "eb333425f0ed5a4e1810b091b6903f1dec280ef5",
+  "base": "7d70909682fa061b204e97ec6b7d1541c8d0e66d",
+  "candidate": "817c72e66e9a22a04959ded9430bf1ec45645cce",
+  "tree": "ff4b64d2b2f4b56ccd8cf47ef7675a96f2684111",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/manual_timetable_proof.dart",
     "apps/mobile/lib/features/workspace/data/recorded_promotion_observation.dart",
     "apps/mobile/lib/features/workspace/data/reviewed_assigned_course_draft_edit.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_manual_period.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
     "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
     "apps/mobile/lib/features/workspace/presentation/recorded_promotion_observation_view.dart",
     "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_course_draft_edit_view.dart",
     "apps/mobile/lib/features/workspace/presentation/reviewed_learner_rollover_apply_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_period_view.dart",
     "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
     "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
     "apps/mobile/test/recorded_promotion_observation_test.dart",
     "apps/mobile/test/reviewed_assigned_course_draft_edit_test.dart",
-    "apps/mobile/test/reviewed_learner_rollover_apply_test.dart",
-    "apps/mobile/test/reviewed_manual_period_test.dart"
+    "apps/mobile/test/reviewed_learner_rollover_apply_test.dart"
   ]
 }
