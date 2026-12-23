@@ -21,6 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -76,10 +77,14 @@ class SchoolInvitationService {
 
     SchoolInvitationService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     IssuedInvite issue(String actor,UUID school,String email) {
         schools.require(actor,school,"schools.roles.manage");
-        return create(actor,school,email,null,null,null);
+        var issued=create(actor,school,email,null,null,null);
+        // A write or audit may wait after the initial permission check.
+        // Reprove ordinary member-invite authority before returning the code.
+        schools.require(actor,school,"schools.roles.manage");
+        return issued;
     }
 
     @Transactional
@@ -149,10 +154,12 @@ class SchoolInvitationService {
         return new IssuedInvite(invite,expiry,token);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     void revoke(String actor,UUID school,UUID invite) {
         schools.require(actor,school,"schools.roles.manage");
         revoke(actor,school,invite,null);
+        // A waiting update/audit must not survive a lost current grant.
+        schools.require(actor,school,"schools.roles.manage");
     }
 
     @Transactional

@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -54,18 +55,19 @@ class ClassActivityService {
 
     ClassActivityService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ClassActivityDay read(String actor,ClassActivityScope scope) {
-        var calendar=check(actor,scope,false);
+        check(actor,scope,false);
         var categories=query("""
             select category from school_class_activity
             where school_id=:school and year_id=:year and class_id=:class and activity_on=:day
             order by category collate "C"
             """,scope).param("day",scope.day()).query(String.class).list();
-        return new ClassActivityDay(scope.day(),calendar.timezone(),categories);
+        var current=reprove(actor,scope,false);
+        return new ClassActivityDay(scope.day(),current.timezone(),categories);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     void record(String actor,ClassActivityScope scope,ClassActivityCategory category) {
         check(actor,scope,true);
         UUID id=UUID.randomUUID();
@@ -79,6 +81,9 @@ class ClassActivityService {
             values(:audit,:school,:actor,'class.activity.recorded',:id)
             """).param("audit",UUID.randomUUID()).param("school",scope.school())
             .param("actor",actor).param("id",id).update();
+        // The INSERT (including an idempotent existing-row replay) or audit may
+        // wait after the initial check. Roll back on loss of either current grant.
+        reprove(actor,scope,true);
     }
 
     private ClassActivityCalendar check(String actor,ClassActivityScope scope,boolean write) {
@@ -102,6 +107,48 @@ class ClassActivityService {
         schools.require(actor,scope.school(),MODULE+".read");
         if (write) schools.require(actor,scope.school(),MODULE+".record");
         return calendar;
+    }
+
+    private record CurrentBasis(boolean permitted,LocalDate startsOn,LocalDate endsOn,String timezone,LocalDate schoolToday){}
+    private ClassActivityCalendar reprove(String actor,ClassActivityScope scope,boolean write) {
+        // Keep the native module and assignment/school row-share locks from
+        // check(). No new role/advisory locks after a potentially blocking DML.
+        // Current membership and required effective grants coexist in a single
+        // READ COMMITTED observation, together with the exact class calendar.
+        var basis=query("""
+            with current_member as materialized (
+                select s.id,s.timezone,(clock_timestamp() at time zone s.timezone)::date school_today
+                from school s join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+                where s.id=:school and s.active
+            ), exact_assignment as (
+                select y.starts_on,y.ends_on from class_staff a
+                join academic_year y on y.school_id=a.school_id and y.id=a.year_id
+                where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor
+            )
+            select exists(
+                select 1 from current_member m where (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where mr.school_id=m.id and mr.subject=:actor
+                        and (rp.permission='class_activities.read' or (:write and rp.permission='class_activities.record'))
+                        and not exists (
+                            select 1 from school_module_catalog mod
+                            left join school_module_setting pref on pref.school_id=m.id and pref.module_key=mod.module_key
+                            where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled)
+                        )
+                )=case when :write then 2 else 1 end
+            ) permitted,
+            (select starts_on from exact_assignment) starts_on,(select ends_on from exact_assignment) ends_on,
+            (select timezone from current_member) timezone,(select school_today from current_member) school_today
+            """,scope).param("actor",actor).param("write",write).query(CurrentBasis.class).single();
+        if(!basis.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(basis.startsOn()==null||basis.endsOn()==null||basis.timezone()==null||basis.schoolToday()==null)
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(scope.day().getYear()<1900||scope.day().getYear()>9999||
+            scope.day().isBefore(basis.startsOn())||scope.day().isAfter(basis.endsOn())||
+            (write&&scope.day().isAfter(basis.schoolToday())))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Date outside available class activity days");
+        return new ClassActivityCalendar(basis.startsOn(),basis.endsOn(),basis.timezone(),basis.schoolToday());
     }
 
     private JdbcClient.StatementSpec query(String sql,ClassActivityScope scope) {
