@@ -1,0 +1,1 @@
+{"version":1,"base":"49044d5aa754fd2668fdbd3ecac4df66bc93e378","candidate":"b05d181aea55eb5c6f5f176cbee768f48d2d4f33","tree":"bbec3111211de5dea2ea3ab60ef4c38e1bba4228","paths":["apps/api/src/test/java/com/eduverse/SignedStudentLifecycleTest.java","docs/SIGNED_STUDENT_LIFECYCLE_SCOPE.md","scripts/qa/run-signed-student-lifecycle.py"]}
