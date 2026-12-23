@@ -103,6 +103,55 @@ class AdmissionEnrollmentCurrentAuthorityTest {
         assertThat(snapshot(duplicate)).isEqualTo(duplicateBefore);
     }
 
+    @Test void actualWebAcceptNegotiatesAuthorizedAbsentProblemAndRecordedJson()throws Exception{
+        var f=fixture(ACTOR,true,ALL);var before=snapshot(f);
+        // A canonical Web preflight sends a concrete Accept header. The
+        // generic 404 must remain distinguishable from missing school/case.
+        var single=mvc.perform(get(f.exact()).with(jwt().jwt(j->j.subject(ACTOR))).accept(MediaType.APPLICATION_JSON))
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().stringValues(MARKER,"current-v1")).andReturn().getResponse();
+        var singleMedia=MediaType.parseMediaType(single.getContentType());
+        // Report only an allowlisted content-type observation, never the
+        // response body, credential, school or case identifier.
+        if(MediaType.APPLICATION_PROBLEM_JSON.isCompatibleWith(singleMedia))
+            System.out.println("V15 authorized absent single JSON Accept: application/problem+json");
+        else if(MediaType.APPLICATION_JSON.isCompatibleWith(singleMedia))
+            System.out.println("V15 authorized absent single JSON Accept: application/json");
+        else throw new AssertionError("Unexpected authorized absent media");
+        exactAbsentProblem(f,single);
+        var dual=mvc.perform(get(f.exact()).with(jwt().jwt(j->j.subject(ACTOR)))
+                .accept(MediaType.APPLICATION_JSON,MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(status().isNotFound()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().stringValues(MARKER,"current-v1"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)).andReturn().getResponse();
+        exactAbsentProblem(f,dual);
+        assertThat(snapshot(f)).isEqualTo(before);
+        mvc.perform(get(f.path(UNKNOWN)).with(jwt().jwt(j->j.subject(ACTOR)))
+                .accept(MediaType.APPLICATION_JSON,MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(status().isNotFound()).andExpect(header().doesNotExist(MARKER));
+        var saved=receipt(enroll(f,NUMBER,1));
+        var recordedBefore=snapshot(f);
+        var observed=receipt(mvc.perform(get(f.exact()).with(jwt().jwt(j->j.subject(ACTOR)))
+                .accept(MediaType.APPLICATION_JSON,MediaType.APPLICATION_PROBLEM_JSON))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)));
+        assertThat(observed).isEqualTo(saved);
+        assertThat(snapshot(f)).isEqualTo(recordedBefore);
+        System.out.println("V15 dual Accept: marked closed absent problem and recorded JSON verified");
+    }
+
+    private void exactAbsentProblem(Fixture f,org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        var problem=json.readTree(response.getContentAsString());
+        assertThat(problem.isObject()).isTrue();
+        var fields=new HashSet<String>();problem.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder("type","title","status","instance");
+        assertThat(problem.path("type").asText()).isEqualTo("about:blank");
+        assertThat(problem.path("title").asText()).isEqualTo("Not Found");
+        assertThat(problem.path("status").isIntegralNumber()).isTrue();
+        assertThat(problem.path("status").asInt()).isEqualTo(404);
+        // The instance is only the exact caller path, not receipt evidence.
+        assertThat(problem.path("instance").asText().equals(f.exact())).isTrue();
+    }
+
     @Test void actualCaseRowWaitReadsCurrentConfiguredStageAndRevisionNotJoinedStaleTuple()throws Exception{
         for(long expected:List.of(0L,1L)){
             var f=fixture(ACTOR,false,ALL);
