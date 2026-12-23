@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "2601e0a89c09b61f40c0eaa6b715b531779f3673",
-  "candidate": "cea932b3ef2c735eb806e6870a9540ef787ae72b",
-  "tree": "d5bee6478157b074ef72e05f334b1eaf1a9ddf4d",
+  "lane": "flutter",
+  "base": "25fa02e6b7c30609d29fcb4b453c315c35d10f70",
+  "candidate": "9ff60a6a69705acf9a45c4e0ce3146ad1c62d28d",
+  "tree": "7a325e12b224816ce88b6031d41eb2d8cbeb8e84",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/branding/accent/actions.ts",
-    "apps/web/app/workspace/[schoolId]/branding/accent/form.tsx",
-    "apps/web/app/workspace/[schoolId]/branding/accent/page.tsx",
-    "apps/web/app/workspace/[schoolId]/branding/page.tsx",
-    "apps/web/lib/reviewed-school-accent.ts",
-    "apps/web/test/reviewed-school-accent.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_school_accent.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_school_accent_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_school_accent_test.dart"
   ]
 }
