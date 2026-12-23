@@ -148,20 +148,26 @@ class ExamMarkService {
         return rows;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamPolicy setup(String actor,UUID school,UUID exam,ExamPolicy input) {
-        var session=authorize(actor,school,exam,MANAGE);
+        var session=authorizeWriter(actor,school,exam,MANAGE);
         if(session.state().equals("CANCELLED")) throw conflict();
         UUID scale=input.gradingScaleId();
-        if(scale!=null && !db.sql("select exists(select 1 from exam_grading_scale where school_id=:school and id=:id)")
-            .param("school",school).param("id",scale).query(Boolean.class).single()) throw notFound();
+        if(scale!=null){
+            boolean exists=db.sql("select exists(select 1 from exam_grading_scale where school_id=:school and id=:id)")
+                .param("school",school).param("id",scale).query(Boolean.class).single();
+            observeWriterScope(actor,school,exam,session,MANAGE,null);
+            if(!exists)throw notFound();
+        }
         int created=db.sql("""
             insert into exam_mark_policy(school_id,exam_id,maximum_points,grading_scale_id) values(:school,:exam,:maximum,:scale)
             on conflict do nothing
             """).param("school",school).param("exam",exam).param("maximum",input.maximumPoints())
             .param("scale",scale,java.sql.Types.OTHER).update();
+        observeWriterScope(actor,school,exam,session,MANAGE,null);
         if(created==0) throw conflict();
         audit(actor,school,exam,null,"exams.marks.policy-created");
+        observeWriterScope(actor,school,exam,session,MANAGE,null);
         return input;
     }
 
@@ -180,7 +186,7 @@ class ExamMarkService {
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamMarkView record(String actor,UUID school,UUID exam,UUID student,SaveExamMark input) {
         boolean prospective=withdrawalFirstMarkGuardEnabled&&input.expectedRevision()==0;
         if(prospective){
@@ -188,16 +194,21 @@ class ExamMarkService {
             checkPermission(actor,school,ENTER);
             EnrollmentCutoverLock.prospectiveWriter(db,school);
         }
-        var session=authorize(actor,school,exam,ENTER);
+        // Preserve the separately gated first-mark path and its original
+        // cutoff evidence/authority statuses. Ordinary writes do not read it.
+        var session=prospective?authorize(actor,school,exam,ENTER):authorizeWriter(actor,school,exam,ENTER);
         if(session.state().equals("CANCELLED")) throw conflict();
-        var maximum=key("select maximum_points from exam_mark_policy where school_id=:school and exam_id=:exam",
-            school,exam).query(BigDecimal.class).optional().orElseThrow(ExamMarkService::notFound);
+        var policy=key("select maximum_points from exam_mark_policy where school_id=:school and exam_id=:exam",
+            school,exam).query(BigDecimal.class).optional();
+        if(!prospective)observeWriterScope(actor,school,exam,session,ENTER,null);
+        var maximum=policy.orElseThrow(ExamMarkService::notFound);
         if((input.points()!=null)!=input.status().equals("SCORED")
                 ||(input.points()!=null&&input.points().compareTo(maximum)>0))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         boolean placed=key("""
             select exists(select 1 from student_placement where school_id=:school and year_id=:year and class_id=:class and student_id=:student)
             """,school,exam).param("year",session.yearId()).param("class",session.classId()).param("student",student).query(Boolean.class).single();
+        if(!prospective)observeWriterScope(actor,school,exam,session,ENTER,student);
         if(!placed) throw notFound();
         // A first record for a scheduled post-cutoff examination is not a
         // historical revision. Existing revision/approval/delivery operations
@@ -218,10 +229,11 @@ class ExamMarkService {
                 insert into exam_mark(school_id,exam_id,year_id,class_id,student_id)
                 values(:school,:exam,:year,:class,:student) on conflict do nothing
                 """,school,exam,student).param("year",session.yearId()).param("class",session.classId()).update();
+            if(!prospective)observeWriterScope(actor,school,exam,session,ENTER,student);
             if(created==0) throw conflict();
             previous=0;
         } else {
-            var current=view(school,exam,student,true);
+            var current=writerView(actor,school,exam,student,true,session,ENTER,student);
             if(current.revision()!=input.expectedRevision()) throw conflict();
             previous=current.version();
         }
@@ -236,16 +248,19 @@ class ExamMarkService {
             where school_id=:school and exam_id=:exam and student_id=:student
             """,school,exam,student).param("next",next).update();
         audit(actor,school,exam,student,"exams.marks.recorded");
-        var receipt=view(school,exam,student,false);
+        var receipt=prospective?view(school,exam,student,false):writerView(actor,school,exam,student,false,session,ENTER,student);
         if(prospective&&!before.equals(guardFirstMark(actor,school,exam,student,session)))throw conflict();
         return receipt;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamMarkView transition(String actor,UUID school,UUID exam,UUID student,ExamMarkTransition input) {
         var action=input.action();
-        var session=authorize(actor,school,exam,action.equals("APPROVE")?APPROVE:PUBLISH);
-        var current=view(school,exam,student,true);
+        String permission=action.equals("APPROVE")?APPROVE:PUBLISH;
+        var session=authorizeWriter(actor,school,exam,permission);
+        // Existing approval/delivery/withdrawal concerns the recorded mark,
+        // not a newly asserted placement or attendance decision.
+        var current=writerView(actor,school,exam,student,true,session,permission,null);
         if(current.revision()!=input.expectedRevision()) throw conflict();
         String set;
         switch(action) {
@@ -260,6 +275,7 @@ class ExamMarkService {
                     insert into exam_mark_delivery(school_id,exam_id,student_id,mark_version)
                     values(:school,:exam,:student,:version) on conflict do nothing
                     """,school,exam,student).param("version",input.version()).update();
+                observeWriterScope(actor,school,exam,session,permission,null);
                 if(created==0) throw new ResponseStatusException(HttpStatus.CONFLICT,"Record a new revision before releasing a withdrawn mark");
                 set="released_version=approved_version";
             }
@@ -268,6 +284,7 @@ class ExamMarkService {
                     update exam_mark_delivery set withdrawn_at=now() where school_id=:school and exam_id=:exam
                         and student_id=:student and mark_version=:version and withdrawn_at is null
                     """,school,exam,student).param("version",input.version()).update();
+                observeWriterScope(actor,school,exam,session,permission,null);
                 if(revoked!=1) throw conflict();
                 set=input.version().equals(current.releasedVersion())?"released_version=null":"released_version=released_version";
             }
@@ -276,7 +293,7 @@ class ExamMarkService {
         mark("update exam_mark set "+set+",revision=revision+1 where school_id=:school and exam_id=:exam and student_id=:student",
             school,exam,student).update();
         audit(actor,school,exam,student,"exams.marks."+action.toLowerCase(java.util.Locale.ROOT));
-        return view(school,exam,student,false);
+        return writerView(actor,school,exam,student,false,session,permission,null);
     }
 
     @Transactional
@@ -347,6 +364,65 @@ class ExamMarkService {
             case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
         }
         return evidence;
+    }
+
+    private static final String WRITE_EFFECTIVE="""
+        with effective as materialized (
+            select rp.permission from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+                and not exists(select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+        )
+        """;
+    private record CurrentMarkWriterScope(boolean permitted,boolean exactScope){}
+    private ExamMarkSession authorizeWriter(String actor,UUID school,UUID exam,String permission){
+        final ExamMarkSession session;
+        try{session=authorize(actor,school,exam,permission);}
+        catch(ResponseStatusException unavailable){
+            schools.require(actor,school,permission);
+            throw unavailable;
+        }
+        observeWriterScope(actor,school,exam,session,permission,null);
+        return session;
+    }
+
+    private ExamMarkView writerView(String actor,UUID school,UUID exam,UUID student,boolean lock,
+            ExamMarkSession session,String permission,UUID placedStudent){
+        final ExamMarkView result;
+        try{result=view(school,exam,student,lock);}
+        catch(ResponseStatusException unavailable){
+            observeWriterScope(actor,school,exam,session,permission,placedStudent);
+            throw unavailable;
+        }
+        // Includes final readback after version/row/delivery/audit waits.
+        // Current denial rolls back the entire unchanged native command.
+        observeWriterScope(actor,school,exam,session,permission,placedStudent);
+        return result;
+    }
+
+    private void observeWriterScope(String actor,UUID school,UUID exam,ExamMarkSession session,String permission,UUID placedStudent){
+        // Same current required action plus MANAGE/assigned-class proof in
+        // one statement. No additional scoped key after existing row locks.
+        var query=key(WRITE_EFFECTIVE+"""
+            select exists(select 1 from effective where permission=:permission) permitted,
+                   exists(select 1 from exam_session e
+                     where e.school_id=:school and e.id=:exam and e.year_id=:year and e.class_id=:class and e.state=:state
+                      and (exists(select 1 from effective where permission='exams.manage')
+                        or exists(select 1 from class_staff a
+                           where a.school_id=e.school_id and a.year_id=e.year_id and a.class_id=e.class_id and a.subject=:actor))
+            """+(placedStudent==null?"":"""
+                      and exists(select 1 from student_placement p where p.school_id=e.school_id and p.year_id=e.year_id
+                            and p.class_id=e.class_id and p.student_id=:placed)
+            """)+") exact_scope",school,exam).param("actor",actor).param("permission",permission).param("year",session.yearId())
+            .param("class",session.classId()).param("state",session.state());
+        if(placedStudent!=null)query.param("placed",placedStudent);
+        var current=query.query(CurrentMarkWriterScope.class).single();
+        if(!current.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.exactScope())throw notFound();
     }
 
     private static final String READ_EFFECTIVE="""
