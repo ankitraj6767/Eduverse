@@ -1,14 +1,25 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "1536f953bf87ed2b0141b6f2a0db7890fce7ac0e",
-  "candidate": "ef063ce4edec005eee9ebdce13ae9749616a233a",
-  "tree": "53895f638e0e9d6596d32c9f5eb72221c5f9a5ca",
+  "lane": "flutter",
+  "base": "2c5d965f42a878d66220d337dd423eaf671c47d6",
+  "candidate": "227822c6c53d3cd3de6bf48b16bba344cda7b7eb",
+  "tree": "c343b71237b88829ec699fccfcb8f2ce9912edae",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/student/timetable/page.tsx",
-    "apps/web/app/workspace/[schoolId]/student/timetable/today/page.tsx",
-    "apps/web/lib/learner-today-timetable-api.ts",
-    "apps/web/test/learner-day-timetable-ssr.test.ts",
-    "apps/web/test/learner-today-timetable.test.ts"
+    "apps/mobile/lib/features/workspace/data/learner_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/learner_day_timetable_wire.dart",
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_lesson_draft.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_draft_author_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_plan_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/learner_day_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/assigned_lesson_plan_test.dart",
+    "apps/mobile/test/assigned_timetable_test.dart",
+    "apps/mobile/test/learner_day_timetable_test.dart",
+    "apps/mobile/test/own_teacher_day_timetable_test.dart",
+    "apps/mobile/test/reviewed_assigned_lesson_draft_test.dart"
   ]
 }
