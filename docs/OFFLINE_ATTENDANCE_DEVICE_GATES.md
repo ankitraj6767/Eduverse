@@ -48,6 +48,33 @@ hardware. Use only synthetic schools, identities, and marks.
   [Apple user-presence behavior](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/userpresence) ·
   [Apple file backup exclusions](https://developer.apple.com/documentation/foundation/using-the-file-system-effectively)
 
+## Synthetic journal boundary conformance (test only)
+
+The [reusable test contract](../apps/mobile/test/support/offline_attendance_journal_conformance.dart)
+and its [isolated fake fixture](../apps/mobile/test/offline_attendance_journal_conformance_test.dart)
+use opaque synthetic operation/scope keys, never learner records, marks, keys,
+network calls or local files. Two independently constructed test clients use a
+shared in-memory fake transaction backend. The conformance contract requires
+an exclusive committed reservation and acknowledged one-time dispatch claim
+before the synthetic transport may be called; an uncertain acknowledgement is
+not permission to send. Tests exercise faults before reservation commit, lost
+reservation/claim acknowledgement, abandonment before send, simulated commit
+before reply, competing clients and stale prepared snapshots. They count both
+transport attempts and stored synthetic records, and require explicit
+read-only observation of the original operation after ambiguity. A missing
+observation never permits resend or replacement.
+
+This is a proposed adapter boundary and a synthetic failure-injection harness,
+not a production schema, persistence implementation, device identity, trusted
+clock, or proof of OS process death or rollback detection. The untrusted
+lineage fixture explicitly refuses a claim; it does not detect a restored
+backup. A future approved secure store must independently demonstrate real
+atomicity, cross-process ownership, authenticated payload binding, durable
+non-resurrection, purge/expiry and device-specific restore handling. Run the
+same contract against that independently reviewed adapter in synthetic-only
+acceptance, then satisfy all physical evidence below. No runtime path imports
+the harness and offline attendance remains disabled.
+
 ## Required hardware evidence
 
 | Exercise | Required result and proof |
