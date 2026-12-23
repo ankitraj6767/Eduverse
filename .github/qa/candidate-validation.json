@@ -1,16 +1,21 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "544c058aaeec9be677b675cc7dbd2814b5ae4d31",
-  "candidate": "1e3247ec09687bbf138dc5d1d3dfa57f59363659",
-  "tree": "2986fd2fc1d2c1831b2783cb471576762ecf6cc7",
+  "lane": "flutter",
+  "base": "6a5c8ffae958dacc40ea7a5398ab994109af7924",
+  "candidate": "4ad455a3661c252192b5f2f49d0459a873a98c4a",
+  "tree": "733a2416c4fed641504f78e64e9bc2a1b23d6eea",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AdmissionEnrollments.java",
-    "apps/api/src/main/java/com/eduverse/RecordedFeeReceiptSummaries.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentReplayContractTest.java",
-    "apps/api/src/test/java/com/eduverse/RecordedFeeReceiptSummaryTest.java",
-    "contracts/openapi/admission-enrollment.yaml",
-    "contracts/openapi/recorded-fee-receipt-summary.yaml"
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_lesson_draft.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_draft_author_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_plan_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/assigned_lesson_plan_test.dart",
+    "apps/mobile/test/assigned_timetable_test.dart",
+    "apps/mobile/test/own_teacher_day_timetable_test.dart",
+    "apps/mobile/test/reviewed_assigned_lesson_draft_test.dart"
   ]
 }
