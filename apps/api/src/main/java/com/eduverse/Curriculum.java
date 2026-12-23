@@ -47,10 +47,10 @@ class Curriculum {
     }
 
     @PostMapping("/subjects")
-    @ResponseStatus(HttpStatus.CREATED)
-    AcademicSubject addSubject(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
+    ResponseEntity<AcademicSubject> addSubject(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
             @Valid @RequestBody NewSubject input) {
-        try { return curriculum.subject(SchoolDirectory.subject(jwt),school,year,input); }
+        try { return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(curriculum.subject(SchoolDirectory.subject(jwt),school,year,input)); }
         catch(DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
     }
 }
@@ -128,19 +128,36 @@ class CurriculumService {
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
     AcademicSubject subject(String actor,UUID school,UUID year,NewSubject body) {
-        loadYear(actor,school,year,"academics.manage");
+        subjectYear(actor,school,year);
         // Common catalogue writer gate also serializes reviewed next-year subject copies.
         AcademicCatalogueLock.writer(db,school);
-        loadYear(actor,school,year,"academics.manage");
+        subjectYear(actor,school,year);
         var result=new AcademicSubject(UUID.randomUUID(),body.code().toUpperCase(Locale.ROOT),body.label().strip());
-        db.sql("""
+        int inserted=db.sql("""
             insert into academic_subject(school_id,year_id,id,code,label)
-            values(:school,:year,:id,:code,:label)
-            """).param("school",school).param("year",year).param("id",result.id())
-            .param("code",result.code()).param("label",result.label()).update();
+            values(:school,:year,:id,:code,:label) on conflict do nothing
+            """).param("school",school).param("year",year).param("id",result.id()).param("label",result.label())
+            .param("code",result.code()).update();
+        schools.require(actor,school,"academics.manage");
+        if(inserted!=1)throw new ResponseStatusException(HttpStatus.CONFLICT);
         audit(actor,school,year,result.id(),"academic.subject.created");
-        loadYear(actor,school,year,"academics.manage");
-        return result;
+        schools.require(actor,school,"academics.manage");
+        var recorded=db.sql("""
+            select id,code,label from academic_subject where school_id=:school and year_id=:year and id=:id
+            """).param("school",school).param("year",year).param("id",result.id()).query(AcademicSubject.class).optional();
+        subjectYear(actor,school,year);
+        if(recorded.isEmpty()||!result.equals(recorded.get()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return recorded.get();
+    }
+
+    private void subjectYear(String actor,UUID school,UUID year) {
+        schools.require(actor,school,"academics.manage");
+        schools.scope(school);
+        boolean exists=db.sql("""
+            select exists(select 1 from academic_year where school_id=:school and id=:year)
+            """).param("school",school).param("year",year).query(Boolean.class).single();
+        schools.require(actor,school,"academics.manage");
+        if(!exists)throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     private AcademicYear loadYear(String actor,UUID school,UUID year,String capability) {

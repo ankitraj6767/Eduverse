@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact new academic-subject review and observation
+  version: 0.1.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/subjects/creation-review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: reviewUnusedExactAcademicSubjectCode
+      description: >-
+        Read-only review of one explicit subject code and label under current
+        existing effective academics.read and academics.manage in the exact year.
+        Native code input syntax and uppercase(Locale.ROOT) normalization and
+        native strip-normalized label, existing school/year/code identity. An
+        occupied code conflicts without disclosing the existing record, even if
+        labels match. No label uniqueness, reservation, assignment, creation,
+        elective, schedule or fee change. Final ordinary POST independently
+        requires current academics.manage and the existing unique code. No query.
+      requestBody:
+        $ref: '#/components/requestBodies/SubjectInput'
+      responses:
+        '200':
+          description: Private exact canonical creation input observed unused
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, yearId, code, label, observation]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  yearId: {type: string, format: uuid}
+                  code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,23}$'}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  observation: {type: string, const: UNUSED_AT_REVIEW}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Exact authorized year unavailable}
+        '409': {description: Exact code already exists or observation changed}
+  /api/v1/schools/{school}/academic-years/{year}/subjects/creation-observation:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: observeKnownExactAcademicSubject
+      description: >-
+        Read-only observation of one explicitly known canonical subject code
+        and label in the exact school and year under the same existing joint
+        grants. A match denotes the current configured AcademicSubject record,
+        not which caller or prior operation created it. Same code with a
+        different normalized label conflicts. Missing record or conflict is
+        not permission to resend. No queries, broad discovery, assignment,
+        write, audit or rollover change.
+      requestBody:
+        $ref: '#/components/requestBodies/SubjectInput'
+      responses:
+        '200':
+          description: Current exact configured AcademicSubject metadata
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, code, label]
+                properties:
+                  id: {type: string, format: uuid}
+                  code: {type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,23}$'}
+                  label: {type: string, minLength: 1, maxLength: 100}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Known exact authorized year or code unavailable}
+        '409': {description: Label mismatch or exact observation changed}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Year: {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    SubjectInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, label]
+            properties:
+              code: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$'}
+              label: {type: string, minLength: 1, maxLength: 100}
