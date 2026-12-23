@@ -34,6 +34,7 @@ export default async function OwnTeacherDayPage({params,searchParams}:{params:Pr
  <h1>My recorded regular periods by date</h1>
  <p>{authority.assignment.label} · {authority.assignment.section} · {authority.assignment.yearLabel}</p>
  <p>Only your recurring periods for this assigned class and selected term are projected onto one explicit school-local date. This is not a complete school-wide schedule or evidence of publication, lesson delivery, closures, substitutions or attendance.</p>
+ <p><a className="button secondary" href={teacherDayPagePath(s)+'/today'}>Check school today for this class and term</a></p>
  <form method="get" action={teacherDayPagePath(s)} className="panel" aria-label="Choose a school-local date">
   <label>School-local date <input name="on" type="date" required min={authority.assignment.startsOn} max={authority.assignment.endsOn} defaultValue={selection.data?.on}/></label>
   <button type="submit" className="button primary">Check regular periods</button>
