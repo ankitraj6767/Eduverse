@@ -1,19 +1,11 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "1e2b2ba7a089451937d890ef4a97145afb8f8178",
-  "candidate": "cc9df71da4590f19cc26ed0bca5198c5150db1c9",
-  "tree": "b1b243eb4097a6b0a41072fbb1c89671fc10a9fe",
+  "base": "e3c11836e74deb247835f678fff5fb24c2c73f0f",
+  "candidate": "6ee8f8062bb78f71929d28dc275a2f752be6c6e4",
+  "tree": "51d91e0b03e3351f9fec487e80b15f7a3904b2c7",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_manual_placement.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_recorded_fee_intent.dart",
-    "apps/mobile/lib/features/workspace/presentation/issued_invoice_reference_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_placement_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_recorded_fee_intent_section.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_placements_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_manual_placement_test.dart",
-    "apps/mobile/test/staff_recorded_fee_intent_test.dart"
+    "apps/mobile/test/offline_attendance_journal_conformance_test.dart",
+    "apps/mobile/test/support/offline_attendance_journal_conformance.dart"
   ]
 }
