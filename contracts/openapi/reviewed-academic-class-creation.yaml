@@ -1,0 +1,99 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact new academic class-section review and observation
+  version: 0.1.0
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/academic-years/{year}/classes/creation-review:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: reviewUnusedExactAcademicClassPair
+      description: >-
+        Read-only review of one explicit normalized class label and section in one
+        exact current academic year. Requires both existing effective academics.read
+        and academics.manage. Uses the native strip normalization and existing exact
+        unique school/year/label/section identity. Existing pair conflicts without
+        disclosure. The response records only an unused-at-review observation; no
+        reservation, creation, teacher, roster, placement, schedule or fee change.
+        Final ordinary POST remains the independent native current manager and unique
+        pair gate. No query parameters.
+      requestBody:
+        $ref: '#/components/requestBodies/Pair'
+      responses:
+        '200':
+          description: Private exact canonical creation intent observed unused
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, yearId, label, section, observation]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  yearId: {type: string, format: uuid}
+                  label: {type: string, minLength: 1, maxLength: 100}
+                  section: {type: string, minLength: 1, maxLength: 80}
+                  observation: {type: string, const: UNUSED_AT_REVIEW}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Exact authorized year unavailable}
+        '409': {description: Exact pair already exists or observation changed}
+  /api/v1/schools/{school}/academic-years/{year}/classes/creation-observation:
+    parameters:
+      - $ref: '#/components/parameters/School'
+      - $ref: '#/components/parameters/Year'
+    post:
+      operationId: observeExactAcademicClassPair
+      description: >-
+        Read-only exact currently authorized class/section identity observation by
+        one explicitly known canonical label and section, using existing unique
+        school/year/pair identity. No query parameters or broad discovery. A match
+        shows the current configured AcademicClass record only, not that any
+        particular operation or caller created it. Absence or mismatch is not
+        permission to retry. No teacher, student, placement, audit, or roster write.
+      requestBody:
+        $ref: '#/components/requestBodies/Pair'
+      responses:
+        '200':
+          description: Current exact configured AcademicClass metadata
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, yearId, label, section]
+                properties:
+                  id: {type: string, format: uuid}
+                  yearId: {type: string, format: uuid}
+                  label: {type: string, maxLength: 100}
+                  section: {type: string, maxLength: 80}
+        '400': {description: Invalid exact input or unsupported query}
+        '401': {description: Sign-in required}
+        '403': {description: Current existing academic read and manage authority required}
+        '404': {description: Exact authorized year or pair unavailable}
+        '409': {description: Exact observation changed}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    School: {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    Year: {in: path, name: year, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    Pair:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [label, section]
+            properties:
+              label: {type: string, minLength: 1, maxLength: 100}
+              section: {type: string, minLength: 1, maxLength: 80}

@@ -138,15 +138,27 @@ class AcademicService {
         schools.scope(school);
         AcademicCatalogueLock.writer(db,school);
         schools.require(actor,school,"academics.manage");
-        requireYear(school,year);
+        try{requireYear(school,year);}
+        catch(ResponseStatusException absent){
+            schools.require(actor,school,"academics.manage");
+            throw absent;
+        }
+        schools.require(actor,school,"academics.manage");
         var result=new AcademicClass(UUID.randomUUID(),year,body.label().strip(),body.section().strip());
         db.sql("""
             insert into academic_class(school_id,year_id,id,label,section)
             values(:school,:year,:id,:label,:section)
             """).param("school",school).param("year",year).param("id",result.id())
             .param("label",result.label()).param("section",result.section()).update();
+        schools.require(actor,school,"academics.manage");
         audit(actor,school,result.id(),"academic.class.created");
-        return result;
+        schools.require(actor,school,"academics.manage");
+        var saved=db.sql("""
+            select id,year_id,label,section from academic_class where school_id=:school and year_id=:year and id=:id
+            """).param("school",school).param("year",year).param("id",result.id()).query(AcademicClass.class).optional();
+        schools.require(actor,school,"academics.manage");
+        if(saved.isEmpty()||!result.equals(saved.get()))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return saved.get();
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
