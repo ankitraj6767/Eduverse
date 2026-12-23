@@ -1,25 +1,12 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "6309d1c6bbd8d29bd0e58a2695058236a2cf9c69",
-  "candidate": "2525a962b28359c1532f5e57b27ae70fe6650f40",
-  "tree": "ed0636b4633d27593d668d9259ec6f9a2625cb3a",
+  "lane": "api",
+  "base": "d6f50a3797b64db7167ab339eebb797121c446e4",
+  "candidate": "0f049deaa5e0af68f1ea852ba88aff67ba182f4a",
+  "tree": "4b748692f5bf64a9ff2c300eb113ae5b2cc2ef3c",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/recorded_admission_stage_summary.dart",
-    "apps/mobile/lib/features/workspace/data/recorded_fee_receipt_summary.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_admission_enrollment.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/admissions_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/fee_plans_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/recorded_admission_stage_summary_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/recorded_fee_receipt_summary_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_admission_enrollment_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_admission_pipelines_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/fee_plans_test.dart",
-    "apps/mobile/test/recorded_admission_stage_summary_test.dart",
-    "apps/mobile/test/recorded_fee_receipt_summary_test.dart",
-    "apps/mobile/test/reviewed_admission_enrollment_test.dart",
-    "apps/mobile/test/staff_admission_pipelines_test.dart"
+    "apps/api/src/main/java/com/eduverse/SelectedCurriculumPublicationSummaries.java",
+    "apps/api/src/test/java/com/eduverse/SelectedCurriculumPublicationSummaryTest.java",
+    "contracts/openapi/selected-curriculum-publication-summary.yaml"
   ]
 }
