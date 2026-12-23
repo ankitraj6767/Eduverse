@@ -21,6 +21,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
   final _input = TextEditingController();
   String? _day;
   bool _invalid = false;
+  bool _showHistory = false;
   late int _epoch;
   CancelToken? _operation;
   String? _review;
@@ -87,6 +88,11 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
   void didUpdateWidget(covariant _StaffClassActivityView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final session = widget.runtime.session;
+    // History results belong to the exact selected membership object, not
+    // simply its school ID. Return to the entry on a refreshed selection.
+    if (_showHistory && !identical(widget.school, oldWidget.school)) {
+      _showHistory = false;
+    }
     if (!identical(session, oldWidget.runtime.session)) {
       oldWidget.runtime.session.removeListener(_clearOnSessionChange);
       session.addListener(_clearOnSessionChange);
@@ -100,6 +106,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
             oldWidget.school.canRecordClassActivity) {
       _epoch = session.protectedReadEpoch;
       _day = null;
+      _showHistory = false;
       _invalid = false;
       _input.clear();
       _clearRecording();
@@ -116,6 +123,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
     setState(() {
       _epoch = session.protectedReadEpoch;
       _day = null;
+      _showHistory = false;
       _clearRecording();
       _invalid = false;
       _input.clear();
@@ -143,6 +151,10 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
         'Group activities unavailable',
         'Group activities are not available now.',
       );
+    }
+    if (_showHistory) {
+      return _StaffClassActivityHistoryView(school: school, assigned: assigned,
+        runtime: widget.runtime, onBack: () => setState(() => _showHistory = false));
     }
     if (day != null) {
       return _WorkspacePager<StaffClassActivityDay, Never>(
@@ -229,7 +241,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
       );
     }
     return _List(
-      count: 4,
+      count: 5,
       item: (_, index) => switch (index) {
         0 => _Heading('Group activities', assigned.label),
         1 => const Text(
@@ -242,7 +254,7 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
             errorText: _invalid ? 'Enter a date in this academic year' : null,
           ),
         ),
-        _ => FilledButton(
+        3 => FilledButton(
           onPressed: () => setState(() {
             _day = StaffClassActivityDay.reviewDate(
               assigned,
@@ -252,6 +264,12 @@ class _StaffClassActivityViewState extends State<_StaffClassActivityView> {
           }),
           child: const Text('View group activities'),
         ),
+        _ => OutlinedButton(onPressed: () => setState(() {
+          _showHistory = true;
+          _input.clear();
+          _invalid = false;
+          _clearRecording();
+        }), child: const Text('View historical group activities')),
       },
     );
   }

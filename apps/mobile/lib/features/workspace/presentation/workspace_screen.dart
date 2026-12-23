@@ -51,6 +51,7 @@ part 'staff_cover_assignment_view.dart';
 part 'assigned_lesson_plan_view.dart';
 part 'staff_class_agenda_view.dart';
 part 'staff_class_activity_view.dart';
+part 'staff_class_activity_history_view.dart';
 part 'staff_class_closure_draft_view.dart';
 part 'staff_terminology_view.dart';
 part 'staff_terminology_settings_view.dart';
