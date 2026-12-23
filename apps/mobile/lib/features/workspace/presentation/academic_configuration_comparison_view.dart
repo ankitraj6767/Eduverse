@@ -26,6 +26,7 @@ class _AcademicConfigurationComparisonViewState
   AcademicConfigurationComparison? _result;
   bool _failed = false;
   bool _showReviewedSubject = false;
+  bool _showReviewedClass = false;
 
   bool get _current =>
       mounted && identical(widget.school, _school) &&
@@ -63,6 +64,7 @@ class _AcademicConfigurationComparisonViewState
     _result = null;
     _failed = false;
     _showReviewedSubject = false;
+    _showReviewedClass = false;
   }
 
   void _scopeChanged() {
@@ -78,6 +80,7 @@ class _AcademicConfigurationComparisonViewState
       _result = null;
       _failed = false;
       _showReviewedSubject = false;
+      _showReviewedClass = false;
       _request = request;
     });
     List<AcademicYear>? targets;
@@ -125,6 +128,12 @@ class _AcademicConfigurationComparisonViewState
       return _ReviewedSubjectCatalogueView(school: _school, source: result.source,
         target: result.target, runtime: _runtime,
         onBack: () => setState(() => _showReviewedSubject = false));
+    }
+    if (result != null && _showReviewedClass && _school.canCopyReviewedClassCatalogue &&
+        _runtime.directory.reviewedClassCatalogueAvailable) {
+      return _ReviewedClassCatalogueView(school: _school, source: result.source,
+        target: result.target, runtime: _runtime,
+        onBack: () => setState(() => _showReviewedClass = false));
     }
     if (result == null) {
       return _List(
@@ -185,6 +194,9 @@ class _AcademicConfigurationComparisonViewState
               if (_school.canCopyReviewedSubjectCatalogue && _runtime.directory.reviewedSubjectCatalogueAvailable)
                 OutlinedButton(onPressed: () => setState(() => _showReviewedSubject = true),
                   child: const Text('Review subject catalogue generation or recorded receipt')),
+              if (_school.canCopyReviewedClassCatalogue && _runtime.directory.reviewedClassCatalogueAvailable)
+                OutlinedButton(onPressed: () => setState(() => _showReviewedClass = true),
+                  child: const Text('Review class catalogue generation or recorded receipt')),
             ],
           );
         }
