@@ -1,15 +1,14 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "26acdf035a8bf8f906cf5ea31a6c149e4aff7c7c",
-  "candidate": "0daa788429b1e61a6787b6b09860b998363ee12c",
-  "tree": "9dbdef8551cb7e2652b11a275a0901f07ee31b0e",
+  "lane": "flutter",
+  "base": "83174330a44b269519bc2eba2fcb2badbddb2db8",
+  "candidate": "83736a6b44b993ff5905007055c738adef0de495",
+  "tree": "55635bbf0f986d98a19c41c84f7d1c5925b7acbd",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/subject-groups/[yearId]/page.tsx",
-    "apps/web/app/workspace/[schoolId]/subject-groups/[yearId]/reviewed-new/actions.ts",
-    "apps/web/app/workspace/[schoolId]/subject-groups/[yearId]/reviewed-new/form.tsx",
-    "apps/web/app/workspace/[schoolId]/subject-groups/[yearId]/reviewed-new/page.tsx",
-    "apps/web/lib/reviewed-subject-group-creation.ts",
-    "apps/web/test/reviewed-subject-group-creation.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_class_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_class_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_manual_class_creation_test.dart"
   ]
 }
