@@ -23,7 +23,7 @@ function load<T>(path: string, dependencies: Record<string, unknown>, fetchRespo
   const source = new URL(path, import.meta.url);
   const { outputText, diagnostics } = ts.transpileModule(readFileSync(source, 'utf8'), {
     fileName: source.pathname, reportDiagnostics: true,
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   assert.deepEqual(diagnostics, []);
   const exports = {} as T;
@@ -34,7 +34,17 @@ function load<T>(path: string, dependencies: Record<string, unknown>, fetchRespo
   return exports;
 }
 
-function fixture(reply: () => Response, permissions = [manage, 'students.read'], browserOrigin = origin) {
+const knownDefinition = { id: role, label: 'Synthetic Directory Reader', permissions: ['students.read'], revision: 7 };
+const knownResponse = (body: unknown = knownDefinition) => Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
+type FixtureOptions = {
+  exact?: (read: number) => Response;
+  membership?: (read: number) => Response;
+  currentToken?: (read: number) => string;
+  save?: () => Response;
+};
+function fixture(reply: () => Response, permissions = [manage, 'students.read'], browserOrigin = origin, options: FixtureOptions = {}) {
+  let exactReads=0,membershipReads=0,tokenReads=0;
+  const currentToken=async()=>options.currentToken?.(++tokenReads)??token;
   const calls: Array<{ path: string; method: string; body: string | null }> = [];
   const revalidated: string[] = [];
   const fetchResponse: typeof fetch = async (input, init) => {
@@ -49,13 +59,27 @@ function fixture(reply: () => Response, permissions = [manage, 'students.read'],
     const body = init.body == null ? null : String(init.body);
     calls.push({ path, method, body });
     if (path === '/api/v1/me/schools' && method === 'GET') {
-      return Response.json([{ id: school, slug: 'synthetic-school', displayName: 'Synthetic School', permissions }]);
+      return options.membership?.(++membershipReads) ?? Response.json([{ id: school, slug: 'synthetic-school', displayName: 'Synthetic School', permissions }]);
     }
     if (path === schoolPath + '/roles' && method === 'GET') {
-      return Response.json([{ id: role, label: 'Synthetic Directory Reader', permissions: ['students.read'], revision: 7 }]);
+      // The actual capped catalogue omits the known target.
+      return Response.json(Array.from({length:200},(_,i)=>({
+        id:'a1000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),label:'Other role '+i,permissions:[],revision:0,
+      })));
+    }
+    if (path === schoolPath + '/members' && method === 'GET') {
+      return Response.json([{ subject }]);
+    }
+    if (path === schoolPath + '/roles/' + role && method === 'GET') {
+      assert.equal(input.search, '');
+      return options.exact?.(++exactReads) ?? knownResponse();
     }
     if (path === schoolPath + '/role-capabilities' && method === 'GET') {
       return Response.json([{ key: 'students.read', groupName: 'Students', label: 'View students' }]);
+    }
+    if (path === schoolPath + '/roles/' + role && method === 'PUT') {
+      assert.deepEqual(JSON.parse(body ?? ''), { label: 'Synthetic changed', permissions: ['students.read'], expectedRevision: 7 });
+      assert.ok(options.save);return options.save();
     }
     assert.equal(path, schoolPath + '/roles/' + role + '/members');
     assert.ok(method === 'PUT' || method === 'DELETE');
@@ -69,15 +93,20 @@ function fixture(reply: () => Response, permissions = [manage, 'students.read'],
   const catalog = load<typeof import('../lib/role-capabilities-api.ts')>('../lib/role-capabilities-api.ts', {
     'server-only': {}, './api': api, './role-capabilities': capabilities,
   }, fetchResponse);
+  const exact = load<typeof import('../lib/exact-school-role-api.ts')>('../lib/exact-school-role-api.ts', {
+    'server-only': {}, zod: external('zod'), './api': api, './contracts': contracts,
+    './auth': { sessionToken:currentToken }, './role-capabilities-api': catalog,
+  }, fetchResponse);
   const actions = load<typeof import('../app/workspace/[schoolId]/roles/actions.ts')>(
     '../app/workspace/[schoolId]/roles/actions.ts', {
       'next/cache': { revalidatePath: (path: string) => revalidated.push(path) },
       'next/headers': { headers: async () => new Headers({ origin: browserOrigin }) },
       '../../../../lib/api': api,
-      '../../../../lib/auth': { appOrigin: () => origin, sessionToken: async () => token },
+      '../../../../lib/auth': { appOrigin: () => origin, sessionToken: currentToken },
       '../../../../lib/contracts': contracts,
       '../../../../lib/role-capabilities': capabilities,
       '../../../../lib/role-capabilities-api': catalog,
+      '../../../../lib/exact-school-role-api': exact,
     }, fetchResponse);
   async function assign(operation: 'grant' | 'revoke') {
     const form = new FormData();
@@ -85,14 +114,37 @@ function fixture(reply: () => Response, permissions = [manage, 'students.read'],
     form.set('operation', operation);
     return actions.assignSchoolRole(school, role, form);
   }
-  return { calls, revalidated, assign };
+  async function save() {
+    const form=new FormData();form.set('label','Synthetic changed');form.append('permissions','students.read');form.set('expectedRevision','7');
+    return actions.saveRole(school,role,form);
+  }
+  async function page(edit?: string) {
+    const loaded=load<typeof import('../app/workspace/[schoolId]/roles/page.tsx')>('../app/workspace/[schoolId]/roles/page.tsx',{
+      'react/jsx-runtime':external('react/jsx-runtime'),
+      'next/link':{default:()=>null},
+      'next/navigation':{notFound:()=>{throw Error('not-found');},redirect:()=>{throw Error('redirect');}},
+      '../../../../lib/api':api,
+      '../../../../lib/auth':{sessionToken:currentToken},
+      '../../../../lib/member-contracts':memberContracts,
+      '../../../../lib/contracts':contracts,
+      '../../../../lib/exact-school-role-api':exact,
+      '../../../../lib/role-capabilities-api':catalog,
+      '../../../../lib/role-capabilities':capabilities,
+      '../../../mark':{EduverseMark:()=>null},
+      './form':{RoleForm:()=>null},
+      './assignment':{RoleAssignment:()=>null},
+    },fetchResponse);
+    return loaded.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve({edit})});
+  }
+  return { calls, revalidated, assign, save, exact, page };
 }
 
 for (const [operation, method] of [['grant', 'PUT'], ['revoke', 'DELETE']] as const) {
   const expectedCalls = [
     { path: '/api/v1/me/schools', method: 'GET', body: null },
-    { path: schoolPath + '/roles', method: 'GET', body: null },
+    { path: schoolPath + '/roles/' + role, method: 'GET', body: null },
     { path: schoolPath + '/role-capabilities', method: 'GET', body: null },
+    { path: '/api/v1/me/schools', method: 'GET', body: null },
     { path: schoolPath + '/roles/' + role + '/members', method, body: JSON.stringify({ subject }) },
   ];
 
@@ -129,4 +181,124 @@ test('role receipt cannot change origin or active actor permission checks', asyn
   assert.equal((await denied.assign('revoke')).kind, 'error');
   assert.deepEqual(denied.calls, [{ path: '/api/v1/me/schools', method: 'GET', body: null }]);
   assert.deepEqual(denied.revalidated, []);
+});
+
+test('known exact role read succeeds beyond catalog cap without listing, rejects path aliases', async () => {
+  const f=fixture(()=>new Response(null,{status:204}));
+  assert.deepEqual(await f.exact.exactSchoolRole(token,school,role),knownDefinition);
+  for(const invalid of [role.toUpperCase(),role+'\n','00000000-0000-0000-0000-000000000000']){
+    await assert.rejects(()=>f.exact.exactSchoolRole(token,school,invalid));
+  }
+  assert.deepEqual(f.calls,[{path:schoolPath+'/roles/'+role,method:'GET',body:null}]);
+});
+test('exact manager wire rejects malformed, partial, foreign or forged definitions before any assignment', async () => {
+  const malformed=[
+    ()=>Response.json(knownDefinition),
+    ()=>knownResponse({...knownDefinition,id:school}),
+    ()=>knownResponse({...knownDefinition,subject}),
+    ()=>knownResponse({...knownDefinition,permissions:['students.read','students.read']}),
+    ()=>new Response(JSON.stringify(knownDefinition),{status:206,headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+    ()=>new Response(JSON.stringify(knownDefinition).replace('"revision":7','"revision":7,"revision":8'),{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+    ...['7.0','7e0','9007199254740990.8','-0'].map(value=>()=>new Response(JSON.stringify(knownDefinition).replace('"revision":7','"revision":'+value),{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}})),
+    ()=>new Response(JSON.stringify(knownDefinition),{headers:{'Cache-Control':'no-store, public','Content-Type':'application/json'}}),
+    ()=>new Response(JSON.stringify(knownDefinition),{headers:{'Cache-Control':'no-store','Content-Type':'application/json','Content-Length':'1'}}),
+    ()=>new Response(new Uint8Array([0xff]),{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+    ()=>new Response('x'.repeat(32769),{headers:{'Cache-Control':'no-store','Content-Type':'application/json'}}),
+  ];
+  for(const exact of malformed){
+    const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{exact});
+    assert.equal((await f.assign('grant')).kind,'error');assert.ok(f.calls.every(c=>c.method==='GET'));
+    assert.ok(f.calls.every(c=>c.path!==schoolPath+'/roles'));assert.deepEqual(f.revalidated,[]);
+  }
+});
+test('known role selected definition is not proof of current manager or grantability', async () => {
+  const membership = { id:school,slug:'synthetic-school',displayName:'Synthetic School',permissions:[manage,'students.read'] };
+  for(const options of [
+    {membership:(read:number)=>Response.json(read===1?[membership]:[{...membership,permissions:['students.read']}])},
+    {membership:()=>Response.json([membership,membership])},
+    {membership:()=>Response.json([membership],{status:206})},
+    {currentToken:(read:number)=>read===1?token:'other-session'},
+    {exact:()=>knownResponse({...knownDefinition,permissions:['calendar.read']})},
+  ]){
+    const f=fixture(()=>new Response(null,{status:204}),undefined,origin,options);
+    assert.equal((await f.assign('grant')).kind,'error');assert.ok(f.calls.every(c=>c.method==='GET'));assert.deepEqual(f.revalidated,[]);
+  }
+});
+test('role revision uses only exact read before write; 409 resolution distinguishes verified stale from unreadable', async () => {
+  for(const [later,kind] of [[()=>knownResponse({...knownDefinition,revision:8}),'conflict'],[()=>knownResponse(),'error'],[()=>Response.json(knownDefinition),'error']] as const){
+    const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{exact:read=>read===1?knownResponse():later(),save:()=>new Response(null,{status:409})});
+    const result=await f.save();assert.equal(result.kind,kind);
+    if(later().headers.get('cache-control')===null)assert.match(result.message??'',/could not verify the current role/i);
+    assert.equal(f.calls.filter(c=>c.method==='PUT').length,1);
+    assert.equal(f.calls.filter(c=>c.path===schoolPath+'/roles/'+role&&c.method==='GET').length,2);
+    assert.ok(f.calls.every(c=>c.path!==schoolPath+'/roles'));assert.deepEqual(f.revalidated,[]);
+  }
+  const stale=fixture(()=>new Response(null,{status:204}),undefined,origin,{exact:()=>knownResponse({...knownDefinition,revision:8})});
+  assert.equal((await stale.save()).kind,'conflict');assert.ok(stale.calls.every(c=>c.method==='GET'));
+});
+
+test('selected editor opens known role beyond cap using only exact definition, ordinary catalogue unchanged', async()=>{
+  const known=fixture(()=>new Response(null,{status:204}));
+  assert.ok(await known.page(role));
+  assert.ok(known.calls.every(c=>c.path!==schoolPath+'/roles'&&c.method==='GET'));
+  assert.equal(known.calls.filter(c=>c.path===schoolPath+'/roles/'+role).length,1);
+  assert.equal(known.calls.filter(c=>c.path===schoolPath+'/members').length,1);
+  const list=fixture(()=>new Response(null,{status:204}));
+  assert.ok(await list.page());
+  assert.equal(list.calls.filter(c=>c.path===schoolPath+'/roles').length,1);
+  assert.ok(list.calls.every(c=>c.path!==schoolPath+'/roles/'+role&&c.path!==schoolPath+'/members'&&c.method==='GET'));
+});
+test('selected editor rejects foreign definition or lost authority before showing members', async()=>{
+  const foreign=fixture(()=>new Response(null,{status:204}),undefined,origin,{exact:()=>knownResponse({...knownDefinition,id:school})});
+  await assert.rejects(()=>foreign.page(role));assert.ok(foreign.calls.every(c=>c.path!==schoolPath+'/members'));
+  const changed=fixture(()=>new Response(null,{status:204}),undefined,origin,{currentToken:read=>read===1?token:'other-session'});
+  await assert.rejects(()=>changed.page(role),/not-found/);assert.ok(changed.calls.every(c=>c.path!==schoolPath+'/members'));
+  const malformed=fixture(()=>new Response(null,{status:204}));
+  await assert.rejects(()=>malformed.page(role+'\n'),/not-found/);assert.deepEqual(malformed.calls,[]);
+});
+
+test('session switch during complete membership never issues old bearer exact role or capability GET', async()=>{
+  const membership={id:school,slug:'synthetic-school',displayName:'Synthetic School',permissions:[manage,'students.read']};
+  for(const action of ['assign','save','page'] as const){
+    let actor=token;
+    const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{
+      currentToken:()=>actor,
+      membership:()=>{actor='other-session';return Response.json([membership]);},
+    });
+    if(action==='page')await assert.rejects(()=>f.page(role),/not-found/);
+    else assert.equal((await (action==='save'?f.save():f.assign('grant'))).kind,'error');
+    assert.deepEqual(f.calls,[{path:'/api/v1/me/schools',method:'GET',body:null}]);
+    assert.deepEqual(f.revalidated,[]);
+  }
+});
+test('session switch during exact read blocks subsequent capability GET and all mutations',async()=>{
+  let actor=token;
+  const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{
+    currentToken:()=>actor,exact:()=>{actor='other-session';return knownResponse();},
+  });
+  assert.equal((await f.assign('grant')).kind,'error');
+  assert.deepEqual(f.calls.map(c=>c.path),['/api/v1/me/schools',schoolPath+'/roles/'+role]);
+  assert.deepEqual(f.revalidated,[]);
+});
+test('409 after session swap never performs old bearer recovery GET or retries PUT',async()=>{
+  let actor=token;
+  const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{
+    currentToken:()=>actor,save:()=>{actor='other-session';return new Response(null,{status:409});},
+  });
+  const result=await f.save();assert.equal(result.kind,'error');assert.match(result.message??'',/could not verify the current role/i);
+  assert.equal(f.calls.filter(c=>c.path===schoolPath+'/roles/'+role&&c.method==='GET').length,1);
+  assert.equal(f.calls.filter(c=>c.method==='PUT').length,1);
+  assert.equal(f.calls.at(-1)?.method,'PUT');assert.deepEqual(f.revalidated,[]);
+});
+test('session switch inside 409 recovery membership cannot dispatch old bearer exact read',async()=>{
+  let actor=token;
+  const membership={id:school,slug:'synthetic-school',displayName:'Synthetic School',permissions:[manage,'students.read']};
+  const f=fixture(()=>new Response(null,{status:204}),undefined,origin,{
+    currentToken:()=>actor,membership:read=>{if(read===3)actor='other-session';return Response.json([membership]);},
+    save:()=>new Response(null,{status:409}),
+  });
+  const result=await f.save();assert.equal(result.kind,'error');assert.match(result.message??'',/could not verify the current role/i);
+  assert.equal(f.calls.filter(c=>c.path===schoolPath+'/roles/'+role&&c.method==='GET').length,1);
+  assert.equal(f.calls.filter(c=>c.method==='PUT').length,1);
+  assert.equal(f.calls.at(-1)?.path,'/api/v1/me/schools');assert.deepEqual(f.revalidated,[]);
 });

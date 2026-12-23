@@ -4409,9 +4409,9 @@ const requestHandler = async (request, response) => {
     }
     return json(200, changed);
   }
-  const homeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(homework-options|homework)(?:\/([0-9a-f-]+)\/publication)?$/);
+  const homeworkRoute = path.pathname.match(/^\/api\/v1\/schools\/([0-9a-f-]+)\/academic-years\/([0-9a-f-]+)\/classes\/([0-9a-f-]+)\/(homework-options|homework)(?:\/([0-9a-f-]+)(\/publication)?)?$/);
   if (homeworkRoute) {
-    const [, tenant, yearId, classId, route, id] = homeworkRoute;
+    const [, tenant, yearId, classId, route, id, publication] = homeworkRoute;
     const broad = tenant === school && academicYears.has(yearId) && classes.get(classId)?.yearId === yearId;
     const assigned = [instructorSchool, homeworkReader].includes(tenant) &&
       instructorClasses.some((row) => row.yearId === yearId && row.classId === classId);
@@ -4422,6 +4422,11 @@ const requestHandler = async (request, response) => {
     if (route === 'homework-options' && request.method === 'GET' && !id)
       return json(200, { terms: [activeHomeworkTerm], subjects: [homeworkSubject], canManage });
     if (route !== 'homework') return json(404, {});
+    if (request.method === 'GET' && id && !publication) {
+      if (request.url.includes('?')) return json(400, {});
+      const item = homeworkRecords.find((row) => matchClass(row) && row.id === id && (canManage || row.published));
+      return item ? json(200, publicRecord(item), { 'Cache-Control': 'no-store' }) : json(404, {});
+    }
     if (request.method === 'GET' && !id) {
       const after = path.searchParams.get('after') || '';
       const limit = Number(path.searchParams.get('limit') || '50');
@@ -4438,7 +4443,8 @@ const requestHandler = async (request, response) => {
       homeworkRecords.push(item);
       return json(201, publicRecord(item));
     }
-    if (request.method === 'PUT' && id) {
+    if (request.method === 'PUT' && id && publication) {
+      if (request.url.includes('?')) return json(400, {});
       const item = homeworkRecords.find((row) => matchClass(row) && row.id === id);
       if (!item) return json(404, {});
       const { published, expectedRevision } = JSON.parse(await read(request));
@@ -4446,7 +4452,7 @@ const requestHandler = async (request, response) => {
       if (expectedRevision !== item.revision) return json(409, {});
       item.published = published;
       item.revision++;
-      return json(200, publicRecord(item));
+      return json(200, publicRecord(item), { 'Cache-Control': 'no-store' });
     }
     return json(405, {});
   }
@@ -4933,6 +4939,11 @@ const requestHandler = async (request, response) => {
   if (rolePath) {
     const [, tenant, roleId] = rolePath;
     if (tenant !== school && tenant !== limited) return json(403, {});
+    if (request.method === 'GET' && roleId) {
+      if (request.url.includes('?')) return json(400, {});
+      const role = tenant === school ? roleRecords.get(roleId) : undefined;
+      return role ? json(200, role, { 'Cache-Control': 'no-store' }) : json(404, {});
+    }
     if (tenant === limited) return request.method === 'GET' ? json(200, []) : json(403, {});
     if (request.method === 'GET' && !roleId) return json(200, [...roleRecords.values()].sort((a, b) => a.label.localeCompare(b.label)));
     if (!((request.method === 'POST' && !roleId) || (request.method === 'PUT' && roleId))) return json(405, {});

@@ -1,9 +1,10 @@
 import 'server-only';
 import { z } from 'zod';
-import { response } from './api';
-import { homeworkCursorBefore } from './homework-saved-draft';
+import { memberships, response } from './api';
+import { readExactHomeworkWire } from './homework-item-wire';
 import {
-  familyHomeworkSchema, HOMEWORK_PAGE, homeworkOptionsSchema, homeworkSchema, homeworkScopeSchema,
+  familyHomeworkSchema, HOMEWORK_MANAGE, HOMEWORK_PAGE, homeworkOptionsSchema, homeworkSchema, homeworkScopeSchema,
+  exactHomeworkIdSchema, exactHomeworkScopeSchema, exactHomeworkItemSchema,
   type HomeworkPublication, type HomeworkScope, type NewHomework,
 } from './homework-contracts';
 
@@ -26,12 +27,26 @@ export async function homeworkOptions(token: string, scope: HomeworkScope,{compl
   const reply=await response(classPath(scope) + '/homework-options', token);
   return homeworkOptionsSchema.parse(await (complete?completeHomeworkResponse(reply,200):reply.json()));
 }
-export async function exactSavedClassHomework(token:string,scope:HomeworkScope,id:string){
-  const target=z.uuid().parse(id), lower=homeworkCursorBefore(target);
-  if(!lower)return null; // Never fall back to a broad or unanchored directory.
-  const path=classPath(scope)+'/homework?'+new URLSearchParams({limit:'1',after:lower});
-  const rows=z.array(homeworkSchema).max(1).parse(await completeHomeworkResponse(await response(path,token),200));
-  return rows[0]?.id===target?rows[0]:null;
+function itemPath(scope:HomeworkScope,id:string){
+  return classPath(exactHomeworkScopeSchema.parse(scope))+'/homework/'+exactHomeworkIdSchema.parse(id);
+}
+export async function exactClassHomework(token:string,scope:HomeworkScope,id:string){
+  const target=exactHomeworkIdSchema.parse(id);
+  const row=exactHomeworkItemSchema.parse(await readExactHomeworkWire(await response(itemPath(scope,target),token)));
+  if(row.id!==target)throw Error('Unexpected exact homework item');
+  return row;
+}
+// Reprove the exact current manager and class capability, including the
+// same bearer after each awaited authority request. No broader list read.
+export async function currentHomeworkManager(token:string,scope:HomeworkScope,readSession:()=>Promise<string|null|undefined>){
+  if(await readSession()!==token)return null;
+  const exact=exactHomeworkScopeSchema.parse(scope),rows=await memberships(token,{requireCompleteResponse:true});
+  if(await readSession()!==token||new Set(rows.map(row=>row.id)).size!==rows.length)return null;
+  const school=rows.find(row=>row.id===exact.schoolId);
+  if(!school?.permissions.includes(HOMEWORK_MANAGE))return null;
+  const options=await homeworkOptions(token,exact,{complete:true});
+  if(!options.canManage||await readSession()!==token)return null;
+  return school;
 }
 export class InvalidStaffHomeworkPage extends Error {
   constructor() { super('Unverified staff homework page'); }
@@ -66,8 +81,8 @@ export async function createHomework(token: string, scope: HomeworkScope, body: 
   return record;
 }
 export async function publishHomework(token: string, scope: HomeworkScope, { id, ...body }: HomeworkPublication) {
-  const request=await response(classPath(scope) + '/homework/' + z.uuid().parse(id) + '/publication',token,body,'PUT');
-  const record=homeworkSchema.parse(await completeHomeworkResponse(request,200));
+  const request=await response(itemPath(scope,id) + '/publication',token,body,'PUT');
+  const record=exactHomeworkItemSchema.parse(await readExactHomeworkWire(request));
   if (record.id !== id || record.published !== body.published || record.revision !== body.expectedRevision + 1)
     throw new Error('Unexpected homework revision');
   return record;

@@ -3,11 +3,15 @@ import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {EncryptJWT} from 'jose';
 import {fileURLToPath} from 'node:url';
 import {compileFunction} from 'node:vm';
 import {createElement,isValidElement,type ReactElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
+import {exactHomeworkIdSchema,exactHomeworkItemSchema} from '../lib/homework-contracts.ts';
+import {readExactHomeworkWire} from '../lib/homework-item-wire.ts';
 import type {HomeworkState} from '../app/workspace/[schoolId]/homework/actions.ts';
 
 const web=fileURLToPath(new URL('../',import.meta.url)), external=createRequire(import.meta.url);
@@ -22,9 +26,10 @@ const saved={...fields,id:id(9),subjectLabel:'Synthetic subject',published:false
 const termRow={id:term,label:'Synthetic term',startsOn:'2026-11-01',endsOn:'2026-12-31'};
 const subjectRow={id:subject,code:'MATH',label:'Synthetic subject'};
 const requiredOptions={canManage:true,terms:[termRow],subjects:[subjectRow]};
-const member='/api/v1/me/schools',origin='https://eduverse.example';
+const member='/api/v1/me/schools',origin='https://eduverse.example',itemApi=homeworkApi+'/'+saved.id;
+const noStore={'Cache-Control':'no-store'};
 
-function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number;assignedReader?:boolean;reviewSubmissions?:boolean;draftRead?:Response;draftWrite?:Response;publicationWrite?:Response;canManage?:boolean}={}){
+function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|'browser-loss';optionsStatus?:number;writeStatus?:number;existingDraft?:boolean;listReplies?:(Response|Error)[];after?:string;optionsAfterPublicationStatus?:number;assignedReader?:boolean;reviewSubmissions?:boolean;draftRead?:Response;draftWrite?:Response;publicationWrite?:Response;canManage?:boolean;itemReplies?:(Response|Error)[];changeSessionAfterItemRead?:boolean;loseManageAfterPublication?:boolean}={}){
   const calls:{path:string;method:string;body?:string}[]=[],invalidations:string[]=[];
   const modules=new Map<string,Record<string,unknown>>();
   let row:typeof saved|undefined=options.existingDraft?saved:undefined, current:HomeworkState={kind:'idle'},pending=false,stateIndex=0,clientCalls=0;
@@ -40,7 +45,7 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     const path=url.pathname,method=request?.method??'GET';
     calls.push({path,method,body:typeof request?.body==='string'?request.body:undefined});
     if(path===member)return Response.json([{id:school,slug:'synthetic-school',displayName:'Synthetic school',
-      permissions:options.assignedReader?['academics.assignments.read']:['academics.read','academics.assignments.read','academics.assignments.manage',...(options.reviewSubmissions?['academics.submissions.read']:[])]}]);
+      permissions:options.assignedReader||options.loseManageAfterPublication&&row?.published?['academics.assignments.read']:['academics.read','academics.assignments.read','academics.assignments.manage',...(options.reviewSubmissions?['academics.submissions.read']:[])]}]);
     if(path==='/api/v1/schools/'+school+'/my-classes'&&options.assignedReader)
       return Response.json([{yearId:year,yearLabel:'Synthetic year',startsOn:'2026-01-01',endsOn:'2026-12-31',
         classId:cls,label:'Synthetic class',section:'A',attendanceAvailable:false,canMarkAttendance:false}]);
@@ -50,19 +55,22 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
       const status=(row?.published&&options.optionsAfterPublicationStatus)||options.optionsStatus;
       return status?new Response(null,{status}):Response.json({...requiredOptions,canManage:options.canManage??!options.assignedReader});
     }
-    if(path===homeworkApi+'/'+saved.id+'/publication'){
-      assert.equal(method,'PUT');
-      assert.deepEqual(JSON.parse(request!.body as string),{published:true,expectedRevision:0});
-      assert.ok(row&&!row.published&&row.revision===0);
-      row={...row,published:true,revision:1};
-      return options.publicationWrite??Response.json(row);
+    if(path===itemApi){
+      assert.equal(method,'GET');assert.equal(url.search,'');
+      const reply=options.itemReplies?.shift();
+      if(options.changeSessionAfterItemRead)actor='changed-synthetic-teacher';
+      if(reply instanceof Error)throw reply;
+      return reply??options.draftRead??(row?Response.json(row,{headers:noStore}):new Response(null,{status:404,headers:noStore}));
+    }
+    if(path===itemApi+'/publication'){
+      assert.equal(method,'PUT');assert.equal(url.search,'');
+      const body=JSON.parse(request!.body as string);
+      assert.ok(row);assert.equal(body.expectedRevision,row.revision);assert.equal(body.published,!row.published);
+      row={...row,published:body.published,revision:row.revision+1};
+      return options.publicationWrite??Response.json(row,{headers:noStore});
     }
     assert.equal(path,homeworkApi);
     if(method==='GET'){
-      if(url.searchParams.get('limit')==='1'){
-        assert.equal(url.searchParams.get('after'),id(8));
-        return options.draftRead??Response.json(row?[row]:[]);
-      }
       assert.equal(url.searchParams.get('limit'),'31');
       assert.equal(url.searchParams.get('after'),options.after??null);
       const reply=options.listReplies?.shift();
@@ -128,12 +136,13 @@ function fixture(options:{mode?:'success'|'committed-timeout'|'invalid-receipt'|
     current={kind:'idle'};pending=false;stateIndex=0;
     return renderToStaticMarkup(await page.default({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(query)}));
   };
-  const publish=()=> {
+  const publish=(next='true',revision='0',duplicate=false)=> {
     const actions=load(resolve(web,where,'actions.ts')) as typeof import('../app/workspace/[schoolId]/homework/actions.ts');
     const data=new FormData();
     data.set('confirm','on');
-    data.set('published','true');
-    data.set('expectedRevision','0');
+    data.set('published',next);
+    data.set('expectedRevision',revision);
+    if(duplicate)data.append('expectedRevision',revision);
     return actions.setHomeworkPublication(scope,saved.id,data);
   };
   const renderSaved=async(selection:string,schoolId=school)=>{
@@ -239,7 +248,8 @@ test('confirmed publication followed by an unavailable class list offers only GE
 
 test('failed publication verification never masks an options denial, list denial, or malformed list',async()=>{
   const denied=fixture({existingDraft:true,optionsAfterPublicationStatus:403,listReplies:[new Response(null,{status:503})]});
-  assert.equal((await denied.publish()).kind,'success');
+  assert.equal((await denied.publish()).kind,'unconfirmed');
+  assert.equal(denied.calls.filter(({method})=>method==='PUT').length,1);assert.deepEqual(denied.invalidations,[]);
   await assert.rejects(denied.render({year,class:cls}),/Synthetic not found/);
   for(const status of [401,403,404,500]){
     const f=fixture({listReplies:[new Response(null,{status})]});
@@ -294,7 +304,7 @@ test('complete exact native draft receipt opens the saved record on a single aut
   assert.equal(f.posts().length,1);
   const at=f.calls.length;
   const html=await f.renderSaved(selection);
-  assert.deepEqual(names(f.calls.slice(at)),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+  assert.deepEqual(names(f.calls.slice(at)),['GET '+member,'GET '+member,'GET '+nativeOptions,'GET '+itemApi,'GET '+member,'GET '+nativeOptions]);
   assert.match(html,/Synthetic reviewed assignment|Synthetic private draft text/);
   assert.match(html,/Publish homework/);
   assert.equal(f.calls.filter(row=>row.method==='PUT').length,0);
@@ -331,15 +341,17 @@ test('fresh owner/class capability, complete ordered target and exact basis are 
   const source=fixture();
   const selection=extractSavedSelection(await source.apply(source.view().dispatch));
   for(const broken of [
-    Response.json([]),Response.json([{...saved,id:id(11),title:'Hidden following draft'}]),
-    Response.json([{...saved,instructions:'Changed hidden draft body'}]),Response.json([saved],{status:206}),
-    Response.json([saved],{status:202}),Response.json([saved,{...saved,id:id(10)}]),
+    Response.json([],{headers:noStore}),Response.json({...saved,id:id(11),title:'Hidden following draft'},{headers:noStore}),
+    Response.json({...saved,instructions:'Changed hidden draft body'},{headers:noStore}),
+    Response.json({...saved,title:saved.title+' '},{headers:noStore}),Response.json({...saved,subjectLabel:'Changed hidden subject'},{headers:noStore}),
+    Response.json(saved,{status:206,headers:noStore}),
+    Response.json(saved,{status:202,headers:noStore}),Response.json(saved),Response.json({...saved,privateField:'private'},{headers:noStore}),
   ]){
     const f=fixture({draftRead:broken});
     const html=await f.renderSaved(selection);
     assert.match(html,/The exact saved draft could not be verified/);
     assert.doesNotMatch(html,/Synthetic private draft text|changed hidden|Hidden following|Publish homework/i);
-    assert.deepEqual(names(f.calls),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+    assert.deepEqual(names(f.calls),['GET '+member,'GET '+member,'GET '+nativeOptions,'GET '+itemApi]);
   }
   const wrong=fixture();
   wrong.as('different-synthetic-teacher');
@@ -350,16 +362,16 @@ test('fresh owner/class capability, complete ordered target and exact basis are 
   assert.deepEqual(names(otherSchool.calls),['GET '+member]);
   const noManage=fixture({canManage:false});
   await assert.rejects(noManage.renderSaved(selection),/Synthetic not found/);
-  assert.deepEqual(names(noManage.calls),['GET '+member,'GET '+nativeOptions]);
+  assert.deepEqual(names(noManage.calls),['GET '+member,'GET '+member,'GET '+nativeOptions]);
   const noOptions=fixture({optionsStatus:202});
   assert.doesNotMatch(await noOptions.renderSaved(selection),/Publish homework|Synthetic private draft text/);
-  assert.deepEqual(names(noOptions.calls),['GET '+member,'GET '+nativeOptions]);
+  assert.deepEqual(names(noOptions.calls),['GET '+member,'GET '+member,'GET '+nativeOptions]);
   const permission=fixture({assignedReader:true});
   await assert.rejects(permission.renderSaved(selection),/Synthetic not found/);
   assert.deepEqual(names(permission.calls),['GET '+member]);
   const deprived=fixture({draftRead:new Response('Private denial',{status:403})});
   await assert.rejects(deprived.renderSaved(selection),/Synthetic not found/);
-  assert.deepEqual(names(deprived.calls),['GET '+member,'GET '+nativeOptions,'GET '+homeworkApi]);
+  assert.deepEqual(names(deprived.calls),['GET '+member,'GET '+member,'GET '+nativeOptions,'GET '+itemApi]);
 });
 
 test('a partial publish response does not claim publication and cannot dispatch an automatic second transition',async()=>{
@@ -376,20 +388,51 @@ test('a partial publish response does not claim publication and cannot dispatch 
   assert.equal(f.calls.filter(row=>row.method==='PUT').length,1);
 });
 
-test('the internal lowercase UUID bound is exact across variant and high-bit borrow, with no underflow fallback',()=>{
-  const lower=fixture().capability().homeworkCursorBefore;
-  for(const [target,bound] of [
-    ['00000000-0000-4000-8000-000000000000','00000000-0000-4000-7fff-ffffffffffff'],
-    ['00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000000'],
-    ['80000000-0000-0000-0000-000000000000','7fffffff-ffff-ffff-ffff-ffffffffffff'],
-    ['ffffffff-ffff-ffff-ffff-ffffffffffff','ffffffff-ffff-ffff-ffff-fffffffffffe'],
+test('known item proof accepts only canonical nonnil UUIDs; no predecessor cursor fallback',()=>{
+  assert.equal(exactHomeworkIdSchema.parse(saved.id),saved.id);
+  for(const invalid of ['00000000-0000-0000-0000-000000000000','bad',saved.id.toUpperCase(),saved.id+'\n',saved.id+'?after=other'])
+    assert.equal(exactHomeworkIdSchema.safeParse(invalid).success,false);
+});
+test('publication stale, duplicate, same-state and changed session never send a PUT',async()=>{
+  for(const extra of [
+    {itemReplies:[Response.json({...saved,revision:1},{headers:noStore})]},
+    {itemReplies:[Response.json({...saved,published:true},{headers:noStore})]},
+    {itemReplies:[Response.json({...saved,id:id(11)},{headers:noStore})]},
+    {itemReplies:[Response.json(saved)]},
+    {itemReplies:[new Response(JSON.stringify(saved).replace('"revision":0','"revision":0.0'),{headers:{...noStore,'Content-Type':'application/json'}})]},
+    {changeSessionAfterItemRead:true},
   ]){
-    assert.equal(lower(target),bound);
-    const big=(value:string)=>BigInt('0x'+value.replaceAll('-',''));
-    assert.equal(big(target),big(bound)+1n);
+    const f=fixture({existingDraft:true,...extra});
+    const result=await f.publish();assert.notEqual(result.kind,'success');assert.equal(f.calls.filter(({method})=>method==='PUT').length,0);
   }
-  for(const bad of ['00000000-0000-0000-0000-000000000000','bad','FFFFffff-ffff-ffff-ffff-ffffffffffff'])
-    assert.equal(lower(bad),null);
+  for(const rev of ['0\n','0\r','0.0','0e0','-0']){
+    const f=fixture({existingDraft:true});assert.equal((await f.publish('true',rev)).kind,'error');assert.deepEqual(f.calls,[]);
+  }
+  const duplicate=fixture({existingDraft:true});assert.equal((await duplicate.publish('true','0',true)).kind,'error');assert.deepEqual(duplicate.calls,[]);
+});
+test('one publication PUT requires exact immutable receipt and independent current exact readback; no false success',async()=>{
+  const published={...saved,published:true,revision:1};
+  for(const extra of [
+    {publicationWrite:Response.json({...published,instructions:'Other assignment'},{headers:noStore})},
+    {publicationWrite:Response.json({...published,title:published.title+' '},{headers:noStore})},
+    {publicationWrite:Response.json({...published,subjectLabel:'Changed subject'},{headers:noStore})},
+    {publicationWrite:Response.json(published)},
+    {publicationWrite:new Response(JSON.stringify(published).replace('"revision":1','"revision":1e0'),{headers:{...noStore,'Content-Type':'application/json'}})},
+    {itemReplies:[Response.json(saved,{headers:noStore}),Response.json({...published,revision:2},{headers:noStore})]},
+    {itemReplies:[Response.json(saved,{headers:noStore}),Response.json({...published,title:'Changed'},{headers:noStore})]},
+    {itemReplies:[Response.json(saved,{headers:noStore}),Response.json({...published,instructions:' '+published.instructions},{headers:noStore})]},
+    {itemReplies:[Response.json(saved,{headers:noStore}),Response.json({...published,subjectLabel:'Changed subject'},{headers:noStore})]},
+    {itemReplies:[Response.json(saved,{headers:noStore}),new Response(null,{status:404,headers:noStore})]},
+    {loseManageAfterPublication:true},
+  ]){
+    const f=fixture({existingDraft:true,...extra});
+    const result=await f.publish();assert.equal(result.kind,'unconfirmed');assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);assert.deepEqual(f.invalidations,[]);
+  }
+  const f=fixture({existingDraft:true});f.setRow(published);
+  const result=await f.publish('false','1');assert.deepEqual(result.saved,{published:false,revision:2});
+  assert.equal(f.calls.filter(({method})=>method==='PUT').length,1);
+  assert.equal(f.calls.filter(({path,method})=>path===itemApi&&method==='GET').length,2);
+  assert.equal(f.calls.filter(({path})=>path===homeworkApi).length,0);
 });
 
 test('an incomplete staff assignment history keeps the exact class and cursor without rendering records or editors',async()=>{
@@ -440,4 +483,49 @@ test('staff assignment pages require strictly advancing UUIDs through the non-vi
   const next=html.match(/href="([^"]+)"[^>]*>Next page <span/)?.[1];
   assert.ok(next);
   assert.deepEqual(Object.fromEntries(new URL(next.replaceAll('&amp;','&'),origin).searchParams),{year,class:cls,after:id(38)});
+});
+
+test('exact homework wire rejects partial/cache/duplicate/numeric/UTF8/decoded size ambiguity',async()=>{
+  const raw=JSON.stringify(saved),headers={...noStore,'Content-Type':'application/json','Content-Length':String(Buffer.byteLength(raw))};
+  assert.deepEqual(await readExactHomeworkWire(new Response(raw,{headers})),saved);
+  const bad:Record<string,string>[]=[{'Cache-Control':'public,no-store'},{'Cache-Control':'no-store,no-store'},{'Content-Length':'1'},
+    {'Content-Range':'bytes 0-5/10'},{'Content-Encoding':'unknown'},{'Content-Encoding':'gzip,br'},{Age:'1'}];
+  for(const change of bad)await assert.rejects(readExactHomeworkWire(new Response(raw,{headers:{...headers,...change}})));
+  await assert.rejects(readExactHomeworkWire(Response.json(saved)));
+  await assert.rejects(readExactHomeworkWire(new Response(raw,{status:206,headers})));
+  for(const malformed of [raw.replace('"revision":0','"revision":0.0'),raw.replace('"revision":0','"revision":-0'),
+    raw.replace('"revision":0','"revision":9007199254740993'),raw.replace('"revision":0','"revision":1e0'),
+    raw.replace('{','{"revision":1,')])
+    await assert.rejects(readExactHomeworkWire(new Response(malformed,{headers:{...noStore,'Content-Type':'application/json'}})));
+  await assert.rejects(readExactHomeworkWire(new Response(new Uint8Array([0xff]),{headers:{...noStore,'Content-Type':'application/json'}})));
+  for(const coding of ['gzip','deflate','br']){
+    assert.deepEqual(await readExactHomeworkWire(new Response(raw,{headers:{...headers,'Content-Encoding':coding,'Content-Length':'20'}})),saved);
+    await assert.rejects(readExactHomeworkWire(new Response(' '.repeat(32*1024+1),{headers:{...headers,'Content-Encoding':coding,'Content-Length':'20'}})));
+  }
+});
+
+test('exact homework item preserves raw strings; nonblank and exact canonical IDs remain required',()=>{
+  const raw={...saved,title:saved.title+' ',instructions:' '+saved.instructions,subjectLabel:saved.subjectLabel+' '};
+  assert.deepEqual(exactHomeworkItemSchema.parse(raw),raw);
+  for(const value of [{...saved,title:' '},{...saved,instructions:''},{...saved,subjectLabel:' '},
+    {...saved,termId:term.toUpperCase()},{...saved,subjectId:'00000000-0000-0000-0000-000000000000'},{...saved,id:saved.id+'\n'}])
+    assert.equal(exactHomeworkItemSchema.safeParse(value).success,false);
+});
+test('saved draft authenticated ticket requires exact header, claims, scope and eight-minute integer TTL',async()=>{
+  const f=fixture(),cap=f.capability(),key=new Uint8Array(32).fill(29),token='synthetic-teacher';
+  const good=await cap.sealSavedHomework(key,token,scope,saved);assert.ok(good);
+  assert.ok(await cap.openSavedHomework(key,token,school,good));
+  const now=Math.floor(Date.now()/1000),issuer='eduverse-web',audience='eduverse-saved-homework-draft-v1';
+  const payload={actor:createHash('sha256').update(token).digest('hex'),scope,id:saved.id,basis:cap.immutableHomeworkBasis(saved)};
+  const extra=await new EncryptJWT({...payload,extra:'unknown'}).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience(audience).setIssuedAt(now).setExpirationTime(now+480).encrypt(key);
+  const arrayAudience=await new EncryptJWT(payload).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience([audience]).setIssuedAt(now).setExpirationTime(now+480).encrypt(key);
+  const header=await new EncryptJWT(payload).setProtectedHeader({alg:'dir',enc:'A256GCM',typ:'JWT'})
+    .setIssuer(issuer).setAudience(audience).setIssuedAt(now).setExpirationTime(now+480).encrypt(key);
+  const long=await new EncryptJWT(payload).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience(audience).setIssuedAt(now).setExpirationTime(now+481).encrypt(key);
+  const fractional=await new EncryptJWT({...payload,iat:now-0.5,exp:now+479.5}).setProtectedHeader({alg:'dir',enc:'A256GCM'})
+    .setIssuer(issuer).setAudience(audience).encrypt(key);
+  for(const bad of [extra,arrayAudience,header,long,fractional])assert.equal(await cap.openSavedHomework(key,token,school,bad),null);
 });

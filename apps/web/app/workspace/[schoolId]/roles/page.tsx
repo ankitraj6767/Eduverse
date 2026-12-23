@@ -5,6 +5,7 @@ import { activeSchoolMembers, ApiError, memberships, roles } from '../../../../l
 import { sessionToken } from '../../../../lib/auth';
 import { MEMBER_PAGE_SIZE, schoolMemberSubject } from '../../../../lib/member-contracts';
 import { ROLE_MANAGE_PERMISSION, schoolIdSchema } from '../../../../lib/contracts';
+import { currentKnownRoleManager, exactRoleId, exactSchoolRole, knownRoleCapabilities } from '../../../../lib/exact-school-role-api';
 import { roleCapabilities } from '../../../../lib/role-capabilities-api';
 import { canEditRole } from '../../../../lib/role-capabilities';
 import { EduverseMark } from '../../../mark';
@@ -18,23 +19,29 @@ export default async function SchoolRoles({ params, searchParams }: {
 }) {
   const id = schoolIdSchema.safeParse((await params).schoolId);
   const { edit, memberAfter } = await searchParams;
-  if (!id.success || (edit !== undefined && !schoolIdSchema.safeParse(edit).success) ||
+  if (!id.success || (edit !== undefined && (!exactRoleId.safeParse(edit).success || !exactRoleId.safeParse(id.data).success)) ||
       (memberAfter !== undefined && (!edit || !schoolMemberSubject.safeParse(memberAfter).success))) notFound();
   const token = await sessionToken();
   if (!token) redirect('/workspace');
-  const { school, entries, catalog } = await (async () => {
+  const { school, entries, catalog, role } = await (async () => {
     try {
-      const school = (await memberships(token)).find((item) => item.id === id.data);
+      const school = edit ? await currentKnownRoleManager(token, id.data) : (await memberships(token)).find((item) => item.id === id.data);
       if (!school?.permissions.includes(ROLE_MANAGE_PERMISSION)) notFound();
+      if (edit) {
+        const role = await exactSchoolRole(token, school.id, edit);
+        const catalog = await knownRoleCapabilities(token, school.id);
+        const fresh = await currentKnownRoleManager(token, school.id);
+        if (!fresh || await sessionToken() !== token || !canEditRole(fresh.permissions, catalog, role.permissions)) notFound();
+        return { school: fresh, entries: [], catalog, role };
+      }
       const [entries, catalog] = await Promise.all([roles(token, school.id), roleCapabilities(token, school.id)]);
-      return { school, entries, catalog };
+      return { school, entries, catalog, role: undefined };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) redirect('/workspace');
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
       throw error;
     }
   })();
-  const role = entries.find((item) => item.id === edit);
   const editable = (permissions: string[]) => canEditRole(school.permissions, catalog, permissions);
   if (edit && (!role || !editable(role.permissions))) notFound();
   const labels = new Map<string, string>([[ROLE_MANAGE_PERMISSION, 'Manage school roles'], ...catalog.map(({ key, label }): [string, string] => [key, label])]);
@@ -44,6 +51,10 @@ export default async function SchoolRoles({ params, searchParams }: {
     if (error instanceof ApiError && (error.status === 403 || error.status === 404)) notFound();
     return null;
   }) : null;
+  if (role) {
+    const fresh = await currentKnownRoleManager(token, school.id).catch(() => null);
+    if (!fresh || await sessionToken() !== token || !canEditRole(fresh.permissions, catalog, role.permissions)) notFound();
+  }
   const memberPath = (roleId: string, after?: string) =>
     rolesPath + '?' + new URLSearchParams({ edit: roleId, ...(after ? { memberAfter: after } : {}) });
 

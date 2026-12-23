@@ -2,8 +2,8 @@ import type {Metadata} from 'next';
 import {notFound} from 'next/navigation';
 import {academicView,signedSchool} from '../../../../../lib/academic-view';
 import {ApiError} from '../../../../../lib/api';
-import {key} from '../../../../../lib/auth';
-import {exactSavedClassHomework,homeworkOptions} from '../../../../../lib/homework-api';
+import {key,sessionToken} from '../../../../../lib/auth';
+import {exactClassHomework,currentHomeworkManager} from '../../../../../lib/homework-api';
 import {HOMEWORK_MANAGE,homeworkUrl} from '../../../../../lib/homework-contracts';
 import {immutableHomeworkBasis,openSavedHomework,savedHomeworkPath,savedHomeworkQuery} from '../../../../../lib/homework-saved-draft';
 import {reviewUrl,SUBMISSIONS_READ} from '../../../../../lib/homework-review-contracts';
@@ -29,10 +29,19 @@ export default async function SavedHomeworkDraftPage({params,searchParams}:{
   const selection=await openSavedHomework(key(),token,school.id,query.data.selection);
   if(!selection)notFound();
   const {scope}=selection;
-  const options=await homeworkOptions(token,scope,{complete:true}).catch(recover);
-  if(options&&!options.canManage)notFound();
-  const exact=options?await exactSavedClassHomework(token,scope,selection.id).catch(recover):null;
-  const draft=exact&&immutableHomeworkBasis(exact)===selection.basis?exact:null;
+  const manager=await currentHomeworkManager(token,scope,sessionToken).catch(async cause=>{
+    await recover(cause);return undefined;
+  });
+  if(manager===null)notFound();
+  const exact=manager?await exactClassHomework(token,scope,selection.id).catch(recover):null;
+  let draft=exact&&immutableHomeworkBasis(exact)===selection.basis?exact:null;
+  if(draft){
+    const final=await currentHomeworkManager(token,scope,sessionToken).catch(async cause=>{
+      await recover(cause);return undefined;
+    });
+    if(final===null)notFound();
+    if(!final||!manager||manager.slug!==school.slug||final.slug!==manager.slug)draft=null;
+  }
   const back=homeworkUrl(scope), here=savedHomeworkPath(school.id,query.data.selection);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private class homework" title="Review saved homework draft">
     <RevalidatePrivatePage/>

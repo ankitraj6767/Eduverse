@@ -4,9 +4,9 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 import { ApiError, memberships } from '../../../../lib/api';
 import { appOrigin, key, sessionToken } from '../../../../lib/auth';
-import { createHomework, homeworkOptions, publishHomework } from '../../../../lib/homework-api';
-import {savedHomeworkPath,sealSavedHomework} from '../../../../lib/homework-saved-draft';
-import { HOMEWORK_MANAGE, homeworkPublicationSchema, homeworkScopeSchema, newHomeworkSchema, type HomeworkScope } from '../../../../lib/homework-contracts';
+import { createHomework, homeworkOptions, publishHomework, exactClassHomework, currentHomeworkManager } from '../../../../lib/homework-api';
+import {immutableHomeworkBasis,savedHomeworkPath,sealSavedHomework} from '../../../../lib/homework-saved-draft';
+import { HOMEWORK_MANAGE, homeworkPublicationSchema, homeworkScopeSchema, exactHomeworkScopeSchema, exactHomeworkIdSchema, newHomeworkSchema, type HomeworkScope } from '../../../../lib/homework-contracts';
 
 export type HomeworkState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string; draftPath?:string; saved?: { published: boolean; revision: number } };
 const error = (message: string): HomeworkState => ({ kind: 'error', message });
@@ -63,18 +63,39 @@ export async function saveHomeworkDraft(scope: HomeworkScope, form: FormData): P
 }
 
 export async function setHomeworkPublication(scope: HomeworkScope, rawId: string, form: FormData): Promise<HomeworkState> {
-  let attempted=false;
+  let attempted=false,acknowledged=false;
   try {
-    const auth = await authorize(scope);
-    if (auth.error) return auth.error;
-    if (form.get('confirm') !== 'on') return error('Confirm that you want to change family portal visibility.');
-    const body = homeworkPublicationSchema.safeParse({ id: rawId, published: form.get('published'), expectedRevision: form.get('expectedRevision') });
-    if (!body.success) return error('Reload the homework before changing publication.');
+    if((await headers()).get('origin')!==appOrigin())return error('Request not permitted.');
+    const exact=exactHomeworkScopeSchema.safeParse(scope),id=exactHomeworkIdSchema.safeParse(rawId);
+    if(!exact.success||!id.success)return error('Reload the homework before changing publication.');
+    if(form.getAll('confirm').length!==1||form.get('confirm')!=='on')
+      return error('Confirm that you want to change family portal visibility.');
+    const body=homeworkPublicationSchema.safeParse({id:id.data,published:form.get('published'),expectedRevision:form.get('expectedRevision')});
+    if(!body.success||form.getAll('published').length!==1||form.getAll('expectedRevision').length!==1||
+      form.get('expectedRevision')!==String(body.data.expectedRevision))return error('Reload the homework before changing publication.');
+    const token=await sessionToken();
+    if(!token)return error('Sign in again before changing class homework.');
+    const manager=await currentHomeworkManager(token,exact.data,sessionToken);
+    if(!manager)return error('You cannot change homework for this class.');
+    const before=await exactClassHomework(token,exact.data,id.data);
+    if(before.revision!==body.data.expectedRevision||before.published===body.data.published)
+      return {kind:'conflict',message:'Homework changed. Reload to review the latest publication status before trying again.'};
+    const current=await currentHomeworkManager(token,exact.data,sessionToken);
+    if(!current||current.slug!==manager.slug)return error('Current class homework authority could not be verified. No publication change was sent.');
     attempted=true;
-    const result = await publishHomework(auth.token, auth.scope, body.data);
-    revalidatePath('/workspace/' + auth.scope.schoolId + '/homework');
-    revalidatePath('/workspace/' + auth.scope.schoolId + '/my-homework');
+    const result=await publishHomework(token,exact.data,body.data);
+    acknowledged=true;
+    if(immutableHomeworkBasis(result)!==immutableHomeworkBasis(before))return publicationUnconfirmed;
+    const after=await currentHomeworkManager(token,exact.data,sessionToken);
+    if(!after||after.slug!==manager.slug)return publicationUnconfirmed;
+    const readback=await exactClassHomework(token,exact.data,id.data);
+    const final=await currentHomeworkManager(token,exact.data,sessionToken);
+    if(!final||final.slug!==manager.slug||JSON.stringify(result)!==JSON.stringify(readback))return publicationUnconfirmed;
+    revalidatePath('/workspace/' + exact.data.schoolId + '/homework');
+    revalidatePath('/workspace/' + exact.data.schoolId + '/my-homework');
     return { kind: 'success', saved: { published: result.published, revision: result.revision }, message: result.published ?
       'Published for linked families. No notifications were sent.' : 'Withdrawn from the family portal. No notifications were sent.' };
-  } catch (cause) { return failure(cause,attempted?publicationUnconfirmed:undefined); }
+  } catch (cause) {
+    return acknowledged?publicationUnconfirmed:failure(cause,attempted?publicationUnconfirmed:undefined);
+  }
 }
