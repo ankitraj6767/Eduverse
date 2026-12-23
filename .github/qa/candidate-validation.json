@@ -1,11 +1,19 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "ac0dec44c41b805be31ecf0dd716fa6bad96eb7f",
-  "candidate": "9005e40eebb990ee278d16014b7df6414360769e",
-  "tree": "05b14b3acbaa021cca21c292878464a578a3e1b5",
+  "lane": "flutter",
+  "base": "418d8fb321dafb5d8714f247a2ca4241abdc74b7",
+  "candidate": "ed1ec13c315d30b88459f87b796550f768cc2fef",
+  "tree": "ad15ed76e6a62e065a6a38e83d93a654a1ff6c8c",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolStock.java",
-    "apps/api/src/test/java/com/eduverse/StockReadCurrentAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_subject_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_catalogue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_helpdesk_category_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_subject_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_helpdesk_categories_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_helpdesk_category_test.dart",
+    "apps/mobile/test/reviewed_manual_subject_creation_test.dart"
   ]
 }
