@@ -38,6 +38,7 @@ export default async function ExactYearSubjectGroups({params,searchParams}:{
     </section>
     {manage&&<section className="panel" aria-labelledby="new-subject-group">
       <h2 id="new-subject-group">Create a subject group</h2>
+      <p><a className="button secondary" href={base+'/reviewed-new'}>Review an unused group code with the school</a></p>
       {catalog.length?<SubjectGroupEditor scope={scope.data} year={year} catalog={catalog} prior={null}/>:
         <p>Add a catalog subject to this year before configuring a group.</p>}
     </section>}
