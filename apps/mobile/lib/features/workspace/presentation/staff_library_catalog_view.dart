@@ -94,8 +94,15 @@ class _StaffLibraryCatalogView extends StatefulWidget {
 
 class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   StaffCatalogBook? _book;
+  bool _publishingTitle=false;
   StaffCatalogBook? _queueBook;
   (int, int)? _queueEpoch;
+
+  void _forgetTitlePublication(){
+    _publishingTitle=false;
+    _book=null;
+    _bookPosition=null;
+  }
 
   void _forgetQueue() {
     _queueBook = null;
@@ -126,6 +133,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     if (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
       _book = null;
+      _publishingTitle=false;
       _forgetQueue();
       _showCopies = false;
       _bookPosition = null;
@@ -133,6 +141,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       _retirementCopy = null;
       _forgetCopyLoan();
     } else {
+      if(_publishingTitle&&!widget.school.permissions.contains('library.manage')){
+        _forgetTitlePublication();
+      }
       if (!widget.school.canRetireStaffCatalogCopy) _retirementCopy = null;
       if (!widget.school.canReadStaffCirculation) _forgetCopyLoan();
       if (!widget.school.canReadStaffReservationQueue) _forgetQueue();
@@ -393,7 +404,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   bool _back() {
-    if (_retirementCopy != null) {
+    if (_publishingTitle) {
+      setState(_forgetTitlePublication);
+    } else if (_retirementCopy != null) {
       setState(() => _retirementCopy = null);
     } else if (_circulationSelection != null) {
       if (_circulation.currentState?._back() ?? false) return true;
@@ -420,6 +433,16 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    if(selected!=null&&_publishingTitle){
+      return _ReviewedLibraryTitlePublicationView(
+        key:ValueKey(('reviewed-library-title',school,runtime,selected,runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,book:selected,close:(){
+          if(mounted&&_publishingTitle&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&identical(_book,selected)){
+            setState(_forgetTitlePublication);
+          }
+        },
+      );
+    }
     final retirement = _retirementCopy;
     if (selected != null && retirement != null) {
       return _StaffCopyRetirementPane(
@@ -510,6 +533,13 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
               Text(book.state.label),
               if (book.author case final author?) Text('Author: $author'),
               if (book.isbn case final isbn?) Text('ISBN: $isbn'),
+              if(runtime.directory.canReviewLibraryTitlePublication(school,book))
+                OutlinedButton(onPressed:(){
+                  if(mounted&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&identical(_book,selected)&&
+                      runtime.directory.canReviewLibraryTitlePublication(school,book)){
+                    setState((){_book=book;_publishingTitle=true;});
+                  }
+                },child:const Text('Review publication of this draft title')),
               OutlinedButton(
                 onPressed: () => setState(() => _showCopies = true),
                 child: const Text('Review this book’s physical copies'),
