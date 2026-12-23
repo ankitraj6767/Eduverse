@@ -1,15 +1,21 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "de5aff8c8270cdfca0a6d62610cebb364c7ad38f",
-  "candidate": "d83b27892067fda4afb2024bb319861b0541854f",
-  "tree": "58d6c985cb37d6d14c8d16b86e03c6546728ec3c",
+  "lane": "flutter",
+  "base": "3132de893de8475da2c23764dba38877c3cec98c",
+  "candidate": "69e9256f318be65c5ef2c994360de4d8f75b83ad",
+  "tree": "7967a9833232d57a87b1460c76b3e9bcd59a5508",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/ClassActivities.java",
-    "apps/api/src/main/java/com/eduverse/ClassActivityHistory.java",
-    "apps/api/src/main/java/com/eduverse/SchoolInvitations.java",
-    "apps/api/src/test/java/com/eduverse/ClassActivityHistoryTest.java",
-    "apps/api/src/test/java/com/eduverse/ClassActivityLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/OrdinarySchoolInvitationAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/auth/workspace_session.dart",
+    "apps/mobile/lib/features/workspace/data/released_report_cards.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_term_catalogue_plan.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_term_catalogue_proof.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_configuration_comparison_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_term_plan_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/released_report_cards_test.dart",
+    "apps/mobile/test/reviewed_term_catalogue_plan_test.dart",
+    "apps/mobile/test/reviewed_term_catalogue_proof_test.dart",
+    "apps/mobile/test/workspace_session_test.dart"
   ]
 }
