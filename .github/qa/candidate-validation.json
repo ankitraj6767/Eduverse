@@ -1,17 +1,12 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "2563a3df23430239563efe942b12dc01f3495728",
-  "candidate": "254fb4132cebca4bc24dbc3606e325f21834529e",
-  "tree": "d3b92b71590d4bfcbce826216d9df58ff9a721c6",
+  "base": "6dad10ab457ca901c44c4cc9e9e74c12c8479514",
+  "candidate": "6b3ea0653b3836bcd9e2b4202e31d14b0984a424",
+  "tree": "209af09f0d4b7b5e0e2c9d4776372ee4bbf57120",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/homework_creation_proof.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_homework_creation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_homework_creation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/assigned_private_homework_test.dart",
-    "apps/mobile/test/reviewed_homework_creation_test.dart"
+    "apps/mobile/lib/features/workspace/data/school_calendar.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
+    "apps/mobile/test/staff_calendar_event_point_test.dart"
   ]
 }
