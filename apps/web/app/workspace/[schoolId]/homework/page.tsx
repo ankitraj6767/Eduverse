@@ -89,6 +89,7 @@ export default async function ClassHomeworkPage({ params, searchParams }: {
         <HomeworkPager first={query.after && homeworkUrl(scope)} next={records.length > HOMEWORK_PAGE && last ? homeworkUrl(scope, last.id) : undefined} />
       </section>
       {mayManage && <DraftForm key={scope.yearId + ':' + scope.classId} scope={scope} terms={options.terms} subjects={options.subjects} />}
+      {mayManage&&<p><a className="button secondary" href={'/workspace/'+scope.schoolId+'/homework/reviewed-creation?'+new URLSearchParams({year:scope.yearId,class:scope.classId})}>Review and create one homework draft</a></p>}
     </div>}
   </HomeworkFrame>;
 }
