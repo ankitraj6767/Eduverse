@@ -1,13 +1,21 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "dc94caca0e93e76e345b0d702ebee954e80a0572",
-  "candidate": "231620f6ec5391b75f1583c1dd90bb24963eddb7",
-  "tree": "cbcd45aba843721e8eaf6e1bb28b6ac7145b79e9",
+  "lane": "web",
+  "base": "194a0fec84fb616e4542c61624a3e71be51d1908",
+  "candidate": "4354047f2c04bf0f4f89d396cae1575f0b06bd4d",
+  "tree": "a8a991a9da2753f61df40f5933e2e1be11e4ca14",
   "paths": [
-    "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
-    "apps/mobile/test/recorded_class_attendance_test.dart",
-    "apps/mobile/test/recorded_stock_summary_test.dart"
+    "apps/web/app/workspace/[schoolId]/invitations/actions.ts",
+    "apps/web/app/workspace/[schoolId]/invitations/form.tsx",
+    "apps/web/app/workspace/[schoolId]/invitations/page.tsx",
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-history/[yearId]/[classId]/page.tsx",
+    "apps/web/app/workspace/[schoolId]/my-classes/activity-log/page.tsx",
+    "apps/web/lib/class-activity-history-api.ts",
+    "apps/web/lib/class-activity-history-contracts.ts",
+    "apps/web/lib/invitations.ts",
+    "apps/web/lib/ordinary-invitation-disclosure.ts",
+    "apps/web/lib/ordinary-invitation-wire.ts",
+    "apps/web/test/class-activity-history.test.ts",
+    "apps/web/test/ordinary-invitation-confirmation.test.ts"
   ]
 }
