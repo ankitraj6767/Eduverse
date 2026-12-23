@@ -1,0 +1,67 @@
+name: Exact reviewed signed learning candidate
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/signed-learning-candidate.json
+permissions:
+  contents: read
+jobs:
+  verified-synthetic-learning:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    # Existing signed Chromium sandbox lane uses this hosted image.
+    # No fallback to an unsandboxed browser or remote Docker is allowed.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify manifest-only main advance
+        id: review
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_learning_candidate.py manifest --control "$GITHUB_WORKSPACE/control" >> "$GITHUB_OUTPUT"
+      - name: Check isolated verifier against synthetic local Git objects
+        run: /usr/bin/python3 -B -I control/scripts/qa/test_signed_learning_candidate.py
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: ${{ steps.review.outputs.candidate }}
+          path: candidate
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify separate exact candidate and seven pinned additions and retained inputs
+        run: /usr/bin/python3 -B -I control/scripts/qa/signed_learning_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Run exact clean archived signed learning case
+        env:
+          APPROVED_SHA: ${{ steps.review.outputs.candidate }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ && $(id -u) != 0 && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-signed-learning.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home"
+          cd "$GITHUB_WORKSPACE/candidate"
+          # No job credentials, GitHub token, cache, proxy, application secrets,
+          # or environment inputs are passed to the reviewed test process.
+          env -i PATH="$PATH" HOME="$private/home" LANG=C.UTF-8 \
+            EDUVERSE_LEARNING_SIGNED_BROWSER=1 EDUVERSE_LEARNING_APPROVED_SHA="$APPROVED_SHA" \
+            /usr/bin/bash scripts/qa/run-signed-learning-browser.sh
