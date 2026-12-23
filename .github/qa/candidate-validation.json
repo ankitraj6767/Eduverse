@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "79d777f1e31decca168c8db367c53578f9874fb1",
-  "candidate": "59855495ac15a3223593993c061ecffcc9f5dd4d",
-  "tree": "66b96fb018e32ac2a92a26d2b717e517cb448989",
+  "lane": "flutter",
+  "base": "d0f8fce4fd25aa34f480bb88a93612796fbb7d81",
+  "candidate": "e48252fb876cfc1d22f9c3c041e25d9e237c6182",
+  "tree": "77a6f914647ef49ee22f1611dff3857df9969a15",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolHomepageSnapshots.java",
-    "apps/api/src/test/java/com/eduverse/SchoolHomepageReadAuthorityTest.java",
-    "contracts/openapi/school-homepage.yaml"
+    "apps/mobile/lib/features/workspace/data/reviewed_school_accent.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_school_accent_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_school_accent_test.dart"
   ]
 }
