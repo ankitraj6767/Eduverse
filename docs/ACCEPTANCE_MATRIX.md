@@ -38,3 +38,18 @@ The [implementation tracker checkpoint](IMPLEMENTATION_TRACKER.md#current-hosted
 1. Work from [next milestones](NEXT_MILESTONE.md). Keep a missing provider, credential or device gate separate from reversible repository work.
 2. For each functional increment, record the exact commit, test command or workflow, exercised roles and boundaries, and what remains unverified in the [implementation tracker](IMPLEMENTATION_TRACKER.md).
 3. Do not mark a scenario complete from a component test, successful compilation, or hosted build alone. Match all scenario requirements with signed, representative evidence before changing its status.
+
+## Later actual host evidence at inspected source `d20be208` (2026-12-23 IST)
+
+The [later tracker checkpoint](IMPLEMENTATION_TRACKER.md#later-actual-source-checkpoint-2026-12-23-ist) records exact selected results and the subsequent repeated canonical signed 4/4. It does not supersede any remaining acceptance requirement.
+
+- A/J/G: native and Web/Flutter exact curriculum publication-count observations, stored homepage snapshot preview/current authority, and reviewed accent controls now have separately qualified source. They do not prove configured multi-school release builds, theme changes delivered on installed devices, or an actual published/custom-domain site.
+- B/H: reviewed V15 enrollment and current recorded summaries have independently qualified Web/Flutter/native host paths; genuine original-teacher browser evidence verifies two exact saved revisions and peer/sibling denial. Canonical Live 4/4 recovered and repeated after earlier registrar timeouts; it is synthetic signed browser evidence, not full lifecycle, actual notification, document custody or device delivery.
+- F: exact staff invoice GET current-authority and plan/student pair recovery are qualified native read paths. No new invoice has been created or issued by these read routes; a located pair does not prove creation, payment or settlement. Separately selected writer hardening and staged Flutter issue/draft workflows must be qualified and published before claiming parity.
+- I: the native manual timetable placement preview is independently qualified, read-only and not an availability guarantee. Selected known learner cohort and manager timetable Flutter candidates were still under qualification, not published product source at this checkpoint. No cohort apply, independent approval, auto-dating or new-year enrollment policy is inferred from previews.
+
+Every A–J row remains open. Real providers, physical-device acceptance, approval/custody policies, and target deployment evidence remain explicit gates, not scope inferred from host test counts.
+
+Later exact source `9886201a` adds qualified native timetable create/current invoice writer authority and Flutter manager timetable read, no-write placement preview and explicitly selected cohort reason checks; see [tracker](IMPLEMENTATION_TRACKER.md#later-actual-source-checkpoint-2026-12-23-ist). These are actual source qualifications, not new rollout authority. Mobile reviewed creation/issue/draft parity and bulk approval remain separate.
+
+Actual inspected source `3c1d8b3a` additionally qualified the read-only manual timetable placement/conflict preview Web path (2,821 unit / 410 ordinary Chromium). This is not creation or a reservation; no automatic write, teacher discovery, real timetable, installed-device or production claim follows. Reviewed creation is already qualified native source at `deff0630`; separate Web and Flutter reviewed-create parity remains unqualified.
