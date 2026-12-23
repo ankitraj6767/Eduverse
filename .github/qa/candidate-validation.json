@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "bb2b4fd3e250f62aaf10bcfca42b61b75079917a",
-  "candidate": "c347ed748188d4477b11f3d7d0f8c1225b2c4b5b",
-  "tree": "5ebee8d726065eb488f07df363d644e656b1b3ed",
+  "base": "dbb5cc7d6d083cfe70c739969f0a9aeda68e3433",
+  "candidate": "c153e7d52ba15a48b88b4623bc03ff66cde3b48a",
+  "tree": "f65b3b7454acc4ed750eb946696931278bbae8e8",
   "paths": [
     "apps/mobile/lib/features/workspace/data/assigned_private_homework.dart",
     "apps/mobile/lib/features/workspace/data/assigned_private_homework_publication.dart",
