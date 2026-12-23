@@ -47,6 +47,20 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         runtime: runtime,
       );
     }
+    if (_showAssignedPrivateHomework && school.canReviewAssignedPrivateHomework) {
+      return _AssignedPrivateHomeworkView(
+        key: ValueKey(('assigned-private-homework', school, assigned, runtime)),
+        school: school,
+        assigned: assigned,
+        runtime: runtime,
+        onBack: () {
+          if (identical(_school, school) && identical(_assigned, assigned) &&
+              _showAssignedPrivateHomework) {
+            _setAssignedPrivateHomework(false);
+          }
+        },
+      );
+    }
     if (_showStaffHomeworkDraftRelease && school.canEditPrivateHomeworkDraft) {
       return _StaffHomeworkDraftReleaseView(
         key: _staffHomeworkDraftRelease,
@@ -240,6 +254,13 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         openHomeworkDraftRelease: school.canEditPrivateHomeworkDraft
             ? _openStaffHomeworkDraftRelease
             : null,
+        openPrivateHomework: school.canReviewAssignedPrivateHomework ? () {
+          if (identical(_school, school) && identical(_assigned, assigned) &&
+              _classTool == null && runtime.session.phase == SessionPhase.signedIn &&
+              !runtime.session.protectedReadsSuspended) {
+            _setAssignedPrivateHomework(true);
+          }
+        } : null,
       ),
     };
   }

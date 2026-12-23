@@ -168,6 +168,8 @@ part 'staff_leave_review_view.dart';
 part 'staff_leave_category_labels_view.dart';
 part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
+part 'assigned_private_homework_view.dart';
+part 'assigned_private_homework_publication_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'reviewed_withdrawal_view.dart';
@@ -340,6 +342,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showClassAnnouncements = false;
   final _classAnnouncements = GlobalKey<_StaffClassAnnouncementsViewState>();
   bool _showStaffHomeworkDraftRelease = false;
+  bool _showAssignedPrivateHomework = false;
   bool _showStaffAssignedLearning = false;
   bool _showClassActivity = false;
   final _staffAssignedLearning = GlobalKey<_StaffAssignedLearningViewState>();
@@ -504,6 +507,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openStaffHomeworkDraftRelease() =>
       setState(() => _showStaffHomeworkDraftRelease = true);
+
+  void _setAssignedPrivateHomework(bool showing) =>
+      setState(() => _showAssignedPrivateHomework = showing);
 
   void _selectAssignedTerm(
     AssignedTimetableTerm term, {
@@ -733,6 +739,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_showStaffAssignedLearning) {
         if (_staffAssignedLearning.currentState?._back() ?? false) return;
         _showStaffAssignedLearning = false;
+      } else if (_showAssignedPrivateHomework) {
+        _showAssignedPrivateHomework = false;
       } else if (_showStaffHomeworkDraftRelease) {
         if (_staffHomeworkDraftRelease.currentState?._back() ?? false) return;
         _showStaffHomeworkDraftRelease = false;

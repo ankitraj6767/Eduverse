@@ -15,6 +15,7 @@ class _ClassTools extends StatelessWidget {
     this.agendaSubtitle = 'Browse published calendar entries and exams.',
     this.openAnnouncements,
     this.openHomeworkDraftRelease,
+    this.openPrivateHomework,
     this.openStaffCourses,
     this.openClosureDraft,
     this.openCorrectionReview,
@@ -36,6 +37,7 @@ class _ClassTools extends StatelessWidget {
   final String agendaSubtitle;
   final VoidCallback? openAnnouncements;
   final VoidCallback? openHomeworkDraftRelease;
+  final VoidCallback? openPrivateHomework;
   final VoidCallback? openStaffCourses;
   final VoidCallback? openClosureDraft;
   final VoidCallback? openCorrectionReview;
@@ -50,8 +52,11 @@ class _ClassTools extends StatelessWidget {
   int get _homeworkDraftPosition =>
       _announcementPosition + (openAnnouncements == null ? 0 : 1);
 
-  int get _closurePosition =>
+  int get _privateHomeworkPosition =>
       _homeworkDraftPosition + (openHomeworkDraftRelease == null ? 0 : 1);
+
+  int get _closurePosition =>
+      _privateHomeworkPosition + (openPrivateHomework == null ? 0 : 1);
 
   int get _correctionReviewPosition =>
       _closurePosition + (openClosureDraft == null ? 0 : 1);
@@ -117,6 +122,16 @@ class _ClassTools extends StatelessWidget {
             ),
             trailing: const Icon(Icons.chevron_right),
             onTap: openHomeworkDraftRelease,
+          ),
+        ),
+      _ when openPrivateHomework != null && i == _privateHomeworkPosition =>
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.assignment_outlined),
+            title: const Text('Review private homework drafts'),
+            subtitle: const Text('Read existing unpublished assignments for this class.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: openPrivateHomework,
           ),
         ),
       _ when openClosureDraft != null && i == _closurePosition => Card(

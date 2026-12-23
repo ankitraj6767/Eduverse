@@ -200,6 +200,8 @@ part 'staff_followup_completion.dart';
 part 'student_homework.dart';
 part 'student_homework_feedback.dart';
 part 'staff_homework_draft_release.dart';
+part 'assigned_private_homework.dart';
+part 'assigned_private_homework_publication.dart';
 part 'student_placements.dart';
 part 'reviewed_withdrawal.dart';
 part 'placement_transition_context.dart';
