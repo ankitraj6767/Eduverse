@@ -1,23 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "4d04b37fb51382d7c623ef7597aebf997f5a15de",
-  "candidate": "58c86658aeb6606d7a506ae4d299a69d5230d2a4",
-  "tree": "63556f74bb00a9abead48924deca552b2fbd1e01",
+  "lane": "flutter",
+  "base": "9ef06f9027f841b9a4afe1790f1b7f5f1f5d3fe8",
+  "candidate": "ceaacca4ab3e0341a4e6d9593fb7b4995f579134",
+  "tree": "9563e234dc1215e9520971a703358c70c4089288",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/OwnTeacherDayTimetable.java",
-    "apps/api/src/main/java/com/eduverse/ReportCardReleases.java",
-    "apps/api/src/main/java/com/eduverse/SchoolInvitations.java",
-    "apps/api/src/main/java/com/eduverse/SchoolLessonPlans.java",
-    "apps/api/src/main/java/com/eduverse/SelectedAcademicRolloverPreview.java",
-    "apps/api/src/test/java/com/eduverse/LessonPlansTest.java",
-    "apps/api/src/test/java/com/eduverse/OwnTeacherDayTimetableTest.java",
-    "apps/api/src/test/java/com/eduverse/ReportCardChangeLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/ReportReleasedRevisionWithdrawalContractTest.java",
-    "apps/api/src/test/java/com/eduverse/ScopedStudentInvitationAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/SelectedAcademicRolloverPreviewTest.java",
-    "contracts/openapi/lesson-plans.yaml",
-    "contracts/openapi/own-teacher-day-timetable.yaml",
-    "contracts/openapi/selected-academic-rollover-preview.yaml"
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/staff_class_activity_history.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_activity_history_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_activity_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/staff_class_activity_history_test.dart"
   ]
 }
