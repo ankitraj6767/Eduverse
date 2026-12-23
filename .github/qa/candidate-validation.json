@@ -1,13 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "92780b7bf48c587d0fc5b7e1182cfeaf1b18179f",
-  "candidate": "2ad136aeb28999c4dd910538898a8ee1fea1c77d",
-  "tree": "496e372286db6bab57dedb329227e1d606af84cb",
+  "lane": "flutter",
+  "base": "335dd24c3555c8d6cb5e9ce5a87cf6bb68e0658d",
+  "candidate": "0467278da8fb9f0d9ee95d44503c56ff039a852f",
+  "tree": "b43dd2cfc6e56dbc40398f42e45be9ca9aa99348",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolLibrary.java",
-    "apps/api/src/test/java/com/eduverse/LibraryIsbnSearchContractTest.java",
-    "apps/api/src/test/java/com/eduverse/LibraryTitleCurrentAuthorityTest.java",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/workspace/data/reviewed_library_title_publication.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_library_title_publication_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_library_catalog_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_library_title_publication_test.dart"
   ]
 }
