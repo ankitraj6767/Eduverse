@@ -38,6 +38,7 @@ part 'reviewed_class_catalogue_view.dart';
 part 'reviewed_manual_class_creation_view.dart';
 part 'reviewed_manual_year_creation_view.dart';
 part 'reviewed_manual_term_creation_view.dart';
+part 'reviewed_manual_subject_creation_view.dart';
 part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
 part 'reviewed_admission_enrollment_view.dart';
@@ -102,6 +103,7 @@ part 'member_certificates_view.dart';
 part 'member_helpdesk_notes_view.dart';
 part 'member_helpdesk_view.dart';
 part 'staff_helpdesk_categories_view.dart';
+part 'reviewed_helpdesk_category_view.dart';
 part 'staff_helpdesk_claim_view.dart';
 part 'staff_helpdesk_followthrough_view.dart';
 part 'member_hostel_view.dart';
@@ -340,6 +342,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showManualClassCreation = false;
   bool _showManualYearCreation = false;
   bool _showManualTermCreation = false;
+  bool _showManualSubjectCreation = false;
   SubjectGroupYear? _subjectGroupYear;
   _AcademicCatalogueArea? _academicCatalogueArea;
   bool _showStaffTerminologySettings = false;
@@ -795,6 +798,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _subjectGroupYear = null;
       } else if (_showStaffTerminologySettings) {
         _showStaffTerminologySettings = false;
+      } else if (_showManualSubjectCreation) {
+        _showManualSubjectCreation = false;
+        _academicCatalogueArea = null;
+        _year = null;
       } else if (_showManualTermCreation) {
         _showManualTermCreation = false;
         _academicCatalogueArea = null;
@@ -2565,6 +2572,26 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         );
       }
       final catalogueArea = _academicCatalogueArea;
+      if (_showManualSubjectCreation && catalogueArea == _AcademicCatalogueArea.subjects) {
+        return _ReviewedManualSubjectCreationView(
+          key: ValueKey(('manual-subject-creation', school, year, runtime, runtime.session.generation, runtime.session.protectedReadEpoch)),
+          school: school,
+          year: year,
+          runtime: runtime,
+          close: () {
+            if (mounted && identical(_school, school) && identical(_year, year) &&
+                identical(widget.runtime, runtime) && _area == _WorkspaceArea.academics &&
+                _showManualSubjectCreation && _academicCatalogueArea == _AcademicCatalogueArea.subjects) {
+              setState(() {
+                _showManualSubjectCreation = false;
+                _academicCatalogueArea = null;
+                // Reopen a year and then its read-only subjects explicitly.
+                _year = null;
+              });
+            }
+          },
+        );
+      }
       if (_showManualTermCreation && catalogueArea == _AcademicCatalogueArea.terms) {
         return _ReviewedManualTermCreationView(
           key: ValueKey(('manual-term-creation', school, year, runtime, runtime.session.generation, runtime.session.protectedReadEpoch)),
@@ -2592,6 +2619,17 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           year: year,
           runtime: runtime,
           area: catalogueArea,
+          reviewManualSubject: catalogueArea == _AcademicCatalogueArea.subjects &&
+                  runtime.directory.canReviewSubjectCreation(school, year)
+              ? () {
+                  if (mounted && identical(_school, school) && identical(_year, year) &&
+                      identical(widget.runtime, runtime) && _area == _WorkspaceArea.academics &&
+                      _academicCatalogueArea == _AcademicCatalogueArea.subjects &&
+                      !_showManualSubjectCreation && runtime.directory.canReviewSubjectCreation(school, year)) {
+                    setState(() => _showManualSubjectCreation = true);
+                  }
+                }
+              : null,
           reviewManualTerm: catalogueArea == _AcademicCatalogueArea.terms &&
                   runtime.directory.canReviewTermCreation(school, year)
               ? () {

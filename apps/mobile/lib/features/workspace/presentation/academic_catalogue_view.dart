@@ -9,6 +9,7 @@ class _AcademicCatalogueView extends StatelessWidget {
     required this.runtime,
     required this.area,
     this.reviewManualTerm,
+    this.reviewManualSubject,
     super.key,
   });
 
@@ -17,6 +18,7 @@ class _AcademicCatalogueView extends StatelessWidget {
   final WorkspaceRuntime runtime;
   final _AcademicCatalogueArea area;
   final VoidCallback? reviewManualTerm;
+  final VoidCallback? reviewManualSubject;
 
   @override
   Widget build(BuildContext context) => switch (area) {
@@ -61,6 +63,13 @@ class _AcademicCatalogueView extends StatelessWidget {
         subtitle: '${year.label} · Read only · Not class assignments',
         empty: 'No academic subjects were found for this academic year.',
         refreshLabel: 'Refresh academic subjects',
+        headerAction: reviewManualSubject == null ? null : Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: reviewManualSubject,
+            child: const Text('Review creation of a new academic subject'),
+          ),
+        ),
         load: (cancel) => runtime.directory.academicCatalogueSubjects(
           school,
           year,
