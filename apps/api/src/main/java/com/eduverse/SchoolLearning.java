@@ -192,11 +192,18 @@ class SchoolLearningService {
         if(!(initialManage&&currentManage&&finalManage)&&!found.state().equals("PUBLISHED"))throw notFound();
         return result;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningCourse create(String actor,UUID school,UUID year,UUID cls,NewLearningCourse body) {
-        access(actor,school,year,cls,true);
+        scope(school);
+        var initial=staffReadBasis(actor,school,year,cls);
+        requireCreateAuthority(initial);
+        if(!initial.wideManage()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            observeCreateAuthority(actor,school,year,cls);
+        }
         boolean subject=db.sql("select exists(select 1 from academic_subject where school_id=:school and year_id=:year and id=:subject)")
             .param("school",school).param("year",year).param("subject",body.subjectId()).query(Boolean.class).single();
+        observeCreateAuthority(actor,school,year,cls);
         if(!subject) throw notFound();
         UUID course=UUID.randomUUID();
         classScope(db.sql("""
@@ -204,14 +211,45 @@ class SchoolLearningService {
             values(:school,:year,:class,:subject,:id,:title,:summary)
             """),school,year,cls).param("subject",body.subjectId()).param("id",course)
             .param("title",text(body.title(),false)).param("summary",text(body.summary(),true)).update();
+        observeCreateAuthority(actor,school,year,cls);
         audit(actor,school,cls,course,"learning.course.created");
-        return find(school,year,cls,course,true,false);
+        observeCreateAuthority(actor,school,year,cls);
+        var saved=find(school,year,cls,course,true,false);
+        observeCreateAuthority(actor,school,year,cls);
+        return saved;
     }
-    @Transactional
+    private void observeCreateAuthority(String actor,UUID school,UUID year,UUID cls){
+        // The existing insert/FK/audit/readback can wait. This current exact
+        // proof takes no new advisory lock after a course row is written.
+        requireCreateAuthority(staffReadBasis(actor,school,year,cls));
+    }
+    private static void requireCreateAuthority(StaffReadBasis basis){
+        if(!basis.canManage()||(!basis.wideManage()&&!basis.assigned()))throw forbidden();
+        if(!basis.classExists())throw notFound();
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningLesson append(String actor,UUID school,UUID year,UUID cls,UUID course,NewLearningLesson body) {
-        requireDraft(actor,school,year,cls,course,body.expectedRevision());
+        scope(school);
+        var initial=staffReadBasis(actor,school,year,cls);
+        requireCreateAuthority(initial);
+        if(!initial.wideManage()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            observeCreateAuthority(actor,school,year,cls);
+        }
+        // Keep the same draft row lock and revision check, but do not call
+        // requireDraft here: its legacy second access may acquire a new
+        // class key after the course row is already locked.
+        final LearningCourse current;
+        try{current=find(school,year,cls,course,true,true);}
+        catch(ResponseStatusException unavailable){
+            observeCreateAuthority(actor,school,year,cls);
+            throw unavailable;
+        }
+        observeCreateAuthority(actor,school,year,cls);
+        if(!current.state().equals("DRAFT")||current.revision()!=body.expectedRevision())throw conflict();
         int position=db.sql("select coalesce(max(position),0)+1 from learning_lesson where school_id=:school and course_id=:id")
             .param("school",school).param("id",course).query(Integer.class).single();
+        observeCreateAuthority(actor,school,year,cls);
         if(position>200) throw conflict();
         UUID lesson=UUID.randomUUID();
         var saved=new LearningLesson(lesson,position,text(body.title(),false),text(body.body(),true));
@@ -220,11 +258,14 @@ class SchoolLearningService {
             values(:school,:course,:id,:position,:title,:body)
             """).param("school",school).param("course",course).param("id",lesson).param("position",position)
             .param("title",saved.title()).param("body",saved.body()).update();
+        observeCreateAuthority(actor,school,year,cls);
         bump(school,course);
+        observeCreateAuthority(actor,school,year,cls);
         audit(actor,school,course,lesson,"learning.lesson.created");
+        observeCreateAuthority(actor,school,year,cls);
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningCourse editCourse(String actor,UUID school,UUID year,UUID cls,UUID course,EditLearningCourse body) {
         requireDraft(actor,school,year,cls,course,body.expectedRevision());
         db.sql("""
@@ -233,47 +274,114 @@ class SchoolLearningService {
             """).param("school",school).param("course",course).param("title",text(body.title(),false))
             .param("summary",text(body.summary(),true)).update();
         audit(actor,school,cls,course,"learning.course.updated");
-        return find(school,year,cls,course,true,false);
+        var saved=find(school,year,cls,course,true,false);
+        requireCurrentDraftEditAccess(actor,school,year,cls);
+        return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningLesson editLesson(String actor,UUID school,UUID year,UUID cls,UUID course,UUID lesson,NewLearningLesson body) {
         requireDraft(actor,school,year,cls,course,body.expectedRevision());
-        var updated=db.sql("""
+        var update=db.sql("""
             update learning_lesson set title=:title,body=:body where school_id=:school and course_id=:course and id=:lesson
             returning id,position,title,body
             """).param("school",school).param("course",course).param("lesson",lesson)
             .param("title",text(body.title(),false)).param("body",text(body.body(),true))
-            .query(LearningLesson.class).optional().orElseThrow(SchoolLearningService::notFound);
+            .query(LearningLesson.class).optional();
+        requireCurrentDraftEditAccess(actor,school,year,cls);
+        var updated=update.orElseThrow(SchoolLearningService::notFound);
         bump(school,course);
         audit(actor,school,course,lesson,"learning.lesson.updated");
+        requireCurrentDraftEditAccess(actor,school,year,cls);
         return updated;
     }
+    private void requireCurrentDraftEditAccess(String actor,UUID school,UUID year,UUID cls) {
+        // Preserve the existing effective manage + broad academic or exact assignment
+        // branch in one current, lock-free statement after the edit and audit.
+        // Never reacquire a class advisory lock while the course row is held.
+        boolean permitted=db.sql("""
+            with effective as (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select exists(select 1 from effective where permission='learning.courses.manage')
+              and exists (
+                select 1 from school_module_catalog c
+                left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
+                where c.module_key='learning' and coalesce(setting.enabled,c.default_enabled))
+              and exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
+              and (exists(select 1 from effective where permission='academics.manage')
+                or exists(select 1 from class_staff a
+                    join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                    join school s on s.id=a.school_id and s.active
+                    where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor))
+            """).param("school",school).param("actor",actor).param("year",year).param("class",cls)
+            .query(Boolean.class).single();
+        if(!permitted) throw forbidden();
+    }
     private void requireDraft(String actor,UUID school,UUID year,UUID cls,UUID course,long expected) {
-        access(actor,school,year,cls,true);
-        var current=find(school,year,cls,course,true,true);
-        access(actor,school,year,cls,true);
+        scope(school);
+        var initial=staffReadBasis(actor,school,year,cls);
+        requireCreateAuthority(initial);
+        if(!initial.wideManage()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            observeCreateAuthority(actor,school,year,cls);
+        }
+        final LearningCourse current;
+        try{current=find(school,year,cls,course,true,true);}
+        catch(ResponseStatusException unavailable){
+            requireCurrentDraftEditAccess(actor,school,year,cls);
+            throw unavailable;
+        }
+        requireCurrentDraftEditAccess(actor,school,year,cls);
         if(!current.state().equals("DRAFT")||current.revision()!=expected) throw conflict();
     }
     private void bump(UUID school,UUID course) {
         db.sql("update learning_course set revision=revision+1 where school_id=:school and id=:course")
             .param("school",school).param("course",course).update();
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningCourse transition(String actor,UUID school,UUID year,UUID cls,UUID course,LearningPublication body) {
-        access(actor,school,year,cls,true);
-        var current=find(school,year,cls,course,true,true);
-        access(actor,school,year,cls,true);
+        scope(school);
+        var initial=staffReadBasis(actor,school,year,cls);
+        requireCreateAuthority(initial);
+        if(!initial.wideManage()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            observeCreateAuthority(actor,school,year,cls);
+        }
+        final LearningCourse current;
+        try{current=find(school,year,cls,course,true,true);}
+        catch(ResponseStatusException unavailable){
+            observeCreateAuthority(actor,school,year,cls);
+            throw unavailable;
+        }
+        // Course row is already locked; observe only, never take a new class key.
+        observeCreateAuthority(actor,school,year,cls);
         if(current.revision()!=body.expectedRevision()) throw conflict();
         boolean publishing=body.state()==LearningTransition.PUBLISHED;
         if(publishing?!current.state().equals("DRAFT"):!current.state().equals("PUBLISHED")) throw conflict();
-        if(publishing&&!db.sql("select exists(select 1 from learning_lesson where school_id=:school and course_id=:id)")
-            .param("school",school).param("id",course).query(Boolean.class).single()) throw conflict();
+        if(publishing){
+            boolean hasLesson=db.sql("select exists(select 1 from learning_lesson where school_id=:school and course_id=:id)")
+                .param("school",school).param("id",course).query(Boolean.class).single();
+            observeCreateAuthority(actor,school,year,cls);
+            if(!hasLesson) throw conflict();
+        }
         db.sql("""
             update learning_course set state=:state,revision=revision+1,published_at=coalesce(published_at,now())
             where school_id=:school and id=:id
             """).param("school",school).param("id",course).param("state",body.state().name()).update();
+        observeCreateAuthority(actor,school,year,cls);
         audit(actor,school,cls,course,publishing?"learning.course.published":"learning.course.archived");
-        return find(school,year,cls,course,true,false);
+        observeCreateAuthority(actor,school,year,cls);
+        var saved=find(school,year,cls,course,true,false);
+        observeCreateAuthority(actor,school,year,cls);
+        return saved;
     }
     @Transactional
     List<LearningCourse> member(String actor,UUID school,UUID child,int limit,UUID after) {
