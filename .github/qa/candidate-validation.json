@@ -1,15 +1,13 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "ffa40fdf31b1d6938826c9a7e3f4f564b559c0f8",
-  "candidate": "1ad8fa90df3493d33ded1ec05d4f1281e4bea54c",
-  "tree": "efaa00bb8039553ba0cbf5fb46183ae9470e1739",
+  "lane": "api",
+  "base": "0a80fcbea0e761a5d49f4a81d02fbc605ec1bba8",
+  "candidate": "dc391c3f5611365ad38d00c76be1474114087ba4",
+  "tree": "ab1999b991fe4417a9abffadcd84ffbb425bce54",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_report_draft_author.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_report_draft_author_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_report_draft_author_test.dart"
+    "apps/api/src/main/java/com/eduverse/Curriculum.java",
+    "apps/api/src/main/java/com/eduverse/ReviewedAcademicTermCreation.java",
+    "apps/api/src/test/java/com/eduverse/ReviewedAcademicTermCreationTest.java",
+    "contracts/openapi/reviewed-academic-term-creation.yaml"
   ]
 }
