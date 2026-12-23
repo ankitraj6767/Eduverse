@@ -1,14 +1,25 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "d5da69c7def4580fb1e0d39a75c10963487817fb",
-  "candidate": "f73fb8b1313d665e6108d787483622ab8e52ead7",
-  "tree": "35a8a56da92f5dc6929151d15c68d53f633a4e6d",
+  "lane": "flutter",
+  "base": "944e07c8b3c89b7c470f3225f36708bafda6aa86",
+  "candidate": "3adae2a8c6db2f5d2925508e76e7dd3897a12f87",
+  "tree": "7e045cc2c1a82bceb4d1dcd0f16a7d969e8c3d68",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/RecordedAdmissionStageSummaries.java",
-    "apps/api/src/main/java/com/eduverse/SchoolOperations.java",
-    "apps/api/src/test/java/com/eduverse/RecordedAdmissionStageSummaryTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolOperationsTest.java",
-    "contracts/openapi/recorded-admission-stage-summary.yaml"
+    "apps/mobile/lib/features/workspace/data/learner_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/learner_day_timetable_wire.dart",
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_lesson_draft.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_draft_author_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_lesson_plan_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/learner_day_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/assigned_lesson_plan_test.dart",
+    "apps/mobile/test/assigned_timetable_test.dart",
+    "apps/mobile/test/learner_day_timetable_test.dart",
+    "apps/mobile/test/own_teacher_day_timetable_test.dart",
+    "apps/mobile/test/reviewed_assigned_lesson_draft_test.dart"
   ]
 }
