@@ -1,0 +1,68 @@
+openapi: 3.0.3
+info:
+  title: Exact historical recorded stock movement summary
+  version: "1.0"
+  description: >
+    A private per-item summary of existing recorded movements by their stored
+    school-local date labels. It does not calculate physical stock, opening or
+    closing balance, valuation, procurement, or cross-item totals.
+paths:
+  /api/v1/schools/{school}/inventory/stock/items/{item}/movement-summary:
+    get:
+      summary: Read recorded historical movement totals for one exact known item
+      description: >
+        Requires the existing effective inventory.stock.read permission, enabled
+        inventory module and active school membership. Manage alone does not
+        qualify. The exact item may be retired; no current item state is implied.
+        Select one to 31 inclusive dates strictly before the current school-local
+        day. Exactly one from and to query parameter each; additional parameters
+        are invalid. Only days with recorded movements are returned, in ascending
+        order. Missing days do not imply physical activity or stock state.
+      parameters:
+        - {name: school, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: item, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: from, in: query, required: true, schema: {type: string, format: date}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Exact stored movement totals, not an interpretation of inventory availability
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, itemId, unitLabel, from, to, days]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  itemId: {type: string, format: uuid}
+                  unitLabel: {type: string, minLength: 1, maxLength: 32}
+                  from: {type: string, format: date}
+                  to: {type: string, format: date}
+                  days:
+                    type: array
+                    maxItems: 31
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [day, receiptCount, receivedQuantity, usedCount, usedQuantity]
+                      properties:
+                        day: {type: string, format: date}
+                        receiptCount: {$ref: '#/components/schemas/ExactInteger'}
+                        receivedQuantity: {$ref: '#/components/schemas/ExactInteger'}
+                        usedCount: {$ref: '#/components/schemas/ExactInteger'}
+                        usedQuantity: {$ref: '#/components/schemas/ExactInteger'}
+        '400': {description: Invalid dates or query}
+        '401': {description: Authentication required}
+        '403': {description: Current authority or module unavailable}
+        '404': {description: Exact known item unavailable in this school}
+        '409': {description: School-local clock basis changed during the read}
+        '422': {description: Stored aggregate cannot be safely represented as exact JSON integers}
+components:
+  schemas:
+    ExactInteger:
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 9007199254740991
