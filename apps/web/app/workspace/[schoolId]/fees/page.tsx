@@ -21,6 +21,7 @@ export default async function FeeList({ params, searchParams }: {
     {(canManage || school.permissions.includes(FEES_READ)) && <nav className="workspace-tools" aria-label="Fee plan tools">
       {canManage && <Link className="button" href={url + '/new'}>New fee plan</Link>}
       {school.permissions.includes(FEES_READ) && <Link className="button secondary" href={url + '/invoices'}>School invoices</Link>}
+      {school.permissions.includes(FEES_READ) && <a className="button secondary" href={url + '/recorded-receipt-summary'}>Recorded receipt date cohorts</a>}
     </nav>}
     <section className="panel" aria-labelledby="plan-list"><h2 id="plan-list">School fee plans</h2>
       {records.length ? <ul className="academic-list">{records.slice(0, FEE_PAGE_SIZE).map((row) => <li key={row.id}>
