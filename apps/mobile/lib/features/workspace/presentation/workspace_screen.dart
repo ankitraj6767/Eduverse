@@ -152,6 +152,7 @@ part 'curriculum_objectives_view.dart';
 part 'selected_curriculum_publication_summary_view.dart';
 part 'subject_groups_view.dart';
 part 'subject_group_order_view.dart';
+part 'reviewed_subject_group_creation_view.dart';
 part 'student_recognition_view.dart';
 part 'staff_sport_achievement_release_view.dart';
 part 'staff_recorded_recognition_view.dart';

@@ -66,6 +66,7 @@ part 'curriculum_objectives.dart';
 part 'selected_curriculum_publication_summary.dart';
 part 'subject_groups.dart';
 part 'subject_group_order.dart';
+part 'reviewed_subject_group_creation.dart';
 part 'admissions_cases.dart';
 part 'admission_enrollment.dart';
 part 'reviewed_admission_enrollment.dart';

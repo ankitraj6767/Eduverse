@@ -13,13 +13,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'my_children_test.dart' show activeMember, membershipPath;
 import 'workspace_directory_test.dart' show schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _entry = 'Read recorded exam marks';
 const _school = '/api/v1/schools/$schoolId';
 const _exams = '$_school/exam-mark-sessions';
 const _exam = 'af72a4ad-2d28-415f-8d2a-000000000002';
 const _secondExam = 'af72a4ad-2d28-415f-8d2a-000000000003';
+const _examPoint = '$_exams/$_exam';
+const _secondExamPoint = '$_exams/$_secondExam';
 const _pupil = 'bf72a4ad-2d28-415f-8d2a-000000000048';
 const _mode = '$_school/exam-sessions/$_exam/mark-roster-mode';
 const _secondMode = '$_school/exam-sessions/$_secondExam/mark-roster-mode';
@@ -97,6 +99,9 @@ class _MarksFake implements HttpClientAdapter {
   FutureOr<ResponseBody> Function()? onMark;
   Future<ResponseBody>? lateMembership;
   List<Map<String, Object?>>? examPage;
+  ResponseBody Function(String id)? examPointReply;
+  Map<String,Object?>? lateExamPoint;
+  int metadataCount = 0;
   List<Map<String, Object?>>? rosterFirst, rosterNext;
 
   @override
@@ -120,6 +125,16 @@ class _MarksFake implements HttpClientAdapter {
         ]);
       case _exams:
         return _wire(examPage ?? [_sessionRow(max: maximum)]);
+      case _examPoint:
+      case _secondExamPoint:
+        metadataCount++;
+        expect(request.queryParameters,isEmpty);
+        final id = request.path == _examPoint ? _exam : _secondExam;
+        if (examPointReply != null) return examPointReply!(id);
+        if (exactCount > 0 && lateExamPoint != null) return _wire(lateExamPoint);
+        final rows = examPage ?? [_sessionRow(max: maximum)];
+        final known = rows.where((row) => row['id'] == id);
+        return known.isEmpty ? _wire(null,code:404) : _wire(known.single);
       case _mode:
       case _secondMode:
         final currentMode = exactCount > 0 && lateMode != null ? lateMode : mode;
@@ -330,12 +345,12 @@ void main() {
     expect(t.takeException(), isNull);
     expect(api.calls.map((r) => r.path), [
       membershipPath,
-      _exams,
+      _examPoint,
       _mode,
       _roster,
       _mode,
       _mark,
-      _exams,
+      _examPoint,
       _mode,
       _roster,
       _mode,
@@ -383,7 +398,7 @@ void main() {
       expect(find.text(_score), findsNothing);
       expect(api.calls.map((r) => r.path), [
         membershipPath,
-        _exams,
+        _secondExamPoint,
         _secondMode,
         _secondRoster,
         _secondMode,
@@ -401,12 +416,12 @@ void main() {
       expect(find.text(_score), findsOneWidget);
       expect(api.calls.map((r) => r.path), [
         membershipPath,
-        _exams,
+        _secondExamPoint,
         _secondMode,
         _secondRoster,
         _secondMode,
         _secondMark,
-        _exams,
+        _secondExamPoint,
         _secondMode,
         _secondRoster,
         _secondMode,
@@ -627,4 +642,101 @@ void main() {
       expect(api.exactCount, 1);
     },
   );
+
+  test('exact known mark-session metadata replaces old list page and never broadens mark authority', () async {
+    final api = _MarksFake();
+    final dio = Dio(BaseOptions(baseUrl:'https://api.example.test'))..httpClientAdapter=api;
+    final session=WorkspaceSession(FakeAuth(),MemoryVault(),now:()=>now);
+    addTearDown((){session.dispose();dio.close(force:true);});
+    await session.restore();await session.signIn();
+    final directory=SchoolDirectory(dio,session);
+    final school=SchoolMembership.fromJson({...activeMember,'permissions':api.grants});
+    final selected=(await directory.staffMarkExams(school,cancel:CancelToken())).rows.single;
+    api.examPage=[_sessionRow(id:_secondExam)];
+    api.examPointReply=(id)=>_wire(_sessionRow());
+    final rows=(await directory.staffMarkRoster(school,selected,cancel:CancelToken())).rows;
+    expect(rows.first.name,_name);
+    expect(api.calls.where((r)=>r.path==_exams),hasLength(1));
+    expect(api.calls.where((r)=>r.path==_examPoint),hasLength(2));
+    expect(api.calls.where((r)=>r.path==_secondExamPoint),isEmpty);
+    final mark=await directory.staffRecordedMark(school,rows.first,cancel:CancelToken());
+    expect(mark.points,'74.5');
+    expect(api.calls.where((r)=>r.path==_exams),hasLength(1));
+    expect(api.calls.where((r)=>r.path==_examPoint),hasLength(4));
+    expect(api.calls.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  test('first metadata mismatch, unavailable or malformed stops before roster or marks, late drift discards exact mark', () async {
+    final api = _MarksFake();
+    final dio=Dio(BaseOptions(baseUrl:'https://api.example.test'))..httpClientAdapter=api;
+    final session=WorkspaceSession(FakeAuth(),MemoryVault(),now:()=>now);
+    addTearDown((){session.dispose();dio.close(force:true);});
+    await session.restore();await session.signIn();
+    final directory=SchoolDirectory(dio,session);
+    final school=SchoolMembership.fromJson({...activeMember,'permissions':api.grants});
+    final selected=(await directory.staffMarkExams(school,cancel:CancelToken())).rows.single;
+    final changed=[
+      {..._sessionRow(),'id':_secondExam},
+      {..._sessionRow(),'maximumPoints':81},
+      {..._sessionRow(),'maximumPoints':null},
+      {..._sessionRow(),'title':'Different title'},
+      {..._sessionRow(),'examOn':'2031-03-21'},
+      {..._sessionRow(),'classLabel':'Year 8'},
+      {..._sessionRow(),'section':'B'},
+      {..._sessionRow(),'subjectLabel':'Geometry'},
+      {..._sessionRow(),'state':'CANCELLED'},
+      {..._sessionRow(),'surplus':'Forbidden additional field'},
+    ];
+    final responses=[
+      for(final row in changed) ()=>_wire(row),
+      ()=>_wire(null,code:404),
+      ()=>_wire(_sessionRow(),private:false),
+      ()=>_wire(_sessionRow(),type:'text/html'),
+      ()=>_wire(_sessionRow(),ranged:true),
+    ];
+    for(final response in responses){
+      api.examPointReply=(_)=>response();
+      await expectLater(directory.staffMarkRoster(school,selected,cancel:CancelToken()),
+        throwsA(isA<DirectoryFailure>()));
+    }
+    expect(api.calls.where((r)=>r.path==_roster||r.path==_mode||r.path==_mark),isEmpty);
+    expect(api.calls.where((r)=>r.path==_exams),hasLength(1));
+    api.examPointReply=null;
+    final pupil=(await directory.staffMarkRoster(school,selected,cancel:CancelToken())).rows.first;
+    api.lateExamPoint={..._sessionRow(),'state':'CANCELLED'};
+    await expectLater(directory.staffRecordedMark(school,pupil,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    expect(api.exactCount,1);
+    expect(api.calls.where((r)=>r.path==_exams),hasLength(1));
+    expect(api.calls.last.path,_examPoint);
+    expect(api.calls.every((r)=>r.method=='GET'),isTrue);
+  });
+
+  test('point bearer rotation withholds metadata before any roster and late operator loss withholds selected roster', () async {
+    var clock=now;
+    final api=_MarksFake();
+    final dio=Dio(BaseOptions(baseUrl:'https://api.example.test'))..httpClientAdapter=api;
+    final session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600),
+      MemoryVault(),now:()=>clock);
+    addTearDown((){session.dispose();dio.close(force:true);});
+    await session.restore();await session.signIn();
+    final directory=SchoolDirectory(dio,session);
+    final school=SchoolMembership.fromJson({...activeMember,'permissions':api.grants});
+    final selected=(await directory.staffMarkExams(school,cancel:CancelToken())).rows.single;
+    api.examPointReply=(_){
+      clock=now.add(const Duration(seconds:280));
+      return _wire(_sessionRow());
+    };
+    await expectLater(directory.staffMarkRoster(school,selected,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    expect(api.calls.where((r)=>r.path==_mode||r.path==_roster||r.path==_mark),isEmpty);
+    api.examPointReply=(_){
+      api.grants=['exams.manage'];
+      return _wire(_sessionRow());
+    };
+    await expectLater(directory.staffMarkRoster(school,selected,cancel:CancelToken()),
+      throwsA(isA<DirectoryFailure>()));
+    expect(api.calls.where((r)=>r.path==_exams),hasLength(1));
+    expect(api.exactCount,0);
+  });
 }

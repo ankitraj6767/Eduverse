@@ -18,6 +18,7 @@ class _SubjectGroupsView extends StatefulWidget {
 class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   SubjectGroupHeader? _selected;
   SubjectGroupDetail? _ordering, _retiring;
+  bool _creating = false;
   final _order = GlobalKey<_PreparedSubjectGroupOrderState>();
 
   static const _qualification =
@@ -27,7 +28,18 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     if (mounted && _ordering != null) setState(() => _ordering = null);
   }
 
+  void _clearCreation() {
+    _creating = false;
+    _selected = null;
+    _ordering = null;
+    _retiring = null;
+  }
+
   bool _back() {
+    if (_creating) {
+      setState(_clearCreation);
+      return true;
+    }
     if (_retiring != null) {
       setState(() => _retiring = null);
       return true;
@@ -47,7 +59,18 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
   }
 
   @override
+  void didUpdateWidget(covariant _SubjectGroupsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_creating && (!identical(widget.school, oldWidget.school) ||
+        !identical(widget.year, oldWidget.year) ||
+        !identical(widget.runtime, oldWidget.runtime))) {
+      _clearCreation();
+    }
+  }
+
+  @override
   void dispose() {
+    _creating = false;
     _selected = null;
     _ordering = null;
     _retiring = null;
@@ -62,6 +85,17 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
     final selected = _selected;
     final ordering = _ordering;
     final retiring = _retiring;
+    if (_creating) {
+      return _ReviewedSubjectGroupCreationView(
+        key: ValueKey(('subject-group-creation', school, year, runtime)),
+        school: school,
+        year: year,
+        runtime: runtime,
+        close: () {
+          if (mounted) setState(_clearCreation);
+        },
+      );
+    }
     if (retiring != null) {
       return _PreparedGroupRetirement(key: ObjectKey(retiring), school: school,
           runtime: runtime, base: retiring, close: () => setState(() => _retiring = null));
@@ -150,6 +184,8 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
         },
       );
     }
+    final canCreate = runtime.directory.canCreateSubjectGroup(school, year);
+    final firstGroup = canCreate ? 4 : 3;
     return _WorkspacePager<SubjectGroupPage, SubjectGroupCursor>(
       load: (after, cancel) => runtime.directory.subjectGroups(
         school,
@@ -160,7 +196,7 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
       signOut: runtime.session.signOut,
       errorTitle: 'Subject groups could not be verified',
       content: (data, page, first, next) => _List(
-        count: data.groups.length + 4,
+        count: data.groups.length + firstGroup + 1,
         item: (context, index) {
           if (index == 0) return _Heading('Subject groups', year.label);
           if (index == 1) return const Text(_qualification);
@@ -171,7 +207,19 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
               label: 'Refresh subject groups',
             );
           }
-          if (index == data.groups.length + 3) {
+          if (canCreate && index == 3) {
+            return OutlinedButton(onPressed: () {
+              if (mounted && identical(widget.school, school) &&
+                  identical(widget.year, year) && identical(widget.runtime, runtime) &&
+                  runtime.directory.canCreateSubjectGroup(school, year)) {
+                setState(() {
+                  _clearCreation();
+                  _creating = true;
+                });
+              }
+            }, child: const Text('Review creation of a new subject group'));
+          }
+          if (index == data.groups.length + firstGroup) {
             return _WorkspacePageEnd(
               page: page,
               empty: data.groups.isEmpty
@@ -182,7 +230,7 @@ class _SubjectGroupsViewState extends State<_SubjectGroupsView> {
               onNext: data.next == null ? null : () => next(data.next!),
             );
           }
-          final group = data.groups[index - 3];
+          final group = data.groups[index - firstGroup];
           return Card(
             child: ListTile(
               title: Text(group.label),

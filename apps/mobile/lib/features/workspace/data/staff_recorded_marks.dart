@@ -116,9 +116,11 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       exactPrivateJson: true,
     );
     _requireRecordedMarkScope(school, scope, cancel);
-    if (!rows.any(
-      (row) => row.id == school.id && row.canReadStaffRecordedMarks,
-    )) {
+    final exact = rows.where((row) => row.id == school.id);
+    if (rows.map((row) => _comparisonId(row.id)).toSet().length != rows.length ||
+        exact.length != 1 || !exact.single.canReadStaffRecordedMarks ||
+        exact.single.slug.value != school.slug.value ||
+        exact.single.displayName != school.displayName) {
       throw _forbidden;
     }
   }
@@ -200,27 +202,109 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
     return page;
   }
 
+  Future<AccessLease> _recordedMarkLease(
+    SchoolMembership school,
+    _RecordedMarkScope scope,
+    CancelToken cancel, [
+    AccessLease? pinned,
+  ]) async {
+    _requireRecordedMarkScope(school, scope, cancel);
+    final AccessLease current;
+    try {
+      current = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    }
+    _requireRecordedMarkScope(school, scope, cancel);
+    if (!_session.isCurrent(current) ||
+        (pinned != null && (!_session.isCurrent(pinned) || current.token != pinned.token))) {
+      throw _signedOut;
+    }
+    return pinned ?? current;
+  }
+
   Future<StaffMarkExam> _reproveMarkExam(
     SchoolMembership school,
     StaffMarkExam selected,
+    AccessLease lease,
     CancelToken cancel,
-  ) async {
-    final page = await _recordedMarkSessions(
-      school,
-      selected._scope,
-      selected._after,
-      cancel,
-    );
-    for (final row in page.rows) {
-      // Maximum is immutable; the exam status and labels may legitimately change.
-      if (row._id == selected._id &&
-          row._maximum == selected._maximum &&
-          row.hasPolicy) {
-        return row;
+  ) => _withStaffFollowupTransport(cancel, (request) async {
+    final scope = selected._scope;
+    if (!selected.hasPolicy) throw _forbidden;
+    final id = _comparisonId(selected._id);
+    void current() {
+      _requireRecordedMarkScope(school, scope, cancel);
+      if (request.isCancelled || !_session.isCurrent(lease)) throw _signedOut;
+    }
+    Future<void> live() async {
+      current();
+      await _recordedMarkLease(school, scope, cancel, lease);
+      current();
+    }
+    ResponseBody? remaining;
+    final String raw;
+    try {
+      await live();
+      final response = await _dio.get<ResponseBody>(
+        '/api/v1/schools/${school.id}/exam-mark-sessions/$id',
+        cancelToken: request,
+        options: Options(
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      remaining = response.data;
+      await live();
+      final body = remaining;
+      final envelope = _managedPlacementEnvelope(response.headers);
+      if (body == null || response.statusCode != 200) throw _invalid;
+      remaining = null;
+      raw = await readBoundedUtf8Body(body.stream, maxBytes: 4096,
+        ensureCurrent: current, abort: request.cancel);
+      if (envelope.identity && envelope.length != null &&
+          utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      await live();
+    } on DioException catch (error) {
+      await live();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut, 403 || 404 => _forbidden, _ => _unavailable,
+      };
+    } on FormatException {
+      throw _invalid;
+    } finally {
+      final body = remaining;
+      if (body != null) {
+        await body.stream.listen((_) {}).cancel();
       }
     }
-    throw _forbidden;
-  }
+    final StaffMarkExam row;
+    try {
+      final wire = _StaffCategoryWire(raw);
+      row = _readRecordedMarkExam(wire, scope, selected._after);
+      wire._end();
+    } on FormatException {
+      throw _invalid;
+    }
+    // The exact metadata read cannot itself authorize a roster or marks.
+    // A changed selection requires a fresh explicit list selection.
+    if (row._id != id || row._maximum != selected._maximum ||
+        row.title != selected.title || row.classLabel != selected.classLabel ||
+        row.section != selected.section || row.subject != selected.subject ||
+        row.day != selected.day || row.state != selected.state) {
+      throw _forbidden;
+    }
+    await live();
+    return row;
+  });
 
   // An unavailable mode is never interpreted as a legacy roster.
   Future<String> _markRosterMode(
@@ -301,8 +385,9 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
         (after != null && (after._scope != scope || after._exam != exam._id))) {
       throw _forbidden;
     }
+    final lease = await _recordedMarkLease(school, scope, cancel);
     await _proveRecordedMarkMembership(school, scope, cancel);
-    final currentExam = await _reproveMarkExam(school, exam, cancel);
+    final currentExam = await _reproveMarkExam(school, exam, lease, cancel);
     final page = await _recordedMarkRoster(
       school,
       currentExam,
@@ -310,7 +395,9 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       cancel,
       expectedMode: after?._mode,
     );
+    await _reproveMarkExam(school, exam, lease, cancel);
     await _proveRecordedMarkMembership(school, scope, cancel);
+    await _recordedMarkLease(school, scope, cancel, lease);
     return page;
   }
 
@@ -340,13 +427,15 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
   }) async {
     final exam = selected._exam;
     final scope = exam._scope;
+    final lease = await _recordedMarkLease(school, scope, cancel);
     await _proveRecordedMarkMembership(school, scope, cancel);
     await _reproveMarkStudent(
       school,
-      await _reproveMarkExam(school, exam, cancel),
+      await _reproveMarkExam(school, exam, lease, cancel),
       selected,
       cancel,
     );
+    await _recordedMarkLease(school, scope, cancel, lease);
     final saved = await _loadRecordedMark(
       school,
       scope,
@@ -356,7 +445,7 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       max: 4096,
       exactDetail: true,
     );
-    final currentExam = await _reproveMarkExam(school, exam, cancel);
+    final currentExam = await _reproveMarkExam(school, exam, lease, cancel);
     final student = await _reproveMarkStudent(
       school,
       currentExam,
@@ -364,6 +453,7 @@ extension StaffRecordedMarksDirectory on SchoolDirectory {
       cancel,
     );
     await _proveRecordedMarkMembership(school, scope, cancel);
+    await _recordedMarkLease(school, scope, cancel, lease);
     return StaffRecordedMark._(
       currentExam,
       student.name,
