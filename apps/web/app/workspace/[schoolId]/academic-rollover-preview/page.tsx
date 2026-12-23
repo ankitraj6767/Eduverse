@@ -114,6 +114,8 @@ export default async function AcademicRolloverPreviewPage({params,searchParams}:
       <h2 id="individual-rollover-entry">Individual read-only review</h2>
       <p>Inspect a known learner in these exact classes without relying on aggregate counts. Reviewed rollover actions are not available.</p>
       <a className="button secondary" href={individualRolloverPath(scope)}>Open individual rollover review</a>
+      <p>Check an explicit selection of known learners against the existing manual promotion reasons, without applying or approving a rollover.</p>
+      <a className="button secondary" href={base+'/selected-cohort?'+new URLSearchParams(rolloverChoice.parse(scope))}>Check selected learner exceptions</a>
     </section>}
     {preview&&scope&&<>
       <section className="panel" aria-labelledby="rollover-counts">

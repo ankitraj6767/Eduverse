@@ -1,6 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
+import { key,sessionToken } from '../../../../lib/auth';
+import { LESSON_ASSIGNED } from '../../../../lib/dated-lesson-plan-contracts';
+import { currentOriginalLessonAuthority } from '../../../../lib/original-lesson-api';
+import { sealOriginalLesson,originalLessonPath } from '../../../../lib/original-lesson-ticket';
 import { ApiError, response } from '../../../../lib/api';
 import { assignedClasses } from '../../../../lib/assigned-class-api';
 import { WEEKDAYS } from '../../../../lib/curriculum-contracts';
@@ -63,6 +67,16 @@ export default async function MyRegularTimetablePage({ params, searchParams }: {
   };
   const terms = await readTerms();
   const schedule = await readPeriods();
+  const originalLinks=new Map<string,string>();
+  if(schedule&&school.permissions.includes(LESSON_ASSIGNED)){
+    const authority=await currentOriginalLessonAuthority(token,{school:scope.schoolId,year:scope.yearId,cls:scope.classId}).catch(()=>null);
+    if(authority&&group&&authority.assignment.startsOn===group.startsOn&&authority.assignment.endsOn===group.endsOn){
+      for(const row of schedule.periods)try{
+        originalLinks.set(row.id,originalLessonPath(school.id,await sealOriginalLesson(key(),token,{kind:'period',period:{school:school.id,year:yearId,cls:classId,term:schedule.termId,period:row.id,startsOn:schedule.termStartsOn,endsOn:schedule.termEndsOn,weekday:row.weekday}})));
+      }catch{/* No original-only link when the exact sealed selection cannot be issued. */}
+    }
+    if(await sessionToken()!==token)originalLinks.clear();
+  }
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Assigned class timetable" title="My regular periods">
     <RevalidatePrivatePage />
@@ -79,9 +93,11 @@ export default async function MyRegularTimetablePage({ params, searchParams }: {
       <h2 id="own-regular-periods-heading">Your recorded regular periods</h2>
       <p>Term: <time>{schedule.termStartsOn}</time> to <time>{schedule.termEndsOn}</time></p>
       <p><a href={chooser}>Choose another term</a></p>
+      <p><a className="text-link" href={'/workspace/'+school.id+'/my-regular-timetable/day/'+yearId+'/'+classId+'/'+schedule.termId}>Check my regular periods for a date</a></p>
       {schedule.periods.length ? <ul className="academic-list">{schedule.periods.map((period) => <li key={period.id}>
         <strong>{period.subjectLabel} ({period.subjectCode})</strong>
         <span>{WEEKDAYS[period.weekday - 1]} · <time>{period.startsAt}</time>–<time>{period.endsAt}</time></span>
+        {originalLinks.has(period.id)&&<a className="text-link" href={originalLinks.get(period.id)}>Plan this original assigned lesson</a>}
       </li>)}</ul> : <p>No regular periods are recorded for you in this class and term.</p>}
     </section> : <section className="panel" aria-labelledby="own-regular-unavailable">
       <h2 id="own-regular-unavailable">Regular timetable unavailable</h2>

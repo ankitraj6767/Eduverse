@@ -10,8 +10,8 @@ const subscribe=()=>()=>{};
 const yes=()=>true;
 const no=()=>false;
 
-export function DatedLessonEditor({school,ticket,initial,date,schoolToday,timezone,revision,reloadPath}:{
-  school:string;ticket:string;initial:LessonPlanInput;date:string;schoolToday:string;timezone:string;revision:number;reloadPath:string;
+export function DatedLessonEditor({school,ticket,initial,date,schoolToday,timezone,revision,reloadPath,saveAction=saveReviewedLessonPlan}:{
+  school:string;ticket:string;initial:LessonPlanInput;date:string;schoolToday:string;timezone:string;revision:number;reloadPath:string;saveAction?:typeof saveReviewedLessonPlan;
 }){
   const id=useId(),ready=useSyncExternalStore(subscribe,yes,no);
   const [objective,setObjective]=useState(initial.objective);
@@ -41,7 +41,7 @@ export function DatedLessonEditor({school,ticket,initial,date,schoolToday,timezo
     const exact=review;
     start(async()=>{
       let receipt:LessonSaveResult;
-      try{receipt=await saveReviewedLessonPlan(school,ticket,exact,true);}
+      try{receipt=await saveAction(school,ticket,exact,true);}
       catch{receipt={kind:'uncertain',message:'We couldn’t confirm this draft. Reload this exact plan before taking another action; nothing was retried.'};}
       setOutcome(receipt);setConfirmed(false);
       if(receipt.kind==='invalid'){sent.current=false;setReview(null);}

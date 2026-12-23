@@ -37,8 +37,8 @@ const payload = { schoolId, yearId, classId, termId, termStartsOn: ownTerm.start
 const privateJson = (shape: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(shape, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 
-function fixture({ assigned = () => privateJson([ownClass]), termReply = () => privateJson([ownTerm]), reply = () => privateJson(payload) }: {
-  assigned?: (number: number) => Response; termReply?: () => Response; reply?: () => Response;
+function fixture({ assigned = () => privateJson([ownClass]), termReply = () => privateJson([ownTerm]), reply = () => privateJson(payload),permissions=['academics.read'] }: {
+  assigned?: (number: number) => Response; termReply?: () => Response; reply?: () => Response; permissions?:string[];
 } = {}) {
   const calls: string[] = [];
   const mods = new Map<string, Record<string, unknown>>();
@@ -52,7 +52,7 @@ function fixture({ assigned = () => privateJson([ownClass]), termReply = () => p
     assert.equal(url.search, '');
     calls.push(url.pathname);
     if (url.pathname === member)
-      return Response.json([{ id: schoolId, slug: 'own-regular-fixture', displayName: 'Exact school', permissions: ['academics.read'] }]);
+      return Response.json([{ id: schoolId, slug: 'own-regular-fixture', displayName: 'Exact school', permissions }]);
     if (url.pathname === assignments) return assigned(++assignedCount);
     if (url.pathname === terms) return termReply();
     assert.equal(url.pathname, exact);
@@ -78,7 +78,7 @@ function fixture({ assigned = () => privateJson([ownClass]), termReply = () => p
       };
       if (!name.startsWith('.')) return loader(name);
       const target = resolve(dirname(file), name);
-      if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token };
+      if (target === resolve(web, 'lib/auth')) return { sessionToken: async () => token,key:()=>new Uint8Array(32).fill(3) };
       if (target === resolve(web, portal, 'my-report-cards/print-controls')) return { RevalidatePrivatePage: () => null };
       if (target === resolve(web, portal, 'homework/frame')) return {
         HomeworkFrame: ({ title, children }: { title: string; children: ReactNode }) =>
@@ -146,4 +146,13 @@ test('broad permission is no fallback for own schedules, and current denial neve
     await assert.rejects(denied.open(termId), code === 401 ? signedOut : notFound);
     assert.deepEqual(denied.calls, [member, assignments, exact]);
   }
+});
+
+test('original assigned lesson link requires the exact recurring teacher row and fresh assigned grant',async()=>{
+ const denied=fixture();assert.doesNotMatch(await denied.open(termId),/Plan this original assigned lesson/);assert.deepEqual(denied.calls,[member,assignments,exact]);
+ const permitted=fixture({permissions:['lesson_plans.assigned']});const html=await permitted.open(termId);
+ assert.match(html,/Plan this original assigned lesson/);assert.match(html,/my-regular-timetable\/lesson-plan\?selection=/);
+ assert.deepEqual(permitted.calls,[member,assignments,exact,member,assignments]);
+ const revoked=fixture({permissions:['lesson_plans.assigned'],assigned:n=>privateJson(n===1?[ownClass]:[])});
+ assert.doesNotMatch(await revoked.open(termId),/Plan this original assigned lesson/);
 });
