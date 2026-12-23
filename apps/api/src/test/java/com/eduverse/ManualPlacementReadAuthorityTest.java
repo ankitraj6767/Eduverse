@@ -63,8 +63,12 @@ class ManualPlacementReadAuthorityTest {
             .andExpect(jsonPath("$.observation").value("ABSENT_AT_REVIEW"));
         observe(f,LEARNER,KNOWN,MANAGER).andExpect(status().isNotFound()).andExpect(content().string(""));
         assertThat(stored(f)).isEqualTo(prior);
-        place(f,LEARNER,KNOWN,MANAGER).andExpect(status().isOk());
+        assertOriginalPlacementReceipt(place(f,LEARNER,KNOWN,MANAGER));
         var recorded=stored(f);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and actor_subject=? and action='academic.student.placed' and resource_id=? and target_resource_id=?",
+                f.school(),MANAGER,LEARNER,KNOWN)).isEqualTo(1);
+        }
         review(f,LEARNER,KNOWN,MANAGER).andExpect(status().isOk()).andExpect(jsonPath("$.observation").value("SAME_CLASS_RECORDED"));
         observe(f,LEARNER,KNOWN,MANAGER).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.studentId").value(LEARNER.toString())).andExpect(jsonPath("$.yearId").value(YEAR.toString()))
@@ -77,7 +81,7 @@ class ManualPlacementReadAuthorityTest {
             .andExpect(jsonPath("$[0].yearLabel").value("Synthetic academic year"));
         history(f,SIBLING,READER).andExpect(status().isOk()).andExpect(content().json("[]"));
         history(peer,LEARNER,MANAGER).andExpect(status().isForbidden());
-        place(f,LEARNER,KNOWN,MANAGER).andExpect(status().isOk());
+        assertOriginalPlacementReceipt(place(f,LEARNER,KNOWN,MANAGER));
         place(f,LEARNER,OTHER_CLASS,MANAGER).andExpect(status().isConflict());
         assertThat(stored(f)).isEqualTo(recorded);assertThat(stored(peer)).isEqualTo(peerBefore);
     }
@@ -157,6 +161,17 @@ class ManualPlacementReadAuthorityTest {
             }
             assertThat(stored(f)).isEqualTo(before);
         }
+    }
+
+    private static void assertOriginalPlacementReceipt(ResultActions action)throws Exception{
+        var response=action.andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("application/json"))
+            .andExpect(jsonPath("$.length()").value(3)).andExpect(jsonPath("$.studentId").value(LEARNER.toString()))
+            .andExpect(jsonPath("$.yearId").value(YEAR.toString())).andExpect(jsonPath("$.classId").value(KNOWN.toString()))
+            .andReturn().getResponse();
+        assertThat(response.getHeaders("Cache-Control")).hasSize(1);
+        assertThat(response.getHeader("Cache-Control")).isIn("no-store","no-cache, no-store, max-age=0, must-revalidate");
+        assertThat(response.getHeader("Content-Range")).isNull();
+        assertThat(response.getHeader("Age")).isNull();
     }
 
     private ResultActions review(Fixture f,UUID student,UUID classId,String actor)throws Exception{
