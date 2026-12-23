@@ -1,6 +1,7 @@
 import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:math' show Random;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
@@ -34,6 +35,7 @@ import 'released_report_sections.dart';
 import 'released_report_selection.dart';
 import 'reviewed_subject_catalogue_proof.dart';
 import 'reviewed_class_catalogue_proof.dart';
+import 'reviewed_term_catalogue_proof.dart';
 import 'released_report_wire.dart';
 import 'timetable_subject_identity.dart';
 import 'workspace_quick_links_wire.dart';
@@ -54,6 +56,7 @@ part 'reviewed_class_staff.dart';
 part 'academic_configuration_comparison.dart';
 part 'reviewed_subject_catalogue_copy.dart';
 part 'reviewed_class_catalogue_copy.dart';
+part 'reviewed_term_catalogue_plan.dart';
 part 'curriculum_objectives.dart';
 part 'subject_groups.dart';
 part 'subject_group_order.dart';
@@ -541,11 +544,14 @@ class SchoolDirectory {
   SchoolDirectory(this._dio, this._session, {
     this.reviewedSubjectCatalogueEnabled = const bool.fromEnvironment('EDUVERSE_REVIEWED_SUBJECT_CATALOGUE_COPY_ENABLED'),
     this.reviewedClassCatalogueEnabled = const bool.fromEnvironment('EDUVERSE_REVIEWED_CLASS_CATALOGUE_COPY_ENABLED'),
+    this.reviewedTermPlanEnabled = const bool.fromEnvironment('EDUVERSE_REVIEWED_TERM_CATALOGUE_PLAN_ENABLED'),
   });
   final bool reviewedSubjectCatalogueEnabled;
   bool get _reviewedSubjectCatalogueEnabled => reviewedSubjectCatalogueEnabled;
   final bool reviewedClassCatalogueEnabled;
   bool get _reviewedClassCatalogueEnabled => reviewedClassCatalogueEnabled;
+  final bool reviewedTermPlanEnabled;
+  bool get _reviewedTermPlanEnabled => reviewedTermPlanEnabled;
   final Object _assignmentAuthority = Object();
   final Object _academicDiscoveryAuthority = Object();
   final Object _memberLibraryAuthority = Object();

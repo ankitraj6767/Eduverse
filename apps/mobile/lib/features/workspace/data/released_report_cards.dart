@@ -581,3 +581,230 @@ extension ReleasedReportCardsDirectory on SchoolDirectory {
     return (card: card, newer: null);
   }
 }
+
+
+const _maxGuardianReportPdfBytes = 3000000;
+
+/// Transient, exact-selection bytes for a future protected viewer. No file,
+/// external app, WebView, share or download UI is attached to this adapter.
+/// The caller must dispose when leaving its selected report (and on lock).
+/// A renderer may copy bytes internally; that platform lifecycle is a
+/// separate qualification, not established by this in-memory transport.
+final class GuardianReportPdf {
+  GuardianReportPdf._(this._session, this._lease, this._lifetime,
+      Uint8List buffer, this._length) : _buffer = buffer {
+    _unregister = _session.registerAccessCleanup(_lease, dispose);
+    unawaited(_lifetime.whenCancel.then((_) => dispose()));
+  }
+
+  final WorkspaceSession _session;
+  final AccessLease _lease;
+  final CancelToken _lifetime;
+  final int _length;
+  Uint8List? _buffer;
+  void Function()? _unregister;
+
+  bool get _current => !_lifetime.isCancelled && _session.isCurrent(_lease);
+
+  /// No copy is made. Any retained view of this buffer is zeroed on dispose.
+  /// Do not retain independently copied bytes or render outside this lifetime.
+  Future<Uint8List?> currentBytes() async {
+    if (!_current) dispose();
+    if (_buffer == null) return null;
+    try {
+      if ((await _session.access()).token != _lease.token || !_current) dispose();
+    } catch (_) {
+      // Failed refresh cannot keep an exposed private byte view alive.
+      dispose();
+    }
+    final buffer = _buffer;
+    return buffer == null ? null :
+        Uint8List.sublistView(buffer, 0, _length).asUnmodifiableView();
+  }
+
+  void dispose() {
+    final buffer = _buffer;
+    if (buffer == null) return;
+    _buffer = null;
+    buffer.fillRange(0, buffer.length, 0);
+    _unregister?.call();
+    _unregister = null;
+  }
+}
+
+bool _guardianReportPdfEnvelope(Headers headers, int maxBytes) {
+  List<String> values(String name) => headers.map.entries
+      .where((entry) => entry.key.toLowerCase() == name)
+      .expand((entry) => entry.value).toList();
+  bool one(String key, String value) {
+    final rows = values(key);
+    return rows.length == 1 && rows.single.trim() == value;
+  }
+  final directives = values('cache-control').expand((v) => v.split(','))
+      .map((v) => v.trim().toLowerCase()).toList();
+  const allowed = {'no-store','private','no-cache','max-age=0','must-revalidate'};
+  final ages = values('age'), lengths = values('content-length'),
+      encoding = values('content-encoding');
+  final length = lengths.length == 1 ? lengths.single.trim() : null;
+  return one('content-type', 'application/pdf') &&
+      one('content-disposition', 'attachment; filename="Eduverse-Report-Card.pdf"') &&
+      one('x-content-type-options', 'nosniff') &&
+      one('x-eduverse-report-selection', 'exact-v1') &&
+      !headers.map.keys.any((key) => key.toLowerCase() == 'content-range') &&
+      directives.contains('no-store') && directives.toSet().length == directives.length &&
+      directives.every(allowed.contains) &&
+      ages.length <= 1 && (ages.isEmpty || ages.single.trim() == '0') &&
+      encoding.length <= 1 && (encoding.isEmpty || encoding.single.trim().toLowerCase() == 'identity') &&
+      lengths.length <= 1 && (length == null ||
+        (RegExp(r'^[1-9][0-9]{0,6}$').stringMatch(length) == length &&
+          int.parse(length) <= maxBytes));
+}
+
+bool _guardianReportPdfFraming(Uint8List buffer, int length) {
+  // Framing is a rejection check, not PDF conformance or safe rendering proof.
+  const magic = [0x25,0x50,0x44,0x46,0x2d];
+  const eof = [0x25,0x25,0x45,0x4f,0x46];
+  if (length < 14) return false;
+  for (var i=0;i<magic.length;i++) {
+    if (buffer[i] != magic[i]) return false;
+  }
+  if ((buffer[5] != 0x31 && buffer[5] != 0x32) || buffer[6] != 0x2e ||
+      buffer[7] < 0x30 || buffer[7] > 0x39 ||
+      (buffer[8] != 0x0a && buffer[8] != 0x0d)) {
+    return false;
+  }
+  var end = length;
+  while (end > 0 && [0x09,0x0a,0x0c,0x0d,0x20].contains(buffer[end-1])) {
+    end--;
+  }
+  if (end < 14) return false;
+  for (var i=0;i<eof.length;i++) {
+    if (buffer[end-eof.length+i] != eof[i]) return false;
+  }
+  return true;
+}
+
+extension GuardianReportPdfDirectory on SchoolDirectory {
+  /// The own-learner PDF route has no exact client cursor opt-in. This adapter
+  /// is intentionally guardian-only, bound to the established child selection.
+  Future<GuardianReportPdf> guardianReportPdf(
+      SchoolMembership school, ReportCardChild child, ReportCardSelection selection,
+      {required CancelToken cancel}) async {
+    final scope = _reportScope(school);
+    void selected() {
+      if (scope != _reportScope(school) || child._scope != scope ||
+          selection._scope != scope || selection._childId != child._id) {
+        throw _forbidden;
+      }
+      if (_session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended || cancel.isCancelled) {
+        throw _signedOut;
+      }
+    }
+    selected();
+    for (final id in [school.id, child._id, selection._yearId, selection._termId, selection._cursor]) {
+      _comparisonId(id);
+    }
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    }
+    void liveSync() {
+      selected();
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    Future<void> live() async {
+      liveSync();
+      try {
+        if ((await _session.access()).token != lease.token) throw _signedOut;
+      } on NoWorkspaceSession {
+        throw _signedOut;
+      }
+      liveSync();
+    }
+    Future<void> exactCurrent() async {
+      await live();
+      // Reprove the original exact private linked child page and the selected
+      // exact release; a newer version is never substituted.
+      await _reproveLinkedReportDelivery(school, scope, child, selection._after, cancel);
+      await live();
+      final opened = await openReleasedReportCard(school, selection,
+        child: child, cancel: cancel);
+      await live();
+      final card = opened.card;
+      if (card == null || opened.newer != null || card.version != selection.version) {
+        throw _forbidden;
+      }
+    }
+
+    final buffer = Uint8List(_maxGuardianReportPdfBytes);
+    var length = 0, handedOff = false;
+    ResponseBody? unconsumed;
+    Uint8List? clearing = buffer;
+    void clearPending() {
+      final bytes = clearing;
+      if (bytes != null) bytes.fillRange(0, bytes.length, 0);
+    }
+    void Function()? unregister;
+    unawaited(cancel.whenCancel.then((_) => clearPending()));
+    try {
+      unregister = _session.registerAccessCleanup(lease, () {
+        clearPending();
+        if (!cancel.isCancelled) cancel.cancel();
+      });
+      await exactCurrent();
+      final root = '/api/v1/schools/${school.id}/academic-years/${selection._yearId}'
+          '/terms/${selection._termId}/my-report-card/children/${child._id}';
+      final exact = exactReleasedReportRead(root, selection._snapshotKey);
+      final response = await _dio.get<ResponseBody>('$root/pdf',
+        queryParameters: {'version': selection.version.toString()},
+        cancelToken: cancel, options: Options(responseType: ResponseType.stream,
+          followRedirects: false, receiveDataWhenStatusError: false,
+          validateStatus: (status) => status == 200,
+          headers: {'Authorization': 'Bearer ${lease.token}', 'Accept': 'application/pdf',
+            'Accept-Encoding': 'identity', 'Cache-Control': 'no-store', ...exact.headers}));
+      unconsumed = response.data;
+      await live();
+      final body = unconsumed;
+      if (body == null || !_guardianReportPdfEnvelope(response.headers, buffer.length)) {
+        throw _invalid;
+      }
+      final reported = response.headers.value('content-length');
+      unconsumed = null;
+      await for (final chunk in body.stream) {
+        liveSync();
+        if (chunk.length > buffer.length - length) throw _invalid;
+        buffer.setRange(length, length + chunk.length, chunk);
+        length += chunk.length;
+      }
+      if ((reported != null && int.parse(reported.trim()) != length) ||
+          !_guardianReportPdfFraming(buffer, length)) {
+        throw _invalid;
+      }
+      await live();
+      await exactCurrent();
+      final result = GuardianReportPdf._(_session, lease, cancel, buffer, length);
+      handedOff = true;
+      return result;
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    } on DioException catch (error) {
+      await live();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 => _forbidden,
+        _ => _unavailable,
+      };
+    } finally {
+      unregister?.call();
+      if (!handedOff) {
+        clearPending();
+        final pending = unconsumed;
+        if (pending != null) await pending.stream.listen((_) {}).cancel();
+      }
+      clearing = null;
+    }
+  }
+}

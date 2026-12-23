@@ -217,4 +217,81 @@ void main() {
       expect(vault.token, isNull);
     },
   );
+  test('owned exact cleanup invalidates synchronously without notifier churn', () async {
+    await session.restore();
+    await session.signIn();
+    final lease = await session.access();
+    var calls = 0, notifications = 0;
+    session.addListener(() => notifications++);
+    final unregister = session.registerAccessCleanup(lease, () => calls++);
+    final removed = session.registerAccessCleanup(lease, () => calls += 100);
+    removed();
+    removed();
+    final epoch = session.suspendProtectedReads();
+    expect(calls, 1);
+    expect(notifications, 0);
+    unregister();
+    expect(() => session.registerAccessCleanup(lease, () {}),
+        throwsA(isA<NoWorkspaceSession>()));
+    await session.resumeProtectedReads(epoch, revalidate: false);
+    expect(() => session.registerAccessCleanup(lease, () {}),
+        throwsA(isA<NoWorkspaceSession>()));
+    final current = await session.access();
+    session.registerAccessCleanup(current, () => calls++);
+    final logout = session.signOut();
+    expect(calls, 2);
+    await logout;
+  });
+
+  test('cleanup is same exact bearer, one shot and reentrancy safe', () async {
+    await session.restore();
+    await session.signIn();
+    final lease = await session.access();
+    var first = 0, second = 0, removed = 0, blocked = false;
+    late void Function() removeSecond;
+    session.registerAccessCleanup(lease, () {
+      first++;
+      removeSecond();
+      try {
+        session.registerAccessCleanup(lease, () => removed++);
+      } on NoWorkspaceSession {
+        blocked = true;
+      }
+      throw StateError('synthetic cleanup failure');
+    });
+    removeSecond = session.registerAccessCleanup(lease, () => second++);
+    auth.onRefresh = (_) => issued(lease.token);
+    final unchanged = await session.access(rejected: lease);
+    expect(first, 0);
+    expect(unchanged.generation, lease.generation);
+    auth.onRefresh = (_) => issued('rotated-access');
+    final rotated = await session.access(rejected: unchanged);
+    expect(rotated.generation, lease.generation);
+    expect(first, 1);
+    expect(second, 1);
+    expect(blocked, isTrue);
+    expect(removed, 0);
+    expect(() => session.registerAccessCleanup(lease, () {}),
+        throwsA(isA<NoWorkspaceSession>()));
+    session.registerAccessCleanup(rotated, () => second++);
+    session.dispose();
+    expect(second, 2);
+  });
+
+  test('foreign lease cannot own cleanup in another matching session', () async {
+    await session.restore();
+    await session.signIn();
+    final foreign = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    try {
+      await foreign.restore();
+      await foreign.signIn();
+      final otherLease = await foreign.access();
+      expect(otherLease.token, (await session.access()).token);
+      expect(() => session.registerAccessCleanup(otherLease, () {}),
+          throwsA(isA<NoWorkspaceSession>()));
+    } finally {
+      foreign.dispose();
+    }
+  });
+
 }

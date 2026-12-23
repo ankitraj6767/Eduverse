@@ -34,6 +34,7 @@ part 'academic_catalogue_view.dart';
 part 'academic_configuration_comparison_view.dart';
 part 'reviewed_subject_catalogue_view.dart';
 part 'reviewed_class_catalogue_view.dart';
+part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
 part 'staff_admission_pipelines_view.dart';
 part 'assigned_classes_view.dart';

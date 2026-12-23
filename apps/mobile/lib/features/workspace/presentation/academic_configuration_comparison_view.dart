@@ -27,6 +27,7 @@ class _AcademicConfigurationComparisonViewState
   bool _failed = false;
   bool _showReviewedSubject = false;
   bool _showReviewedClass = false;
+  bool _showReviewedTerm = false;
 
   bool get _current =>
       mounted && identical(widget.school, _school) &&
@@ -65,6 +66,7 @@ class _AcademicConfigurationComparisonViewState
     _failed = false;
     _showReviewedSubject = false;
     _showReviewedClass = false;
+    _showReviewedTerm = false;
   }
 
   void _scopeChanged() {
@@ -81,6 +83,7 @@ class _AcademicConfigurationComparisonViewState
       _failed = false;
       _showReviewedSubject = false;
       _showReviewedClass = false;
+      _showReviewedTerm = false;
       _request = request;
     });
     List<AcademicYear>? targets;
@@ -134,6 +137,12 @@ class _AcademicConfigurationComparisonViewState
       return _ReviewedClassCatalogueView(school: _school, source: result.source,
         target: result.target, runtime: _runtime,
         onBack: () => setState(() => _showReviewedClass = false));
+    }
+    if (result != null && _showReviewedTerm && _school.canPlanReviewedTermCatalogue &&
+        _runtime.directory.reviewedTermPlanAvailable) {
+      return _ReviewedTermPlanView(school: _school, source: result.source,
+        target: result.target, runtime: _runtime,
+        onBack: () => setState(() => _showReviewedTerm = false));
     }
     if (result == null) {
       return _List(
@@ -197,6 +206,9 @@ class _AcademicConfigurationComparisonViewState
               if (_school.canCopyReviewedClassCatalogue && _runtime.directory.reviewedClassCatalogueAvailable)
                 OutlinedButton(onPressed: () => setState(() => _showReviewedClass = true),
                   child: const Text('Review class catalogue generation or recorded receipt')),
+              if (_school.canPlanReviewedTermCatalogue && _runtime.directory.reviewedTermPlanAvailable)
+                OutlinedButton(onPressed: () => setState(() => _showReviewedTerm = true),
+                  child: const Text('Review explicit term plan or recorded receipt')),
             ],
           );
         }

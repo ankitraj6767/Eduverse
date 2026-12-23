@@ -32,7 +32,8 @@ class NoWorkspaceSession implements Exception {
 }
 
 class AccessLease {
-  const AccessLease._(this.token, this.generation, this._readEpoch);
+  const AccessLease._(this.token, this.generation, this._readEpoch, this._owner);
+  final WorkspaceSession _owner;
   final String token;
   final int generation;
   final int _readEpoch;
@@ -59,6 +60,8 @@ class WorkspaceSession extends ChangeNotifier {
   String? _idToken;
   bool _signInFailed = false;
   bool _browserLogoutUnconfirmed = false;
+  final _accessCleanups = <Object, VoidCallback>{};
+  bool _invalidatingAccess = false;
 
   SessionPhase get phase => _phase;
   int get generation => _generation;
@@ -145,8 +148,10 @@ class WorkspaceSession extends ChangeNotifier {
     if (!_active(generation)) return;
     _refreshToken = refresh;
     _idToken = result.idToken ?? _idToken;
+    final changed = _accessToken != result.accessToken;
     _accessToken = result.accessToken;
     _expiresAt = result.expiresAt;
+    if (changed) _invalidateAccessCleanups();
   }
 
   bool get protectedReadsSuspended => _readsSuspended;
@@ -156,7 +161,9 @@ class WorkspaceSession extends ChangeNotifier {
   /// secure-store refresh-token rotation already in progress.
   int suspendProtectedReads() {
     _readsSuspended = true;
-    return ++_readEpoch;
+    ++_readEpoch;
+    _invalidateAccessCleanups();
+    return _readEpoch;
   }
 
   Future<void> resumeProtectedReads(
@@ -185,6 +192,43 @@ class WorkspaceSession extends ChangeNotifier {
       _phase == SessionPhase.signedIn &&
       !_readsSuspended &&
       lease._readEpoch == _readEpoch;
+
+  /// Register owned cleanup for this exact bearer and protected-read lease.
+  /// Registration fails closed when a lease is stale or from another session.
+  /// The returned unregister function is idempotent. Cleanup must be synchronous;
+  /// it is called at most once on invalidation, without a UI notification.
+  VoidCallback registerAccessCleanup(AccessLease lease, VoidCallback cleanup) {
+    if (_invalidatingAccess || !identical(lease._owner, this) ||
+        !isCurrent(lease) || lease.token != _accessToken ||
+        !(_expiresAt?.isAfter(_now()) ?? false)) {
+      throw const NoWorkspaceSession();
+    }
+    final key = Object();
+    _accessCleanups[key] = cleanup;
+    return () { _accessCleanups.remove(key); };
+  }
+
+  void _invalidateAccessCleanups() {
+    if (_invalidatingAccess || _accessCleanups.isEmpty) return;
+    // Detach the whole batch before calling arbitrary cleanup code. An
+    // unregister during cleanup cannot suppress another already invalidated
+    // owner, and reentrant registration cannot attach to a transitioning lease.
+    _invalidatingAccess = true;
+    final callbacks = _accessCleanups.values.toList(growable: false);
+    _accessCleanups.clear();
+    try {
+      for (final cleanup in callbacks) {
+        try {
+          cleanup();
+        } catch (_) {
+          // One faulty cleanup must not prevent other owners from clearing
+          // private data. Never log a callback's potentially private exception.
+        }
+      }
+    } finally {
+      _invalidatingAccess = false;
+    }
+  }
 
   Future<AccessLease> access({AccessLease? rejected}) async {
     final generation = _generation;
@@ -217,7 +261,7 @@ class WorkspaceSession extends ChangeNotifier {
         !expiresAt.isAfter(_now())) {
       throw const NoWorkspaceSession();
     }
-    return AccessLease._(token, generation, readEpoch);
+    return AccessLease._(token, generation, readEpoch, this);
   }
 
   Future<void> _coalescedRefresh(String token, int generation) async {
@@ -244,6 +288,7 @@ class WorkspaceSession extends ChangeNotifier {
     final generation = ++_generation;
     final id = _idToken;
     final refreshing = _refreshing;
+    _phase = SessionPhase.loading;
     _clearAccess();
     _signInFailed = false;
     _browserLogoutUnconfirmed = false;
@@ -282,10 +327,12 @@ class WorkspaceSession extends ChangeNotifier {
     _accessToken = null;
     _expiresAt = null;
     _refreshToken = null;
+    _invalidateAccessCleanups();
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _clearAccess();
     _idToken = null;

@@ -276,6 +276,54 @@ class _GuardianListEnvelopeAdapter extends _ReportDirectoryAdapter {
   }
 }
 
+final _familyPdf = '$_legacyFamilyDetail/pdf';
+final _syntheticPdf = utf8.encode('%PDF-1.4\nSynthetic transport sentinel, not renderer proof.\n%%EOF\n');
+
+class _GuardianPdfAdapter extends _ReportDirectoryAdapter {
+  _GuardianPdfAdapter(super.reply);
+  int status = 200;
+  List<int> pdf = _syntheticPdf;
+  String? problem;
+  void Function()? onPdf;
+  int pdfGets = 0;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? data,
+      Future<void>? cancel) async {
+    if (options.path != _familyPdf) return super.fetch(options, data, cancel);
+    requests.add(options);
+    pdfGets++;
+    expect(options.method, 'GET');
+    expect(options.followRedirects, isFalse);
+    expect(options.queryParameters, {'version':'7'});
+    expect(options.headers[_cursorHeader], _summary(1)['cursor']);
+    expect(options.headers[_versionHeader], '7');
+    expect(options.headers['Accept'], 'application/pdf');
+    expect(options.headers['Accept-Encoding'], 'identity');
+    expect(options.headers['Cache-Control'], 'no-store');
+    expect(options.headers['Authorization'], 'Bearer access-initial');
+    expect(data,isNull);
+    onPdf?.call();
+    return ResponseBody.fromBytes(pdf, status, headers: {
+      'content-type':[problem=='media'?'text/html':'application/pdf'],
+      if(problem!='cache') 'cache-control': [
+        'no-store', if(problem=='duplicate') 'no-store',
+      ],
+      'content-disposition': [problem=='filename'
+          ? 'attachment; filename="private-name.pdf"'
+          : 'attachment; filename="Eduverse-Report-Card.pdf"'],
+      if(problem!='marker') 'x-eduverse-report-selection':['exact-v1'],
+      if(problem!='nosniff') 'x-content-type-options':['nosniff'],
+      if(problem=='ranged') 'content-range':['bytes 0-5/10'],
+      if(problem=='age') 'age':['10'],
+      if(problem=='encoding') 'content-encoding':['gzip'],
+      if(problem!='streamOversize') 'content-length':[
+        problem=='length'?'1':problem=='advertisedOversize'?'3000001':pdf.length.toString()],
+      if(status==302) 'location':['https://other.example.test/private'],
+    });
+  }
+}
+
 void main() {
   late WorkspaceSession session;
   late Dio dio;
@@ -2639,4 +2687,138 @@ void main() {
     );
     expect(adapter.requests.map((r) => r.path), [_memberships, childrenPath]);
   });
+  Future<(ReportCardChild, ReportCardSelection)> selectGuardianPdf() async {
+    final selectedChild = (await directory.reportCardChildren(school)).children.first;
+    final selection = (await directory.releasedReportCards(school,
+      child: selectedChild)).cards.single;
+    return (selectedChild, selection);
+  }
+
+  test('guardian PDF exact current child and release returns disposable in-memory bytes only', () async {
+    final adapter = _GuardianPdfAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected = await selectGuardianPdf();
+    final cancel = CancelToken();
+    final handle = await directory.guardianReportPdf(school,selected.$1,selected.$2,
+      cancel:cancel);
+    final held = (await handle.currentBytes())!;
+    expect(held, _syntheticPdf);
+    expect(adapter.pdfGets,1);
+    final request = adapter.requests.singleWhere((row)=>row.path==_familyPdf);
+    final before = adapter.requests.takeWhile((row)=>row!=request);
+    final after = adapter.requests.skipWhile((row)=>row!=request).skip(1);
+    expect(before.any((row)=>row.path==_familyDetail),isTrue);
+    expect(after.any((row)=>row.path==_familyDetail),isTrue);
+    expect(after.last.path,childrenPath);
+    expect(adapter.requests.where((row)=>row.path=='$_legacyDetail/pdf' ||
+      row.path==_legacyFamilyDetail),isEmpty);
+    expect(()=>held[0]=0,throwsUnsupportedError);
+    handle.dispose();
+    expect(await handle.currentBytes(),isNull);
+    expect(held.every((value)=>value==0),isTrue);
+  });
+
+  test('guardian PDF rejects malformed private envelope, redirect, partial and bounded bytes', () async {
+    final adapter = _GuardianPdfAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected=await selectGuardianPdf();
+    Future<GuardianReportPdf> read()=>directory.guardianReportPdf(school,selected.$1,selected.$2,
+      cancel:CancelToken());
+    for(final problem in ['media','cache','duplicate','filename','marker','nosniff','ranged',
+      'age','encoding','length','advertisedOversize']){
+      adapter.problem=problem;
+      await expectLater(read(),failure(DirectoryFailureKind.invalidResponse));
+    }
+    adapter.problem=null;
+    for(final status in [302,206,503]){
+      adapter.status=status;
+      await expectLater(read(),failure(DirectoryFailureKind.unavailable));
+    }
+    adapter.status=200;
+    adapter.pdf=utf8.encode('<html>not a PDF</html>');
+    await expectLater(read(),failure(DirectoryFailureKind.invalidResponse));
+    adapter.pdf=utf8.encode('%PDF-1.4\nMissing end');
+    await expectLater(read(),failure(DirectoryFailureKind.invalidResponse));
+    adapter.problem='streamOversize';
+    adapter.pdf=Uint8List(3000001);
+    await expectLater(read(),failure(DirectoryFailureKind.invalidResponse));
+    expect(adapter.requests.where((row)=>row.path.contains('other.example.test')),isEmpty);
+    expect(adapter.requests.where((row)=>row.path=='$_legacyDetail/pdf'),isEmpty);
+  });
+
+  test('guardian PDF late link revocation or newer same-term release never exposes held bytes', () async {
+    var revoked = false, replaced = false;
+    final adapter = _GuardianPdfAdapter((request){
+      if(request.path==childrenPath && revoked)return (200,[child(2)]);
+      if(request.path==_familyCards && replaced)return (200,[{..._summary(1),'version':8}]);
+      return standard(request);
+    });
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected=await selectGuardianPdf();
+    adapter.onPdf=()=>revoked=true;
+    await expectLater(directory.guardianReportPdf(school,selected.$1,selected.$2,
+      cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    revoked=false;
+    adapter.onPdf=()=>replaced=true;
+    await expectLater(directory.guardianReportPdf(school,selected.$1,selected.$2,
+      cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    expect(adapter.pdfGets,2);
+  });
+
+  test('guardian PDF cancellation and foreground relock zero retained views', () async {
+    final adapter=_GuardianPdfAdapter(standard);
+    dio.httpClientAdapter=adapter;
+    await signIn();
+    final selected=await selectGuardianPdf();
+    final cancel=CancelToken();
+    final handle=await directory.guardianReportPdf(school,selected.$1,selected.$2,cancel:cancel);
+    final held=(await handle.currentBytes())!;
+    cancel.cancel();
+    expect(await handle.currentBytes(),isNull);
+    expect(held.every((value)=>value==0),isTrue);
+    final second=await directory.guardianReportPdf(school,selected.$1,selected.$2,cancel:CancelToken());
+    final secondBytes=(await second.currentBytes())!;
+    session.suspendProtectedReads();
+    expect(secondBytes.every((value)=>value==0),isTrue);
+    expect(await second.currentBytes(),isNull);
+    expect(adapter.pdfGets,2);
+  });
+
+  test('guardian PDF same-generation bearer rotation zeroes held view before accessor', () async {
+    final adapter = _GuardianPdfAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected = await selectGuardianPdf();
+    final handle = await directory.guardianReportPdf(school,selected.$1,selected.$2,
+        cancel:CancelToken());
+    final held = (await handle.currentBytes())!;
+    final old = await session.access();
+    final rotated = await session.access(rejected: old);
+    expect(rotated.generation, old.generation);
+    expect(rotated.token, isNot(old.token));
+    expect(held.every((value)=>value==0),isTrue);
+    expect(await handle.currentBytes(),isNull);
+    expect(adapter.pdfGets,1);
+  });
+
+  test('guardian PDF raw relock during pending response cancels its owned lease', () async {
+    final adapter = _GuardianPdfAdapter(standard);
+    dio.httpClientAdapter = adapter;
+    await signIn();
+    final selected = await selectGuardianPdf();
+    final cancel = CancelToken();
+    var immediatelyCancelled = false;
+    adapter.onPdf = () {
+      session.suspendProtectedReads();
+      immediatelyCancelled = cancel.isCancelled;
+    };
+    await expectLater(directory.guardianReportPdf(school,selected.$1,selected.$2,
+      cancel:cancel),throwsA(isA<DirectoryFailure>()));
+    expect(immediatelyCancelled,isTrue);
+    expect(adapter.pdfGets,1);
+  });
+
 }
