@@ -1,23 +1,15 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "ead4c3a911cd86594d06eff10d7f4e797dc23366",
-  "candidate": "68390b44ebb7594010ad757ef238d78ce6dc586c",
-  "tree": "1d93492a84973b99d69ea8c75b5c436958ebcf39",
+  "lane": "web",
+  "base": "d320162c6fbbe4fab24eeef124d21f27c31ca144",
+  "candidate": "90fd32cc97b28474a186104f7ae52401f5abb833",
+  "tree": "8306fdeb1e136c6956ae5c2faf9a236efb957fa6",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/managed_timetable.dart",
-    "apps/mobile/lib/features/workspace/data/managed_timetable_placement_preview.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/selected_academic_rollover_preview.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/selected_academic_rollover_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/academic_rollover_preview_test.dart",
-    "apps/mobile/test/managed_timetable_placement_preview_test.dart",
-    "apps/mobile/test/managed_timetable_test.dart",
-    "apps/mobile/test/selected_academic_rollover_preview_test.dart"
+    "apps/web/app/workspace/[schoolId]/timetable/page.tsx",
+    "apps/web/app/workspace/[schoolId]/timetable/placement-preview/actions.ts",
+    "apps/web/app/workspace/[schoolId]/timetable/placement-preview/form.tsx",
+    "apps/web/app/workspace/[schoolId]/timetable/placement-preview/page.tsx",
+    "apps/web/lib/manual-timetable-placement-preview.ts",
+    "apps/web/test/manual-timetable-placement-preview.test.ts"
   ]
 }
