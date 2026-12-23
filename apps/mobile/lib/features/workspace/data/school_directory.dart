@@ -61,6 +61,7 @@ part 'reviewed_class_staff.dart';
 part 'academic_configuration_comparison.dart';
 part 'reviewed_subject_catalogue_copy.dart';
 part 'reviewed_class_catalogue_copy.dart';
+part 'reviewed_manual_class_creation.dart';
 part 'reviewed_term_catalogue_plan.dart';
 part 'curriculum_objectives.dart';
 part 'selected_curriculum_publication_summary.dart';

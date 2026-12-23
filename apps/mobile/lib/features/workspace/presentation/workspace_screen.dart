@@ -35,6 +35,7 @@ part 'academic_catalogue_view.dart';
 part 'academic_configuration_comparison_view.dart';
 part 'reviewed_subject_catalogue_view.dart';
 part 'reviewed_class_catalogue_view.dart';
+part 'reviewed_manual_class_creation_view.dart';
 part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
 part 'reviewed_admission_enrollment_view.dart';
@@ -331,6 +332,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   SchoolMembership? _school;
   _WorkspaceArea? _area;
   AcademicYear? _year;
+  bool _showManualClassCreation = false;
   SubjectGroupYear? _subjectGroupYear;
   _AcademicCatalogueArea? _academicCatalogueArea;
   bool _showStaffTerminologySettings = false;
@@ -788,6 +790,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showStaffTerminologySettings = false;
       } else if (_academicCatalogueArea != null) {
         _academicCatalogueArea = null;
+      } else if (_showManualClassCreation) {
+        _showManualClassCreation = false;
+        _year = null;
       } else if (_year != null) {
         _year = null;
       } else if (_area != null) {
@@ -2489,6 +2494,25 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       };
     }
     if (year != null) {
+      if (_showManualClassCreation) {
+        return _ReviewedManualClassCreationView(
+          key: ObjectKey(year),
+          school: school,
+          year: year,
+          runtime: runtime,
+          close: () {
+            if (mounted && identical(_school, school) && identical(_year, year) &&
+                identical(widget.runtime, runtime) && _showManualClassCreation) {
+              setState(() {
+                _showManualClassCreation = false;
+                // Discard the previously loaded class list. Select a year again
+                // for a fresh explicit read; never refresh or create on close.
+                _year = null;
+              });
+            }
+          },
+        );
+      }
       final catalogueArea = _academicCatalogueArea;
       if (catalogueArea != null) {
         return _AcademicCatalogueView(
@@ -2541,6 +2565,17 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   }),
                   child: const Text('View academic subjects'),
                 ),
+                if (runtime.directory.canReviewClassCreation(school,year))
+                  OutlinedButton(
+                    onPressed: () {
+                      if (mounted && identical(_school, school) && identical(_year, year) &&
+                          identical(widget.runtime, runtime) &&
+                          runtime.directory.canReviewClassCreation(school,year)) {
+                        setState(() => _showManualClassCreation = true);
+                      }
+                    },
+                    child: const Text('Review creation of a new class and section'),
+                  ),
                 if (school.canCompareAcademicConfiguration)
                   OutlinedButton(
                     onPressed: () => setState(() {
