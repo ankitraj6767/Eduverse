@@ -21,6 +21,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
   SchoolStockAccess? _lookupAccess;
   SchoolStockItem? _selection;
   bool _ledger = false;
+  bool _summary = false;
   bool _threshold = false;
   final _thresholdEditor = GlobalKey<_StockThresholdEditorState>();
   StockMovementSelection? _movement;
@@ -35,6 +36,8 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     setState(() {
       if (_threshold) {
         _threshold = false;
+      } else if (_summary) {
+        _summary = false;
       } else if (_movement != null) {
         _movement = null;
       } else if (_ledger) {
@@ -85,6 +88,12 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
           review: review,
           leave: () => setState(() => _threshold = false),
         ),
+      );
+    }
+    if (_summary) {
+      return _StockMovementSummaryView(
+        key: ObjectKey(selected), school: widget.school, runtime: widget.runtime,
+        access: access, item: selected,
       );
     }
     final movement = _movement;
@@ -198,7 +207,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Stock item could not be loaded',
     content: (row, page, first, _) => _List(
-      count: row.active && widget.school.canReviewStockThreshold ? 5 : 4,
+      count: row.active && widget.school.canReviewStockThreshold ? 6 : 5,
       item: (context, index) => switch (index) {
         0 => _Heading(row.label, widget.school.displayName),
         1 => Text(
@@ -211,7 +220,7 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
           first: first,
           label: 'Refresh stock item',
         ),
-        4 => Align(
+        4 when row.active && widget.school.canReviewStockThreshold => Align(
           alignment: AlignmentDirectional.centerStart,
           child: OutlinedButton(
             onPressed: () => setState(() {
@@ -219,6 +228,16 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
               _threshold = true;
             }),
             child: const Text('Review low-stock threshold'),
+          ),
+        ),
+        _ when index >= 4 => Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() {
+              _selection = row;
+              _summary = true;
+            }),
+            child: const Text('Recorded stock movement summary'),
           ),
         ),
         _ => Align(
@@ -393,3 +412,123 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
 
 String _stockQuantity(BuildContext context, int value, String unit) =>
     '${MaterialLocalizations.of(context).formatDecimal(value)} $unit';
+
+class _StockMovementSummaryView extends StatefulWidget {
+  const _StockMovementSummaryView({super.key, required this.school, required this.runtime,
+    required this.access, required this.item});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final SchoolStockAccess access;
+  final SchoolStockItem item;
+
+  @override
+  State<_StockMovementSummaryView> createState() => _StockMovementSummaryViewState();
+}
+
+class _StockMovementSummaryViewState extends State<_StockMovementSummaryView> {
+  late final _session = widget.runtime.session;
+  late final _generation = _session.generation;
+  late final _epoch = _session.protectedReadEpoch;
+  final _from = TextEditingController(), _to = TextEditingController();
+  CancelToken? _pending;
+  List<RecordedStockDaySummary>? _rows;
+  String? _error;
+  bool get _current => mounted && identical(widget.runtime.session, _session) &&
+      widget.school.canReadStock && _session.phase == SessionPhase.signedIn &&
+      !_session.protectedReadsSuspended && _generation == _session.generation &&
+      _epoch == _session.protectedReadEpoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_privacyChanged);
+  }
+
+  void _privacyChanged() {
+    if (mounted && !_current) {
+      setState(() {
+        _pending?.cancel();
+        _pending = null;
+        _rows = null;
+        _error = null;
+        _from.clear();
+        _to.clear();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_privacyChanged);
+    _pending?.cancel();
+    _from.dispose();
+    _to.dispose();
+    super.dispose();
+  }
+
+  Future<void> _check() async {
+    if (!_current || _pending != null) return;
+    final from = _from.text, to = _to.text;
+    if (recordedStockSummaryRange(from, to) == null) {
+      setState(() {
+        _rows = null;
+        _error = 'Enter 1–31 valid YYYY-MM-DD school dates.';
+      });
+      return;
+    }
+    final cancel = CancelToken();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _pending = cancel;
+      _rows = null;
+      _error = null;
+    });
+    try {
+      final result = await widget.runtime.directory.recordedStockSummary(
+        widget.school, widget.access, widget.item, from, to, cancel: cancel);
+      if (!_current || !identical(_pending, cancel) || cancel.isCancelled) return;
+      setState(() {
+        _rows = result;
+        _pending = null;
+      });
+    } catch (_) {
+      if (!_current || !identical(_pending, cancel)) return;
+      setState(() {
+        _pending = null;
+        _error = 'The exact recorded movement summary could not be verified. Check access and the past school dates.';
+      });
+    }
+  }
+
+  Widget _dateField(TextEditingController controller, String label) => TextField(
+    controller: controller, enabled: _pending == null, maxLength: 10,
+    keyboardType: TextInputType.datetime, autocorrect: false, enableSuggestions: false,
+    decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DD'),
+    onChanged: (_) => setState(() {
+      _rows = null;
+      _error = null;
+    }));
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
+    final rows = _rows, unit = widget.item.unitLabel;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      _Heading('Recorded stock movement summary', widget.item.label),
+      const Text('Choose 1–31 strictly past school-local dates. Today and future dates are unavailable.'),
+      const Text('Recorded receipts and usage only. This is not opening or closing balance, physical stock, availability or valuation. Missing dates do not imply no physical activity.'),
+      _dateField(_from, 'From school date'),
+      _dateField(_to, 'To school date'),
+      FilledButton(onPressed: _pending == null ? _check : null,
+        child: const Text('Check recorded stock summary')),
+      if (_pending != null) const LinearProgressIndicator(),
+      if (_error != null) Semantics(liveRegion: true, child: Text(_error!)),
+      if (rows != null && rows.isEmpty)
+        const Text('No recorded movements were returned for these dates.'),
+      if (rows != null)
+        for (final row in rows)
+          Card(child: ListTile(title: Text(MaterialLocalizations.of(context).formatFullDate(row.day)),
+            subtitle: Text('Receipt entries: ${row.receiptCount}\nReceived: ${_stockQuantity(context, row.receivedQuantity, unit)}\nUsage entries: ${row.usedCount}\nUsed: ${_stockQuantity(context, row.usedQuantity, unit)}'))),
+    ]);
+  }
+}

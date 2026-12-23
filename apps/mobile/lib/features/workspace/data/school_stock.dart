@@ -399,3 +399,170 @@ extension SchoolStockDirectory on SchoolDirectory {
     return (item: item, movement: movement);
   }
 }
+
+typedef RecordedStockDaySummary = ({
+  DateTime day, int receiptCount, int receivedQuantity, int usedCount, int usedQuantity,
+});
+
+({DateTime from, DateTime to})? recordedStockSummaryRange(String fromText, String toText) {
+  final from = _parseLeaveDay(fromText), to = _parseLeaveDay(toText);
+  if (from == null || to == null || to.isBefore(from) || to.difference(from).inDays > 30) {
+    return null;
+  }
+  return (from: from, to: to);
+}
+
+extension RecordedStockSummaryDirectory on SchoolDirectory {
+  Future<List<RecordedStockDaySummary>> recordedStockSummary(
+      SchoolMembership school, SchoolStockAccess access, SchoolStockItem item,
+      String from, String to, {required CancelToken cancel}) async {
+    final scope = _stockScope(school);
+    void selected() {
+      if (!school.canReadStock || access._scope != scope || item._scope != scope ||
+          scope != _stockScope(school)) {
+        throw _forbidden;
+      }
+      if (cancel.isCancelled || _session.phase != SessionPhase.signedIn ||
+          _session.protectedReadsSuspended) {
+        throw _signedOut;
+      }
+    }
+    selected();
+    _comparisonId(school.id);
+    _comparisonId(item._itemId);
+    final range = recordedStockSummaryRange(from, to);
+    if (range == null) throw _invalidDate;
+    final lease = await _session.access();
+    Future<void> live() async {
+      selected();
+      if (!_session.isCurrent(lease) || (await _session.access()).token != lease.token) {
+        throw _signedOut;
+      }
+      selected();
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    Future<String> readWire(String path, int bound, {Map<String, String>? query}) async {
+      await live();
+      try {
+        final reply = await _dio.get<ResponseBody>(path,
+          queryParameters: query, cancelToken: cancel,
+          options: Options(responseType: ResponseType.stream, followRedirects: false,
+            receiveDataWhenStatusError: false, validateStatus: (code) => code == 200,
+            headers: {'Authorization': 'Bearer ${lease.token}',
+              'Accept': 'application/json', 'Cache-Control': 'no-store'}));
+        await live();
+        final body = reply.data, headers = reply.headers;
+        List<String> values(String name) => headers.map.entries
+            .where((entry) => entry.key.toLowerCase() == name)
+            .expand((entry) => entry.value).toList();
+        final cache = values('cache-control').expand((v) => v.split(','))
+            .map((v) => v.trim().toLowerCase()).toList();
+        final age = values('age'), encodings = values('content-encoding'),
+            lengths = values('content-length');
+        final encoding = encodings.length == 1 ? encodings.single.trim().toLowerCase() : null;
+        final length = lengths.length == 1 ? lengths.single.trim() : null;
+        if (body == null || !_staffFollowupPrivateReceipt(headers) ||
+            cache.toSet().length != cache.length || age.length > 1 ||
+            (age.isNotEmpty && age.single.trim() != '0') ||
+            encodings.length > 1 ||
+            (encoding != null && !['identity', 'gzip'].contains(encoding)) ||
+            lengths.length > 1 || (length != null &&
+              (RegExp(r'^(0|[1-9][0-9]{0,5})$').stringMatch(length) != length ||
+               int.parse(length) > bound))) {
+          if (body != null) await body.stream.listen((_) {}).cancel();
+          throw _invalid;
+        }
+        final raw = await readBoundedUtf8Body(body.stream, maxBytes: bound,
+          ensureCurrent: () {
+            selected();
+            if (!_session.isCurrent(lease)) throw _signedOut;
+          }, abort: cancel.cancel);
+        if ((encoding == null || encoding == 'identity') && length != null &&
+            int.parse(length) != utf8.encode(raw).length) {
+          throw _invalid;
+        }
+        await live();
+        return raw;
+      } on DioException catch (error) {
+        await live();
+        throw switch (error.response?.statusCode) {
+          401 => _signedOut,
+          403 || 404 => _forbidden,
+          400 => _invalidDate,
+          _ => _unavailable,
+        };
+      } on FormatException {
+        throw _invalid;
+      }
+    }
+    Future<void> prove() async {
+      await live();
+      final memberships = await _readMemberships(cancel: cancel,
+        retryUnauthorized: false, requireCompleteResponse: true, exactPrivateJson: true);
+      await live();
+      final exact = memberships.where((row) => row.id == school.id);
+      if (memberships.map((row) => row.id).toSet().length != memberships.length ||
+          exact.length != 1 || !exact.single.canReadStock) {
+        throw _forbidden;
+      }
+      final raw = await readWire('${_stockEndpoint(school)}/capabilities', 1024);
+      final wire = _StaffCategoryWire(raw);
+      final capability = wire._object(2, (key) => switch (key) {
+        'canRead' || 'canManage' => wire._boolean(),
+        _ => throw _invalid,
+      });
+      wire._end();
+      final allowed = capability['canRead'] == true;
+      await live();
+      if (!allowed) throw _forbidden;
+    }
+    await prove();
+    final raw = await readWire(
+      '${_stockEndpoint(school)}/items/${item._itemId}/movement-summary', 16384,
+      query: {'from': from, 'to': to});
+        final wire = _StaffCategoryWire(raw);
+        final row = wire._object(6, (key) => switch (key) {
+          'schoolId' || 'itemId' || 'unitLabel' || 'from' || 'to' => wire._string(),
+          'days' => wire._comparisonArray(31, wire._recordedStockSummaryDay),
+          _ => throw _invalid,
+        });
+        wire._end();
+        if (row['schoolId'] != school.id || row['itemId'] != item._itemId ||
+            row['unitLabel'] != item.unitLabel || row['from'] != from || row['to'] != to) {
+          throw _invalid;
+        }
+        final days = row['days'] as List<RecordedStockDaySummary>;
+        DateTime? previous;
+        for (final day in days) {
+          if (day.day.isBefore(range.from) || day.day.isAfter(range.to) ||
+              (previous != null && !day.day.isAfter(previous))) {
+            throw _invalid;
+          }
+          previous = day.day;
+        }
+        final reply = List<RecordedStockDaySummary>.unmodifiable(days);
+    await live();
+    await prove();
+    return reply;
+  }
+}
+
+extension _RecordedStockSummaryWire on _StaffCategoryWire {
+  RecordedStockDaySummary _recordedStockSummaryDay() {
+    final row = _object(5, (key) => switch (key) {
+      'day' => _string(),
+      'receiptCount' || 'receivedQuantity' || 'usedCount' || 'usedQuantity' => _revision(),
+      _ => throw _invalid,
+    });
+    final day = _parseLeaveDay(row['day']);
+    final receipts = row['receiptCount'] as int, received = row['receivedQuantity'] as int,
+        uses = row['usedCount'] as int, used = row['usedQuantity'] as int;
+    if (day == null || (receipts == 0 && uses == 0) ||
+        (receipts == 0) != (received == 0) || (uses == 0) != (used == 0) ||
+        received < receipts || used < uses) {
+      throw _invalid;
+    }
+    return (day: day, receiptCount: receipts, receivedQuantity: received,
+      usedCount: uses, usedQuantity: used);
+  }
+}
