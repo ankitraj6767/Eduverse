@@ -20,6 +20,7 @@ class _SchoolTools extends StatelessWidget {
     required this.staffRecordedMarks,
     required this.staffReportTemplates,
     required this.staffReportReview,
+    required this.staffReportAuthor,
     required this.reportCards,
     required this.linkedReportCards,
     required this.schoolAudit,
@@ -99,6 +100,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback staffRecordedMarks;
   final VoidCallback staffReportTemplates;
   final VoidCallback staffReportReview;
+  final VoidCallback staffReportAuthor;
   final VoidCallback reportCards;
   final VoidCallback linkedReportCards;
   final VoidCallback schoolAudit;
@@ -392,6 +394,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check recorded report versions for an assigned class.',
           allowed: true,
           open: staffReportReview,
+        ),
+      if (school.permissions.contains('reports.cards.draft'))
+        _tool(
+          icon: Icons.description_outlined,
+          label: 'Author private report draft',
+          description: 'Select the exact authorized learner and template; review one private draft save.',
+          allowed: true,
+          open: staffReportAuthor,
         ),
       if (school.canReadSchoolAudit)
         _tool(

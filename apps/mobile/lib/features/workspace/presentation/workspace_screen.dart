@@ -131,6 +131,7 @@ part 'staff_recorded_marks_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
 part 'staff_report_review_view.dart';
+part 'reviewed_report_draft_author_view.dart';
 part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
@@ -202,6 +203,7 @@ enum _WorkspaceArea {
   staffGradeScales,
   staffReportTemplates,
   staffReportReview,
+  staffReportAuthor,
   reportCards,
   linkedReportCards,
   schoolAudit,
@@ -951,6 +953,16 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   school: school,
                   runtime: widget.runtime,
                 ),
+                _WorkspaceArea.staffReportAuthor => _ReviewedReportDraftAuthorView(
+                  key: ValueKey(('staff-report-author', school, widget.runtime, session.generation, session.protectedReadEpoch)),
+                  school: school,
+                  runtime: widget.runtime,
+                  close: () {
+                    if (mounted && identical(_school, school) && _area == _WorkspaceArea.staffReportAuthor) {
+                      setState(() => _area = null);
+                    }
+                  },
+                ),
                 _WorkspaceArea.reportCards => _reportCardsPage(
                   school,
                   guardian: false,
@@ -1347,6 +1359,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         session.phase == SessionPhase.signedIn &&
                         !session.protectedReadsSuspended) {
                       setState(() => _area = _WorkspaceArea.staffReportReview);
+                    }
+                  },
+                  staffReportAuthor: () {
+                    if (mounted && identical(_school, school) && _area == null &&
+                        !_showInvite && widget.runtime.directory.canAuthorReportDraft(school)) {
+                      setState(() => _area = _WorkspaceArea.staffReportAuthor);
                     }
                   },
                   reportCards: () =>
