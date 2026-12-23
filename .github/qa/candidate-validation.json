@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "35563f9b591867f4ac4aa34c32e7d3b1566b3170",
-  "candidate": "83f7191ae93aab516606814cdfc11503f4ad7fe3",
-  "tree": "51eb3c45bc05e6deb284419dcd5dca60ecaa3e5a",
+  "lane": "flutter",
+  "base": "6034c62d70052ac1ce3a9d5fde111b39cbd9db3a",
+  "candidate": "4e008a8a78a2048b66f55073cd0127dc877b64a0",
+  "tree": "41914d85031bb8351374060f2a6d70db0b311808",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/my-regular-timetable/day/[yearId]/[classId]/[termId]/page.tsx",
-    "apps/web/app/workspace/[schoolId]/my-regular-timetable/day/[yearId]/[classId]/[termId]/today/page.tsx",
-    "apps/web/lib/own-teacher-today-api.ts",
-    "apps/web/test/own-teacher-today.test.ts"
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/test/assigned_timetable_test.dart",
+    "apps/mobile/test/own_teacher_day_timetable_test.dart"
   ]
 }
