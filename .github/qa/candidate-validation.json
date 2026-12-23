@@ -1,14 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "c931f55a1d0c6328cb182672c5652ece2860f374",
-  "candidate": "adbfe64aecdc97450fec4a76601f8bd5e1e1a960",
-  "tree": "513025a70b5ece4dfb14937c67df1f41672302d7",
+  "lane": "flutter",
+  "base": "203fbb598b0d02055634a77018ccd602bf3fd545",
+  "candidate": "9fe7afc78e0be6161f4f23328757396193f42cef",
+  "tree": "22428605cd0c79e7ecba07bdd7213ef6a5d7e8d7",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Academics.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedAcademicClassCreation.java",
-    "apps/api/src/test/java/com/eduverse/AcademicClassCreateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicClassCreationTest.java",
-    "contracts/openapi/reviewed-academic-class-creation.yaml"
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/test/own_dated_lesson_observation_test.dart"
   ]
 }
