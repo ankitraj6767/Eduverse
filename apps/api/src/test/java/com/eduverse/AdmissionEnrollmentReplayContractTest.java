@@ -30,14 +30,12 @@ final class AdmissionEnrollmentReplayContractTest {
     private static final OffsetDateTime ENROLLED_AT = OffsetDateTime.parse("2026-11-28T14:05:00Z");
 
     private static final List<String> GRANTS = List.of("admissions.read", "admissions.enroll", "students.create");
-    private static final List<String> LOCKED_CASE = List.of(
-            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case");
-    private static final List<String> CANDIDATE = List.of(
-            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case",
-            "require admissions.read", "require admissions.enroll", "require students.create");
-    private static final List<String> REPLAY = List.of(
-            "require admissions.read", "require admissions.enroll", "require students.create", "scope", "locked case",
-            "require admissions.read", "require admissions.enroll", "require students.create", "receipt");
+    private static final List<String> LOCKED_CASE = List.of("scope", "current enrollment grants", "locked case");
+    private static final List<String> CANDIDATE = List.of("scope", "current enrollment grants", "locked case",
+            "current enrollment grants", "candidate", "current enrollment grants");
+    private static final List<String> REPLAY = List.of("scope", "current enrollment grants", "locked case",
+            "current enrollment grants", "candidate", "current enrollment grants", "receipt", "current enrollment grants",
+            "candidate", "receipt", "current enrollment grants");
 
     @Test void originalAdmittedCaseCreatesOneLearnerAndExactReplayPreservesTheFirstReceipt() {
         var fixture = new RecordedJdbc();
@@ -45,10 +43,10 @@ final class AdmissionEnrollmentReplayContractTest {
         var initial = fixture.service.enroll(ACTOR, SCHOOL, CASE, request);
 
         assertEquals(new AdmissionEnrollment(CASE, fixture.learner, NUMBER, ENROLLED_AT), initial);
-        assertEquals(List.of("require admissions.read", "require admissions.enroll", "require students.create",
-                "scope", "locked case", "require admissions.read", "require admissions.enroll", "require students.create",
-                "receipt", "require students.create", "scope", "new learner",
-                "learner audit", "case link", "enrollment audit"), fixture.calls);
+        assertEquals(List.of("scope", "current enrollment grants", "locked case",
+                "current enrollment grants", "candidate", "current enrollment grants", "receipt", "current enrollment grants",
+                "require students.create", "scope", "new learner", "learner audit", "case link", "enrollment audit",
+                "candidate", "receipt", "current enrollment grants"), fixture.calls);
 
         fixture.calls.clear();
         assertEquals(initial, fixture.service.enroll(ACTOR, SCHOOL, CASE, request));
@@ -98,7 +96,7 @@ final class AdmissionEnrollmentReplayContractTest {
                         () -> fixture.service.enroll(ACTOR, SCHOOL, CASE, request));
                 assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
                 var expected = new ArrayList<>(LOCKED_CASE);
-                GRANTS.subList(0, i + 1).forEach(grant -> expected.add("require " + grant));
+                expected.add("current enrollment grants");
                 assertEquals(expected, fixture.calls);
                 assertEquals(originalLearner, fixture.learner);
                 assertEquals(prior, fixture.saved);
@@ -121,10 +119,17 @@ final class AdmissionEnrollmentReplayContractTest {
             if (sql.startsWith("select exists(") && sql.contains("from school_membership m")
                     && sql.contains("m.school_id=:school and m.subject=:subject and m.active and rp.permission=:permission"))
                 operation = "permission";
+            else if (sql.startsWith("select exists(select 1 from school_membership m join school s")
+                    && sql.contains("count(distinct rp.permission)") && sql.contains("rp.permission='admissions.read'")
+                    && sql.contains(":writing and rp.permission in ('admissions.enroll','students.create')")
+                    && sql.contains("not :writing and rp.permission='students.read'")
+                    && sql.contains("not coalesce(pref.enabled,mod.default_enabled)")
+                    && sql.endsWith(")=:required)")) operation = "current enrollment grants";
             else if (sql.equals("select set_config('eduverse.school_id', :school, true)")) operation = "scope";
+            else if (sql.equals("select id from admission_case where school_id=:school and id=:id for update")) operation = "locked case";
             else if (sql.startsWith("select a.applicant_name,a.revision,s.outcome")
                     && sql.contains("s.school_id=a.school_id and s.pipeline_id=a.pipeline_id and s.stage_key=a.stage_key")
-                    && sql.endsWith("a.school_id=:school and a.id=:id for update of a")) operation = "locked case";
+                    && sql.endsWith("a.school_id=:school and a.id=:id")) operation = "candidate";
             else if (sql.contains("admission_enrollment e join student s on s.school_id=e.school_id and s.id=e.student_id")
                     && sql.endsWith("e.school_id=:school and e.case_id=:id")) operation = "receipt";
             else if (sql.startsWith("insert into student(")) operation = "new learner";
@@ -165,6 +170,12 @@ final class AdmissionEnrollmentReplayContractTest {
                             calls.add("require " + permission);
                             yield !(permission.equals(deniedAfterRead) && calls.contains("locked case"));
                         }
+                        case "current enrollment grants/single" -> {
+                            assertEquals(Boolean.class, type);
+                            assertEquals(Map.of("actor", ACTOR,"school", SCHOOL,"writing", true,"required", 3), parameters);
+                            calls.add(operation);
+                            yield !(deniedAfterRead!=null && GRANTS.contains(deniedAfterRead) && calls.contains("locked case"));
+                        }
                         case "scope/single" -> {
                             assertEquals(String.class, type);
                             assertEquals(Map.of("school", SCHOOL.toString()), parameters);
@@ -172,6 +183,12 @@ final class AdmissionEnrollmentReplayContractTest {
                             yield SCHOOL.toString();
                         }
                         case "locked case/optional" -> {
+                            assertEquals(UUID.class, type);
+                            assertEquals(Map.of("school", SCHOOL, "id", CASE), parameters);
+                            calls.add(operation);
+                            yield Optional.of(CASE);
+                        }
+                        case "candidate/optional" -> {
                             assertEquals(EnrollmentCandidate.class, type);
                             assertEquals(Map.of("school", SCHOOL, "id", CASE), parameters);
                             calls.add(operation);

@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info:
+  title: Existing exact admitted-case enrollment receipt
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/admission-cases/{id}/enrollment:
+    parameters:
+      - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: Read the exact recorded historical enrollment receipt
+      description: >
+        Requires current admissions.read and students.read in the exact active
+        school and member scope. Both grants are rechecked after potentially
+        waiting reads. A receipt records creation of the immutable case-to-student
+        link; it does not prove current placement, enrollment eligibility, guardian
+        linkage, fee generation, payment, or attendance. No receipt is created by GET.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Exact authorized recorded receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Eduverse-Enrollment-Scope: { schema: { type: string, const: current-v1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentReceipt' }
+        '401': { description: Authentication required }
+        '403': { description: Current exact read authority unavailable }
+        '404':
+          description: >
+            No receipt was returned. Only when the currently authorized exact case
+            exists and its receipt is observed absent does the response carry the
+            current-v1 scope marker. A generic unknown/foreign case 404 never has
+            this marker; neither do unauthorized requests.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Eduverse-Enrollment-Scope:
+              description: Present only for an authorized exact existing case with observed absent receipt.
+              schema: { type: string, const: current-v1 }
+    put:
+      summary: Explicitly enroll one exact currently admitted case
+      description: >
+        Existing V15 behavior requires current admissions.read, admissions.enroll,
+        and students.create. The exact case is locked before reading its current
+        configured stage and revision. Only ADMITTED at the submitted revision
+        can create a new learner and immutable case-to-student link. Both existing
+        audit events remain in the same transaction. Exact same-number replay
+        returns the original receipt under current authority, with no new link or
+        audit; stale revision or another number conflicts. Current authority and
+        exact receipt are rechecked after waiting writes and audit. No automatic
+        class allocation, guardian invitation, fee or payment action is performed.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [studentNumber, expectedRevision]
+              properties:
+                studentNumber: { type: string, minLength: 1, maxLength: 40, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$' }
+                expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740991, description: Exact JSON integer }
+      responses:
+        '200':
+          description: Exact newly recorded or unchanged existing receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Eduverse-Enrollment-Scope: { schema: { type: string, const: current-v1 } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnrollmentReceipt' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Current write authority unavailable; no link or audit committed }
+        '404': { description: Exact case unavailable }
+        '409': { description: Case revision, student number or exact receipt conflict }
+        '422': { description: Case is not admitted at the exact current revision }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    EnrollmentReceipt:
+      type: object
+      additionalProperties: false
+      required: [caseId, studentId, studentNumber, enrolledAt]
+      properties:
+        caseId: { type: string, format: uuid }
+        studentId: { type: string, format: uuid }
+        studentNumber: { type: string, minLength: 1, maxLength: 40 }
+        enrolledAt: { type: string, format: date-time }

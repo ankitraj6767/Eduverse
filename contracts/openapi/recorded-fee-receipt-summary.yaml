@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: Private recorded offline receipt cohort summary
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/fee-recorded-receipt-summary:
+    get:
+      summary: Current recorded receipt and correction totals grouped by stored received-on date
+      description: >
+        Existing effective fees.read only, within one active school. One exact supported
+        currency, up to 31 inclusive strictly past school-local dates. The source is
+        immutable recorded offline receipts of issued invoices, grouped by stored
+        received_on. Reversed and active amounts describe current correction status
+        of that cohort, not the status as of the selected date. Later recorded
+        receipts and corrections can change this observation. No inferred missing
+        days, historical outstanding amount, cash/bank balance, net income,
+        settlement, actual payment, refund, provider reconciliation or identity.
+        A maximum of 10000 matching receipt records is supported; exceeding it
+        returns a conflict, never a partial report. Strict query keys, no writes.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+        - name: currency
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Z]{3}$' }
+          description: Exact supported native ISO currency with 0–3 minor digits.
+      responses:
+        '200':
+          description: Complete selected cohort observation; empty days omitted
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, currency, currencyMinorDigits, from, to, schoolToday, timezone, days]
+                properties:
+                  schoolId: { type: string, format: uuid }
+                  currency: { type: string, pattern: '^[A-Z]{3}$' }
+                  currencyMinorDigits: { type: integer, minimum: 0, maximum: 3 }
+                  from: { type: string, format: date }
+                  to: { type: string, format: date }
+                  schoolToday: { type: string, format: date }
+                  timezone: { type: string, minLength: 1, maxLength: 64 }
+                  days:
+                    type: array
+                    maxItems: 31
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [receivedOn, grossCount, grossMinor, currentlyReversedCount, currentlyReversedMinor, currentlyActiveCount, currentlyActiveMinor]
+                      properties:
+                        receivedOn: { type: string, format: date }
+                        grossCount: { type: integer, minimum: 1, maximum: 10000 }
+                        grossMinor: { $ref: '#/components/schemas/Minor' }
+                        currentlyReversedCount: { $ref: '#/components/schemas/Count' }
+                        currentlyReversedMinor: { $ref: '#/components/schemas/Minor' }
+                        currentlyActiveCount: { $ref: '#/components/schemas/Count' }
+                        currentlyActiveMinor: { $ref: '#/components/schemas/Minor' }
+        '400': { description: Malformed, invalid currency, non-past or unsupported date range }
+        '401': { description: Authentication required }
+        '403': { description: Current effective fee read authority unavailable }
+        '409': { description: Observation context changed, cap exceeded or aggregate inconsistent; no partial result }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Minor:
+      type: string
+      maxLength: 36
+      pattern: '^(0|[1-9][0-9]{0,35})$'
+    Count: { type: integer, minimum: 0, maximum: 10000 }
