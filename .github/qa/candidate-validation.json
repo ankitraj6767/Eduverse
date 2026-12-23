@@ -1,15 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "068eaf9c7e2d109d19bd3a69edb7a0ffa50f8d10",
-  "candidate": "c04edef6ea5b9bbee2f8f18de6eb0b92e47e7261",
-  "tree": "71d9c6e275557349fd7c353fcea9b8d94e472aaa",
+  "lane": "api",
+  "base": "3ee8cb45ba67a16051058027c96b069bd8e4b693",
+  "candidate": "4b82690142bf3366bf25102b37e19dd20e498594",
+  "tree": "04ddbe7ea2be563334afbdc26106ee3ab1a6aea6",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/curriculum-objectives/page.tsx",
-    "apps/web/app/workspace/[schoolId]/curriculum-objectives/selected-publication-summary/actions.ts",
-    "apps/web/app/workspace/[schoolId]/curriculum-objectives/selected-publication-summary/form.tsx",
-    "apps/web/app/workspace/[schoolId]/curriculum-objectives/selected-publication-summary/page.tsx",
-    "apps/web/lib/selected-curriculum-publication-summary.ts",
-    "apps/web/test/selected-curriculum-publication-summary.test.ts"
+    "apps/api/src/main/java/com/eduverse/Timetable.java",
+    "apps/api/src/test/java/com/eduverse/ManualTimetablePlacementPreviewTest.java",
+    "contracts/openapi/manual-timetable-placement-preview.yaml"
   ]
 }
