@@ -1,12 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "96333b73c7b63ddb01544ccb377f7d54faf6dc7a",
-  "candidate": "684f261d6398f906dc0a64b68963229f95d46aff",
-  "tree": "49348d09a339d32107b09d3fd1bd14b53afe4581",
+  "lane": "web",
+  "base": "ea127718051250c01c4351d271f90e4a344dcc1c",
+  "candidate": "60b9486e4d8ffa32c91508606bdd8f01b1d3537c",
+  "tree": "222b90d430e62722d3a70ed8dc30ced04adc1322",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/school_stock.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
-    "apps/mobile/test/recorded_stock_summary_test.dart"
+    "apps/web/app/workspace/[schoolId]/roles/form.tsx",
+    "apps/web/test/role-form-readiness.test.ts"
   ]
 }
