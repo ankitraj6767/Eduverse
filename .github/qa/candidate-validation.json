@@ -1,21 +1,13 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "7d70909682fa061b204e97ec6b7d1541c8d0e66d",
-  "candidate": "817c72e66e9a22a04959ded9430bf1ec45645cce",
-  "tree": "ff4b64d2b2f4b56ccd8cf47ef7675a96f2684111",
+  "lane": "web",
+  "base": "35563f9b591867f4ac4aa34c32e7d3b1566b3170",
+  "candidate": "83f7191ae93aab516606814cdfc11503f4ad7fe3",
+  "tree": "51eb3c45bc05e6deb284419dcd5dca60ecaa3e5a",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/recorded_promotion_observation.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_assigned_course_draft_edit.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/recorded_promotion_observation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_course_draft_edit_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_learner_rollover_apply_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/recorded_promotion_observation_test.dart",
-    "apps/mobile/test/reviewed_assigned_course_draft_edit_test.dart",
-    "apps/mobile/test/reviewed_learner_rollover_apply_test.dart"
+    "apps/web/app/workspace/[schoolId]/my-regular-timetable/day/[yearId]/[classId]/[termId]/page.tsx",
+    "apps/web/app/workspace/[schoolId]/my-regular-timetable/day/[yearId]/[classId]/[termId]/today/page.tsx",
+    "apps/web/lib/own-teacher-today-api.ts",
+    "apps/web/test/own-teacher-today.test.ts"
   ]
 }
