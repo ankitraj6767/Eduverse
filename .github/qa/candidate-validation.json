@@ -1,1 +1,13 @@
-{"version":1,"lane":"flutter","base":"61877019b8c15c5f01c39cf9bc33a725efef658f","candidate":"99e48bd909e962721aa5bb99483bab9367394cc2","tree":"5b7cf9a338a3ce3fcdc540f32179dc688ca1eeda","paths":["apps/mobile/lib/features/workspace/data/reviewed_class_catalogue_copy.dart","apps/mobile/lib/features/workspace/data/reviewed_class_catalogue_proof.dart","apps/mobile/lib/features/workspace/data/school_directory.dart","apps/mobile/lib/features/workspace/presentation/academic_configuration_comparison_view.dart","apps/mobile/lib/features/workspace/presentation/reviewed_class_catalogue_view.dart","apps/mobile/lib/features/workspace/presentation/workspace_screen.dart","apps/mobile/test/reviewed_class_catalogue_copy_test.dart","apps/mobile/test/reviewed_class_catalogue_proof_test.dart"]}
+{
+  "version": 1,
+  "lane": "flutter",
+  "base": "8a9e4abc3538f8dfe05e580cbdcf337b06f3eefb",
+  "candidate": "1394aae9777bfb54a1a1ad80ffd4675ea05de901",
+  "tree": "c1fd648919c7b9f81f261bb27e24d3e13e59c6a9",
+  "paths": [
+    "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
+    "apps/mobile/test/recorded_class_attendance_test.dart",
+    "apps/mobile/test/recorded_stock_summary_test.dart"
+  ]
+}
