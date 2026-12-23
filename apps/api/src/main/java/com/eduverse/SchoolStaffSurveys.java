@@ -26,6 +26,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -232,10 +233,16 @@ class SchoolStaffSurveyService {
         access(actor,school,MANAGE);
         return page("select id,title,state,revision"+SURVEY,school,limit,after).query(StaffSurveySummary.class).list();
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffSurveyDefinition author(String actor,UUID school,UUID survey){
-        access(actor,school,MANAGE);
-        var row=survey(school,survey,false);
+        currentManageScope(actor,school);
+        final StaffSurveyRow row;
+        try {
+            row=survey(school,survey,false);
+        } catch(ResponseStatusException absent){
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND) schools.require(actor,school,MANAGE);
+            throw absent;
+        }
         schools.require(actor,school,MANAGE);
         return new StaffSurveyDefinition(row.id(),row.title(),row.state(),row.revision(),definition(row));
     }
@@ -260,16 +267,32 @@ class SchoolStaffSurveyService {
         audit(actor,school,survey,creating?"survey.draft.created":"survey.draft.edited");
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffSurveyReceipt change(String actor,UUID school,UUID survey,String target,long expected){
-        access(actor,school,MANAGE);
-        var row=survey(school,survey,true);
+        currentManageScope(actor,school);
+        final StaffSurveyRow row;
+        try {
+            row=survey(school,survey,true);
+        } catch(ResponseStatusException absent){
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND) schools.require(actor,school,MANAGE);
+            throw absent;
+        }
         schools.require(actor,school,MANAGE);
         boolean valid=(row.state().equals("DRAFT")&&target.equals("OPEN"))||(row.state().equals("OPEN")&&target.equals("CLOSED"));
         if(!valid||row.revision()!=expected)throw conflict();
         var saved=exact(db.sql("update school_staff_survey set state=:state,revision=revision+1"+
             SCOPE+" returning "+RECEIPT),school,survey).param("state",target).query(StaffSurveyReceipt.class).single();
+        schools.require(actor,school,MANAGE);
+        if(!saved.equals(new StaffSurveyReceipt(survey,target,expected+1)))throw conflict();
         audit(actor,school,survey,target.equals("OPEN")?"survey.published":"survey.closed");
+        // The audit insert may wait after the state update. Lose the entire
+        // transition rather than commit it under a former effective grant.
+        schools.require(actor,school,MANAGE);
+        var current=survey(school,survey,false);
+        schools.require(actor,school,MANAGE);
+        if(!current.id().equals(saved.id())||!current.state().equals(saved.state())||
+            current.revision()!=saved.revision()||!current.title().equals(row.title())||
+            !current.definition().equals(row.definition()))throw conflict();
         return saved;
     }
     @Transactional
@@ -362,6 +385,14 @@ class SchoolStaffSurveyService {
     private static JdbcClient.StatementSpec exact(JdbcClient.StatementSpec q,UUID school,UUID survey){return q.param("school",school).param("survey",survey);}
     private void scope(UUID school){schools.scope(school);SchoolModuleService.lock(db,school,"surveys",true);}
     private void access(String actor,UUID school,String p){scope(school);schools.require(actor,school,p);}
+    private void currentManageScope(String actor,UUID school){
+        schools.scope(school);
+        // Denied callers must not wait on a module writer. Recheck the same
+        // existing effective permission after the shared module key.
+        schools.require(actor,school,MANAGE);
+        SchoolModuleService.lock(db,school,"surveys",true);
+        schools.require(actor,school,MANAGE);
+    }
     private void audit(String actor,UUID school,UUID survey,String action){
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
