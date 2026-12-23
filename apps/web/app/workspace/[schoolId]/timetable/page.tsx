@@ -182,6 +182,7 @@ export default async function TimetablePage({ params, searchParams }: {
           {periods.length > 0 && periods.length < 500 && <p><a className="button secondary"
             href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id})+'&view=print'}>Open print view</a></p>}
           {canManage&&<p><a className="button secondary" href={schoolTimetablePath(school.id,{year:group.yearId,class:group.classId,term:term.id},proposal,true)}>Check proposed class time</a></p>}
+          {canManage&&<p><a className="button secondary" href={base+'/placement-preview?'+new URLSearchParams({year:group.yearId,class:group.classId,term:term.id})}>Check manual timetable placement</a></p>}
           {!canManage && <p className="hint">Your account can view this timetable but cannot schedule periods.</p>}
           {periods.length ? <div className="table-scroll academic-table" tabIndex={0} role="region" aria-label="Weekly timetable periods">
             <table><thead><tr><th scope="col">Day</th><th scope="col">Local time</th><th scope="col">Subject</th><th scope="col">Room</th>{canOpenSubstitutions&&<th scope="col">Dated cover</th>}{lessonPlanLinks.size>0&&<th scope="col">Dated planning</th>}</tr></thead>
