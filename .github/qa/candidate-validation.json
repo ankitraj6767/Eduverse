@@ -1,13 +1,22 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "74bb5c1254ff6d2c1a8007d81d1898f44af53f10",
-  "candidate": "45cd7274a9962ee91a141f160ab5c5bc828e36b3",
-  "tree": "51b67dda9bd7361aca4e7c2b8127e2d484f94f38",
+  "lane": "flutter",
+  "base": "04dee4c26574e0fa5e9a737668a921a219ca2564",
+  "candidate": "02143e1713d9a95e10003c9ccb8ab14cb02ef8ba",
+  "tree": "18481d3d6771f75c1af4d80fdcf5da000ac2623d",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Curriculum.java",
-    "apps/api/src/main/java/com/eduverse/ReviewedAcademicSubjectCreation.java",
-    "apps/api/src/test/java/com/eduverse/ReviewedAcademicSubjectCreationTest.java",
-    "contracts/openapi/reviewed-academic-subject-creation.yaml"
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_term_creation.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_year_creation.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_subject_group_membership.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_catalogue_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_term_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_year_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_subject_group_membership_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/subject_groups_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_manual_term_creation_test.dart",
+    "apps/mobile/test/reviewed_manual_year_creation_test.dart",
+    "apps/mobile/test/reviewed_subject_group_membership_test.dart"
   ]
 }
