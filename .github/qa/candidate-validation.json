@@ -1,11 +1,13 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "ea127718051250c01c4351d271f90e4a344dcc1c",
-  "candidate": "60b9486e4d8ffa32c91508606bdd8f01b1d3537c",
-  "tree": "222b90d430e62722d3a70ed8dc30ced04adc1322",
+  "lane": "flutter",
+  "base": "d3aee1c099f81e4bddff6e3aeb12f25a5b93b07b",
+  "candidate": "705e1d551f9078346fcace48bc74b0e992ea9a52",
+  "tree": "18fc200ddc93c932846a390851d8a75451b1af00",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/roles/form.tsx",
-    "apps/web/test/role-form-readiness.test.ts"
+    "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
+    "apps/mobile/test/recorded_class_attendance_test.dart",
+    "apps/mobile/test/recorded_stock_summary_test.dart"
   ]
 }
