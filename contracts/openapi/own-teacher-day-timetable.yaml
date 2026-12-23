@@ -61,6 +61,66 @@ paths:
         '400': { description: Malformed exact date selection; no data }
         '401': { description: Sign-in required }
         '404': { description: Exact current assignment/term/date basis unavailable or complete projection cannot be verified; empty no-store response }
+  /api/v1/schools/{school}/academic-years/{year}/classes/{cls}/terms/{term}/my-regular-timetable/day/today:
+    get:
+      summary: Read my recorded recurring periods for one assigned class and term on the current school-local day
+      description: >
+        The caller must be a current active member of the school with a current
+        assignment to this exact class. The server observes the database wall clock and exact
+        school timezone to select Today; it must be inside both the exact configured academic
+        year and selected term. Date, timezone, year and term bounds and current assignment
+        are rechecked after waits, and any change fails closed. No caller/device date,
+        inferred term or query parameters are accepted. Only recurring periods of that ISO weekday whose
+        recorded teacher is the signed-in caller are returned.
+        Broad academics access is not a fallback. The result is a base weekly
+        projection expressed in school-local wall time, not a published or delivered schedule;
+        it does not incorporate
+        dated changes, calendar closures, substitutions, attendance, workload
+        or payroll. No room or other staff identity is returned. An authorized
+        empty regularPeriods array is a verified empty base timetable for this selection only.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: school, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: year, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: cls, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: term, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Complete private result, including a verified empty list
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schoolId, yearId, classId, termId, on, termStartsOn, termEndsOn, regularPeriods]
+                properties:
+                  schoolId: { type: string, format: uuid }
+                  yearId: { type: string, format: uuid }
+                  classId: { type: string, format: uuid }
+                  termId: { type: string, format: uuid }
+                  on: { type: string, format: date }
+                  termStartsOn: { type: string, format: date }
+                  termEndsOn: { type: string, format: date }
+                  regularPeriods:
+                    type: array
+                    maxItems: 500
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, subjectCode, subjectLabel, weekday, startsAt, endsAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        subjectCode: { type: string }
+                        subjectLabel: { type: string }
+                        weekday: { type: integer, minimum: 1, maximum: 7, description: 'ISO weekday (Monday is 1)' }
+                        startsAt: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+                        endsAt: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+        '400': { description: Query parameters are not accepted; no data }
+        '401': { description: Sign-in required }
+        '404': { description: Exact current assignment/term/server-local day and timezone basis unavailable or changed, or complete projection cannot be verified; empty no-store response }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
