@@ -22,6 +22,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -137,26 +138,29 @@ class SchoolStockService {
         if(!read&&!manage)throw forbidden();
         return new StockCapability(read,manage);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<SchoolStockItem> list(String actor,UUID school,int limit,UUID after) {
-        access(actor,school,READ);
+        beginStockRead(actor,school);
         var q=db.sql("select "+ITEM_FIELDS+ITEMS+(after==null?"":" and id>:after")+" order by id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null)q.param("after",after);
-        return q.query(SchoolStockItem.class).list();
+        var selected=q.query(SchoolStockItem.class).list();
+        stockReadAuthority(actor,school);
+        return selected;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     SchoolStockItem detail(String actor,UUID school,UUID item) {
-        access(actor,school,READ);
-        return exact(db.sql("select "+ITEM_FIELDS+ITEMS+" and id=:id"),school,item).query(SchoolStockItem.class).optional()
-            .orElseThrow(SchoolStockService::notFound);
+        beginStockRead(actor,school);
+        var selected=exact(db.sql("select "+ITEM_FIELDS+ITEMS+" and id=:id"),school,item).query(SchoolStockItem.class).optional();
+        stockReadAuthority(actor,school);
+        return selected.orElseThrow(SchoolStockService::notFound);
     }
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     Optional<SchoolStockItem> codeLookup(String actor,UUID school,String rawCode) {
-        access(actor,school,READ);
+        beginStockRead(actor,school);
         var match=db.sql("select "+ITEM_FIELDS+ITEMS+" and code=:code")
             .param("school",school).param("code",canonicalCode(rawCode)).query(SchoolStockItem.class).optional();
-        schools.require(actor,school,READ);
+        stockReadAuthority(actor,school);
         return match;
     }
     @Transactional
@@ -197,13 +201,42 @@ class SchoolStockService {
         audit(actor,school,item,null,"inventory.stock.retired",null);
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<SchoolStockMovement> movements(String actor,UUID school,UUID item,int limit,long after) {
-        access(actor,school,READ);
-        locked(school,item,false);
-        schools.require(actor,school,READ);
-        return exact(db.sql("select "+MOVE_FIELDS+MOVES+" and item_revision>:after order by item_revision limit :limit"),school,item)
+        beginStockRead(actor,school);
+        // Same existing shared item row lock and no active-state restriction:
+        // retired item history remains independently readable.
+        var exactItem=exact(db.sql("select quantity,active,revision"+ITEMS+" and id=:id for share"),school,item)
+            .query(StockLockedItem.class).optional();
+        stockReadAuthority(actor,school);
+        if(exactItem.isEmpty())throw notFound();
+        var selected=exact(db.sql("select "+MOVE_FIELDS+MOVES+" and item_revision>:after order by item_revision limit :limit"),school,item)
             .param("limit",limit).param("after",after).query(SchoolStockMovement.class).list();
+        stockReadAuthority(actor,school);
+        return selected;
+    }
+
+    private void beginStockRead(String actor,UUID school) {
+        schools.scope(school);
+        stockReadAuthority(actor,school);
+        SchoolModuleService.lock(db,school,"inventory",true);
+        stockReadAuthority(actor,school);
+    }
+
+    private void stockReadAuthority(String actor,UUID school) {
+        boolean permitted=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog catalog on catalog.module_key='inventory'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=catalog.module_key
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and rp.permission='inventory.stock.read' and coalesce(setting.enabled,catalog.default_enabled)
+            )
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw forbidden();
     }
     @Transactional
     StockMoveResult move(String actor,UUID school,UUID item,NewStockMovement input) {

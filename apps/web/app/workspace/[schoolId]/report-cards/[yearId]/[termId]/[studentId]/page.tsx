@@ -135,6 +135,7 @@ export default async function ReportCardComposer({ params, searchParams }: {
     {version === undefined ? <>
       <p className="lead">{target.studentName} · {target.classLabel} · Section {target.section} · {target.termLabel}</p>
       <p className="hint">Term dates: <time dateTime={target.startsOn}>{target.startsOn}</time> to <time dateTime={target.endsOn}>{target.endsOn}</time></p>
+      <p><a className="text-link" href={reportCardDraftUrl(scope)+'/current-check'}>Check current private draft record</a></p>
     </> : <p className="lead">Read-only saved draft. The details below are as recorded in this version.</p>}
     <div className={styles.layout}>
       {draft ? <>
