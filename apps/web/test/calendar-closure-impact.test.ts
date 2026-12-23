@@ -35,11 +35,11 @@ const rows:CalendarEvent[]=[
 type State=import('../app/workspace/[schoolId]/calendar-events/actions.ts').CalendarSaveState;
 type Submit=(previous:State,form:FormData)=>Promise<State>;
 const origin='https://eduverse.example';
-function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse,createResponse,sourceRows=rows,loseClientResponse=false}:{
+function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,updateResponse,calendarResponse,createResponse,sourceRows=rows,loseClientResponse=false,loseStateClientResponse=false,failRevalidation=false}:{
   permissions?:string[]; signedIn?:boolean; calendarStatus?:number;
   updateResponse?:(event:CalendarEvent)=>Response;
   calendarResponse?:()=>Response; sourceRows?:CalendarEvent[];
-  createResponse?:(attempt:number)=>Response; loseClientResponse?:boolean;
+  createResponse?:(attempt:number)=>Response; loseClientResponse?:boolean; loseStateClientResponse?:boolean; failRevalidation?:boolean;
 }={}){
   const modules = new Map<string, Record<string, unknown>>();
   const calls: {path:string; query:Record<string,string>}[] = [];
@@ -93,7 +93,7 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
     const importPath=(name:string):unknown=>{
       if(name==='server-only') return {};
       if(name==='next/navigation') return {notFound:()=>{throw unavailable;},redirect:(where:string)=>{assert.equal(where,'/workspace'); throw signIn;}};
-      if(name==='next/cache')return {revalidatePath:(path:string)=>{invalidations.push(path);}};
+      if(name==='next/cache')return {revalidatePath:(path:string)=>{invalidations.push(path);if(failRevalidation)throw Error('Fixture lost cache refresh');}};
       if(name==='next/headers')return {headers:async()=>new Headers({origin})};
       if(name==='react'&&(updateResponse||createResponse))return {
         useId:()=>':fixture:',
@@ -102,6 +102,13 @@ function fixture({permissions=[CALENDAR_READ],signedIn=true,calendarStatus=200,u
         useActionState:(callback:Submit)=>{submit=callback;return [saved,()=>{},false];},
       };
       if(name==='next/link') return ({children,href,className}:{children?:ReactNode;href:string;className?:string})=>createElement('a',{href,className},children);
+      if(name==='./actions'&&loseStateClientResponse){
+        const server=load(resolve(dirname(file),name+'.ts'));
+        return {...server,changeEvent:async(...args:Parameters<typeof import('../app/workspace/[schoolId]/calendar-events/actions.ts').changeEvent>)=>{
+          await (server.changeEvent as typeof import('../app/workspace/[schoolId]/calendar-events/actions.ts').changeEvent)(...args);
+          throw new TypeError('Fixture lost the Next state action response');
+        }};
+      }
       if(name==='../actions'&&loseClientResponse){
         const server=load(resolve(dirname(file),name+'.ts'));
         return {...server,createEvent:async(...args:Parameters<typeof import('../app/workspace/[schoolId]/calendar-events/actions.ts').createEvent>)=>{
@@ -428,4 +435,41 @@ test('canonical ordinary event publication keeps the exact revision and definiti
     assert.deepEqual(denied.writes,[calendarApi+'/'+event.id+'/state']);
     assert.deepEqual(denied.invalidations,[]);
   }
+});
+
+test('ordinary and closure state acknowledgement loss or malformed body stays locked after exactly one PUT',async()=>{
+ for(const event of [draft,{...ordinary,state:'DRAFT'} as CalendarEvent]){
+  const privateHeaders={'Cache-Control':'no-store','Content-Type':'application/json'};
+  for(const sample of [
+   {updateResponse:()=>{throw new TypeError('Fixture lost native response');}},
+   {updateResponse:()=>new Response(null,{status:503})},
+   {updateResponse:()=>new Response('{',{headers:privateHeaders})},
+   {updateResponse:(receipt:CalendarEvent)=>Response.json({...receipt,revision:receipt.revision+1},{headers:privateHeaders})},
+   {updateResponse:(receipt:CalendarEvent)=>Response.json(receipt,{headers:privateHeaders}),loseStateClientResponse:true},
+   {updateResponse:(receipt:CalendarEvent)=>Response.json(receipt,{headers:privateHeaders}),failRevalidation:true},
+  ]){
+   const f=fixture({permissions:[CALENDAR_MANAGE],sourceRows:[event],...sample});
+   f.form(event,range);
+   const first=await f.submit('PUBLISHED',event.revision);
+   assert.equal(first.kind,'uncertain');
+   assert.match(first.message??'',/Could not confirm the calendar event state/);
+   assert.deepEqual(await f.submit('PUBLISHED',event.revision),first);
+   const html=f.form(event,range);
+   assert.match(html,/<fieldset[^>]+disabled=""/);
+   assert.match(html,/Reload calendar/);
+   assert.doesNotMatch(html,/Event published\./);
+   assert.deepEqual(f.writes,[calendarApi+'/'+event.id+'/state']);
+   assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:calendarApi,query:{...range,limit:'25'}}]);
+  }
+ }
+});
+test('queued duplicate after exact stale native refusal remains locked and does not dispatch again',async()=>{
+ const f=fixture({permissions:[CALENDAR_MANAGE],updateResponse:()=>new Response(null,{status:409})});
+ f.form(draft,range);
+ const first=await f.submit('PUBLISHED',draft.revision);
+ assert.equal(first.kind,'conflict');
+ assert.deepEqual(await f.submit('PUBLISHED',draft.revision),first);
+ assert.deepEqual(f.writes,[calendarApi+'/'+draft.id+'/state']);
+ assert.deepEqual(f.calls,[{path:membershipsApi,query:{}},{path:calendarApi,query:{...range,limit:'25'}}]);
+ assert.match(f.form(draft,range),/<fieldset[^>]+disabled=""/);
 });

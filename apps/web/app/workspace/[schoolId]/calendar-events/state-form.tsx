@@ -16,20 +16,26 @@ export function CalendarStateForm({ schoolId, event, view }: { schoolId: string;
   const [selected, setSelected] = useState<CalendarStateInput['state'] | ''>('');
   const [confirmed, setConfirmed] = useState(false);
   const [state, dispatch, pending] = useActionState<CalendarSaveState, FormData>(async (previous, form) => {
-    if (previous.kind === 'uncertain') return previous;
-    const result = await changeEvent(schoolId, event.id, view, form);
-    if (result.kind === 'success') {
-      setSelected('');
-      setConfirmed(false);
+    // A queued action must not repeat an unknown or stale operation.
+    if (previous.kind === 'uncertain' || previous.kind === 'conflict') return previous;
+    try {
+      const result = await changeEvent(schoolId, event.id, view, form);
+      if (result.kind === 'success') {
+        setSelected('');
+        setConfirmed(false);
+      }
+      return result;
+    } catch {
+      // The Next action reply itself can be lost after the native PUT.
+      return { kind: 'uncertain', message: 'Could not confirm the calendar event state. Reload this calendar page before trying again.' };
     }
-    return result;
   }, { kind: 'idle' });
   const options = calendarTransitions(event);
   const picked = selected && options.includes(selected) ? selected : '';
   const reload = state.kind === 'conflict' || state.kind === 'uncertain';
   const locked = !hydrated || pending || reload;
 
-  return <form action={dispatch} onReset={(e) => e.preventDefault()} className={styles.form} aria-label={'Change state for ' + event.title}>
+  return <form action={dispatch} onReset={(e) => e.preventDefault()} onSubmit={(e) => { if (locked) e.preventDefault(); }} className={styles.form} aria-label={'Change state for ' + event.title}>
     {options.length > 0 && <>
       <fieldset className={styles.fields} disabled={locked}>
         <input type="hidden" name="expectedRevision" value={event.revision} />

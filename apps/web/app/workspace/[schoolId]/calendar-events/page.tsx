@@ -111,6 +111,9 @@ export default async function SchoolCalendarEvents({ params, searchParams }: {
               ? 'This draft does not block work unless published. Other closures may still apply.'
               : 'This cancelled closure does not block work. Other closures may still apply.'}
         </p>}
+        {/* The exact record check is deliberate navigation, never a prefetched point read. */}
+        {event.id.length===36&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(event.id)&&event.id!=='00000000-0000-0000-0000-000000000000'&&
+          <p><a className="button secondary" href={base+'/'+event.id+'/record'}>Check saved record for {event.title}</a></p>}
         {event.state === 'PUBLISHED' && event.kind === 'EVENT' && event.revision > 0 &&
           <p><a className="button secondary" href={calendarEventPublicationUrl(school.id, event.id, event.startsOn, event.revision, view)}>Check publication for {event.title}</a></p>}
         {hasEventCapacity && event.state === 'PUBLISHED' && event.kind === 'EVENT' &&

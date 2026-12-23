@@ -68,13 +68,16 @@ export async function changeEvent(rawSchool: string, rawId: string, rawWindow: u
     return { kind: 'error', message: 'Choose and confirm a valid action for this event.' };
   const token = await sessionToken();
   if (!token) return failure(new ApiError(401));
+  let attempted = false, acknowledged = false;
   try {
     const membership = (await memberships(token)).find(({ id: key }) => key === school.data);
     if (!membership?.permissions.includes(CALENDAR_MANAGE)) return denied;
     const visible = (await calendarEvents(token, school.data, view.data)).slice(0, CALENDAR_EVENT_PAGE);
     const event = visible.find((option) => option.id === id.data);
     if (!event || event.revision !== input.data.expectedRevision || !calendarTransitions(event).includes(input.data.state)) return stale;
+    attempted = true;
     await changeCalendarEvent(token, school.data, event, input.data);
+    acknowledged = true;
     revalidatePath(calendarEventUrl(school.data));
     return { kind: 'success', message: input.data.state === 'PUBLISHED' ? 'Event published.' :
       input.data.state === 'DRAFT' ? 'Publication withdrawn. The event is now a draft.' : 'Event cancelled permanently.' };
@@ -82,6 +85,11 @@ export async function changeEvent(rawSchool: string, rawId: string, rawWindow: u
     if (error instanceof IncompleteClosureConfirmation)
       return { kind: 'uncertain', message: 'Could not confirm the closure state. Reload this calendar page before trying again.' };
     if (error instanceof IncompleteEventStateConfirmation)
+      return { kind: 'uncertain', message: 'Could not confirm the calendar event state. Reload this calendar page before trying again.' };
+    // A lost or malformed acknowledgement may follow a committed native PUT.
+    // Only the existing definite refusals from that call can be treated as
+    // such; a failure after the acknowledgement must also remain uncertain.
+    if (attempted && (acknowledged || !(error instanceof ApiError && [400, 401, 403, 404, 409].includes(error.status))))
       return { kind: 'uncertain', message: 'Could not confirm the calendar event state. Reload this calendar page before trying again.' };
     return failure(error);
   }
