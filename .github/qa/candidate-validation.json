@@ -1,13 +1,15 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "8a9e4abc3538f8dfe05e580cbdcf337b06f3eefb",
-  "candidate": "1394aae9777bfb54a1a1ad80ffd4675ea05de901",
-  "tree": "c1fd648919c7b9f81f261bb27e24d3e13e59c6a9",
+  "lane": "api",
+  "base": "de5aff8c8270cdfca0a6d62610cebb364c7ad38f",
+  "candidate": "d83b27892067fda4afb2024bb319861b0541854f",
+  "tree": "58d6c985cb37d6d14c8d16b86e03c6546728ec3c",
   "paths": [
-    "apps/mobile/lib/features/workspace/presentation/recorded_class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_stock_view.dart",
-    "apps/mobile/test/recorded_class_attendance_test.dart",
-    "apps/mobile/test/recorded_stock_summary_test.dart"
+    "apps/api/src/main/java/com/eduverse/ClassActivities.java",
+    "apps/api/src/main/java/com/eduverse/ClassActivityHistory.java",
+    "apps/api/src/main/java/com/eduverse/SchoolInvitations.java",
+    "apps/api/src/test/java/com/eduverse/ClassActivityHistoryTest.java",
+    "apps/api/src/test/java/com/eduverse/ClassActivityLateAuthorityTest.java",
+    "apps/api/src/test/java/com/eduverse/OrdinarySchoolInvitationAuthorityTest.java"
   ]
 }
