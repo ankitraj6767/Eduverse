@@ -1,15 +1,10 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "fad7f1a3180592cbf3d8aafccdc9dcda2b51711c",
-  "candidate": "795e19ef2222fc0feebf8962d6420961b0b53c88",
-  "tree": "a55ba05259fa48117d63bbf1781fc16f3f20d356",
+  "lane": "api",
+  "base": "765b14fd1775abc52d9dfeeaba6b9b837184d156",
+  "candidate": "bd96519f4e0a761835b382b94127ad3579ae5767",
+  "tree": "86f2a53cabba77caf5815f318b12cf0e6fa6a3cd",
   "paths": [
-    "apps/mobile/lib/features/workspace/auth/workspace_session.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/test/staff_library_catalog_test.dart",
-    "apps/mobile/test/staff_time_test.dart",
-    "apps/mobile/test/workspace_directory_test.dart",
-    "apps/mobile/test/workspace_session_test.dart"
+    "apps/api/src/test/java/com/eduverse/ManualPlacementReadAuthorityTest.java"
   ]
 }
