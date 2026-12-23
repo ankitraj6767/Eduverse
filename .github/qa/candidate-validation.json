@@ -1,12 +1,16 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "6392ccfdecc92fb6b0dd93c1de486645282146b0",
-  "candidate": "8e0fe1543870a8e52a1fe0728c17ccf6b56d5823",
-  "tree": "b7e8446569a439a12a826f6513d4530f38b270ef",
+  "lane": "api",
+  "base": "7451277282a3a578718c531eb1a86bee32bcb5d4",
+  "candidate": "cb6116d628420871e2ea6db02d9ae06c92dc316e",
+  "tree": "fd5441f4f4636b0cfc741c418c5d6324f20e3a14",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/school_calendar.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
-    "apps/mobile/test/staff_calendar_event_point_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolSubjectGroups.java",
+    "apps/api/src/main/java/com/eduverse/StaffExamMarkSessionMetadata.java",
+    "apps/api/src/test/java/com/eduverse/StaffExamMarkSessionMetadataTest.java",
+    "apps/api/src/test/java/com/eduverse/SubjectGroupCreationReviewTest.java",
+    "apps/api/src/test/java/com/eduverse/SubjectGroupSaveCurrentAuthorityTest.java",
+    "contracts/openapi/staff-exam-mark-session-metadata.yaml",
+    "contracts/openapi/subject-groups.yaml"
   ]
 }
