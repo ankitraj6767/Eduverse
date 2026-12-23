@@ -87,30 +87,25 @@ class SchoolInvitationService {
         return issued;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     IssuedInvite issueGuardian(String actor,UUID school,UUID student,String email) {
-        requireGuardianManager(actor,school);
-        schools.scope(school);
-        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
-            .param("school",school).param("student",student).query(Boolean.class).single();
-        if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return create(actor,school,email,student,null,null);
+        requireScopedManager(actor,school,student,"students.guardians.manage");
+        var issued=create(actor,school,email,student,null,null);
+        requireScopedManager(actor,school,student,"students.guardians.manage");
+        return issued;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     IssuedInvite issueStudentAccount(String actor,UUID school,UUID student,String email) {
-        requireStudentManager(actor,school);
-        schools.scope(school);
-        boolean exists=db.sql("select exists(select 1 from student where school_id=:school and id=:student)")
-            .param("school",school).param("student",student).query(Boolean.class).single();
-        if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return create(actor,school,email,null,null,student);
+        requireScopedManager(actor,school,student,"students.accounts.manage");
+        var issued=create(actor,school,email,null,null,student);
+        requireScopedManager(actor,school,student,"students.accounts.manage");
+        return issued;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     void revokeStudentInvite(String actor,UUID school,UUID student,UUID id) {
-        requireStudentManager(actor,school);
-        schools.scope(school);
+        requireScopedManager(actor,school,student,"students.accounts.manage");
         int changed=db.sql("""
             update school_member_invite set revoked_at=now()
             where school_id=:school and id=:id and student_account_student_id=:student
@@ -118,11 +113,34 @@ class SchoolInvitationService {
             """).param("school",school).param("id",id).param("student",student).update();
         if(changed==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         audit(actor,school,id,"school.student-account.invite-revoked",null);
+        requireScopedManager(actor,school,student,"students.accounts.manage");
     }
 
-    private void requireStudentManager(String actor,UUID school) {
-        schools.require(actor,school,"students.read");
-        schools.require(actor,school,"students.accounts.manage");
+    private record ScopedInviteAuthority(boolean permitted,boolean targetExists){}
+    private void requireScopedManager(String actor,UUID school,UUID student,String exactPermission) {
+        schools.scope(school);
+        // Fresh single observation of the existing two effective grants and
+        // exact school-local target. Reuse the tenant scope and the existing
+        // typed invite DML; do not acquire any new role locks after a wait.
+        var current=db.sql("""
+            select exists(
+                select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where mr.school_id=m.school_id and mr.subject=m.subject
+                        and rp.permission in ('students.read',:permission)
+                        and not exists (
+                            select 1 from school_module_catalog mod
+                            left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                            where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled)
+                        )
+                )=2
+            ) permitted,exists(select 1 from student where school_id=:school and id=:student) target_exists
+            """).param("school",school).param("actor",actor).param("student",student).param("permission",exactPermission)
+            .query(ScopedInviteAuthority.class).single();
+        if(!current.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.targetExists())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
 
     IssuedInvite issueInitialOwner(String actor,UUID school,UUID role,String email) {
@@ -162,10 +180,11 @@ class SchoolInvitationService {
         schools.require(actor,school,"schools.roles.manage");
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     void revokeGuardian(String actor,UUID school,UUID student,UUID invite) {
-        requireGuardianManager(actor,school);
+        requireScopedManager(actor,school,student,"students.guardians.manage");
         revoke(actor,school,invite,student);
+        requireScopedManager(actor,school,student,"students.guardians.manage");
     }
 
     private void revoke(String actor,UUID school,UUID invite,UUID student) {
@@ -250,11 +269,6 @@ class SchoolInvitationService {
         } else {
             audit(subject,school,student,"school.guardian.linked",subject);
         }
-    }
-
-    private void requireGuardianManager(String actor,UUID school) {
-        schools.require(actor,school,"students.read");
-        schools.require(actor,school,"students.guardians.manage");
     }
 
     private void audit(String actor,UUID school,UUID invite,String action,String target) {

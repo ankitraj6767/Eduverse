@@ -33,7 +33,7 @@ import org.springframework.web.server.ResponseStatusException;
 final class ReportReleasedRevisionWithdrawalContractTest {
     private static UUID id(int n) { return new UUID(0, n); }
     private static final UUID SCHOOL = id(1), YEAR = id(2), TERM = id(3), STUDENT = id(4), CARD = id(5);
-    private static final UUID FIRST_TEMPLATE = id(6), SECOND_TEMPLATE = id(7), EXAM = id(8);
+    private static final UUID FIRST_TEMPLATE = id(6), SECOND_TEMPLATE = id(7), EXAM = id(8), CLASS = id(9);
     private static final String PUBLISHER = "synthetic-report-publisher", GUARDIAN = "synthetic-exact-guardian";
     private static final String PUBLISH = "reports.cards.publish";
     private static final List<ReportTemplateSection> SECTIONS = List.of(
@@ -87,6 +87,12 @@ final class ReportReleasedRevisionWithdrawalContractTest {
                         "card", CARD, "student", STUDENT), null, "audit", 1);
         var withdrawn = new ReportReviewStatus(8, 2L, null);
         fixture.review(withdrawn);
+        fixture.sql(List.of("with active_member as materialized","effective_grants as materialized",
+                        "exact_placement as materialized","rp.permission in (:permission,'academics.manage')",
+                        "p.student_id=:student and p.class_id=:class","join active_member m",
+                        "where a.subject=:actor"),
+                Map.of("actor",PUBLISHER,"school",SCHOOL,"year",YEAR,"term",TERM,"student",STUDENT,"class",CLASS,"permission",PUBLISH),
+                ReportChangeAuthority.class,"single",new ReportChangeAuthority(true,true,true));
 
         assertEquals(new ReviewedReportCard(withdrawn, REPLACEMENT), fixture.withdraw(1));
         fixture.done(false);
@@ -173,7 +179,8 @@ final class ReportReleasedRevisionWithdrawalContractTest {
                     assertEquals(List.of(PUBLISHER, SCHOOL, YEAR, TERM, STUDENT, PUBLISH),
                             List.of(actor, school, year, term, student, permission));
                     calls.add("authorized exact staff projection");
-                    return null;
+                    return new ReportCardScope(CLASS,"Retained class","A","Synthetic learner","Historical term",
+                            java.time.LocalDate.parse("2025-01-01"),java.time.LocalDate.parse("2025-12-31"));
                 }
             };
             service = new ReportCardReleaseService(db, schools, drafts, new ReportCardAvailabilityService(db, schools) {

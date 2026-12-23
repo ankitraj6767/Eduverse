@@ -15,6 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -108,6 +109,7 @@ record ReleasedReportSourceReview(long version,ReportExamSources examSources,Rep
 record ReleasedReportSourceSections(boolean exams,boolean attendance) {}
 
 record ReportReviewStatus(long reviewRevision,Long approvedVersion,Long releasedVersion) {}
+record ReportChangeAuthority(boolean permitted,boolean placed,boolean scoped) {}
 record ReviewedReportCard(ReportReviewStatus review,ReportCardDraft current) {}
 record FamilyExamMark(String examTitle,String subjectLabel,String status,java.math.BigDecimal points,
                       java.math.BigDecimal maximumPoints,String gradeLabel) {}
@@ -212,10 +214,10 @@ class ReportCardReleaseService {
             .optional().orElseThrow(ReportCardReleaseService::notFound);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ReviewedReportCard change(String actor,UUID school,UUID year,UUID term,UUID student,ReviewReportCard input) {
         String permission=input.action().equals("APPROVE")?"reports.cards.approve":"reports.cards.publish";
-        drafts.scope(actor,school,year,term,student,permission);
+        var originalScope=drafts.scope(actor,school,year,term,student,permission);
         var card=drafts.card(school,year,term,student,true);
         schools.require(actor,school,permission);
         var previous=status(school,card.id());
@@ -259,7 +261,48 @@ class ReportCardReleaseService {
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("action","reports.cards."+input.action().toLowerCase(Locale.ROOT))
             .param("card",card.id()).param("student",student).update();
-        return new ReviewedReportCard(status(school,card.id()),snapshot);
+        var current=status(school,card.id());
+        // State DML, first release capture, audit and final status may have
+        // waited after the earlier grant checks. Re-observe current authority
+        // and the exact original placed class without acquiring new locks.
+        requireCurrentChange(actor,school,year,term,student,originalScope.classId(),permission);
+        return new ReviewedReportCard(current,snapshot);
+    }
+
+    private void requireCurrentChange(String actor,UUID school,UUID year,UUID term,UUID student,UUID cls,String permission) {
+        var current=db.sql("""
+            with active_member as materialized (
+                select m.school_id,m.subject from school_membership m
+                join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active
+            ), effective_grants as materialized (
+                select distinct rp.permission from active_member m
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where rp.permission in (:permission,'academics.manage')
+                  and not exists (
+                    select 1 from school_module_catalog mod
+                    left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+                    where mod.module_key=split_part(rp.permission,'.',1) and not coalesce(pref.enabled,mod.default_enabled)
+                  )
+            ), exact_placement as materialized (
+                select p.school_id,p.year_id,p.class_id from student_placement p
+                join academic_class c on c.school_id=p.school_id and c.year_id=p.year_id and c.id=p.class_id
+                join student s on s.school_id=p.school_id and s.id=p.student_id
+                join academic_term t on t.school_id=p.school_id and t.year_id=p.year_id and t.id=:term
+                where p.school_id=:school and p.year_id=:year and p.student_id=:student and p.class_id=:class
+            )
+            select exists(select 1 from effective_grants where permission=:permission) permitted,
+                exists(select 1 from exact_placement) placed,
+                (exists(select 1 from effective_grants where permission='academics.manage') or
+                 exists(select 1 from class_staff a
+                    join active_member m on m.school_id=a.school_id and m.subject=a.subject
+                    join exact_placement p on p.school_id=a.school_id and p.year_id=a.year_id and p.class_id=a.class_id
+                    where a.subject=:actor)) scoped
+            """).param("actor",actor).param("school",school).param("year",year).param("term",term)
+            .param("student",student).param("class",cls).param("permission",permission).query(ReportChangeAuthority.class).single();
+        if(!current.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.placed()||!current.scoped())throw notFound();
     }
 
     @Transactional

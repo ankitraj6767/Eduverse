@@ -40,7 +40,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class LessonPlansTest {
     private static final UUID CEDAR=id(1),OFF=id(2),COVERED=id(3),CLOSED=id(4),RACE=id(5),REVOKE=id(6),FOREIGN=id(7),DUAL=id(8),
-        YEAR=id(10),CLASS=id(11),OTHER_CLASS=id(12),TERM=id(13),SUBJECT=id(14),PERIOD=id(15),TEACHERLESS=id(16);
+        YEAR=id(10),CLASS=id(11),OTHER_CLASS=id(12),TERM=id(13),SUBJECT=id(14),PERIOD=id(15),TEACHERLESS=id(16),
+        ORIGINAL_WRITE=id(41),ORIGINAL_AUDIT_FIRST=id(42),ORIGINAL_AUDIT_REVISE=id(43);
     private static final String ORIGINAL="lesson-synth-original", PEER="lesson-synth-peer", COVER="lesson-synth-cover",
         READER="lesson-synth-reader", AUTHOR="lesson-synth-author", COVER_DRAFT="lesson-synth-cover-draft",
         COVER_RELEASE="lesson-synth-cover-release", CALENDAR="lesson-synth-calendar", NO_ACADEMICS="lesson-synth-no-academics",
@@ -53,7 +54,7 @@ class LessonPlansTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(CEDAR,OFF,COVERED,CLOSED,RACE,REVOKE,FOREIGN,DUAL)){
+        for(var school:List.of(CEDAR,OFF,COVERED,CLOSED,RACE,REVOKE,FOREIGN,DUAL,ORIGINAL_WRITE,ORIGINAL_AUDIT_FIRST,ORIGINAL_AUDIT_REVISE)){
             execute("insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values('%s','lesson-%s','Synthetic school','#123456','Asia/Kolkata','en-IN',false)"
                 .formatted(school,school.toString().substring(32)));
             if(!school.equals(OFF))enable(school,"lesson_plans");
@@ -70,6 +71,11 @@ class LessonPlansTest {
             grant(school,id(40),DUAL_PEER,"academics.read","lesson_plans.read","lesson_plans.assigned");
             if(school.equals(DUAL))for(String permission:List.of("academics.read","lesson_plans.read"))
                 execute("insert into role_permission values('%s','%s','%s')".formatted(school,id(31),permission));
+            if(List.of(ORIGINAL_WRITE,ORIGINAL_AUDIT_FIRST,ORIGINAL_AUDIT_REVISE).contains(school)){
+                for(String permission:List.of("academics.read","lesson_plans.draft"))
+                    execute("insert into role_permission values('%s','%s','%s')".formatted(school,id(31),permission));
+                execute("insert into role_permission values('%s','%s','lesson_plans.draft')".formatted(school,id(40)));
+            }
             LocalDate day=today(school);
             if(occurrence==null)occurrence=day.plusDays(7);
             execute("insert into academic_year(school_id,id,label,starts_on,ends_on) values('%s','%s','Synthetic year','%s','%s')"
@@ -133,6 +139,106 @@ class LessonPlansTest {
             act(get(path).param("originalAssignmentOnly","true","true"),ORIGINAL).andExpect(status().isBadRequest());
         }
         assertThat(audits(DUAL)).isOne();
+    }
+
+    @Test
+    void originalOnlyWriteRequiresExactBaseTeacherEvenWithBroadDraftAuthority()throws Exception{
+        String exact=route(ORIGINAL_WRITE,occurrence);
+        for(var actor:List.of(AUTHOR,DUAL_PEER,PEER,READER)){
+            act(originalWrite(exact,0,today(ORIGINAL_WRITE),"Asia/Kolkata","Neutral teaching outline")
+                .param("originalAssignmentOnly","true"),actor).andExpect(status().isNotFound());
+        }
+        for(String[] invalid:List.of(new String[]{"false"},new String[]{"TRUE"},new String[]{"true","true"})){
+            act(originalWrite(exact,0,today(ORIGINAL_WRITE),"Asia/Kolkata","Neutral teaching outline")
+                .param("originalAssignmentOnly",invalid),ORIGINAL).andExpect(status().isBadRequest());
+        }
+        act(originalWrite(exact,0,today(ORIGINAL_WRITE),"Asia/Kolkata","Neutral teaching outline")
+            .param("originalAssignmentOnly","true").param("extra","value"),ORIGINAL).andExpect(status().isBadRequest());
+        act(originalWrite(exact,0,today(ORIGINAL_WRITE),"Asia/Kolkata","Neutral teaching outline")
+            .param("extra","value"),ORIGINAL).andExpect(status().isBadRequest());
+        act(originalWrite(route(FOREIGN,occurrence),0,today(FOREIGN),"Asia/Kolkata","Neutral teaching outline")
+            .param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isNotFound());
+        act(originalWrite(route(ORIGINAL_WRITE,CLASS,TEACHERLESS,occurrence),0,today(ORIGINAL_WRITE),"Asia/Kolkata","Neutral teaching outline")
+            .param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isNotFound());
+        act(originalWrite(exact,0,today(ORIGINAL_WRITE).minusDays(1),"Asia/Kolkata","Stale school day")
+            .param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isConflict());
+        act(originalWrite(exact,0,today(ORIGINAL_WRITE),"Asia/Calcutta","Stale school zone")
+            .param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isConflict());
+        assertThat(audits(ORIGINAL_WRITE)).isZero();
+        act(get(exact+"/context"),AUTHOR).andExpect(status().isOk())
+            .andExpect(header().doesNotExist("X-Eduverse-Lesson-Write-Scope"));
+        act(get(exact+"/context").param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isOk())
+            .andExpect(header().string("X-Eduverse-Lesson-Write-Scope","original-v1"))
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.canDraft").value(true));
+        var first=body(exactDraft(ORIGINAL_WRITE,0,"Neutral teaching outline").andExpect(status().isOk())
+            .andExpect(header().string("X-Eduverse-Lesson-Write-Scope","original-v1"))
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.revision").value(1)));
+        exactDraft(ORIGINAL_WRITE,0,"Stale revision").andExpect(status().isConflict());
+        var second=body(exactDraft(ORIGINAL_WRITE,1,"Revised neutral teaching outline").andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(2)));
+        assertThat(second.get("snapshotId")).isNotEqualTo(first.get("snapshotId"));
+        act(get(exact).param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isOk())
+            .andExpect(header().doesNotExist("X-Eduverse-Lesson-Write-Scope"))
+            .andExpect(jsonPath("$.snapshotId").value(second.get("snapshotId").asText()))
+            .andExpect(jsonPath("$.objective").value("Revised neutral teaching outline"));
+        assertThat(audits(ORIGINAL_WRITE)).isEqualTo(2);
+        assertThat(scalar("select count(*) from school_lesson_plan_snapshot where school_id='"+ORIGINAL_WRITE+"'")).isEqualTo(2);
+        // The original broad staff route remains usable; opt-in did not
+        // reconfigure roles or change the underlying pointer semantics.
+        draft(exact,AUTHOR,2,"Existing broad editor").andExpect(status().isOk())
+            .andExpect(header().doesNotExist("X-Eduverse-Lesson-Write-Scope")).andExpect(jsonPath("$.revision").value(3));
+        assertThat(audits(ORIGINAL_WRITE)).isEqualTo(3);
+    }
+
+    @Test
+    void originalOnlyWriteRoleLossWhileAuditWaitRollsBackFirstAndRevisedSnapshotsWithoutBroadFallback()throws Exception{
+        for(var school:List.of(ORIGINAL_AUDIT_FIRST,ORIGINAL_AUDIT_REVISE)){
+            int prior=school.equals(ORIGINAL_AUDIT_FIRST)?0:1;
+            String exact=route(school,occurrence);
+            if(prior==1)exactDraft(school,0,"Original neutral plan").andExpect(status().isOk());
+            try(var blocker=db(); var worker=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                long pid;
+                try(var s=blocker.createStatement();var r=s.executeQuery("select pg_backend_pid()")){
+                    r.next();pid=r.getLong(1);
+                }
+                try(var s=blocker.createStatement()){s.execute("lock table audit_event in access exclusive mode");}
+                var pending=worker.submit(()->exactDraft(school,prior,"Must not survive revoked authority")
+                    .andReturn().getResponse().getStatus());
+                boolean changed=false;
+                try{
+                    var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+                    boolean waiting=false;
+                    while(System.nanoTime()<deadline&&!waiting){
+                        waiting=scalar("""
+                            select count(*) from pg_stat_activity
+                            where %s=any(pg_blocking_pids(pid)) and wait_event_type='Lock'
+                                and query ilike '%%insert into audit_event%%'
+                            """.formatted(pid))>0;
+                        if(!waiting)Thread.sleep(20);
+                    }
+                    assertThat(waiting).isTrue();
+                    try(var s=blocker.createStatement()){
+                        assertThat(s.executeUpdate("delete from role_permission where school_id='%s' and role_id='%s' and permission='lesson_plans.assigned'"
+                            .formatted(school,id(31)))).isOne();
+                    }
+                    changed=true;
+                }finally{
+                    if(changed)blocker.commit();else blocker.rollback();
+                }
+                assertThat(pending.get(30,TimeUnit.SECONDS)).isEqualTo(404);
+            }
+            // The actor retained academics.read + lesson_plans.draft, so an
+            // accidental legacy fallback could have committed after the wait.
+            act(get(exact).param("originalAssignmentOnly","true"),ORIGINAL).andExpect(status().isNotFound());
+            if(prior==0)act(get(exact),ORIGINAL).andExpect(status().isNotFound());
+            else act(get(exact),ORIGINAL).andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
+                .andExpect(jsonPath("$.objective").value("Original neutral plan"));
+            assertThat(audits(school)).isEqualTo(prior);
+            assertThat(scalar("select count(*) from school_lesson_plan_snapshot where school_id='"+school+"'")).isEqualTo(prior);
+            assertThat(scalar("select count(*) from school_lesson_plan_pointer where school_id='"+school+"'")).isEqualTo(prior);
+        }
     }
 
     @Test
@@ -275,6 +381,16 @@ class LessonPlansTest {
             .andExpect(status().isCreated()));
         act(put(root+"/"+draft.get("id").asText()+"/state").contentType(MediaType.APPLICATION_JSON)
             .content("{\"state\":\"PUBLISHED\",\"expectedRevision\":0}"),CALENDAR).andExpect(status().isOk());
+    }
+    private MockHttpServletRequestBuilder originalWrite(String route,int rev,LocalDate day,String zone,String objective){
+        var node=json.createObjectNode().put("expectedRevision",rev).put("expectedSchoolDay",day.toString())
+            .put("expectedTimezone",zone).put("objective",objective);
+        node.putArray("activities").add("Review a fictional chart").add("Compare two examples");
+        return put(route).contentType(MediaType.APPLICATION_JSON).content(node.toString());
+    }
+    private ResultActions exactDraft(UUID school,int revision,String objective)throws Exception{
+        return act(originalWrite(route(school,occurrence),revision,today(school),"Asia/Kolkata",objective)
+            .param("originalAssignmentOnly","true"),ORIGINAL);
     }
     private ResultActions draft(String route,String actor,int rev,String objective)throws Exception{
         return draftRaw(route,actor,rev,today(UUID.fromString(route.split("/")[4])),"Asia/Kolkata",objective);

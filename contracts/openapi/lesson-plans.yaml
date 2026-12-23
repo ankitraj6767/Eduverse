@@ -22,12 +22,17 @@ paths:
       operationId: readExactLessonPlanningContext
       description: Current authorized exact scheduled occurrence and school timing, with no saved plan content or
         teacher identity. canDraft is false on closure, ambiguous timing, outside window or read-only access.
+        For successful originalAssignmentOnly=true context, X-Eduverse-Lesson-Write-Scope is original-v1.
+        Clients must require this exact header before relying on the scoped writer; older servers did not
+        enforce that opt-in on PUT. Broad context and ordinary plan reads omit the header.
       responses:
         '200':
           description: Exact authorized and no-store projection.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
+            X-Eduverse-Lesson-Write-Scope:
+              $ref: '#/components/headers/OriginalWriteScope'
           content:
             application/json:
               schema:
@@ -75,13 +80,22 @@ paths:
       description: Exact CAS; use revision zero for first draft. Seal reviewed schoolToday and exact timezone from
         context. Only today through the next 30 school-local dates, strictly before an occurrence with unambiguous
         time and no published closure. Creates an immutable snapshot while retaining old revisions; no other system
-        changes.
+        changes. The optional exact originalAssignmentOnly=true query requires the current original base
+        teacher with lesson_plans.assigned throughout the write, even if broader draft permissions remain.
+        Current exact authority, school day, zone and occurrence window are rechecked after the audit wait
+        and immutable pointer readback. Omit the query for the existing broad staff write scope. Unknown
+        query parameters, nonliteral values and duplicates are invalid. A successful original-only PUT receipt
+        includes X-Eduverse-Lesson-Write-Scope: original-v1. The legacy broad receipt omits it.
+      parameters:
+      - $ref: '#/components/parameters/OriginalAssignmentOnly'
       responses:
         '200':
           description: Exact authorized and no-store projection.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
+            X-Eduverse-Lesson-Write-Scope:
+              $ref: '#/components/headers/OriginalWriteScope'
           content:
             application/json:
               schema:
@@ -164,6 +178,12 @@ components:
         original base teacher with lesson_plans.assigned even if the actor has broad academic grants. A nonmatching
         exact occurrence returns 404. Other values and repetition are invalid.
   headers:
+    OriginalWriteScope:
+      description: Present exactly once only on successful original-only context and original-only PUT receipt.
+      schema:
+        type: string
+        enum:
+        - original-v1
     NoStore:
       schema:
         type: string

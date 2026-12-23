@@ -30,6 +30,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
@@ -45,7 +46,8 @@ class SchoolLessonPlans {
     ResponseEntity<LessonPlanContext> context(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID year,@PathVariable UUID classId,@PathVariable UUID term,@PathVariable UUID period,
         @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,@RequestParam MultiValueMap<String,String> query){
-        return ok(service.context(SchoolDirectory.subject(jwt),new LessonPlanPath(school,year,classId,term,period,date),assignmentOnly(query)));
+        boolean originalOnly=assignmentOnly(query);
+        return writeScope(service.context(SchoolDirectory.subject(jwt),new LessonPlanPath(school,year,classId,term,period,date),originalOnly),originalOnly);
     }
     @GetMapping
     ResponseEntity<PrivateLessonPlan> current(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
@@ -56,8 +58,12 @@ class SchoolLessonPlans {
     @PutMapping
     ResponseEntity<LessonPlanReceipt> draft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @PathVariable UUID year,@PathVariable UUID classId,@PathVariable UUID term,@PathVariable UUID period,
-        @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,@Valid @RequestBody LessonPlanInput input){
-        return ok(service.draft(SchoolDirectory.subject(jwt),new LessonPlanPath(school,year,classId,term,period,date),input));
+        @PathVariable @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate date,@Valid @RequestBody LessonPlanInput input,
+        @RequestParam MultiValueMap<String,String> query){
+        if(!query.isEmpty()&&!query.keySet().equals(java.util.Set.of("originalAssignmentOnly")))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        boolean originalOnly=assignmentOnly(query);
+        return writeScope(service.draft(SchoolDirectory.subject(jwt),new LessonPlanPath(school,year,classId,term,period,date),input,originalOnly),originalOnly);
     }
     private static boolean assignmentOnly(MultiValueMap<String,String> query){
         var values=query.get("originalAssignmentOnly");
@@ -66,6 +72,11 @@ class SchoolLessonPlans {
         return true;
     }
     private static <T> ResponseEntity<T> ok(T body){return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);}
+    private static <T> ResponseEntity<T> writeScope(T body,boolean originalOnly){
+        var response=ResponseEntity.ok().cacheControl(CacheControl.noStore());
+        if(originalOnly)response.header("X-Eduverse-Lesson-Write-Scope","original-v1");
+        return response.body(body);
+    }
 }
 
 record LessonPlanPath(UUID school,UUID year,UUID classId,UUID term,UUID period,LocalDate lessonOn){}
@@ -169,8 +180,8 @@ class LessonPlanService {
             decode(saved.activities()),saved.wrapUp());
     }
 
-    @Transactional
-    LessonPlanReceipt draft(String actor,LessonPlanPath key,LessonPlanInput input){
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    LessonPlanReceipt draft(String actor,LessonPlanPath key,LessonPlanInput input,boolean originalAssignmentOnly){
         scope(actor,key.school());
         var basis=occurrence(key);
         var zone=zone(key.school());
@@ -178,15 +189,15 @@ class LessonPlanService {
         // zone before calendar before class staff. Do not acquire any V19/V73 lock.
         boolean closed=closed(key);
         protectAssignment(actor,key,basis);
-        requireDraft(actor,key,basis);
+        requireDraft(actor,key,basis,originalAssignmentOnly);
         if(closed)throw new ResponseStatusException(HttpStatus.LOCKED);
         var body=new LessonPlanText(plain(input.objective()),input.activities().stream().map(LessonPlanService::plain).toList(),
             input.wrapUp()==null?null:plain(input.wrapUp()));
         writeLock(key);
         var revision=bind("select revision from school_lesson_plan_pointer where "+EXACT+" for update",key)
             .query(Long.class).optional().orElse(0L);
-        requireDraft(actor,key,basis);
-        var tick=clock(zone);
+        requireDraft(actor,key,basis,originalAssignmentOnly);
+        var tick=originalAssignmentOnly?originalDraftClock(actor,key,zone):clock(zone);
         sameReview(input,zone,tick);
         var time=expectedWindow(key,basis,zone,tick);
         if(revision>=MAX||revision!=input.expectedRevision())throw conflict();
@@ -208,11 +219,32 @@ class LessonPlanService {
                 """,key).param("revision",next).param("id",snapshot).update();
         }else if(bind("update school_lesson_plan_pointer set revision=:next,snapshot_id=:id where "+EXACT+" and revision=:expected",key)
             .param("next",next).param("id",snapshot).param("expected",revision).update()!=1)throw conflict();
-        requireDraft(actor,key,basis);
-        var finalTick=clock(zone);
+        requireDraft(actor,key,basis,originalAssignmentOnly);
+        var finalTick=originalAssignmentOnly?originalDraftClock(actor,key,zone):clock(zone);
         sameReview(input,zone,finalTick);
         if(!time.start().isAfter(finalTick.moment()))throw conflict();
         audit(actor,key,snapshot);
+        if(originalAssignmentOnly){
+            // The audit insert and FK checks may wait after the ordinary
+            // writer's final clock/grant check. Verify the current immutable
+            // pointer and reprove the exact original authority after that wait.
+            var saved=bind("""
+                select s.id as snapshot_id,s.revision,s.lesson_on,s.planned_timezone,s.objective,
+                    s.activities::text as activities,s.wrap_up,s.author_subject,s.planned_on
+                from school_lesson_plan_pointer p join school_lesson_plan_snapshot s
+                    on (p.school_id,p.year_id,p.class_id,p.term_id,p.period_id,p.lesson_on,p.revision,p.snapshot_id)
+                      = (s.school_id,s.year_id,s.class_id,s.term_id,s.period_id,s.lesson_on,s.revision,s.id)
+                where p.school_id=:school and p.year_id=:year and p.class_id=:class and p.term_id=:term
+                    and p.period_id=:period and p.lesson_on=:day
+                """,key).query(OriginalDraftStored.class).optional().orElseThrow(LessonPlanService::conflict);
+            if(!saved.snapshotId().equals(snapshot)||saved.revision()!=next||!saved.lessonOn().equals(key.lessonOn())
+                ||!saved.plannedTimezone().equals(zone.getId())||!saved.authorSubject().equals(actor)
+                ||!saved.plannedOn().equals(input.expectedSchoolDay())||!saved.objective().equals(body.objective())
+                ||!decode(saved.activities()).equals(body.activities())||!java.util.Objects.equals(saved.wrapUp(),body.wrapUp()))throw conflict();
+            var afterAudit=originalDraftClock(actor,key,zone);
+            sameReview(input,zone,afterAudit);
+            if(!time.start().isAfter(afterAudit.moment()))throw conflict();
+        }
         return new LessonPlanReceipt(snapshot,next);
     }
 
@@ -256,8 +288,55 @@ class LessonPlanService {
         if(!broadRead&&!broadDraft&&!original)throw notFound();
         return new LessonPlanAccess(true,broadDraft||original);
     }
-    private void requireDraft(String actor,LessonPlanPath key,LessonPlanOccurrence basis){
-        if(!readAccess(actor,key,basis,false).draft())throw forbidden();
+    private void requireDraft(String actor,LessonPlanPath key,LessonPlanOccurrence basis,boolean originalAssignmentOnly){
+        if(!readAccess(actor,key,basis,originalAssignmentOnly).draft())throw forbidden();
+    }
+    private record OriginalDraftStored(UUID snapshotId,long revision,LocalDate lessonOn,String plannedTimezone,
+        String objective,String activities,String wrapUp,String authorSubject,LocalDate plannedOn){}
+    private record OriginalDraftBasis(boolean allowed,String timezone,LocalDate schoolDay,OffsetDateTime moment,boolean closed){}
+    private LessonPlanClock originalDraftClock(String actor,LessonPlanPath key,ZoneId expectedZone){
+        // The initial writer already holds the normal lesson module, school
+        // zone, calendar policy and original-class advisory locks. Do not take
+        // a new lock after the snapshot/pointer/audit waits. Current role,
+        // module, school, original teacher/assignment and closure are observed
+        // together, with one school-local clock sample.
+        var basis=db.sql("""
+            with tick as materialized(select clock_timestamp() as moment),
+            member as materialized(
+                select s.id,s.timezone from school s join school_membership m
+                    on m.school_id=s.id and m.subject=:actor and m.active
+                where s.id=:school and s.active
+            )
+            select exists(
+                select 1 from member m
+                join school_module_catalog module on module.module_key='lesson_plans'
+                left join school_module_setting setting on setting.school_id=m.id and setting.module_key=module.module_key
+                where coalesce(setting.enabled,module.default_enabled,false)
+                and exists(select 1 from membership_role mr join role_permission rp
+                    on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    where mr.school_id=m.id and mr.subject=:actor and rp.permission='lesson_plans.assigned')
+                and exists(select 1 from class_staff a join class_timetable_period p
+                    on p.school_id=a.school_id and p.year_id=a.year_id and p.class_id=a.class_id and p.teacher_subject=a.subject
+                    where a.school_id=m.id and a.year_id=:year and a.class_id=:class and a.subject=:actor
+                        and p.term_id=:term and p.id=:period)
+            ) as allowed,
+            (select timezone from member) timezone,
+            (tick.moment at time zone (select timezone from member))::date school_day,
+            tick.moment,
+            exists(select 1 from school_module_catalog module
+                left join school_module_setting setting on setting.school_id=:school and setting.module_key=module.module_key
+                where module.module_key='calendar' and coalesce(setting.enabled,module.default_enabled,false))
+            and exists(select 1 from school_calendar_event
+                where school_id=:school and year_id=:year and state='PUBLISHED' and event_kind='CLOSURE'
+                and starts_on<=:day and ends_on>=:day and (class_id is null or class_id=:class)) as closed
+            from tick
+            """).param("actor",actor).param("school",key.school()).param("year",key.year())
+            .param("class",key.classId()).param("term",key.term()).param("period",key.period()).param("day",key.lessonOn())
+            .query(OriginalDraftBasis.class).single();
+        if(!basis.allowed())throw notFound();
+        if(!expectedZone.getId().equals(basis.timezone())||basis.schoolDay()==null)throw conflict();
+        if(basis.closed())throw new ResponseStatusException(HttpStatus.LOCKED);
+        return new LessonPlanClock(basis.schoolDay(),basis.moment());
     }
     private ZoneId zone(UUID school){
         return ZoneId.of(db.sql("select timezone from school where id=:school and active for share")
