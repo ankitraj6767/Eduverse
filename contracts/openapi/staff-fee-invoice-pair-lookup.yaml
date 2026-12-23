@@ -1,0 +1,70 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact staff invoice pair observation
+  version: 0.1.0
+  description: Read-only recovery for an already known school, fee plan and student pair. Not a creation command or a proof of who created an invoice.
+security:
+- bearerAuth: []
+paths:
+  /api/v1/schools/{school}/fee-plans/{plan}/draft-invoices/{student}:
+    get:
+      operationId: readExactStaffInvoicePair
+      description: >
+        Requires both current effective fees.read and fees.issue in the same exact active school.
+        Uses the existing pair advisory lock in shared mode, without writing an invoice, installment, audit,
+        payment or charge. Rechecks joint current authority after waiting reads. A previously recorded pair
+        can be observed even after plan closure, exactly as in prior-first draft replay; this observation does
+        not identify which request or actor created the record or its current issue state. For an absent pair,
+        a marked empty 404 is available only for an exact extant published plan and same-school known student
+        with the existing applicable year/class placement. Generic unavailable, closed or ineligible absence
+        is unmarked. Marked absence is a point-in-time observation, neither proof of draft eligibility,
+        withdrawal approval, reviewed plan/line contents nor authorization to retry the write. The existing
+        immutable invoice detail can be separately inspected using its exact observed locator.
+        No query parameters or request body.
+      parameters:
+      - name: school
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: plan
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: student
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: One exact previously recorded invoice locator, no invoice/reference/amount details or creation attribution.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+            X-Eduverse-Fee-Invoice-Pair-Scope:
+              schema: {type: string, const: current-v1}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schoolId, planId, studentId, invoiceId]
+                properties:
+                  schoolId: {type: string, format: uuid}
+                  planId: {type: string, format: uuid}
+                  studentId: {type: string, format: uuid}
+                  invoiceId: {type: string, format: uuid}
+                additionalProperties: false
+        '400': {description: Invalid exact request.}
+        '401': {description: Missing or invalid authentication.}
+        '403': {description: Current joint invoice writer authority absent; no scope marker.}
+        '404':
+          description: >
+            Empty, marked current-v1 only when no prior record was observed for one exact authorized extant
+            published plan and applicable student placement. Otherwise unmarked generic unavailable; the
+            client must never interpret an unmarked response as absence or permission to retry a mutation.
+          headers:
+            X-Eduverse-Fee-Invoice-Pair-Scope:
+              description: Present only on an authorized extant pair absence.
+              schema: {type: string, const: current-v1}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
