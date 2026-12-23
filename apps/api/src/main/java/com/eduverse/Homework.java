@@ -29,15 +29,17 @@ class Homework {
     Homework(HomeworkService homework) { this.homework=homework; }
 
     @GetMapping("/academic-years/{year}/classes/{cls}/homework")
-    List<HomeworkView> items(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
+    ResponseEntity<List<HomeworkView>> items(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return homework.items(SchoolDirectory.subject(jwt),school,year,cls,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(homework.items(SchoolDirectory.subject(jwt),school,year,cls,limit,after));
     }
 
     @GetMapping("/academic-years/{year}/classes/{cls}/homework-options")
-    HomeworkOptions options(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<HomeworkOptions> options(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @PathVariable UUID year,@PathVariable UUID cls) {
-        return homework.options(SchoolDirectory.subject(jwt),school,year,cls);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(homework.options(SchoolDirectory.subject(jwt),school,year,cls));
     }
 
     @PostMapping("/academic-years/{year}/classes/{cls}/homework")
@@ -96,18 +98,29 @@ class HomeworkService {
         this.db=db; this.schools=schools; this.staff=staff;
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<HomeworkView> items(String actor,UUID school,UUID year,UUID cls,int limit,UUID after) {
         boolean canManage=access(actor,school,year,cls,false);
+        var rows=page(school,year,cls,limit,after,canManage);
+        boolean currentManage=observeAccess(actor,school,year,cls,false);
+        if(canManage&&!currentManage){
+            // Reapply visibility before the original cursor and limit. Dropping
+            // private rows after paging would disclose draft presence via gaps.
+            rows=page(school,year,cls,limit,after,false);
+            observeAccess(actor,school,year,cls,false);
+        }
+        return rows;
+    }
+    private List<HomeworkView> page(UUID school,UUID year,UUID cls,int limit,UUID after,boolean canManage){
         var query=scope(SELECT+" and (:canManage or h.published)"+(after==null?"":" and h.id>:after")+
             " order by h.id limit :limit",school,year,cls).param("canManage",canManage).param("limit",limit);
         if(after!=null) query.param("after",after);
         return query.query(HomeworkView.class).list();
     }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     HomeworkOptions options(String actor,UUID school,UUID year,UUID cls) {
-        boolean manage=access(actor,school,year,cls,false);
+        boolean initialManage=access(actor,school,year,cls,false);
         var terms=db.sql("""
             select id,label,starts_on,ends_on from academic_term where school_id=:school and year_id=:year
             order by starts_on,id limit 100
@@ -116,7 +129,8 @@ class HomeworkService {
             select id,code,label from academic_subject where school_id=:school and year_id=:year
             order by code,id limit 400
             """).param("school",school).param("year",year).query(AcademicSubject.class).list();
-        return new HomeworkOptions(terms,subjects,manage);
+        boolean currentManage=observeAccess(actor,school,year,cls,false);
+        return new HomeworkOptions(terms,subjects,initialManage&&currentManage);
     }
 
     @Transactional
