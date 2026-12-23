@@ -521,10 +521,12 @@ class _StockMovementSummaryViewState extends State<_StockMovementSummaryView> {
       _dateField(_to, 'To school date'),
       FilledButton(onPressed: _pending == null ? _check : null,
         child: const Text('Check recorded stock summary')),
-      if (_pending != null) const LinearProgressIndicator(),
+      if (_pending != null) const LinearProgressIndicator(semanticsLabel: 'Checking recorded stock movement summary'),
       if (_error != null) Semantics(liveRegion: true, child: Text(_error!)),
-      if (rows != null && rows.isEmpty)
-        const Text('No recorded movements were returned for these dates.'),
+      if (rows != null)
+        Semantics(liveRegion: true, child: Text(rows.isEmpty
+          ? 'No recorded movements were returned for these dates.'
+          : 'Recorded stock movement summary ready. Only stored dates are shown.')),
       if (rows != null)
         for (final row in rows)
           Card(child: ListTile(title: Text(MaterialLocalizations.of(context).formatFullDate(row.day)),

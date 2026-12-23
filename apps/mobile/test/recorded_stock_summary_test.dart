@@ -1,4 +1,10 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show AppLifecycleState, Size, Scrollable, TextField, Semantics, LinearProgressIndicator, ListTile;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,9 +34,10 @@ void main(){
   String? fault;
   late DateTime clock;
   var rotateOnReply = false;
+  Completer<void>? holdSummary;
   Map<String,Object?>? raw;
   setUp(()async{
-    denied=false;lateLoss=false;duplicateMember=false;fault=null;raw=null;rotateOnReply=false;
+    denied=false;lateLoss=false;duplicateMember=false;fault=null;raw=null;rotateOnReply=false;holdSummary=null;
     clock = now;
     final auth = FakeAuth()..onRefresh = (_) => issued('access-rotated', expires: 600);
     session=WorkspaceSession(auth,MemoryVault(),now:()=>clock);
@@ -45,7 +52,7 @@ void main(){
       }
       handler.next(response);
     }));
-    adapter=DirectoryAdapter((r){
+    adapter=DirectoryAdapter((r) async{
       expect(r.method,'GET');
       if(r.path==membershipPath){
         return (200,[denied?{...activeMember,'permissions':['inventory.stock.manage']}:member,
@@ -53,7 +60,9 @@ void main(){
       }
       if(r.path=='$root/capabilities')return (200,{'canRead':!denied,'canManage':false});
       if(r.path=='$root/items')return (200,[item]);
+      if(r.path=='$root/items/$itemId')return (200,item);
       if(r.path==summaryPath){
+        await holdSummary?.future;
         expect(r.queryParameters,{'from':from,'to':to});
         if(lateLoss)denied=true;
         if(rotateOnReply) clock = now.add(const Duration(seconds: 280));
@@ -155,4 +164,109 @@ void main(){
     await expectLater(read(selected),failure(DirectoryFailureKind.forbidden));
     expect(gets(),1);
   });
+  testWidgets('explicit summary accessible pending, ready and empty at small width; relock clears', (tester) async {
+    
+    final handle = tester.ensureSemantics();
+    try {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory))],
+      child: const EduverseApp(initialLocation: '/workspace'),
+    ));
+    await tester.pumpAndSettle();
+
+    Future<void> expose(Finder target, [double delta = 110]) async {
+      await tester.scrollUntilVisible(target, delta,
+        scrollable: find.byType(Scrollable).first, maxScrolls: 60);
+      // ensureVisible may change the scroll offset after the last drag frame.
+      await tester.pump();
+    }
+    Future<void> press(String label, {bool settle=true, double delta=110}) async {
+      final target = find.text(label);
+      await expose(target, delta);
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target.hitTestable());
+      if (settle) await tester.pumpAndSettle();
+    }
+    Future<void> pressTile(String label, {double delta=110}) async {
+      final title = find.text(label);
+      await expose(title, delta);
+      final tile = find.ancestor(of: title, matching: find.byType(ListTile));
+      expect(tile, findsOneWidget);
+      final row = tester.widget<ListTile>(tile);
+      expect(row.enabled, isTrue);
+      expect(row.onTap, isNotNull);
+      await Scrollable.ensureVisible(tester.element(tile), alignment: 0.5);
+      await tester.pump();
+      expect(tile.hitTestable(), findsOneWidget);
+      await tester.tap(tile.hitTestable());
+      await tester.pumpAndSettle();
+    }
+    Finder date(String label) => find.byWidgetPredicate((widget) =>
+      widget is TextField && widget.decoration?.labelText == label);
+    Future<void> enter(String label, String value, [double delta=110]) async {
+      final target = date(label);
+      await expose(target, delta);
+      await tester.enterText(target, value);
+      await tester.pump();
+    }
+    void live(String label) {
+      expect(find.bySemanticsLabel(label), findsWidgets);
+      expect(find.ancestor(of: find.text(label), matching:
+          find.byWidgetPredicate((w) => w is Semantics && w.properties.liveRegion == true)),
+          findsWidgets);
+    }
+
+    expect(school.canReadStock, isTrue);
+    await press('Oak Grove');
+    expect(find.text('School tools · Read only'), findsOneWidget);
+    await pressTile('Stock register', delta: 200);
+    expect(adapter.requests.where((r) => r.path == '$root/capabilities'), isNotEmpty);
+    await press('Browse stock items');
+    await pressTile('Synthetic retired item');
+    await press('Recorded stock movement summary');
+    await enter('From school date', from);
+    await enter('To school date', to);
+    final hold = holdSummary = Completer<void>();
+    await press('Check recorded stock summary', settle:false);
+    for (var i=0; i<20 && gets()==0; i++) {
+      await tester.pump(const Duration(milliseconds:40));
+    }
+    expect(gets(), 1);
+    final loading = find.byWidgetPredicate((w) => w is LinearProgressIndicator &&
+        w.semanticsLabel == 'Checking recorded stock movement summary');
+    await expose(loading);
+    expect(find.bySemanticsLabel('Checking recorded stock movement summary'), findsWidgets);
+    expect(find.text('Recorded stock movement summary ready. Only stored dates are shown.'), findsNothing);
+    hold.complete();
+    holdSummary = null;
+    await tester.pumpAndSettle();
+    await expose(find.text('Recorded stock movement summary ready. Only stored dates are shown.'));
+    live('Recorded stock movement summary ready. Only stored dates are shown.');
+    await enter('From school date', '2026-11-21', -110);
+    expect(find.text('Recorded stock movement summary ready. Only stored dates are shown.'), findsNothing);
+    await enter('From school date', from, -110);
+    raw = {...payload(), 'days': []};
+    await press('Check recorded stock summary');
+    await expose(find.text('No recorded movements were returned for these dates.'));
+    live('No recorded movements were returned for these dates.');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpAndSettle();
+    expect(find.text('Workspace hidden'), findsOneWidget);
+    expect(find.text('No recorded movements were returned for these dates.'), findsNothing);
+    expect(find.text('Recorded stock movement summary ready. Only stored dates are shown.'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Oak Grove'), findsOneWidget);
+    expect(find.text('No recorded movements were returned for these dates.'), findsNothing);
+    expect(tester.takeException(), isNull);
+    } finally {
+      handle.dispose();
+    }
+  });
+
 }
