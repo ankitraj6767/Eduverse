@@ -1,16 +1,12 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "c40dc0fceef384f1cf9f1b4fb94437a577268bb7",
-  "candidate": "0abfda987728b03033096f141665427cd27b8be5",
-  "tree": "146ac7a3b566a0860a005c85ec97dd91ca97b941",
+  "lane": "flutter",
+  "base": "669ffca357bc3c8c68cdc3847fe88881a25ba653",
+  "candidate": "7b4465ba2c6b9542bb8b5f5279e0ad696d6644a3",
+  "tree": "671c1fd47839b15556e8ff05e0adaec6615d448f",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolSubjectGroups.java",
-    "apps/api/src/main/java/com/eduverse/StaffExamMarkSessionMetadata.java",
-    "apps/api/src/test/java/com/eduverse/StaffExamMarkSessionMetadataTest.java",
-    "apps/api/src/test/java/com/eduverse/SubjectGroupCreationReviewTest.java",
-    "apps/api/src/test/java/com/eduverse/SubjectGroupSaveCurrentAuthorityTest.java",
-    "contracts/openapi/staff-exam-mark-session-metadata.yaml",
-    "contracts/openapi/subject-groups.yaml"
+    "apps/mobile/lib/features/workspace/data/own_teacher_day_timetable.dart",
+    "apps/mobile/lib/features/workspace/presentation/own_teacher_day_timetable_view.dart",
+    "apps/mobile/test/own_dated_lesson_observation_test.dart"
   ]
 }
