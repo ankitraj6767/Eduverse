@@ -43,10 +43,10 @@ class Homework {
     }
 
     @PostMapping("/academic-years/{year}/classes/{cls}/homework")
-    @ResponseStatus(HttpStatus.CREATED)
-    HomeworkView create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
+    ResponseEntity<HomeworkView> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,@PathVariable UUID cls,
             @Valid @RequestBody NewHomework body) {
-        return homework.create(SchoolDirectory.subject(jwt),school,year,cls,body);
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(homework.create(SchoolDirectory.subject(jwt),school,year,cls,body));
     }
 
     @GetMapping("/academic-years/{year}/classes/{cls}/homework/{id}")
@@ -133,27 +133,56 @@ class HomeworkService {
         return new HomeworkOptions(terms,subjects,initialManage&&currentManage);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomeworkView create(String actor,UUID school,UUID year,UUID cls,NewHomework body) {
-        access(actor,school,year,cls,true);
+        schools.scope(school);
+        var initial=accessBasis(actor,school,year,cls);
+        requireBasis(initial,true);
+        if(!initial.wideManage()){
+            ClassStaffService.scopedLock(db,school,year,cls,actor,true);
+            observeAccess(actor,school,year,cls,true);
+        }
         var term=db.sql("""
             select id,label,starts_on,ends_on from academic_term where school_id=:school and year_id=:year and id=:term
-            """).param("school",school).param("year",year).param("term",body.termId()).query(AcademicTerm.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(body.dueOn().isBefore(term.startsOn())||body.dueOn().isAfter(term.endsOn()))
+            """).param("school",school).param("year",year).param("term",body.termId()).query(AcademicTerm.class).optional();
+        observeAccess(actor,school,year,cls,true);
+        var selectedTerm=term.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(body.dueOn().isBefore(selectedTerm.startsOn())||body.dueOn().isAfter(selectedTerm.endsOn()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         boolean subject=db.sql("""
             select exists(select 1 from academic_subject where school_id=:school and year_id=:year and id=:subject)
             """).param("school",school).param("year",year).param("subject",body.subjectId()).query(Boolean.class).single();
+        observeAccess(actor,school,year,cls,true);
         if(!subject) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        observeCreateContext(actor,school,year,cls,body);
         UUID item=UUID.randomUUID();
         scope("""
             insert into class_homework(school_id,year_id,class_id,term_id,subject_id,id,title,instructions,due_on)
             values(:school,:year,:class,:term,:subject,:id,:title,:instructions,:due)
             """,school,year,cls).param("term",body.termId()).param("subject",body.subjectId()).param("id",item)
             .param("title",body.title().strip()).param("instructions",body.instructions().strip()).param("due",body.dueOn()).update();
+        observeCreateContext(actor,school,year,cls,body);
         audit(actor,school,cls,item,"academic.homework.created");
-        return find(school,year,cls,item);
+        observeCreateContext(actor,school,year,cls,body);
+        var saved=find(school,year,cls,item);
+        observeCreateContext(actor,school,year,cls,body);
+        return saved;
+    }
+
+    private void observeCreateContext(String actor,UUID school,UUID year,UUID cls,NewHomework body){
+        // Re-evaluate the existing due-date and subject predicates, without
+        // imposing immutability on term labels or still-valid date changes.
+        // A previously valid context that becomes invalid cannot commit.
+        boolean valid=db.sql("""
+            select exists(select 1 from academic_term t
+                join academic_subject s on s.school_id=t.school_id and s.year_id=t.year_id and s.id=:subject
+                where t.school_id=:school and t.year_id=:year and t.id=:term and :due between t.starts_on and t.ends_on)
+            """).param("school",school).param("year",year).param("term",body.termId())
+            .param("subject",body.subjectId()).param("due",body.dueOn()).query(Boolean.class).single();
+        // This fresh authority observation follows any relation wait in the
+        // context statement, without taking a new class key after DML.
+        observeAccess(actor,school,year,cls,true);
+        if(!valid)throw new ResponseStatusException(HttpStatus.CONFLICT);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
