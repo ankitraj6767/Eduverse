@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -46,8 +47,9 @@ class ExamMarks {
     }
 
     @GetMapping("/exam-sessions/{exam}/students/{student}/mark")
-    ExamMarkView read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student) {
-        return marks.read(SchoolDirectory.subject(jwt),school,exam,student);
+    ResponseEntity<ExamMarkView> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID exam,@PathVariable UUID student) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(marks.read(SchoolDirectory.subject(jwt),school,exam,student));
     }
 
     @PutMapping("/exam-sessions/{exam}/students/{student}/mark")
@@ -130,9 +132,9 @@ class ExamMarkService {
         return query.query(ExamMarkSchedule.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<ExamMarkRosterEntry> roster(String actor,UUID school,UUID exam,int limit,UUID after) {
-        var session=authorize(actor,school,exam,null);
+        var session=authorizeRead(actor,school,exam);
         var sql="""
             select s.id as student_id,s.display_name as student_name from student_placement p
             join student s on s.school_id=p.school_id and s.id=p.student_id
@@ -141,7 +143,9 @@ class ExamMarkService {
         var query=db.sql(sql+(after==null?"":" and s.id>:after")+" order by s.id limit :limit")
             .param("school",school).param("year",session.yearId()).param("class",session.classId()).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(ExamMarkRosterEntry.class).list();
+        var rows=query.query(ExamMarkRosterEntry.class).list();
+        observeReadScope(actor,school,exam,session);
+        return rows;
     }
 
     @Transactional
@@ -161,10 +165,19 @@ class ExamMarkService {
         return input;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamMarkView read(String actor,UUID school,UUID exam,UUID student) {
-        authorize(actor,school,exam,null);
-        return view(school,exam,student,false);
+        var session=authorizeRead(actor,school,exam);
+        final ExamMarkView result;
+        try{result=view(school,exam,student,false);}
+        catch(ResponseStatusException unavailable){
+            observeReadScope(actor,school,exam,session);
+            throw unavailable;
+        }
+        // No added placement condition: existing recorded marks remain
+        // historical. Reprove the exact current staff scope before disclosure.
+        observeReadScope(actor,school,exam,session);
+        return result;
     }
 
     @Transactional
@@ -334,6 +347,54 @@ class ExamMarkService {
             case EXCLUDED_BY_CUTOFF,UNVERIFIED_RECORDED_EVIDENCE -> throw conflict();
         }
         return evidence;
+    }
+
+    private static final String READ_EFFECTIVE="""
+        with effective as materialized (
+            select rp.permission from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+                and not exists(select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+        )
+        """;
+    private record CurrentMarkReadScope(boolean permitted,boolean exactScope){}
+    private void requireCurrentMarkReadPermission(String actor,UUID school){
+        boolean permitted=db.sql(READ_EFFECTIVE+"""
+            select exists(select 1 from effective where permission in ('exams.marks.enter','exams.marks.approve','exams.marks.publish'))
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+    private ExamMarkSession authorizeRead(String actor,UUID school,UUID exam){
+        final ExamMarkSession session;
+        try{
+            // Preserve existing exams module -> exact exam FOR SHARE ->
+            // conditional class-staff lock order and initial entitlement.
+            session=authorize(actor,school,exam,null);
+        }catch(ResponseStatusException unavailable){
+            requireCurrentMarkReadPermission(actor,school);
+            throw unavailable;
+        }
+        observeReadScope(actor,school,exam,session);
+        return session;
+    }
+    private void observeReadScope(String actor,UUID school,UUID exam,ExamMarkSession session){
+        // Current role and exact assignment coexist in one statement, without
+        // acquiring a new class key after the original sensitive reads.
+        var current=key(READ_EFFECTIVE+"""
+            select exists(select 1 from effective where permission in ('exams.marks.enter','exams.marks.approve','exams.marks.publish')) permitted,
+                   exists(select 1 from exam_session e
+                     where e.school_id=:school and e.id=:exam and e.year_id=:year and e.class_id=:class and e.state=:state
+                      and (exists(select 1 from effective where permission='exams.manage')
+                        or exists(select 1 from class_staff a
+                            where a.school_id=e.school_id and a.year_id=e.year_id and a.class_id=e.class_id and a.subject=:actor))) exact_scope
+            """,school,exam).param("actor",actor).param("year",session.yearId()).param("class",session.classId())
+            .param("state",session.state()).query(CurrentMarkReadScope.class).single();
+        if(!current.permitted())throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if(!current.exactScope())throw notFound();
     }
 
     private ExamMarkSession authorize(String actor,UUID school,UUID exam,String permission) {
