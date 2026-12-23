@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "d1ea25a3cedd376bd47440e2a6b25f87999195d6",
+  "candidate": "9b02f360c72b4511770f43ac75cfe0187d7ea145",
+  "tree": "8559733b72c5a290c0cbd4daf03c369effa98920",
+  "paths": [
+    "apps/web/app/workspace/[schoolId]/admissions/actions.ts",
+    "apps/web/e2e/admission-placement-fixture.mjs",
+    "apps/web/e2e/admission-placement.spec.ts",
+    "apps/web/lib/admission-enrollment-check.ts",
+    "apps/web/lib/reviewed-admission-enrollment.ts",
+    "apps/web/test/admission-enrollment-check.test.ts",
+    "apps/web/test/admission-update-recovery.test.ts"
+  ]
+}
