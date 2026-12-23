@@ -1,0 +1,11 @@
+# Signed staff survey browser qualification proposal
+
+This is a separate disposable synthetic browser case. It does not change the historical V70 signed API fixture, existing synthetic browser fixtures, authorization, result thresholds, or production configuration.
+
+Four genuine local Keycloak users with fresh private random credentials sign in through four separate browser contexts. Both synthetic schools have the existing survey module enabled and exactly the same restricted per-user survey grants. The author has only surveys.manage (which already permits publication and closure); the results reader only surveys.results.read; two separate respondents only surveys.respond. No broad owner/registrar role or real records.
+
+One author creates and explicitly publishes two school-work choice questions in Cedar, and closes the exact open revision after one confirmed confidential ballot. The other respondent remains unsubmitted; an opaque selection from the first respondent is denied. The separate results reader cannot see pre-closure results or author controls. After closure both sparse questions suppress the entire count region: no totals, partial counts, respondent identity or private selections. The same survey identifier in Willow is denied despite equivalent role and enabled module. This is a sparse-question test, not a separate unanimous-threshold proof. No notification delivery or anonymity guarantee.
+
+Exact owner comparison requires one closed revision-2 Cedar survey with the reviewed definition, one ballot with exact choices and respondent plus generated operation ID, exactly three matching author audit actions and zero respondent/reader audit actions, unchanged initial schools/memberships/role grants/modules and no peer survey or ballot. Owner output is a single neutral success/failure, not private row values.
+
+The launcher archives the reviewed clean Git object and uses the same pinned local isolated service topology and sandboxed Chromium as the original teacher signed lane. It uses no external provider or arbitrary network target, no real secrets, no raw logs or browser artifacts, and requires scoped teardown. Qualification remains source-only until an independently reviewed, literal dedicated candidate guard and exact hosted run pass; existing guards do not authorize these files.

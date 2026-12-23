@@ -173,6 +173,7 @@ part 'facility_unavailable_view.dart';
 part 'school_stock_alerts_view.dart';
 part 'school_stock_code_lookup_view.dart';
 part 'school_stock_view.dart';
+part 'reviewed_stock_movement_view.dart';
 part 'school_stock_threshold_view.dart';
 part 'staff_leave_view.dart';
 part 'staff_leave_review_view.dart';

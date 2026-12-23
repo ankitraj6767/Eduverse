@@ -23,9 +23,27 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
   bool _ledger = false;
   bool _summary = false;
   bool _threshold = false;
+  bool _recordMovement = false;
   final _thresholdEditor = GlobalKey<_StockThresholdEditorState>();
   StockMovementSelection? _movement;
   ({StockMovementsCursor after, int page})? _ledgerPosition;
+
+  void _clearMovement() {
+    _recordMovement=false;
+    _selection=null;
+    _ledgerPosition=null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _SchoolStockView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_recordMovement && (!identical(oldWidget.school,widget.school)||
+        !identical(oldWidget.runtime,widget.runtime))) {
+      _clearMovement();
+      _access=null;
+      _lookupAccess=null;
+    }
+  }
 
   bool _back() {
     if (_access == null && _lookupAccess == null) return false;
@@ -34,7 +52,9 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
       return true;
     }
     setState(() {
-      if (_threshold) {
+      if (_recordMovement) {
+        _clearMovement();
+      } else if (_threshold) {
         _threshold = false;
       } else if (_summary) {
         _summary = false;
@@ -72,6 +92,17 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
       );
     }
     if (selected == null) return _list(access);
+    if (_recordMovement) {
+      final school=widget.school,runtime=widget.runtime;
+      return _ReviewedStockMovementView(
+        key:ValueKey(('reviewed-stock-movement',school,runtime,selected,runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,item:selected,close:(){
+          if(mounted&&_recordMovement&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&identical(_selection,selected)){
+            setState(_clearMovement);
+          }
+        },
+      );
+    }
     if (_threshold) {
       return _WorkspacePager<StockThresholdReview, Never>(
         load: (_, cancel) => widget.runtime.directory.stockThresholdReview(
@@ -207,7 +238,8 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
     signOut: widget.runtime.session.signOut,
     errorTitle: 'Stock item could not be loaded',
     content: (row, page, first, _) => _List(
-      count: row.active && widget.school.canReviewStockThreshold ? 6 : 5,
+      count: (row.active && widget.school.canReviewStockThreshold ? 6 : 5)+
+        (widget.runtime.directory.canReviewStockMovement(widget.school,row)?1:0),
       item: (context, index) => switch (index) {
         0 => _Heading(row.label, widget.school.displayName),
         1 => Text(
@@ -229,6 +261,15 @@ class _SchoolStockViewState extends State<_SchoolStockView> {
             }),
             child: const Text('Review low-stock threshold'),
           ),
+        ),
+        _ when index==(row.active&&widget.school.canReviewStockThreshold?6:5)&&
+            widget.runtime.directory.canReviewStockMovement(widget.school,row)=>Align(
+          alignment:AlignmentDirectional.centerStart,
+          child:OutlinedButton(onPressed:(){
+            if(mounted&&identical(_selection,selected)&&widget.runtime.directory.canReviewStockMovement(widget.school,row)){
+              setState((){_selection=row;_recordMovement=true;});
+            }
+          },child:const Text('Review receipt or usage movement')),
         ),
         _ when index >= 4 => Align(
           alignment: AlignmentDirectional.centerStart,

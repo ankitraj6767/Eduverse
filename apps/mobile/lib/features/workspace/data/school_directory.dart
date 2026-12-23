@@ -201,6 +201,7 @@ part 'asset_out_of_service.dart';
 part 'school_facilities.dart';
 part 'facility_unavailable.dart';
 part 'school_stock.dart';
+part 'reviewed_stock_movement.dart';
 part 'school_stock_alerts.dart';
 part 'school_stock_threshold.dart';
 part 'school_stock_code_lookup.dart';
