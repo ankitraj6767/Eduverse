@@ -1,19 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "dbb5cc7d6d083cfe70c739969f0a9aeda68e3433",
-  "candidate": "c153e7d52ba15a48b88b4623bc03ff66cde3b48a",
-  "tree": "f65b3b7454acc4ed750eb946696931278bbae8e8",
+  "lane": "api",
+  "base": "61669f8b0ec1bf0ba47889359e75d6a3dee66c54",
+  "candidate": "de4d3f783b87669c724ba23550b4da16497895b1",
+  "tree": "a9febab1bb46e2cf6b47e8557ac7811bddc3e4fa",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/assigned_private_homework.dart",
-    "apps/mobile/lib/features/workspace/data/assigned_private_homework_publication.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_publication_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/assigned_private_homework_publication_test.dart",
-    "apps/mobile/test/assigned_private_homework_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolLearning.java",
+    "apps/api/src/test/java/com/eduverse/SchoolLearningStaffReadAuthorityTest.java"
   ]
 }
