@@ -17,6 +17,24 @@ const _ownTeacherDayByteLimit = 512 * 1024;
 
 typedef OwnTeacherRecordedToday = ({String on,List<OwnRegularTimetablePeriod> periods});
 
+/// Opaque selected exact own period. Native projects no subject ID or room.
+final class OwnTeacherDatedPeriodChoice {
+  const OwnTeacherDatedPeriodChoice._(this._scope,this._assigned,this._term,
+    this._id,this._bearer,this.on,this.period);
+  final _TimetableScope _scope;
+  final AssignedClass _assigned;
+  final AssignedTimetableTerm _term;
+  final String _id,_bearer,on;
+  final OwnRegularTimetablePeriod period;
+}
+final class OwnTeacherDatedPeriodPage {
+  OwnTeacherDatedPeriodPage._(this.on,List<OwnTeacherDatedPeriodChoice> selected)
+    :choices=List.unmodifiable(selected);
+  final String on;
+  final List<OwnTeacherDatedPeriodChoice> choices;
+  List<OwnRegularTimetablePeriod> get periods=>List.unmodifiable(choices.map((c)=>c.period));
+}
+
 extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
   Future<List<OwnRegularTimetablePeriod>> currentOwnTeacherDayTimetable(
       SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
@@ -27,12 +45,19 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
   /// No device date, guessed term, or dated/weekly fallback.
   Future<OwnTeacherRecordedToday> currentOwnTeacherDayTimetableToday(
       SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
-      {required CancelToken cancel}) =>
-    _currentOwnTeacherDay(school,assigned,term,null,cancel:cancel);
+      {required CancelToken cancel}) async {
+    final result=await _currentOwnTeacherDay(school,assigned,term,null,cancel:cancel);
+    return (on:result.on,periods:result.periods);
+  }
 
-  Future<OwnTeacherRecordedToday> _currentOwnTeacherDay(
+  Future<OwnTeacherDatedPeriodPage> currentOwnTeacherDatedPeriodChoices(
+    SchoolMembership school,AssignedClass assigned,AssignedTimetableTerm term,
+    String? explicitOn,{required CancelToken cancel}) =>
+    _currentOwnTeacherDay(school,assigned,term,explicitOn,cancel:cancel);
+
+  Future<OwnTeacherDatedPeriodPage> _currentOwnTeacherDay(
       SchoolMembership school, AssignedClass assigned, AssignedTimetableTerm term,
-      String? on, {required CancelToken cancel}) async {
+      String? on, {required CancelToken cancel,AccessLease? fixedLease}) async {
     final today=on==null;
     final path = _assignedPath(school, assigned);
     final scope = _timetableScope(school, assigned);
@@ -47,7 +72,7 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
     return _boundedStaffQuizStatus(cancel, (request) async {
       final AccessLease lease;
       try {
-        lease = await _session.access();
+        lease = fixedLease ?? await _session.access();
       } on NoWorkspaceSession {
         throw _signedOut;
       }
@@ -155,7 +180,8 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
       if(date==null) throw _invalid;
       final entries = row['regularPeriods'] as List<(String,OwnRegularTimetablePeriod)>;
       final ids = <String>{}, labels = <String,String>{};
-      final periods = <OwnRegularTimetablePeriod>[];
+      final choices = <OwnTeacherDatedPeriodChoice>[];
+      final bearer=sha256.convert(utf8.encode(lease.token)).toString();
       String? previous;
       for (final (id, period) in entries) {
         // Native ordering is starts_minute, ends_minute, id (not a promise
@@ -167,11 +193,11 @@ extension OwnTeacherDayTimetableDirectory on SchoolDirectory {
           throw _invalid;
         }
         previous = order;
-        periods.add(period);
+        choices.add(OwnTeacherDatedPeriodChoice._(scope,assigned,term,id,bearer,selectedDay,period));
       }
       await prove();
       await live();
-      return (on:selectedDay,periods:List<OwnRegularTimetablePeriod>.unmodifiable(periods));
+      return OwnTeacherDatedPeriodPage._(selectedDay,choices);
     });
   }
 }
@@ -217,4 +243,160 @@ extension _OwnTeacherDayWire on _StaffCategoryWire {
     return (id,(subjectCode: code, subjectLabel: label, weekday: day,
       startsAt: start, endsAt: end));
   }
+}
+
+
+/// Read-only lesson plan observation for an already selected own period. The
+/// result does not expose a subject ID, edit token, or curriculum entitlement.
+final class OwnDatedLessonObservation {
+  const OwnDatedLessonObservation._(this.on,this.schoolTimezone,this.closed,this.plan);
+  final String on,schoolTimezone;
+  final bool closed;
+  final AssignedLessonPlan? plan;
+}
+typedef _OwnLessonContext=({String zone,String schoolDay,bool closed,bool canDraft});
+
+extension OwnDatedLessonObservationDirectory on SchoolDirectory {
+  bool canReadOwnDatedLesson(SchoolMembership school,AssignedClass assigned,
+      AssignedTimetableTerm term,OwnTeacherDatedPeriodChoice choice) {
+    return school.canReadAssignedLessonPlans&&_session.phase==SessionPhase.signedIn&&
+      !_session.protectedReadsSuspended&&choice._scope==_timetableScope(school,assigned)&&
+      identical(choice._assigned,assigned)&&identical(choice._term,term)&&
+      term._scope==choice._scope&&
+      ownTeacherDayTimetableDate(assigned,term,choice.on)?.weekday==choice.period.weekday;
+  }
+
+  Future<OwnDatedLessonObservation> readOwnDatedLesson(SchoolMembership school,
+      AssignedClass assigned,AssignedTimetableTerm term,OwnTeacherDatedPeriodChoice choice,
+      {required CancelToken cancel}) =>
+    _withStaffFollowupTransport(cancel,(request)async{
+      if(!canReadOwnDatedLesson(school,assigned,term,choice)) throw _forbidden;
+      final base=_assignedPath(school,assigned);
+      for(final id in [school.id,assigned.yearId,assigned.classId,term._entityId,choice._id]){
+        _comparisonId(id);
+      }
+      final AccessLease lease;
+      try{lease=await _session.access();}
+      on NoWorkspaceSession {throw _signedOut;}
+      void current(){
+        if(cancel.isCancelled||request.isCancelled||!_session.isCurrent(lease)) throw _signedOut;
+        if(!canReadOwnDatedLesson(school,assigned,term,choice)||
+            choice._bearer!=sha256.convert(utf8.encode(lease.token)).toString()||
+            _assignedPath(school,assigned)!=base) {
+          throw _forbidden;
+        }
+      }
+      Future<void> live()async{
+        current();
+        try{if((await _session.access()).token!=lease.token)throw _signedOut;}
+        on NoWorkspaceSession {throw _signedOut;}
+        current();
+      }
+      Future<void> proveGrant()async{
+        await live();
+        final rows=await _readMemberships(cancel:request,retryUnauthorized:false,
+          requireCompleteResponse:true,exactPrivateJson:true);
+        await live();
+        final exact=rows.where((r)=>r.id==school.id);
+        if(rows.map((r)=>_comparisonId(r.id)).toSet().length!=rows.length||exact.length!=1||
+            !exact.single.canReadAssignedLessonPlans||exact.single.slug.value!=school.slug.value||
+            exact.single.displayName!=school.displayName) {
+          throw _forbidden;
+        }
+        final assignments=await _readAssignedClasses(exact.single,cancel:request,
+          exactReviewProof:true,retryUnauthorized:false);
+        await live();
+        final matches=assignments.where((r)=>r.yearId==assigned.yearId&&r.classId==assigned.classId);
+        if(matches.length!=1||matches.single.yearLabel!=assigned.yearLabel||
+            matches.single.label!=assigned.label||matches.single.section!=assigned.section||
+            matches.single.startsOn!=assigned.startsOn||matches.single.endsOn!=assigned.endsOn) {
+          throw _forbidden;
+        }
+      }
+      Future<void> proveOwnPeriod()async{
+        await proveGrant();
+        // Even for a Today selection reprove the explicitly returned civil
+        // date, never another Today or a class-wide weekly timetable.
+        final page=await _currentOwnTeacherDay(school,assigned,term,choice.on,
+          cancel:request,fixedLease:lease);
+        await live();
+        final exact=page.choices.where((r)=>r._id==choice._id);
+        if(page.on!=choice.on||exact.length!=1||exact.single.period!=choice.period||
+            exact.single._scope!=choice._scope||exact.single._bearer!=choice._bearer) {
+          throw _forbidden;
+        }
+        await proveGrant();
+      }
+      final endpoint='$base/terms/${term._entityId}/timetable/${choice._id}/lesson-plans/${choice.on}';
+      Future<String?> read(String path,{bool context=false,bool allowMissing=false})async{
+        ResponseBody? remaining;
+        try{
+          await live();
+          final reply=await _dio.get<ResponseBody>(path,
+            queryParameters:const {'originalAssignmentOnly':'true'},cancelToken:request,
+            options:Options(responseType:ResponseType.stream,followRedirects:false,
+              receiveDataWhenStatusError:false,validateStatus:(code)=>code==200||(allowMissing&&code==404),
+              headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+          remaining=reply.data;
+          await live();
+          final body=remaining,envelope=_lessonDraftEnvelope(reply.headers,problem:reply.statusCode==404);
+          if(body==null||(context&&!_hasOriginalLessonWriteMarker(reply.headers))) throw _invalid;
+          remaining=null;
+          final raw=await readBoundedUtf8Body(body.stream,maxBytes:32768,
+            ensureCurrent:current,abort:request.cancel);
+          if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length) {
+            throw _invalid;
+          }
+          await live();
+          return reply.statusCode==404?null:raw;
+        }on DioException catch(error){
+          await live();
+          throw switch(error.response?.statusCode){401=>_signedOut,403||404=>_forbidden,_=>_unavailable};
+        }on FormatException {throw _invalid;}
+        finally {
+          final body=remaining;
+          if(body!=null) {await body.stream.listen((_){}).cancel();}
+        }
+      }
+      Future<_OwnLessonContext> context()async{
+        final raw=await read('$endpoint/context',context:true);
+        if(raw==null)throw _invalid;
+        final wire=_StaffCategoryWire(raw);
+        final row=wire._object(9,(key)=>switch(key){
+          'lessonOn'||'startsAt'||'endsAt'||'timezone'||'schoolToday'||'classLabel'||'subjectLabel'=>wire._string(),
+          'closed'||'canDraft'=>wire._boolean(),_=>throw _invalid,
+        });
+        wire._end();
+        final schoolDay=_date(row,'schoolToday');
+        if(row['lessonOn']!=choice.on||row['startsAt']!=choice.period.startsAt||
+            row['endsAt']!=choice.period.endsAt||row['classLabel']!=assigned.label||
+            row['subjectLabel']!=choice.period.subjectLabel||row['schoolToday']!=_schoolDatePath(schoolDay)) {
+          throw _forbidden;
+        }
+        return (zone:_lessonPlanZone(row,'timezone'),schoolDay:row['schoolToday'] as String,
+          closed:row['closed'] as bool,canDraft:row['canDraft'] as bool);
+      }
+      Future<AssignedLessonPlan?> plan()async{
+        final raw=await read(endpoint,allowMissing:true);
+        if(raw==null)return null;
+        final wire=_StaffCategoryWire(raw);
+        final row=wire._object(7,(key)=>switch(key){
+          'snapshotId'||'lessonOn'||'plannedTimezone'||'objective'=>wire._string(),
+          'revision'=>wire._revision(),'activities'=>wire._comparisonArray(8,wire._string),
+          'wrapUp'=>(value:wire._comparisonNullableString()),_=>throw _invalid,
+        });
+        wire._end();
+        _comparisonId(row['snapshotId']);
+        final activities=row['activities'] as List<String>,wrap=(row['wrapUp'] as ({String? value})).value;
+        if(row['lessonOn']!=choice.on||(row['revision'] as int)<1||activities.isEmpty) throw _invalid;
+        return AssignedLessonPlan._(_lessonPlanZone(row,'plannedTimezone'),_lessonLine(row['objective']),
+          List.unmodifiable(activities.map(_lessonLine)),wrap==null?null:_lessonLine(wrap));
+      }
+      await proveOwnPeriod();
+      final before=await context(),recorded=await plan(),after=await context();
+      if(before!=after) throw _forbidden;
+      await proveOwnPeriod();
+      await live();
+      return OwnDatedLessonObservation._(choice.on,after.zone,after.closed,recorded);
+    });
 }
