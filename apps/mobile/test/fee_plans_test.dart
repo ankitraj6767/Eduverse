@@ -11,6 +11,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable, TextField;
 
 import 'workspace_directory_test.dart'
     show DirectoryAdapter, allowedSchool, restrictedSchool, failure, schoolId;
@@ -222,6 +223,53 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('matching read-back were verified'), findsOneWidget);
     expect(adapter.writes, hasLength(1));
+  });
+
+  testWidgets('fee read opens explicit exact receipt cohort and returns to existing plans', (tester) async {
+    const summaryPath = '/api/v1/schools/$schoolId/fee-recorded-receipt-summary';
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      _memberships => (200, [_feeRead]),
+      _path => (200, [_plan(1)]),
+      summaryPath => (200, {
+        'schoolId':schoolId,'currency':'INR','currencyMinorDigits':2,
+        'from':'2028-01-01','to':'2028-01-31','schoolToday':'2028-02-01','timezone':'Asia/Kolkata',
+        'days':[{'receivedOn':'2028-01-03','grossCount':2,'grossMinor':'201',
+          'currentlyReversedCount':1,'currentlyReversedMinor':'101','currentlyActiveCount':1,'currentlyActiveMinor':'100'}],
+      }),
+      _ => (404,null),
+    });
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
+      r.headers.set('Cache-Control','no-store');h.next(r);
+    }));
+    await openPlans(tester,adapter);
+    Future<void> press(String label,{double step=120}) async {
+      final target=find.text(label);
+      await tester.scrollUntilVisible(target,step,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+      expect(target.hitTestable(),findsOneWidget);
+      await tester.tap(target.hitTestable());await tester.pumpAndSettle();
+    }
+    await press('Recorded offline receipt summary');
+    expect(adapter.requests.where((r)=>r.path==summaryPath),isEmpty);
+    expect(find.textContaining('Current correction status at this check'),findsOneWidget);
+    final values=['2028-01-01','2028-01-31','INR'];
+    for(var i=0;i<values.length;i++){
+      final input=find.byType(TextField).at(i);
+      await tester.scrollUntilVisible(input,120,scrollable:find.byType(Scrollable).first);
+      await tester.pump();await tester.enterText(input,values[i]);
+    }
+    await press('Check recorded receipt summary');
+    final exact=adapter.requests.where((r)=>r.path==summaryPath).single;
+    expect(exact.method,'GET');
+    expect(exact.queryParameters,{'from':'2028-01-01','to':'2028-01-31','currency':'INR'});
+    final active=find.text('Currently active: 1 · INR 1.00');
+    await tester.scrollUntilVisible(active,120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    expect(active,findsOneWidget);
+    await press('Return to fees',step:-140);
+    expect(find.text('Fee plans'),findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==summaryPath),hasLength(1));
+    expect(adapter.requests.every((r)=>r.method=='GET'),isTrue);
   });
 
   test('formats exact integer minor units with server-declared scales', () {

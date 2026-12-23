@@ -20,6 +20,17 @@ class _StaffAdmissionPipelinesViewState
   StaffAdmissionPipelineLink? _selection;
   bool _showFormPublication = false;
   bool _showIntake = false;
+  String? _summaryLabel;
+
+  @override
+  void didUpdateWidget(covariant _StaffAdmissionPipelinesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_summaryLabel != null && (!identical(oldWidget.school,widget.school) ||
+        !identical(oldWidget.runtime,widget.runtime) || !widget.school.canReadAdmissions)) {
+      _summaryLabel = null;
+      _selection = null;
+    }
+  }
 
   Widget _forms(SchoolMembership school, WorkspaceRuntime runtime) {
     return Column(
@@ -89,6 +100,12 @@ class _StaffAdmissionPipelinesViewState
         runtime.session.phase == SessionPhase.signedIn &&
         !runtime.session.protectedReadsSuspended;
     if (_showFormPublication && canInspectForms) return _forms(school, runtime);
+    if (_summaryLabel case final label?) {
+      if (selection != null && school.canReadAdmissions) {
+        return _RecordedAdmissionStageSummaryView(school:school,runtime:runtime,pipeline:selection,
+          label:label,onBack:()=>setState(()=>_summaryLabel=null));
+      }
+    }
     if (_showIntake && selection != null && school.canReviewStaffAdmissionIntake) {
       return _StaffIntakePane(school: school, runtime: runtime, selection: selection,
           close: () => setState(() => _showIntake = false));
@@ -133,7 +150,7 @@ class _StaffAdmissionPipelinesViewState
               child: ListTile(
                 title: Text(row.label),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() => _selection = row.link),
+                onTap: () => setState(() { _selection = row.link; _summaryLabel = null; }),
               ),
             );
           },
@@ -146,7 +163,7 @@ class _StaffAdmissionPipelinesViewState
         Padding(
           padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 0),
           child: TextButton(
-            onPressed: () => setState(() { _selection = null; _showIntake = false; }),
+            onPressed: () => setState(() { _selection = null; _showIntake = false; _summaryLabel = null; }),
             child: const Text('Back to admissions pipelines'),
           ),
         ),
@@ -176,11 +193,16 @@ class _StaffAdmissionPipelinesViewState
                   );
                 }
                 if (index == 2) {
-                  return const _Heading(
-                    'Stages',
-                    'Configured order and next stages. This does not show '
-                        'applicant activity or let you move a case.',
-                  );
+                  return Column(crossAxisAlignment:CrossAxisAlignment.start,spacing:8,children:[
+                    const _Heading(
+                      'Stages',
+                      'Configured order and next stages. This does not show '
+                          'applicant activity or let you move a case.',
+                    ),
+                    if(school.canReadAdmissions)
+                      OutlinedButton(onPressed:()=>setState(()=>_summaryLabel=pipeline.label),
+                        child:const Text('Recorded admission stage summary')),
+                  ]);
                 }
                 if (index == pipeline.stages.length + 3) {
                   return OutlinedButton(onPressed: () => setState(() => _showIntake = true),

@@ -89,10 +89,28 @@ class _AdmissionDetailView extends StatefulWidget {
 
 class _AdmissionDetailViewState extends State<_AdmissionDetailView> {
   AdmissionCase? _moving;
+  AdmissionCase? _enrolling;
+
+  @override
+  void didUpdateWidget(covariant _AdmissionDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school, widget.school) ||
+        !identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.selection, widget.selection)) {
+      _enrolling = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final school = widget.school, selection = widget.selection, runtime = widget.runtime;
+    final enrolling = _enrolling;
+    if (enrolling != null) {
+      return _ReviewedAdmissionEnrollmentPane(
+        key: ObjectKey(enrolling), school: school, runtime: runtime,
+        selected: enrolling, close: () => setState(() => _enrolling = null),
+      );
+    }
     final moving = _moving;
     if (moving != null) {
       return _AdmissionMovePane(key: ObjectKey(moving), school: school, runtime: runtime,
@@ -134,6 +152,11 @@ class _AdmissionDetailViewState extends State<_AdmissionDetailView> {
                       if (runtime.directory.canPrepareAdmissionMove(school, detail))
                         OutlinedButton(onPressed: () => setState(() => _moving = detail),
                             child: const Text('Review configured admission stage move')),
+                      if (runtime.directory.canOpenReviewedAdmissionEnrollment(school, detail))
+                        OutlinedButton(
+                          onPressed: () => setState(() => _enrolling = detail),
+                          child: const Text('Review exact new enrollment'),
+                        ),
                       if (school.canReadAdmissionDocumentStatus)
                         _AdmissionDocumentStatusCheck(
                           key: ObjectKey(detail.link),

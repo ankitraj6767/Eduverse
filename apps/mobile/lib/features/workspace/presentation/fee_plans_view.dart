@@ -1,16 +1,56 @@
 part of 'workspace_screen.dart';
 
+class _FeePlansWithReceiptSummary extends StatefulWidget {
+  const _FeePlansWithReceiptSummary({
+    required super.key, required this.school, required this.runtime, required this.select,
+  });
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final ValueChanged<FeePlanLink> select;
+  @override
+  State<_FeePlansWithReceiptSummary> createState() => _FeePlansWithReceiptSummaryState();
+}
+
+class _FeePlansWithReceiptSummaryState extends State<_FeePlansWithReceiptSummary> {
+  bool _showSummary = false;
+
+  @override
+  void didUpdateWidget(covariant _FeePlansWithReceiptSummary oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.school,widget.school) ||
+        !identical(oldWidget.runtime,widget.runtime) || !widget.school.permissions.contains('fees.read')) {
+      _showSummary = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final school = widget.school, runtime = widget.runtime;
+    if (_showSummary && school.permissions.contains('fees.read')) {
+      return _RecordedFeeReceiptSummaryView(school:school,runtime:runtime,
+        onBack:()=>setState(()=>_showSummary=false));
+    }
+    return _FeePlansView(
+      key:ValueKey(('fee-plans',school.id)),
+      school:school,runtime:runtime,select:widget.select,
+      openSummary:school.permissions.contains('fees.read')
+        ?()=>setState(()=>_showSummary=true):null);
+  }
+}
+
 class _FeePlansView extends StatelessWidget {
   const _FeePlansView({
     required this.school,
     required this.runtime,
     required this.select,
+    required this.openSummary,
     super.key,
   });
 
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final ValueChanged<FeePlanLink> select;
+  final VoidCallback? openSummary;
 
   @override
   Widget build(BuildContext context) =>
@@ -23,7 +63,14 @@ class _FeePlansView extends StatelessWidget {
           count: data.plans.length + 3,
           item: (_, index) {
             if (index == 0) {
-              return _Heading('Fee plans', '${school.displayName} · Read only');
+              if (openSummary == null) {
+                return _Heading('Fee plans', '${school.displayName} · Read only');
+              }
+              return Column(crossAxisAlignment:CrossAxisAlignment.start,spacing:8,children:[
+                _Heading('Fee plans', '${school.displayName} · Read only'),
+                if(openSummary!=null)
+                  OutlinedButton(onPressed:openSummary,child:const Text('Recorded offline receipt summary')),
+              ]);
             }
             if (index == 1) {
               return _WorkspacePageStart(

@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, Scrollable, TextField;
+    show AppLifecycleState, ListTile, Scrollable, TextField;
 
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
@@ -347,6 +347,52 @@ void main() {
     expect(find.textContaining('original admission case creation receipt was verified'), findsOneWidget);
     expect(find.text('Applicant name: Synthetic Applicant'), findsNothing);
     expect(wire.confirms, hasLength(1));
+  });
+
+  testWidgets('current stage counts require explicit selected existing pipeline read', (tester) async {
+    const summaryPath='$_detailA/recorded-stage-summary';
+    final member={...activeMember,'permissions':['admissions.read']};
+    final adapter=DirectoryAdapter((r)=>switch(r.path){
+      membershipPath=>(200,[member]),
+      _listA=>(200,[_summary()]),
+      _detailA=>(200,_detail()),
+      summaryPath=>(200,{'schoolId':schoolId,'pipelineId':_idA,'recordedCaseCount':3,
+        'stages':[
+          {'stageKey':'received','stageLabel':'Received','outcome':'OPEN','recordedCaseCount':2},
+          {'stageKey':'review','stageLabel':'Staff review','outcome':'OPEN','recordedCaseCount':0},
+          {'stageKey':'admitted','stageLabel':'Offer','outcome':'ADMITTED','recordedCaseCount':1},
+        ]}),
+      _=>(404,null),
+    });
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(r,h){
+      r.headers.set('Cache-Control','no-store');h.next(r);
+    }));
+    await mount(tester,adapter);
+    await open(tester,'Oak Grove');
+    await tester.tap(find.text('Primary entry').hitTestable());await tester.pumpAndSettle();
+    Future<void> press(String label,{double step=120}) async {
+      final target=find.text(label);
+      await tester.scrollUntilVisible(target,step,scrollable:find.byType(Scrollable).first);
+      await tester.pump();
+      expect(target.hitTestable(),findsOneWidget);
+      await tester.tap(target.hitTestable());await tester.pumpAndSettle();
+    }
+    await press('Recorded admission stage summary');
+    expect(adapter.requests.where((r)=>r.path==summaryPath),isEmpty);
+    await press('Check current recorded stage counts');
+    final exact=adapter.requests.where((r)=>r.path==summaryPath).single;
+    expect(exact.method,'GET');expect(exact.queryParameters,isEmpty);
+    expect(find.text('Total recorded cases: 3'),findsOneWidget);
+    final known=find.text('Staff review');
+    await tester.scrollUntilVisible(known,120,scrollable:find.byType(Scrollable).first);
+    await tester.pump();
+    final row=find.ancestor(of:known,matching:find.byType(ListTile));
+    expect(find.descendant(of:row,matching:find.text('0')),findsOneWidget);
+    await press('Return to selected pipeline',step:-140);
+    expect(find.text('Primary entry'),findsOneWidget);
+    expect(adapter.requests.where((r)=>r.path==summaryPath),hasLength(1));
+    expect(adapter.requests.where((r)=>r.path.contains('/admission-cases')),isEmpty);
+    expect(adapter.requests.every((r)=>r.method=='GET'),isTrue);
   });
 
   test('form publication binds exact current configure grant', () async {

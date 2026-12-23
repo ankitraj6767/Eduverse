@@ -36,7 +36,9 @@ part 'reviewed_subject_catalogue_view.dart';
 part 'reviewed_class_catalogue_view.dart';
 part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
+part 'reviewed_admission_enrollment_view.dart';
 part 'staff_admission_pipelines_view.dart';
+part 'recorded_admission_stage_summary_view.dart';
 part 'assigned_classes_view.dart';
 part 'staff_assigned_learning_view.dart';
 part 'attendance_correction_review_view.dart';
@@ -71,6 +73,7 @@ part 'staff_event_capacity_view.dart';
 part 'facility_maintenance_view.dart';
 part 'staff_facility_triage_view.dart';
 part 'fee_plans_view.dart';
+part 'recorded_fee_receipt_summary_view.dart';
 part 'issued_invoice_reference_view.dart';
 part 'admission_invoice_ownership_view.dart';
 part 'guardian_conference_view.dart';
@@ -2183,8 +2186,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   Widget _feesPage(SchoolMembership school) {
     final selected = _feePlan;
     if (selected == null) {
-      return _FeePlansView(
-        key: ValueKey(('fee-plans', school.id)),
+      return _FeePlansWithReceiptSummary(
+        key: ValueKey(('fee-plans', school, widget.runtime)),
         school: school,
         runtime: widget.runtime,
         select: (item) => setState(() => _feePlan = item),
