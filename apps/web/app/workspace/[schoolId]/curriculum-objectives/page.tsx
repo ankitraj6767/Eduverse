@@ -13,7 +13,7 @@ export const metadata:Metadata={title:'Curriculum objectives',robots:{index:fals
 export const dynamic='force-dynamic';
 export default async function CurriculumObjectiveLanding({params,searchParams}:{
   params:Promise<{schoolId:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>}){
-  const {school,token}=await schoolObjectiveAccess((await params).schoolId);
+  const {school,token,grants}=await schoolObjectiveAccess((await params).schoolId);
   const raw=await searchParams,selectedYear=objectiveId.optional().safeParse(raw.yearId);
   if(!selectedYear.success)notFound();
   const years=await academicView(academicYears(token,school.id));
@@ -34,6 +34,7 @@ export default async function CurriculumObjectiveLanding({params,searchParams}:{
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Curriculum objectives">
     <p className="lead">Choose an exact academic year, configured term, class and catalog subject. These are private learning goals,
       not teaching allocations, a timetable, or learner progress records.</p>
+    {grants.canRead&&<p><a className="button secondary" href={base+'/selected-publication-summary'}>Check selected curriculum publication counts</a></p>}
     <section className="panel" aria-labelledby="objective-year">
       <h2 id="objective-year">Choose an academic year</h2>
       {years.length?<form action={base} method="get" className={styles.form}>
