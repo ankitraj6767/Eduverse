@@ -62,9 +62,10 @@ paths:
     get:
       operationId: readPrivateSchoolHomepageWorkspace
       summary: Read bounded current draft/published projections and exact review flags
-      description: Either draft or publisher grant. At revision zero no snapshots exist. canPublish checks distinct current
-        author, public branding, a nonempty latest draft and not already-public. canWithdraw checks authorized current
-        published pointer.
+      description: Either current effective draft or publisher grant, with active school and enabled website module.
+        Exact current grants and branding are rechecked together after the private pointer read, including an absent pointer.
+        At revision zero no snapshots exist. canPublish checks distinct current author, public branding, a nonempty latest draft
+        and not already-public. canWithdraw checks authorized current published pointer.
       responses:
         '200':
           description: Exact no-store result or minimal receipt.

@@ -25,6 +25,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -80,6 +81,7 @@ record HomepageReceipt(long revision,UUID snapshotId) {}
 record HomepagePointer(long revision,UUID draftId,UUID publishedId) {}
 record HomepageWorkspaceRow(long revision,UUID draftId,UUID publishedId,String authorSubject,String draftBlocks,String publicBlocks) {}
 record HomepageReady(String authorSubject,int blockCount) {}
+record HomepageReadBasis(boolean draft,boolean publish,boolean publicBrand) {}
 
 @JsonDeserialize(using=HomepageInput.Decoder.class)
 record HomepageInput(JsonNode root) {
@@ -211,30 +213,50 @@ class SchoolHomepageService {
             """).param("school",school).param("slug",slug).query(String.class).optional().orElseThrow(SchoolHomepageService::notFound);
         return new PublicHomepageSnapshot(slug,decode(stored));
     }
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     HomepageCapability capability(String actor,UUID school){
         scope(school);
-        if(!schools.hasPermission(actor,school,DRAFT)&&!schools.hasPermission(actor,school,PUBLISH))throw forbidden();
+        readBasis(actor,school);
         return new HomepageCapability(true);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HomepageWorkspace workspace(String actor,UUID school){
         scope(school);
-        boolean draft=schools.hasPermission(actor,school,DRAFT),publish=schools.hasPermission(actor,school,PUBLISH);
-        if(!draft&&!publish)throw forbidden();
-        boolean publicBrand=brand(school,false);
+        readBasis(actor,school);
         var state=db.sql("""
             select p.revision,p.draft_id,p.published_id,d.author_subject,d.blocks::text draft_blocks,c.blocks::text public_blocks
             from school_homepage_pointer p join school_homepage_snapshot d on d.school_id=p.school_id and d.id=p.draft_id
             left join school_homepage_snapshot c on c.school_id=p.school_id and c.id=p.published_id
             where p.school_id=:school
             """).param("school",school).query(HomepageWorkspaceRow.class).optional().orElse(null);
-        if(state==null)return new HomepageWorkspace(0,null,null,draft,false,false);
+        // The pointer/snapshot relation read may wait. Reobserve exact effective grants
+        // together with active school and branding before returning any private fields.
+        var basis=readBasis(actor,school);
+        if(state==null)return new HomepageWorkspace(0,null,null,basis.draft(),false,false);
         var working=new HomepageSnapshot(state.draftId(),decode(state.draftBlocks()));
         var published=state.publishedId()==null?null:new HomepageSnapshot(state.publishedId(),decode(state.publicBlocks()));
-        return new HomepageWorkspace(state.revision(),working,published,draft,
-            publish&&publicBrand&&!working.blocks().isEmpty()&&!actor.equals(state.authorSubject())&&!state.draftId().equals(state.publishedId()),
-            publish&&published!=null);
+        return new HomepageWorkspace(state.revision(),working,published,basis.draft(),
+            basis.publish()&&basis.publicBrand()&&!working.blocks().isEmpty()&&!actor.equals(state.authorSubject())&&!state.draftId().equals(state.publishedId()),
+            basis.publish()&&published!=null);
+    }
+    private HomepageReadBasis readBasis(String actor,UUID school){
+        var basis=db.sql("""
+            select s.public_enabled public_brand,
+                coalesce(bool_or(rp.permission='website.homepage.draft'),false) draft,
+                coalesce(bool_or(rp.permission='website.homepage.publish'),false) publish
+            from school s
+            join school_membership m on m.school_id=s.id and m.subject=:actor and m.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                and rp.permission in ('website.homepage.draft','website.homepage.publish')
+            join school_module_catalog module on module.module_key='website'
+            left join school_module_setting setting on setting.school_id=s.id and setting.module_key=module.module_key
+            where s.id=:school and s.active and coalesce(setting.enabled,module.default_enabled)
+            group by s.public_enabled
+            """).param("school",school).param("actor",actor).query(HomepageReadBasis.class)
+            .optional().orElseThrow(SchoolHomepageService::forbidden);
+        if(!basis.draft()&&!basis.publish())throw forbidden();
+        return basis;
     }
     @Transactional
     HomepageReceipt save(String actor,UUID school,List<HomepageBlock> blocks,long expected){
