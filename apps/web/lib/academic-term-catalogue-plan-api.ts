@@ -1,8 +1,9 @@
 import 'server-only';
 import {ApiError,memberships,response} from './api';
 import {decodeJwt} from 'jose';
-import {canCopyTermCatalogue,catalogueCopyPath,catalogueCopyReview,catalogueCopyReceipt,provesNativeCatalogueReview,provesNativeCatalogueReceipt,catalogueNativeOperation,termOptions,matchesOptions,termPlan,planFromReview,matchesExplicitReview,
+import {canCopyTermCatalogue,catalogueCopyPath,catalogueCopyReview,catalogueCopyReceipt,provesNativeCatalogueReview,provesNativeCatalogueReceipt,catalogueNativeOperation,termOptions,matchesOptions,matchesTermOptionsComparison,catalogueCopyScope,termPlan,planFromReview,matchesExplicitReview,
   recoveryFor,type CatalogueCopyScope,type CatalogueCopyRecovery,type CatalogueCopyReview,type TermPlan,type TermOptions} from './academic-term-catalogue-plan-contracts';
+import type {ConfigurationComparison} from './academic-configuration-comparison-contracts';
 
 
 function catalogueActor(token:string){
@@ -87,3 +88,26 @@ export async function readCatalogueCopyReceipt(token:string,scope:CatalogueCopyS
   return receipt.data;
 }
 
+
+// Only GET the authoritative native options. A status from an authorized
+// conflict/bounded request can offer receipt recovery, never a new plan.
+export async function termPlanNavigation(token:string,rawScope:CatalogueCopyScope,comparison:ConfigurationComparison,
+  currentToken:()=>Promise<string|null|undefined>):Promise<'plan'|'receipt'|null>{
+  if(!termPlanEnabled())return null;
+  const scope=catalogueCopyScope.safeParse(rawScope);
+  if(!scope.success||comparison.schoolId!==scope.data.school||comparison.source.id!==scope.data.sourceYearId||comparison.target.id!==scope.data.targetYearId)return null;
+  const authorized=async()=>await currentToken()===token&&await currentCatalogueCopyAuthority(token,scope.data.school)&&await currentToken()===token;
+  try{
+    if(!await authorized())return null;
+    let mode:'plan'|'receipt';
+    try{
+      const options=await readTermOptions(token,scope.data);
+      if(!matchesTermOptionsComparison(options,comparison))return null;
+      mode='plan';
+    }catch(cause){
+      if(!(cause instanceof ApiError&&[409,422].includes(cause.status)))return null;
+      mode='receipt';
+    }
+    return await authorized()?mode:null;
+  }catch{return null;}
+}

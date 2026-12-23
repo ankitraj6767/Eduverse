@@ -14,6 +14,7 @@ import {readCatalogueCopyReview} from '../../../../lib/academic-class-catalogue-
 import {sealCatalogueCopy} from '../../../../lib/academic-class-catalogue-copy-ticket';
 import {ConfirmClassCatalogue,KnownClassCatalogueReceipt} from './class-copy-form';
 import {subjectCopyNavigation} from '../../../../lib/academic-subject-catalogue-copy-api';
+import {termPlanEnabled,termPlanNavigation} from '../../../../lib/academic-term-catalogue-plan-api';
 
 export const metadata:Metadata={title:'Academic year configuration comparison',robots:{index:false,follow:false},referrer:'same-origin'};
 export const dynamic='force-dynamic';
@@ -108,6 +109,11 @@ export default async function AcademicConfigurationComparisonPage({params,search
   if(copyScope?.success&&result?.kind==='ready'&&canCopyClassCatalogue(school.permissions)){
     subjectMode=await subjectCopyNavigation(token,copyScope.data,result.value);
   }
+  let termMode:'plan'|'receipt'|null=null;
+  if(termPlanEnabled()&&copyScope?.success&&result?.kind==='ready'&&canCopyClassCatalogue(school.permissions)){
+    termMode=await termPlanNavigation(token,copyScope.data,result.value,sessionToken);
+    if(await sessionToken()!==token)notFound();
+  }
   // Do not return a fetched comparison or copy proof after losing grants
   // while requests were running. The exact same bearer must remain current.
   const current=await exactSchool(token,schoolId.data);
@@ -119,6 +125,7 @@ export default async function AcademicConfigurationComparisonPage({params,search
     }
   }
   if(subjectMode&&(!canCopyClassCatalogue(current.permissions)||await sessionToken()!==token))subjectMode=null;
+  if(termMode&&(!canCopyClassCatalogue(current.permissions)||await sessionToken()!==token))termMode=null;
   const source=options?.find(year=>year.id===choice.data?.sourceYearId);
   const target=options?.find(year=>year.id===choice.data?.targetYearId);
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Academic planning" title="Academic year configuration comparison">
@@ -152,6 +159,12 @@ export default async function AcademicConfigurationComparisonPage({params,search
       <p><a href={base+'/subject-copy?'+new URLSearchParams(choice.data)}>{subjectMode==='review'?
         'Review exact subject catalogue generation':'Check exact historical subject catalogue receipt'}</a></p>
       <p>Separate exact native review and current authority are required on that page. No dates, terms or assignments are copied.</p>
+    </section>}
+    {termMode&&choice.success&&<section className="panel" aria-label="Reviewed academic term plan">
+      <h2>Reviewed academic term plan</h2>
+      <p><a href={base+'/term-plan?'+new URLSearchParams(choice.data)}>{termMode==='plan'?
+        'Review explicit next-year term dates':'Check exact historical term plan receipt'}</a></p>
+      <p>Separate exact native review and current authority are required on that page. No target dates are inferred and nothing is copied here.</p>
     </section>}
     {copyEnvelope&&copyTicket&&<ConfirmClassCatalogue key={copyEnvelope.review.operationId} scope={copyEnvelope.scope}
       review={copyEnvelope.review} ticket={copyTicket}/>}

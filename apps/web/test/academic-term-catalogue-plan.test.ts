@@ -11,9 +11,10 @@ import {createElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {canCopyTermCatalogue,catalogueCopyScope,catalogueCopyReview,catalogueCopyReceipt,catalogueCopyEnvelope,
-  termOptions,termPlan,planFromReview,matchesExplicitReview,validatesExplicitPlan,recoveryFor,catalogueNativeFingerprint,catalogueNativeOperation,catalogueNativeDestination,
+  termOptions,termPlan,planFromReview,matchesExplicitReview,matchesTermOptionsComparison,validatesExplicitPlan,recoveryFor,catalogueNativeFingerprint,catalogueNativeOperation,catalogueNativeDestination,
   provesNativeCatalogueReview,provesNativeCatalogueReceipt}
   from '../lib/academic-term-catalogue-plan-contracts.ts';
+import {configurationComparison} from '../lib/academic-configuration-comparison-contracts.ts';
 
 const id=(n:number)=>'ac134000-0000-4000-8000-'+String(n).padStart(12,'0');
 const school=id(1),peer=id(2),sourceYearId=id(3),targetYearId=id(4),choice={sourceYearId,targetYearId};
@@ -24,6 +25,8 @@ const rows=[{sourceTermId:id(5),label:'Term A',sourceStartsOn:'2030-02-01',sourc
   {sourceTermId:id(6),label:'Term B',sourceStartsOn:'2030-07-01',sourceEndsOn:'2030-09-01',startsOn:'2031-04-01',endsOn:'2031-08-31'}];
 const options=termOptions.parse({schoolId:school,source,target,reviewedSchoolDay:'2030-10-01',reviewedTimezone:'UTC',
   terms:rows.map(r=>({id:r.sourceTermId,label:r.label,startsOn:r.sourceStartsOn,endsOn:r.sourceEndsOn}))});
+const comparison=configurationComparison.parse({schoolId:school,source,target,classes:[],subjects:[],
+  terms:rows.map(r=>({label:r.label,sourceStartsOn:r.sourceStartsOn,sourceEndsOn:r.sourceEndsOn,targetStartsOn:null,targetEndsOn:null,status:'SOURCE_ONLY'}))});
 const review=catalogueCopyReview.parse({schoolId:school,source,target,reviewedSchoolDay:'2030-10-01',reviewedTimezone:'UTC',
   expectedFingerprint:'447ccb236d197e192b5d288a4d8eede58bb28c9123fc985a0db40db52f0c8bab',operationId:'a43a6eb3-6c89-85b9-85ed-3e0ea743deb8',terms:rows});
 const proof=recoveryFor(review),envelope=catalogueCopyEnvelope.parse({scope,review}),plan=planFromReview(review);
@@ -33,7 +36,7 @@ const grants=['academics.read','academics.manage','academic_rollover.preview'];
 const noStore={'Cache-Control':'no-store'};
 const base='/api/v1/schools/'+school+'/academic-years',copy=base+'/'+sourceYearId+'/term-catalogue-plan/'+targetYearId,
   receiptPath=copy+'/receipts/'+proof.operationId+'?'+new URLSearchParams({reviewedSchoolDay:proof.reviewedSchoolDay,reviewedTimezone:proof.reviewedTimezone,expectedFingerprint:proof.expectedFingerprint}),
-  optionsPath=copy+'/options';
+  optionsPath=copy+'/options',comparisonPath=base+'/'+sourceYearId+'/configuration-comparison?targetYearId='+targetYearId;
 const route='app/workspace/[schoolId]/academic-configuration-comparison/term-plan/';
 const web=fileURLToPath(new URL('../',import.meta.url)),external=createRequire(import.meta.url);
 // Mock HTTP fixture; token is only decoded locally to bind the exact native actor. Real signed auth is a separate acceptance gate.
@@ -56,6 +59,7 @@ function fixture(opts:Options={}){
         permissions:opts.memberGrants?.(membershipCalls)??opts.permissions??grants}]);
     }
     if(path===base)return Response.json([source,target],{headers:noStore});
+    if(path===comparisonPath){assert.equal(method,'GET');return opts.comparison?.()??Response.json(comparison,{headers:noStore});}
     if(path===optionsPath){assert.equal(method,'GET');return opts.options?.()??Response.json(options,{headers:noStore});}
     if(path===copy+'/review'){assert.equal(method,'POST');assert.deepEqual(JSON.parse(String(init?.body)),plan);return opts.copyReview?.()??Response.json(review,{headers:noStore});}
     if(path===copy+'/confirm'){
@@ -86,8 +90,8 @@ function fixture(opts:Options={}){
     },mod,mod.exports,fetcher,{env:{EDUVERSE_API_ORIGIN:'http://127.0.0.1:8080',EDUVERSE_REVIEWED_TERM_CATALOGUE_PLAN_ENABLED:opts.enabled===false?'false':'true'}});
     return mod.exports;
   }
-  async function render(){
-    const page=load(resolve(web,route+'page.tsx')).default as (p:{params:Promise<{schoolId:string}>;searchParams:Promise<typeof choice>})=>Promise<ReactNode>;
+  async function render(parent=false){
+    const page=load(resolve(web,parent?'app/workspace/[schoolId]/academic-configuration-comparison/page.tsx':route+'page.tsx')).default as (p:{params:Promise<{schoolId:string}>;searchParams:Promise<typeof choice>})=>Promise<ReactNode>;
     return renderToStaticMarkup(await page({params:Promise.resolve({schoolId:school}),searchParams:Promise.resolve(choice)}));
   }
   const api=()=>load(resolve(web,'lib/academic-term-catalogue-plan-api.ts')) as typeof import('../lib/academic-term-catalogue-plan-api');
@@ -177,4 +181,37 @@ test('stale native options/permission loss or forged receipt cannot claim saved 
   const wrong=fixture({receipt:()=>Response.json({...receipt,recordedTerms:[{...receipt.recordedTerms[0],generatedTermId:id(99)},receipt.recordedTerms[1]]},{headers:noStore})});
   assert.deepEqual(await wrong.actions().confirmTermCatalogue(scope,await wrong.makeTicket(),form),{kind:'uncertain'});
   assert.equal(wrong.count('POST',copy+'/confirm'),1);
+});
+
+test('complete exact source term tuples and year windows are required for planning navigation',()=>{
+  assert.equal(matchesTermOptionsComparison(options,comparison),true);
+  for(const mismatch of [
+    {...comparison,schoolId:peer},
+    {...comparison,target:{...target,label:'Different target'}},
+    {...comparison,terms:comparison.terms.slice(0,1)},
+    {...comparison,terms:[{...comparison.terms[0],sourceStartsOn:'2030-01-02'},comparison.terms[1]]},
+    {...comparison,terms:[{...comparison.terms[0],status:'MATCHED' as const,targetStartsOn:rows[0].sourceStartsOn,targetEndsOn:rows[0].sourceEndsOn},comparison.terms[1]]},
+  ])assert.equal(matchesTermOptionsComparison(options,mismatch),false);
+});
+test('comparison navigation is default-off, exact options GET only, and respects current same token and grants',async()=>{
+  const off=fixture({enabled:false});assert.doesNotMatch(await off.render(true),/Reviewed academic term plan/);assert.equal(off.count('GET',optionsPath),0);
+  const ready=fixture();const html=await ready.render(true);
+  assert.match(html,/Review explicit next-year term dates/);assert.match(html,/term-plan\?sourceYearId=/);
+  assert.equal(ready.count('GET',optionsPath),1);assert.equal(ready.count('POST'),0);
+  const denied=fixture({permissions:grants.slice(0,2)});assert.doesNotMatch(await denied.render(true),/Reviewed academic term plan/);assert.equal(denied.count('GET',optionsPath),0);
+  for(const status of [409,422]){
+    const conflict=fixture({options:()=>Response.json({}, {status})});
+    assert.match(await conflict.render(true),/Check exact historical term plan receipt/);assert.equal(conflict.count('POST'),0);
+  }
+  for(const status of [401,403,404,500]){
+    const missing=fixture({options:()=>Response.json({}, {status})});
+    assert.doesNotMatch(await missing.render(true),/Reviewed academic term plan/);assert.equal(missing.count('POST'),0);
+  }
+  const stale=fixture({options:()=>Response.json({...options,terms:options.terms.slice(0,1)},{headers:noStore})});
+  assert.doesNotMatch(await stale.render(true),/Reviewed academic term plan/);
+  const lost=fixture({memberGrants:call=>call<3?grants:grants.slice(0,2)});
+  assert.doesNotMatch(await lost.render(true),/Reviewed academic term plan/);assert.equal(lost.count('POST'),0);
+  let current=token;
+  const swapped=fixture({actor:()=>current,options:()=>{current='another session';return Response.json(options,{headers:noStore});}});
+  await assert.rejects(()=>swapped.render(true),/not found/);assert.equal(swapped.count('POST'),0);
 });

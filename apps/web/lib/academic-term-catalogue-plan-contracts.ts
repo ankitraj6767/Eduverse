@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import {calendarDay} from './calendar-event-contracts.ts';
+import type {ConfigurationComparison} from './academic-configuration-comparison-contracts.ts';
 
 const id=z.uuid().refine(value=>value===value.toLowerCase()&&value!=='00000000-0000-0000-0000-000000000000');
 const label=(max:number)=>z.string().min(1).max(max).refine(s=>s.trim()===s&&s.trim().length>0&&!/[\p{Cc}\p{Cs}]/u.test(s));
@@ -49,6 +50,16 @@ export function planFromReview(review:CatalogueCopyReview):TermPlan{
 }
 export function matchesOptions(scope:CatalogueCopyScope,options:TermOptions){
   return scope.school===options.schoolId&&scope.sourceYearId===options.source.id&&scope.targetYearId===options.target.id;
+}
+// A summary has no term IDs. Match the complete source tuple set and both
+// exact year windows; only the native options provide IDs for later review.
+export function matchesTermOptionsComparison(options:TermOptions,comparison:ConfigurationComparison){
+  const sameYear=(a:TermOptions['source'],b:ConfigurationComparison['source'])=>
+    a.id===b.id&&a.label===b.label&&a.startsOn===b.startsOn&&a.endsOn===b.endsOn;
+  return options.schoolId===comparison.schoolId&&sameYear(options.source,comparison.source)&&sameYear(options.target,comparison.target)&&
+    options.terms.length===comparison.terms.length&&comparison.terms.every(row=>row.status==='SOURCE_ONLY'&&
+      row.targetStartsOn==null&&row.targetEndsOn==null&&options.terms.some(term=>term.label===row.label&&
+        term.startsOn===row.sourceStartsOn&&term.endsOn===row.sourceEndsOn));
 }
 export function validatesExplicitPlan(options:TermOptions,plan:TermPlan){
   return options.terms.length===plan.terms.length&&plan.terms.every(t=>options.terms.some(o=>o.id===t.sourceTermId)&&

@@ -1,8 +1,11 @@
 'use client';
-import {useActionState,useRef} from 'react';
+import {useActionState,useRef,useSyncExternalStore} from 'react';
 import {confirmTermCatalogue,checkTermCatalogueTicket,checkKnownTermCatalogue,reviewTermPlan,type TermPlanReviewResult} from './actions';
 import type {CatalogueCopyResult,CatalogueCopyReview,CatalogueCopyScope,TermOptions} from '../../../../../lib/academic-term-catalogue-plan-contracts';
 
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 function Outcome({result}:{result:CatalogueCopyResult}){
   if(result.kind==='idle')return null;
   if(result.kind==='recorded')return <section aria-label="Verified recorded term plan copy">
@@ -17,6 +20,7 @@ function Outcome({result}:{result:CatalogueCopyResult}){
   return <p role="status">{message}</p>;
 }
 export function ConfirmTermCatalogue({scope,review,ticket}:{scope:CatalogueCopyScope;review:CatalogueCopyReview;ticket:string}){
+  const hydrated=useSyncExternalStore(subscribe,clientReady,serverReady);
   const attempted=useRef(false);
   const [result,submit,busy]=useActionState<CatalogueCopyResult,FormData>(async(_prior,data)=>{
     if(attempted.current)return {kind:'uncertain'};
@@ -42,31 +46,32 @@ export function ConfirmTermCatalogue({scope,review,ticket}:{scope:CatalogueCopyS
       <p>Keep these exact references for a read-only receipt check if the connection is interrupted.</p>
     </details>
     {!terminal&&<form action={submit} aria-label="Confirm exact term plan generation">
-      <fieldset disabled={busy}>
+      <fieldset disabled={!hydrated||busy}>
         <label><input name="confirmed" value="yes" type="checkbox" required/> Confirm generating these exact terms in the selected empty target year</label>
-        <p><button type="submit" className="button primary">{busy?'Checking and generating…':'Generate reviewed term plan'}</button></p>
+        <p><button type="submit" className="button primary" disabled={!hydrated||busy}>{busy?'Checking and generating…':'Generate reviewed term plan'}</button></p>
       </fieldset>
     </form>}
     {!busy&&<Outcome result={result}/>}
     {terminal&&result.kind!=='recorded'&&!busy&&<form action={check} aria-label="Check historical term plan receipt">
       <p>No copy request will be resent. Only the exact recorded receipt will be checked.</p>
-      <button type="submit" className="button secondary" disabled={checking}>{checking?'Checking…':'Check recorded receipt (read-only)'}</button>
+      <button type="submit" className="button secondary" disabled={!hydrated||checking}>{checking?'Checking…':'Check recorded receipt (read-only)'}</button>
     </form>}
     {!checking&&<Outcome result={observed}/>}
   </section>;
 }
 export function KnownTermCatalogueReceipt({scope}:{scope:CatalogueCopyScope}){
+  const hydrated=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [result,check,busy]=useActionState<CatalogueCopyResult,FormData>((_prior,data)=>checkKnownTermCatalogue(scope,data),{kind:'idle'});
   return <section className="panel" aria-labelledby="known-catalogue-receipt">
     <h2 id="known-catalogue-receipt">Check an exact earlier term plan receipt</h2>
     <p>For a previously reviewed operation in these exact two years, check its recorded outcome without sending or repeating a copy request.</p>
     <form action={check} aria-label="Check known exact term plan receipt">
-      <fieldset disabled={busy}>
+      <fieldset disabled={!hydrated||busy}>
         <label>Operation ID<input name="operationId" autoComplete="off" maxLength={36} required/></label>
         <label>Reviewed school day<input name="reviewedSchoolDay" type="date" required/></label>
         <label>Reviewed school timezone<input name="reviewedTimezone" maxLength={100} required autoComplete="off"/></label>
         <label>Review fingerprint<input name="expectedFingerprint" autoComplete="off" maxLength={64} required/></label>
-        <p><button type="submit" className="button secondary">{busy?'Checking…':'Check exact receipt (read-only)'}</button></p>
+        <p><button type="submit" className="button secondary" disabled={!hydrated||busy}>{busy?'Checking…':'Check exact receipt (read-only)'}</button></p>
       </fieldset>
     </form>
     {!busy&&<Outcome result={result}/>}
@@ -74,6 +79,7 @@ export function KnownTermCatalogueReceipt({scope}:{scope:CatalogueCopyScope}){
 }
 
 export function EnterExplicitTermDates({scope,options}:{scope:CatalogueCopyScope;options:TermOptions}){
+  const hydrated=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [result,review,busy]=useActionState<TermPlanReviewResult,FormData>((_prior,data)=>reviewTermPlan(scope,data),{kind:'idle'});
   if(result.kind==='reviewed')return <ConfirmTermCatalogue key={result.review.operationId} scope={scope} review={result.review} ticket={result.ticket}/>;
   return <section className="panel" aria-label="Enter explicit target term dates">
@@ -81,13 +87,13 @@ export function EnterExplicitTermDates({scope,options}:{scope:CatalogueCopyScope
     <p>{options.source.label} → {options.target.label}. Target dates must fall between {options.target.startsOn} and {options.target.endsOn} without overlap. Gaps are allowed.</p>
     <p>Source dates are references only. Every target start and end field is blank until you provide it. Nothing is inferred or saved by review.</p>
     <form action={review} aria-label="Review explicit target term dates">
-      <fieldset disabled={busy}>
+      <fieldset disabled={!hydrated||busy}>
         {options.terms.map(t=><fieldset key={t.id}>
           <legend>{t.label}</legend><p>Recorded source dates: {t.startsOn} to {t.endsOn}</p>
           <label>Target start <input type="date" name={'start-'+t.id} min={options.target.startsOn} max={options.target.endsOn} required/></label>
           <label>Target end <input type="date" name={'end-'+t.id} min={options.target.startsOn} max={options.target.endsOn} required/></label>
         </fieldset>)}
-        <button type="submit" className="button primary">{busy?'Reviewing exact plan…':'Review explicit dates (no save)'}</button>
+        <button type="submit" className="button primary" disabled={!hydrated||busy}>{busy?'Reviewing exact plan…':'Review explicit dates (no save)'}</button>
       </fieldset>
     </form>
     {result.kind==='invalid'&&<p role="alert">Provide one complete nonoverlapping date range per source term within the target year.</p>}

@@ -1,8 +1,11 @@
 'use client';
-import {useActionState,useRef} from 'react';
+import {useActionState,useRef,useSyncExternalStore} from 'react';
 import {confirmSubjectCatalogue,checkSubjectCatalogueTicket,checkKnownSubjectCatalogue} from './actions';
 import type {CatalogueCopyResult,CatalogueCopyReview,CatalogueCopyScope} from '../../../../../lib/academic-subject-catalogue-copy-contracts';
 
+const subscribe=()=>()=>{};
+const clientReady=()=>true;
+const serverReady=()=>false;
 function Outcome({result}:{result:CatalogueCopyResult}){
   if(result.kind==='idle')return null;
   if(result.kind==='recorded')return <section aria-label="Verified recorded subject catalogue copy">
@@ -17,6 +20,7 @@ function Outcome({result}:{result:CatalogueCopyResult}){
   return <p role="status">{message}</p>;
 }
 export function ConfirmSubjectCatalogue({scope,review,ticket}:{scope:CatalogueCopyScope;review:CatalogueCopyReview;ticket:string}){
+  const hydrated=useSyncExternalStore(subscribe,clientReady,serverReady);
   const attempted=useRef(false);
   const [result,submit,busy]=useActionState<CatalogueCopyResult,FormData>(async(_prior,data)=>{
     if(attempted.current)return {kind:'uncertain'};
@@ -42,30 +46,31 @@ export function ConfirmSubjectCatalogue({scope,review,ticket}:{scope:CatalogueCo
       <p>Keep these exact references for a read-only receipt check if the connection is interrupted.</p>
     </details>
     {!terminal&&<form action={submit} aria-label="Confirm exact subject catalogue generation">
-      <fieldset disabled={busy}>
+      <fieldset disabled={!hydrated||busy}>
         <label><input name="confirmed" value="yes" type="checkbox" required/> Confirm generating these exact subjects in the selected empty target year</label>
-        <p><button type="submit" className="button primary">{busy?'Checking and generating…':'Generate reviewed subject catalogue'}</button></p>
+        <p><button type="submit" className="button primary" disabled={!hydrated||busy}>{busy?'Checking and generating…':'Generate reviewed subject catalogue'}</button></p>
       </fieldset>
     </form>}
     {!busy&&<Outcome result={result}/>}
     {terminal&&result.kind!=='recorded'&&!busy&&<form action={check} aria-label="Check historical subject catalogue receipt">
       <p>No copy request will be resent. Only the exact recorded receipt will be checked.</p>
-      <button type="submit" className="button secondary" disabled={checking}>{checking?'Checking…':'Check recorded receipt (read-only)'}</button>
+      <button type="submit" className="button secondary" disabled={!hydrated||checking}>{checking?'Checking…':'Check recorded receipt (read-only)'}</button>
     </form>}
     {!checking&&<Outcome result={observed}/>}
   </section>;
 }
 export function KnownSubjectCatalogueReceipt({scope}:{scope:CatalogueCopyScope}){
+  const hydrated=useSyncExternalStore(subscribe,clientReady,serverReady);
   const [result,check,busy]=useActionState<CatalogueCopyResult,FormData>((_prior,data)=>checkKnownSubjectCatalogue(scope,data),{kind:'idle'});
   return <section className="panel" aria-labelledby="known-catalogue-receipt">
     <h2 id="known-catalogue-receipt">Check an exact earlier subject catalogue receipt</h2>
     <p>For a previously reviewed operation in these exact two years, check its recorded outcome without sending or repeating a copy request.</p>
     <form action={check} aria-label="Check known exact subject catalogue receipt">
-      <fieldset disabled={busy}>
+      <fieldset disabled={!hydrated||busy}>
         <label>Operation ID<input name="operationId" autoComplete="off" maxLength={36} required/></label>
         <label>Reviewed school day<input name="reviewedSchoolDay" type="date" required/></label>
         <label>Review fingerprint<input name="expectedFingerprint" autoComplete="off" maxLength={64} required/></label>
-        <p><button type="submit" className="button secondary">{busy?'Checking…':'Check exact receipt (read-only)'}</button></p>
+        <p><button type="submit" className="button secondary" disabled={!hydrated||busy}>{busy?'Checking…':'Check exact receipt (read-only)'}</button></p>
       </fieldset>
     </form>
     {!busy&&<Outcome result={result}/>}
