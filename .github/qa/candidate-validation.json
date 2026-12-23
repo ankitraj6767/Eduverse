@@ -1,12 +1,10 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "3ee8cb45ba67a16051058027c96b069bd8e4b693",
-  "candidate": "4b82690142bf3366bf25102b37e19dd20e498594",
-  "tree": "04ddbe7ea2be563334afbdc26106ee3ab1a6aea6",
+  "base": "f5c291e6711ffe7a8b91cb159c6e89553453d7db",
+  "candidate": "a95c8bd05f302bf73223a7e935e65ea848bf7893",
+  "tree": "cd22b6a9bc306a945c87315146c04d3bb6c47de4",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Timetable.java",
-    "apps/api/src/test/java/com/eduverse/ManualTimetablePlacementPreviewTest.java",
-    "contracts/openapi/manual-timetable-placement-preview.yaml"
+    "apps/api/src/test/java/com/eduverse/AdmissionEnrollmentCurrentAuthorityTest.java"
   ]
 }
