@@ -229,7 +229,7 @@ extension StaffClassAgendaDirectory on SchoolDirectory {
     AcademicClass course,
   ) {
     final scope = _academicDiscoveryScope(school);
-    if (!school.canReadStaffClassAgenda ||
+    if ((!school.canReadStaffClassAgenda && !school.canReadStaffHomeworkAgenda) ||
         !_matchesClass(school, year, course) ||
         year._discoveryScope != scope ||
         !identical(course._selectedYear, year)) {
@@ -284,5 +284,165 @@ extension StaffClassAgendaDirectory on SchoolDirectory {
       after._hasStaffCalendar ? result.calendar : null,
       after._hasStaffExams ? result.exams : null,
     );
+  }
+}
+
+extension StaffHomeworkAgendaGrant on SchoolMembership {
+  bool get canReadStaffHomeworkAgenda => canReadAcademics &&
+      (permissions.contains('academics.assignments.read') ||
+          permissions.contains('academics.assignments.manage'));
+}
+
+typedef StaffHomeworkAgendaItem = ({String title, DateTime dueOn});
+typedef StaffHomeworkAgenda = ({
+  String timezone, List<StaffHomeworkAgendaItem> items, bool truncated,
+});
+
+extension StaffHomeworkAgendaDirectory on SchoolDirectory {
+  Future<StaffHomeworkAgenda> staffHomeworkAgenda(
+      SchoolMembership school, StaffClassAgendaRange range,
+      {required CancelToken cancel}) async {
+    final access = range._access;
+    void selected() {
+      if (!school.canReadStaffHomeworkAgenda ||
+          access._scope != _academicDiscoveryScope(school) ||
+          !_matchesClass(school, access._year, access._course) ||
+          !identical(access._course._selectedYear, access._year)) {
+        throw _forbidden;
+      }
+      if (cancel.isCancelled || _session.protectedReadsSuspended ||
+          _session.phase != SessionPhase.signedIn) {
+        throw _signedOut;
+      }
+    }
+    selected();
+    _comparisonId(school.id);
+    _comparisonId(access._year.id);
+    _comparisonId(access._course.id);
+    if (range.from.year < 1900 || range.to.year > 9999 ||
+        range.from.isBefore(access.startsOn) || range.to.isAfter(access.endsOn) ||
+        range.to.isBefore(range.from) || range.to.difference(range.from).inDays > 30) {
+      throw _invalidDate;
+    }
+    final lease = await _session.access();
+    Future<void> live() async {
+      selected();
+      if (!_session.isCurrent(lease) || (await _session.access()).token != lease.token) {
+        throw _signedOut;
+      }
+      selected();
+      if (!_session.isCurrent(lease)) throw _signedOut;
+    }
+    Future<void> prove() async {
+      await live();
+      final members = await _readMemberships(cancel: cancel,
+        retryUnauthorized: false, requireCompleteResponse: true, exactPrivateJson: true);
+      await live();
+      final exact = members.where((row) => row.id == school.id);
+      if (members.map((row) => row.id).toSet().length != members.length ||
+          exact.length != 1 || !exact.single.canReadStaffHomeworkAgenda) {
+        throw _forbidden;
+      }
+    }
+    await prove();
+    final from = _schoolDatePath(range.from), to = _schoolDatePath(range.to);
+    final String raw;
+    try {
+      await live();
+      final reply = await _dio.get<ResponseBody>(
+        '/api/v1/schools/${school.id}/academic-years/${access._year.id}/classes/${access._course.id}/agenda/homework',
+        queryParameters: {'from': from, 'to': to}, cancelToken: cancel,
+        options: Options(responseType: ResponseType.stream, followRedirects: false,
+          receiveDataWhenStatusError: false, validateStatus: (code) => code == 200,
+          headers: {'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json', 'Cache-Control': 'no-store'}),
+      );
+      await live();
+      final body = reply.data;
+      final headers = reply.headers;
+      List<String> values(String name) => headers.map.entries
+          .where((entry) => entry.key.toLowerCase() == name)
+          .expand((entry) => entry.value).toList();
+      final directives = values('cache-control').expand((v) => v.split(','))
+          .map((v) => v.trim().toLowerCase()).toList();
+      final age = values('age'), encodings = values('content-encoding'),
+          lengths = values('content-length');
+      final encoding = encodings.length == 1 ? encodings.single.trim().toLowerCase() : null;
+      final length = lengths.length == 1 ? lengths.single.trim() : null;
+      if (body == null || !_staffFollowupPrivateReceipt(headers) ||
+          directives.toSet().length != directives.length ||
+          age.length > 1 || (age.isNotEmpty && age.single.trim() != '0') ||
+          encodings.length > 1 || (encoding != null && !['identity', 'gzip'].contains(encoding)) ||
+          lengths.length > 1 || (length != null &&
+            (RegExp(r'^(0|[1-9][0-9]{0,5})$').stringMatch(length) != length ||
+             int.parse(length) > 65536))) {
+        if (body != null) await body.stream.listen((_) {}).cancel();
+        throw _invalid;
+      }
+      raw = await readBoundedUtf8Body(body.stream, maxBytes: 65536,
+        ensureCurrent: () {
+          selected();
+          if (!_session.isCurrent(lease)) throw _signedOut;
+        }, abort: cancel.cancel);
+      if ((encoding == null || encoding == 'identity') && length != null &&
+          int.parse(length) != utf8.encode(raw).length) {
+        throw _invalid;
+      }
+      await live();
+    } on DioException catch (error) {
+      await live();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 => _forbidden,
+        400 => _invalidDate,
+        _ => _unavailable,
+      };
+    } on FormatException {
+      throw _invalid;
+    }
+        final wire = _StaffCategoryWire(raw);
+        final row = wire._object(8, (key) => switch (key) {
+          'schoolId' || 'yearId' || 'classId' || 'from' || 'to' || 'timezone' => wire._string(),
+          'truncated' => wire._boolean(),
+          'items' => wire._comparisonArray(50, wire._staffHomeworkAgendaItem),
+          _ => throw _invalid,
+        });
+        wire._end();
+        if (row['schoolId'] != school.id || row['yearId'] != access._year.id ||
+            row['classId'] != access._course.id || row['from'] != from || row['to'] != to) {
+          throw _invalid;
+        }
+        final items = row['items'] as List<({String id, StaffHomeworkAgendaItem item})>;
+        final truncated = row['truncated'] as bool;
+        if (truncated && items.length != 50) throw _invalid;
+        final seen = <String>{};
+        List<String>? previous;
+        for (final entry in items) {
+          final due = entry.item.dueOn;
+          final order = [_schoolDatePath(due), entry.id];
+          if (!seen.add(entry.id) || due.isBefore(range.from) || due.isAfter(range.to) ||
+              (previous != null && _compareAgendaOrder(previous, order) >= 0)) {
+            throw _invalid;
+          }
+          previous = order;
+        }
+        final result = (timezone: _lessonPlanZone(row, 'timezone'),
+          items: List<StaffHomeworkAgendaItem>.unmodifiable(items.map((entry) => entry.item)),
+          truncated: truncated);
+    await live();
+    await prove();
+    return result;
+  }
+}
+
+extension _StaffHomeworkAgendaWire on _StaffCategoryWire {
+  ({String id, StaffHomeworkAgendaItem item}) _staffHomeworkAgendaItem() {
+    final row = _object(3, (key) => switch (key) {
+      'id' || 'title' || 'dueOn' => _string(),
+      _ => throw _invalid,
+    });
+    return (id: _comparisonId(row['id']), item: (
+      title: _curriculumLabel(row['title'], 140), dueOn: _date(row, 'dueOn'),
+    ));
   }
 }

@@ -12,6 +12,7 @@ class _ClassTools extends StatelessWidget {
     required this.open,
     this.openTimetable,
     this.openAgenda,
+    this.agendaSubtitle = 'Browse published calendar entries and exams.',
     this.openAnnouncements,
     this.openHomeworkDraftRelease,
     this.openStaffCourses,
@@ -32,6 +33,7 @@ class _ClassTools extends StatelessWidget {
   final ValueChanged<_ClassTool> open;
   final VoidCallback? openTimetable;
   final VoidCallback? openAgenda;
+  final String agendaSubtitle;
   final VoidCallback? openAnnouncements;
   final VoidCallback? openHomeworkDraftRelease;
   final VoidCallback? openStaffCourses;
@@ -199,7 +201,7 @@ class _ClassTools extends StatelessWidget {
         child: ListTile(
           leading: const Icon(Icons.date_range_outlined),
           title: const Text('Class agenda'),
-          subtitle: const Text('Browse published calendar entries and exams.'),
+          subtitle: Text(agendaSubtitle),
           trailing: const Icon(Icons.chevron_right),
           onTap: openAgenda,
         ),

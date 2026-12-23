@@ -23,6 +23,7 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
   final _to = TextEditingController();
   StaffClassAgendaRange? _range;
   bool _invalid = false;
+  bool _homework = false;
   _AgendaLayout _layout = _AgendaLayout.range;
   Object? _pickerInteraction;
   ModalRoute<DateTime>? _pickerRoute;
@@ -37,6 +38,7 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
     _range = null;
     _invalid = false;
     _layout = _AgendaLayout.range;
+    _homework = false;
   });
 
   void _review([_AgendaLayout layout = _AgendaLayout.range]) {
@@ -53,6 +55,20 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
       _range = range;
       _invalid = range == null;
       _layout = layout;
+      _homework = false;
+    });
+  }
+
+  void _reviewHomework() {
+    if (!widget.school.canReadStaffHomeworkAgenda) return;
+    final range = StaffClassAgendaRange.review(widget.access, _from.text, _to.text);
+    final valid = range != null && range.from.year >= 1900 && range.to.year <= 9999;
+    if (valid) FocusScope.of(context).unfocus();
+    setState(() {
+      _range = valid ? range : null;
+      _invalid = !valid;
+      _layout = _AgendaLayout.range;
+      _homework = valid;
     });
   }
 
@@ -147,7 +163,13 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
     ),
     keyboardType: TextInputType.datetime,
     textInputAction: last ? TextInputAction.done : TextInputAction.next,
-    onSubmitted: last ? (_) => _review() : null,
+    onSubmitted: last ? (_) {
+      if (widget.school.canReadStaffClassAgenda) {
+        _review();
+      } else {
+        _reviewHomework();
+      }
+    } : null,
     autocorrect: false,
     enableSuggestions: false,
     autofillHints: null,
@@ -161,7 +183,7 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
         '${access.classLabel} · Section: ${access.section} · ${access.yearLabel}';
     if (range == null) {
       return _List(
-        count: 8,
+        count: 8 + (widget.school.canReadStaffHomeworkAgenda ? 1 : 0),
         item: (_, i) => switch (i) {
           0 => _Heading('Class agenda', scope),
           1 => Text(
@@ -181,21 +203,25 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
                     ),
                   )
                 : const SizedBox.shrink(),
-          5 => FilledButton(
+          5 when widget.school.canReadStaffClassAgenda => FilledButton(
             onPressed: _review,
             child: const Text('View exact class agenda'),
           ),
-          6 => OutlinedButton(
+          6 when widget.school.canReadStaffClassAgenda => OutlinedButton(
             onPressed: () => _review(_AgendaLayout.day),
             child: const Text('View start date only'),
           ),
-          _ => OutlinedButton(
+          7 when widget.school.canReadStaffClassAgenda => OutlinedButton(
             onPressed: () => _review(_AgendaLayout.week),
             child: const Text('View up to 7 days from start date'),
           ),
+          8 => FilledButton(onPressed: _reviewHomework,
+            child: const Text('Check published homework due dates')),
+          _ => const SizedBox.shrink(),
         },
       );
     }
+    if (_homework) return _homeworkResult(context, range, scope);
     return _WorkspacePager<StaffClassAgenda, Never>(
       load: (_, cancel) => widget.runtime.directory.staffClassAgenda(
         widget.school,
@@ -277,6 +303,38 @@ class _StaffClassAgendaViewState extends State<_StaffClassAgendaView> {
                     const Text('First 50 exams shown. Narrow the date range.'),
             ],
           ],
+        ];
+        return _List(count: rows.length, item: (_, i) => rows[i]());
+      },
+    );
+  }
+
+  Widget _homeworkResult(BuildContext context, StaffClassAgendaRange range, String scope) {
+    if (!widget.school.canReadStaffHomeworkAgenda) return const SizedBox.shrink();
+    return _WorkspacePager<StaffHomeworkAgenda, Never>(
+      load: (_, cancel) => widget.runtime.directory.staffHomeworkAgenda(
+        widget.school, range, cancel: cancel),
+      signOut: widget.runtime.session.signOut,
+      errorTitle: 'Published homework due dates unavailable for this class',
+      content: (result, page, refresh, _) {
+        final rows = <Widget Function()>[
+          () => _Heading('Published homework due dates',
+            '$scope\n${_labelDateRange(context, range.from, range.to)} (school dates)'),
+          () => Text('School time zone: ${result.timezone}'),
+          () => const Text('Published titles and recorded due dates only. No learner, submission or completion information. Calendar and exams are separate sources.'),
+          () => Wrap(spacing: 8, runSpacing: 6, children: [
+            OutlinedButton(onPressed: refresh,
+              child: const Text('Refresh published homework due dates')),
+            OutlinedButton(onPressed: _clearResult,
+              child: const Text('Return to class agenda dates')),
+          ]),
+          if (result.items.isEmpty)
+            () => const Text('No published homework due dates in this range.'),
+          for (final item in result.items)
+            () => Card(child: ListTile(title: Text(item.title),
+              subtitle: Text('Due: ${MaterialLocalizations.of(context).formatMediumDate(item.dueOn)}'))),
+          if (result.truncated)
+            () => const Text('First 50 published homework entries shown. Narrow the date range.'),
         ];
         return _List(count: rows.length, item: (_, i) => rows[i]());
       },

@@ -2325,7 +2325,10 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 : () => setState(() {
                     _classConferenceSchedule = conferenceAccess;
                   }),
-            openAgenda: school.canReadStaffClassAgenda
+            agendaSubtitle: school.canReadStaffHomeworkAgenda
+                ? 'Check published homework due dates and other authorized agenda sources.'
+                : 'Browse published calendar entries and exams.',
+            openAgenda: school.canReadStaffClassAgenda || school.canReadStaffHomeworkAgenda
                 ? () => setState(() {
                     _classAgenda = runtime.directory.staffClassAgendaAccess(
                       school,
@@ -2362,6 +2365,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           school.canReadRosters ||
           school.canReadRecordedClassAttendance ||
           school.canReadStaffClassAgenda ||
+          school.canReadStaffHomeworkAgenda ||
           school.canDraftClassClosure ||
           school.canReadManagedClassConferenceSchedule ||
           school.canInspectReviewedClassStaff;
