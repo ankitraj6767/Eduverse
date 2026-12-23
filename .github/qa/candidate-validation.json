@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "cac586a3ce3cb1b1f8a13d99a8e0ed269a33fead",
-  "candidate": "0a15e0e5bc59762d514af24b42a0890256d5e3e2",
-  "tree": "4f37e3383ff85215f3bffe2b74e83a448ce9029a",
+  "lane": "web",
+  "base": "ebcc2abf288f1956ae433614467c7c88eb9cdec2",
+  "candidate": "d2b585b6121d5b711b1469c9b6d4b8146ba98390",
+  "tree": "88f2e07a66466c601e6c6a05c1113a563df90386",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/staff_class_agenda.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_class_agenda_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/staff_homework_agenda_test.dart"
+    "apps/web/app/workspace/[schoolId]/inventory-stock/movement-summary/page.tsx",
+    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
+    "apps/web/lib/recorded-stock-summary-api.ts",
+    "apps/web/lib/recorded-stock-summary-contracts.ts",
+    "apps/web/test/recorded-stock-summary.test.ts"
   ]
 }
