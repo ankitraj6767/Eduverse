@@ -56,6 +56,7 @@ export default async function Curriculum({ params, searchParams }: {
                 href={termCalendarPath(school.id, year.id, term.id)} aria-label={'Calendar for ' + term.label}>Term calendar</Link>}
             </li>)}</ul> : <p className="hint">No terms have been added.</p>}
           </section>
+          {canCreate && <p><a className="button secondary" href={base+'/curriculum/'+year.id+'/reviewed-term'}>Review a new term for this academic year</a></p>}
           {canCreate && <CurriculumForm key={year.id + ':term'} kind="term" schoolId={school.id} year={year} />}
         </div>
         {canOpenSubjectGroups && <p><a className="button secondary" href={subjectGroupPath(school.id,year.id)}>Subject groups for this academic year</a></p>}

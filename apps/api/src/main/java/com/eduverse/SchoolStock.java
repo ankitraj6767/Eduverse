@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.time.LocalDate;
@@ -80,6 +81,20 @@ class SchoolStock {
         var saved=service.move(SchoolDirectory.subject(jwt),school,item,input);
         return result(saved.created()?HttpStatus.CREATED:HttpStatus.OK,saved.receipt());
     }
+    // Read-only exact actor-bound observation of the original known operation.
+    @PostMapping(path=ITEM+"/movements/recorded-observation",consumes="application/json",produces="application/json")
+    ResponseEntity<StockMovementReceipt> observeMovement(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID item,@RequestBody StockMovementObservationInput observed,HttpServletRequest request) {
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())
+            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).build();
+        try{
+            return ok(service.observeMovement(SchoolDirectory.subject(jwt),school,item,observed.intent()));
+        }catch(ResponseStatusException unavailable){
+            if(unavailable.getStatusCode().equals(HttpStatus.FORBIDDEN)||unavailable.getStatusCode().equals(HttpStatus.NOT_FOUND))
+                return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+            throw unavailable;
+        }
+    }
     private static <T> ResponseEntity<T> ok(T data) {return result(HttpStatus.OK,data);}
     private static <T> ResponseEntity<T> result(HttpStatus status,T data) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(data);
@@ -118,6 +133,52 @@ record RenameStockItem(@NotBlank @Size(max=120) String label,@NotNull @Min(0) @M
 record StockItemRevision(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
 record NewStockMovement(@NotNull StockDirection direction,@NotNull @Min(1) @Max(1000000) Integer amount,
     @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision,@NotNull UUID operationId) {}
+
+@JsonDeserialize(using=StockMovementObservationInput.Decoder.class)
+record StockMovementObservationInput(NewStockMovement intent) {
+    @Override public String toString(){return "StockMovementObservationInput";}
+    static final class Decoder extends JsonDeserializer<StockMovementObservationInput> {
+        @Override public StockMovementObservationInput deserialize(JsonParser parser,DeserializationContext context)throws IOException {
+            if(parser.currentToken()!=JsonToken.START_OBJECT)return invalid(context);
+            var seen=new java.util.HashSet<String>();
+            StockDirection direction=null;Integer amount=null;Long revision=null;UUID operation=null;
+            while(parser.nextToken()!=JsonToken.END_OBJECT){
+                if(parser.currentToken()!=JsonToken.FIELD_NAME||!seen.add(parser.currentName()))return invalid(context);
+                String field=parser.currentName();var token=parser.nextToken();
+                switch(field){
+                    case "direction" -> {
+                        if(token!=JsonToken.VALUE_STRING)return invalid(context);
+                        String value=parser.getText();
+                        if(!value.equals("RECEIPT")&&!value.equals("USED"))return invalid(context);
+                        direction=StockDirection.valueOf(value);
+                    }
+                    case "amount","expectedRevision" -> {
+                        if(token!=JsonToken.VALUE_NUMBER_INT||!parser.getText().matches("0|[1-9][0-9]*"))return invalid(context);
+                        var number=parser.getBigIntegerValue();
+                        boolean quantity=field.equals("amount");
+                        long min=quantity?1:0,max=quantity?1_000_000:9_007_199_254_740_990L;
+                        if(number.compareTo(java.math.BigInteger.valueOf(min))<0||number.compareTo(java.math.BigInteger.valueOf(max))>0)
+                            return invalid(context);
+                        if(quantity)amount=number.intValue();else revision=number.longValue();
+                    }
+                    case "operationId" -> {
+                        if(token!=JsonToken.VALUE_STRING)return invalid(context);
+                        String raw=parser.getText();
+                        if(raw.length()!=36)return invalid(context);
+                        try{operation=UUID.fromString(raw);}catch(IllegalArgumentException malformed){return invalid(context);}
+                        if(!operation.toString().equals(raw))return invalid(context);
+                    }
+                    default -> {return invalid(context);}
+                }
+            }
+            if(direction==null||amount==null||revision==null||operation==null||parser.nextToken()!=null)return invalid(context);
+            return new StockMovementObservationInput(new NewStockMovement(direction,amount,revision,operation));
+        }
+        private static StockMovementObservationInput invalid(DeserializationContext context)throws IOException {
+            return context.reportInputMismatch(StockMovementObservationInput.class,"Expected exact original stock movement intent");
+        }
+    }
+}
 
 @Service
 class SchoolStockService {
@@ -238,19 +299,15 @@ class SchoolStockService {
             """).param("school",school).param("actor",actor).query(Boolean.class).single();
         if(!permitted)throw forbidden();
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StockMoveResult move(String actor,UUID school,UUID item,NewStockMovement input) {
-        access(actor,school,MANAGE);
-        var row=locked(school,item,true);
-        schools.require(actor,school,MANAGE);
+        beginStockMovement(actor,school);
+        var row=movementItem(actor,school,item,true);
         // The exact row lock serializes all stock mutations. Check the original
         // request before testing current state so safe retries survive later edits.
         long revision=input.expectedRevision()+1;
-        var replay=exact(db.sql("""
-            select id,item_revision,(actor_subject=:actor and item_revision=:revision and direction=:direction and amount=:amount) matches
-            """+MOVES+" and operation_id=:operation"),school,item).param("actor",actor).param("revision",revision)
-            .param("direction",input.direction().name()).param("amount",input.amount()).param("operation",input.operationId())
-            .query(StockReplay.class).optional();
+        var replay=movementReplay(actor,school,item,input);
+        stockManageAuthority(actor,school);
         if(replay.isPresent()) {
             var saved=replay.get();
             if(!saved.matches())throw conflict();
@@ -261,8 +318,11 @@ class SchoolStockService {
         long quantity=row.quantity()+delta;
         if(quantity<0||quantity>1_000_000_000)throw conflict();
         var when=clock(school);
-        exact(db.sql("update school_stock_item set quantity=:quantity,revision=:revision where school_id=:school and id=:id"),school,item)
+        stockManageAuthority(actor,school);
+        int updated=exact(db.sql("update school_stock_item set quantity=:quantity,revision=:revision where school_id=:school and id=:id"),school,item)
             .param("quantity",(int)quantity).param("revision",revision).update();
+        stockManageAuthority(actor,school);
+        if(updated!=1)throw conflict();
         UUID id=UUID.randomUUID();
         var saved=exact(db.sql("""
             insert into school_stock_movement(school_id,item_id,id,operation_id,actor_subject,item_revision,direction,amount,
@@ -273,9 +333,78 @@ class SchoolStockService {
             .param("revision",revision).param("direction",input.direction().name()).param("amount",input.amount())
             .param("before",row.quantity()).param("after",(int)quantity).param("date",when.schoolDay()).param("when",when.happenedAt())
             .query(StockMovementReceipt.class).single();
+        stockManageAuthority(actor,school);
         audit(actor,school,id,item,"inventory.stock.moved",when.happenedAt());
-        return new StockMoveResult(saved,true);
+        stockManageAuthority(actor,school);
+        var recorded=exact(db.sql("""
+            select id,item_revision
+            """+MOVES+"""
+              and id=:movement and operation_id=:operation and actor_subject=:actor and item_revision=:revision
+              and direction=:direction and amount=:amount and previous_quantity=:before
+              and resulting_quantity=:after and moved_on=:date and moved_at=:when
+            """),school,item).param("movement",id).param("operation",input.operationId()).param("actor",actor)
+            .param("revision",revision).param("direction",input.direction().name()).param("amount",input.amount())
+            .param("before",row.quantity()).param("after",(int)quantity).param("date",when.schoolDay()).param("when",when.happenedAt())
+            .query(StockMovementReceipt.class).optional();
+        var recordedItem=exact(db.sql("select quantity,active,revision"+ITEMS+" and id=:id"),school,item)
+            .query(StockLockedItem.class).optional();
+        stockManageAuthority(actor,school);
+        var expected=new StockMovementReceipt(id,revision);
+        if(!expected.equals(saved)||recorded.isEmpty()||!expected.equals(recorded.get())||recordedItem.isEmpty()
+            ||!new StockLockedItem((int)quantity,true,revision).equals(recordedItem.get()))throw conflict();
+        return new StockMoveResult(recorded.get(),true);
     }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    StockMovementReceipt observeMovement(String actor,UUID school,UUID item,NewStockMovement input) {
+        beginStockMovement(actor,school);
+        // Preserve the existing exact current item authority, but no active-state
+        // or current-revision requirement may hide a recorded historical operation.
+        movementItem(actor,school,item,false);
+        var replay=movementReplay(actor,school,item,input);
+        stockManageAuthority(actor,school);
+        var exact=replay.filter(StockReplay::matches).orElseThrow(SchoolStockService::notFound);
+        return new StockMovementReceipt(exact.id(),exact.itemRevision());
+    }
+
+    private StockLockedItem movementItem(String actor,UUID school,UUID item,boolean writing) {
+        var row=exact(db.sql("select quantity,active,revision"+ITEMS+" and id=:id"+(writing?" for update":" for share")),school,item)
+            .query(StockLockedItem.class).optional();
+        stockManageAuthority(actor,school);
+        return row.orElseThrow(SchoolStockService::notFound);
+    }
+
+    private Optional<StockReplay> movementReplay(String actor,UUID school,UUID item,NewStockMovement input) {
+        return exact(db.sql("""
+            select id,item_revision,(actor_subject=:actor and item_revision=:revision and direction=:direction and amount=:amount) matches
+            """+MOVES+" and operation_id=:operation"),school,item).param("actor",actor).param("revision",input.expectedRevision()+1)
+            .param("direction",input.direction().name()).param("amount",input.amount()).param("operation",input.operationId())
+            .query(StockReplay.class).optional();
+    }
+
+    private void beginStockMovement(String actor,UUID school) {
+        schools.scope(school);
+        stockManageAuthority(actor,school);
+        SchoolModuleService.lock(db,school,"inventory",true);
+        stockManageAuthority(actor,school);
+    }
+
+    private void stockManageAuthority(String actor,UUID school) {
+        boolean permitted=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog catalog on catalog.module_key='inventory'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=catalog.module_key
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and rp.permission='inventory.stock.manage' and coalesce(setting.enabled,catalog.default_enabled)
+            )
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw forbidden();
+    }
+
     private StockLockedItem locked(UUID school,UUID item,boolean writing) {
         return exact(db.sql("select quantity,active,revision"+ITEMS+" and id=:id"+(writing?" for update":" for share")),school,item)
             .query(StockLockedItem.class).optional().orElseThrow(SchoolStockService::notFound);

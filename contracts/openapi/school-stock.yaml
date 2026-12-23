@@ -313,6 +313,49 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/schools/{school}/inventory/stock/items/{item}/movements/recorded-observation:
+    parameters:
+    - $ref: '#/components/parameters/school'
+    - $ref: '#/components/parameters/item'
+    post:
+      operationId: observeExactRecordedStockMovement
+      summary: Read-only exact same-actor original movement intent observation
+      description: >-
+        Requires current effective inventory.stock.manage and active inventory
+        module in the exact school/item. No query. The closed original intent
+        must match the recorded actor, operation, direction, amount and original
+        item revision. Returns only the immutable historical movement receipt,
+        even after later item changes or retirement; never a current quantity
+        or physical verification. Missing or mismatched intent yields neutral
+        not found without exposing another actor. This POST does not write or
+        authorize a resend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockMovementObservationInput'
+      responses:
+        '200':
+          description: Private exact historical recorded receipt
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockMovementReceipt'
+        '400':
+          $ref: '#/components/responses/Invalid'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Exact currently authorized item or same-actor original recorded intent unavailable.
+
 components:
   securitySchemes:
     bearerAuth:
@@ -571,6 +614,27 @@ components:
           format: uuid
           description: Stable UUID per item. Replay is recognized only for the same current staff
             actor, amount, direction and original revision.
+    StockMovementObservationInput:
+      type: object
+      additionalProperties: false
+      required: [direction, amount, expectedRevision, operationId]
+      properties:
+        direction:
+          type: string
+          enum: [RECEIPT, USED]
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        expectedRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740990
+        operationId:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+
   responses:
     Invalid:
       description: Malformed ID, canonical code, amount, cursor, or input.

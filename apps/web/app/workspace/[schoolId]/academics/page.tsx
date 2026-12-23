@@ -221,6 +221,7 @@ export default async function AcademicSetup({ params, searchParams }: {
             </li>)}</ul> : <p className="hint">No academic years have been added yet.</p>}
           {years.length === 200 && <p className="hint">Showing the most recent 200 years.</p>}
         </section>
+        {canRead && canManage && !placementStudent && <p><a className="button secondary" href={base+'/reviewed-year'}>Review a new academic year with the school</a></p>}
         {canManage && !placementStudent && <AcademicForm schoolId={school.id} change={{ kind: 'year' }}>
           <div><label htmlFor="year-name">Year name</label><input id="year-name" name="label" placeholder="2026–27" required maxLength={100} /></div>
           <div><label htmlFor="year-start">Start date</label><input id="year-start" name="startsOn" type="date" required min="1900-01-01" max="9999-12-31" /></div>
