@@ -110,6 +110,7 @@ export default async function MyClasses({ params, searchParams }: {
         href={'/workspace/' + school.id + '/timetable?' + new URLSearchParams({ year: group.yearId, class: group.classId })}>View timetable</Link>
         <Link className="button secondary" prefetch={false}
           href={ownRegularTimetablePath({ schoolId: school.id, yearId: group.yearId, classId: group.classId })}>My regular periods</Link>
+        {group.attendanceAvailable&&<a className="button secondary" href={'/workspace/'+school.id+'/attendance-summary/'+group.yearId+'/'+group.classId}>Recorded historical attendance summary</a>}
         {showActivity&&activityScope&&<a className="button secondary" href={activityPath(activityScope)}>Class activity log</a>}
       </nav>}
       {group?.attendanceAvailable && <form className="panel attendance-date" method="get" action={base} aria-label="Choose attendance date">

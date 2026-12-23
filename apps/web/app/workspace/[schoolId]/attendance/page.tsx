@@ -130,6 +130,7 @@ export default async function ClassAttendance({ params, searchParams }: {
       </nav>
       <p className="eyebrow">{year.label} · {classRecord.label} · Section {classRecord.section}</p>
       <h1>Class attendance</h1>
+      <p><a className="button secondary" href={workspace+'/attendance-summary/'+year.id+'/'+classRecord.id}>Recorded historical attendance summary</a></p>
       <form className="panel attendance-date" action={attendancePath} method="get" aria-label="Choose attendance date">
         <input type="hidden" name="year" value={year.id} /><input type="hidden" name="class" value={classRecord.id} />
         {usingPlacement && <input type="hidden" name="fromPlacement" value={usingPlacement} />}
