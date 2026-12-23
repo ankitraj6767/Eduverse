@@ -1,0 +1,48 @@
+openapi: 3.1.0
+info:
+  title: Eduverse exact known examination mark-session metadata
+  version: 0.1.0
+paths:
+  /api/v1/schools/{school}/exam-mark-sessions/{exam}:
+    get:
+      operationId: readExactExamMarkSessionMetadata
+      description: >-
+        Read the existing exact eight-field private ExamMarkSchedule projection for
+        one known examination session, with active school and membership and current
+        examinations module. Existing exams.manage alone grants only this metadata;
+        other operators require one current exams.marks.enter, exams.marks.approve or
+        exams.marks.publish grant and the exact class assignment. No learner roster,
+        marks, score, grading scale identity, release, placement or new authority.
+        No query parameters or body; no cursor/date inference. An absent result is not
+        authorization to read, enter, approve or publish marks.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+        - {in: path, name: exam, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Exact authorized schedule metadata, including null maximum points if no configured policy
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, title, examOn, classLabel, section, subjectLabel, state, maximumPoints]
+                properties:
+                  id: {type: string, format: uuid}
+                  title: {type: string, maxLength: 140}
+                  examOn: {type: string, format: date}
+                  classLabel: {type: string}
+                  section: {type: string}
+                  subjectLabel: {type: string}
+                  state: {type: string, enum: [DRAFT, PUBLISHED, CANCELLED]}
+                  maximumPoints: {type: [number, 'null'], minimum: 0.01, maximum: 999999.99, multipleOf: 0.01}
+        '400': {description: Unsupported query or request body; empty private no-store response}
+        '401': {description: Sign-in required}
+        '403': {description: Current metadata grant or module unavailable; empty private no-store response}
+        '404': {description: Exact current session unavailable in scope; empty private no-store response}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

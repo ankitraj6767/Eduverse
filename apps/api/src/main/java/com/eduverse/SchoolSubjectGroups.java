@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
@@ -21,6 +22,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -40,6 +42,19 @@ class SchoolSubjectGroups {
     ResponseEntity<SubjectGroupDetail> exact(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
         @PathVariable String code){
         return reply(HttpStatus.OK,service.exact(SchoolDirectory.subject(jwt),school,year,code(code)));
+    }
+    @PostMapping(value="/{code}/creation-review",consumes=org.springframework.http.MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<SubjectGroupCreationReview> creationReview(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+        @PathVariable UUID year,@PathVariable String code,@RequestBody SaveSubjectGroup input,HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty()||input.expectedRevision()!=0)
+            return reply(HttpStatus.BAD_REQUEST,null);
+        try{return reply(HttpStatus.OK,service.creationReview(SchoolDirectory.subject(jwt),school,year,code(code),input));}
+        catch(ResponseStatusException denied){
+            if(denied.getStatusCode().equals(HttpStatus.FORBIDDEN)||denied.getStatusCode().equals(HttpStatus.NOT_FOUND)||
+                denied.getStatusCode().equals(HttpStatus.CONFLICT)||denied.getStatusCode().equals(HttpStatus.BAD_REQUEST))
+                return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore()).build();
+            throw denied;
+        }
     }
     @PutMapping("/{code}")
     ResponseEntity<SubjectGroupHeader> save(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID year,
@@ -65,6 +80,8 @@ record SubjectGroupHeader(String code,String label,String state,long revision){}
 record SubjectGroupCatalogSubject(UUID id,String code,String label){}
 record SubjectGroupDetail(String code,String label,String state,long revision,List<SubjectGroupCatalogSubject> subjects){}
 record SubjectGroupSave(boolean created,SubjectGroupHeader header){}
+record SubjectGroupCreationReview(UUID schoolId,UUID yearId,String code,String label,long expectedRevision,
+    List<SubjectGroupCatalogSubject> subjects,String observation){}
 record StoredSubjectGroup(UUID id,String code,String state,long version,long revision){}
 @JsonDeserialize(using=SaveSubjectGroup.Decode.class)
 record SaveSubjectGroup(long expectedRevision,String label,List<UUID> subjectIds){
@@ -173,31 +190,93 @@ class SubjectGroupService {
         require(actor,school,false);
         return new SubjectGroupDetail(header.code(),header.label(),header.state(),header.revision(),subjects);
     }
-    @Transactional
+    /** Review only: no durable operation, reservation, grant or new group. */
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
+    SubjectGroupCreationReview creationReview(String actor,UUID school,UUID year,String code,SaveSubjectGroup input){
+        if(input.expectedRevision()!=0)throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        schools.scope(school);
+        requireSave(actor,school);
+        SchoolModuleService.lock(db,school,MOD,true);
+        requireSave(actor,school);
+        reviewYear(actor,school,year);
+        // Same native code key, shared only for this read-only transaction.
+        db.sql("select 1 from (select pg_advisory_xact_lock_shared(hashtextextended(:key,0))) as subject_group_code_review_lock")
+            .param("key","eduverse:subject-group:"+school+":"+year+":"+code).query(Integer.class).single();
+        requireSave(actor,school);
+        reviewYear(actor,school,year);
+        reviewUnused(actor,school,year,code);
+        var subjects=reviewSubjects(actor,school,year,input.subjectIds());
+        // Native subject labels and authority may change across real reads.
+        // Even orphan version/member history is a conflict, never an
+        // assertion that a code is reusable.
+        reviewYear(actor,school,year);
+        reviewUnused(actor,school,year,code);
+        var current=reviewSubjects(actor,school,year,input.subjectIds());
+        if(!subjects.equals(current))throw conflict();
+        reviewYear(actor,school,year);
+        reviewUnused(actor,school,year,code);
+        requireSave(actor,school);
+        return new SubjectGroupCreationReview(school,year,code,input.label(),0,List.copyOf(current),"UNUSED_AT_REVIEW");
+    }
+    private void reviewYear(String actor,UUID school,UUID year){
+        boolean exists=year("select exists(select 1 from academic_year where school_id=:school and id=:year)",school,year)
+            .query(Boolean.class).single();
+        requireSave(actor,school);
+        if(!exists)throw missing();
+    }
+    private void reviewUnused(String actor,UUID school,UUID year,String code){
+        boolean unused=scope("""
+            select not exists(select 1 from school_subject_group where school_id=:school and year_id=:year and code=:code)
+               and not exists(select 1 from school_subject_group_version where school_id=:school and year_id=:year and code=:code)
+               and not exists(select 1 from school_subject_group_member where school_id=:school and year_id=:year and code=:code)
+            """,school,year,code).query(Boolean.class).single();
+        requireSave(actor,school);
+        if(!unused)throw conflict();
+    }
+    private List<SubjectGroupCatalogSubject> reviewSubjects(String actor,UUID school,UUID year,List<UUID> requested){
+        var rows=year("select id,code,label from academic_subject where school_id=:school and year_id=:year and id in (:subjects)",school,year)
+            .param("subjects",requested).query(SubjectGroupCatalogSubject.class).list();
+        requireSave(actor,school);
+        if(rows.size()!=requested.size())throw missing();
+        var byId=rows.stream().collect(java.util.stream.Collectors.toMap(SubjectGroupCatalogSubject::id,java.util.function.Function.identity()));
+        if(!byId.keySet().containsAll(requested))throw missing();
+        return requested.stream().map(byId::get).toList();
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     SubjectGroupSave save(String actor,UUID school,UUID year,String code,SaveSubjectGroup input){
-        access(actor,school,year,true);
+        schools.scope(school);
+        requireSave(actor,school);
+        SchoolModuleService.lock(db,school,MOD,true);
+        requireSave(actor,school);
+        boolean yearExists=year("select exists(select 1 from academic_year where school_id=:school and id=:year)",school,year)
+            .query(Boolean.class).single();
+        requireSave(actor,school);
+        if(!yearExists)throw missing();
         lockCode(school,year,code);
         var prior=stored(school,year,code,true);
-        require(actor,school,true);
+        requireSave(actor,school);
         if(prior.isEmpty()&&input.expectedRevision()!=0||prior.isPresent()
             &&(!prior.get().state().equals("ACTIVE")||prior.get().revision()!=input.expectedRevision()))throw conflict();
         // Do not look up submitted subject IDs for stale, absent-reviewed or retired groups.
         var count=year("select count(*) from academic_subject where school_id=:school and year_id=:year and id in (:subjects)",school,year)
             .param("subjects",input.subjectIds()).query(Long.class).single();
+        requireSave(actor,school);
         if(count!=input.subjectIds().size())throw missing();
 
         if(prior.isPresent()){
             var current=prior.get();
             var currentHeader=header(school,year,current);
             var currentIds=members(school,year,current).stream().map(SubjectGroupCatalogSubject::id).toList();
+            requireSave(actor,school);
             if(input.label().equals(currentHeader.label())&&input.subjectIds().equals(currentIds)){
-                require(actor,school,true);
                 return new SubjectGroupSave(false,currentHeader);
             }
         }
         long next=input.expectedRevision()+1;
         var id=prior.map(StoredSubjectGroup::id).orElseGet(UUID::randomUUID);
         sealVersion(school,year,code,next,input);
+        requireSave(actor,school);
         int changed=prior.isEmpty()?scope("""
             insert into school_subject_group(school_id,year_id,code,id,version,revision)
             values(:school,:year,:code,:id,:next,:next)
@@ -206,11 +285,41 @@ class SubjectGroupService {
             update school_subject_group set version=:next,revision=:next
              where school_id=:school and year_id=:year and code=:code and state='ACTIVE' and revision=:previous
             """,school,year,code).param("next",next).param("previous",input.expectedRevision()).update();
+        requireSave(actor,school);
         if(changed!=1)throw conflict();
-        require(actor,school,true);
         audit(actor,school,id,prior.isEmpty()?"academic.subject-group.created":"academic.subject-group.updated");
-        return new SubjectGroupSave(prior.isEmpty(),new SubjectGroupHeader(code,input.label(),"ACTIVE",next));
+        requireSave(actor,school);
+        var readback=stored(school,year,code,false);
+        requireSave(actor,school);
+        if(readback.isEmpty())throw conflict();
+        var exact=readback.get();
+        var saved=header(school,year,exact);
+        var savedIds=members(school,year,exact).stream().map(SubjectGroupCatalogSubject::id).toList();
+        requireSave(actor,school);
+        if(!exact.id().equals(id)||exact.version()!=next||
+            !saved.equals(new SubjectGroupHeader(code,input.label(),"ACTIVE",next))||!savedIds.equals(input.subjectIds()))throw conflict();
+        return new SubjectGroupSave(prior.isEmpty(),saved);
     }
+    private void requireSave(String actor,UUID school){
+        // All four existing configuration grants are effective in the same
+        // current active membership/module snapshot. No lock is reacquired
+        // after the exact code/group and version writes have been taken.
+        boolean permitted=db.sql("""
+            select count(distinct rp.permission)=4
+            from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+              and rp.permission in ('academics.read','subject_groups.read','academics.manage','subject_groups.manage')
+              and not exists (
+                select 1 from school_module_catalog module
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
     @Transactional
     SubjectGroupHeader retire(String actor,UUID school,UUID year,String code,long expected){
         access(actor,school,year,true);
