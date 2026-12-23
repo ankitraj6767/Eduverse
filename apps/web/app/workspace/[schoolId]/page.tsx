@@ -299,6 +299,8 @@ export default async function Directory({ params, searchParams }: {
           {hasReportDrafts ? 'Report card drafts' : 'Report card review'} <span aria-hidden="true">→</span></Link>}
         {school.permissions.includes(REPORT_CARD_APPROVE) && <a className="button secondary" href={base + '/assigned-report-drafts'}>
           Assigned report drafts <span aria-hidden="true">→</span></a>}
+        {school.permissions.includes('reports.cards.publish') && <a className="button secondary" href={base + '/assigned-report-release-checks'}>
+          Assigned report release checks <span aria-hidden="true">→</span></a>}
         {hasStaffLearning && <Link className="button secondary" href={base + '/learning-courses'} prefetch={false}>Class learning courses <span aria-hidden="true">→</span></Link>}
         {hasStaffAnnouncements && <Link className="button secondary" href={base + '/announcements'} prefetch={false}>Staff announcements <span aria-hidden="true">→</span></Link>}
         {hasHomework && <Link className="button secondary" href={base + '/homework'}>Class homework <span aria-hidden="true">→</span></Link>}
