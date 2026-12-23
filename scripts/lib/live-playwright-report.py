@@ -18,7 +18,9 @@ _CASES = (
 _UNEXPECTED = {"failed": "failed", "timedOut": "timed-out", "interrupted": "interrupted"}
 _REGISTRAR_CHECKPOINTS = (
     "public-schools", "school-sign-in", "signed-workspace", "create-student",
-    "academic-placement", "attendance", "module-controls", "admissions", "invitations",
+    "academic-placement", "attendance", "module-controls", "admissions",
+    "admission-review", "admission-accept", "admission-enrollment-submit",
+    "admission-enrollment-readback", "invitations",
 )
 _PLATFORM_CHECKPOINTS = (
     "body-entered", "context-ready", "initial-navigation", "auth-control",

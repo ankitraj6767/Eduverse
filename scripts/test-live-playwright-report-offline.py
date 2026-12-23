@@ -225,6 +225,25 @@ class NoRawReporter(unittest.TestCase):
             attempt(r,suite=0).update(status="failed",steps=steps)
             self.assertIn(REGISTRAR_LINE+"localization unavailable.",self.check(r)[1])
 
+    def test_registrar_admission_checkpoints_only_emit_literal_ordered_labels(self):
+        r=fixture()
+        r["stats"].update(expected=3,unexpected=1)
+        for index, status in enumerate(("timedOut","passed","passed","passed")):
+            t=r["suites"][index]["specs"][0]["tests"][0]
+            t.update(status="unexpected" if index==0 else "expected")
+            attempt(r,suite=index)["status"]=status
+        labels=("admission-review","admission-accept","admission-enrollment-submit","admission-enrollment-readback")
+        for label in labels:
+            pos=REGISTRAR.index(label)
+            steps=[dict(title="diag:"+item,duration=2) for item in REGISTRAR[:pos+1]]
+            steps[-1]["error"]={"message":SECRET}
+            attempt(r,suite=0)["steps"]=steps
+            code,output=self.check(r)
+            self.assertEqual(code,1)
+            self.assertIn(REGISTRAR_LINE+"last complete "+REGISTRAR[pos-1]+"; first incomplete "+label+".",output)
+            steps[-1]["title"]="diag:"+SECRET
+            self.assertIn(REGISTRAR_LINE+"localization unavailable.",self.check(r)[1])
+
     def test_registrar_missing_markers_do_not_guess_or_accept_failure(self):
         r=fixture()
         r["stats"].update(expected=0,unexpected=4)

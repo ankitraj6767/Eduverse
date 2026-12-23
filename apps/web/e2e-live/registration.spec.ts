@@ -186,15 +186,24 @@ test('a synthetic registrar signs in through Keycloak and creates a tenant-scope
       await page.getByLabel('Admission pipeline', {exact: true}).selectOption({label: 'Synthetic admissions pipeline'});
       await page.getByRole('button', {name: 'Create admission case'}).click();
       await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
+    });
+    await test.step('diag:admission-review', async () => {
       await page.getByLabel('Next stage', {exact: true}).selectOption('review');
       await page.getByRole('button', {name: 'Move case', exact: true}).click();
       await expect(page.getByText('Inquiry → Family meeting', {exact: true})).toBeVisible();
+    });
+    await test.step('diag:admission-accept', async () => {
       await page.getByLabel('Next stage', {exact: true}).selectOption('accepted');
       await page.getByRole('button', {name: 'Move case', exact: true}).click();
       await expect(page.getByText('Family meeting → Offer approved', {exact: true})).toBeVisible();
+    });
+    const newNumber = await test.step('diag:admission-enrollment-submit', async () => {
       const newNumber = 'LIVE-ADMIT-' + crypto.randomUUID().slice(0, 8);
       await page.getByLabel('New student number', {exact: true}).fill(newNumber);
       await page.getByRole('button', {name: 'Enroll student', exact: true}).click();
+      return newNumber;
+    });
+    await test.step('diag:admission-enrollment-readback', async () => {
       await page.getByRole('link', {name: newNumber, exact: true}).click();
       await expect(page.getByRole('heading', {name: 'Synthetic Admission Applicant'})).toBeVisible();
     });
