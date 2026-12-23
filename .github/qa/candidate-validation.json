@@ -1,12 +1,23 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "a26c36e47123202e786212a04e7da51506a06be6",
-  "candidate": "3c95f9c5a6009b61acba912088b1d6a7cb42fd4d",
-  "tree": "0bac7ede8af3f88cce51dd014a43ff8cdf69e7b5",
+  "lane": "flutter",
+  "base": "12c243ddfd38c233bd51290309158b85b501524f",
+  "candidate": "4439efe772d26455f1783aefee65e0d8126c7bf0",
+  "tree": "67507ca6851314509756714df8e05840a176cc01",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/FeeInvoices.java",
-    "apps/api/src/test/java/com/eduverse/StaffFeeInvoiceReadAuthorityTest.java",
-    "contracts/openapi/school-directory.yaml"
+    "apps/mobile/lib/features/workspace/data/managed_timetable.dart",
+    "apps/mobile/lib/features/workspace/data/managed_timetable_placement_preview.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/selected_academic_rollover_preview.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_browse.dart",
+    "apps/mobile/lib/features/workspace/presentation/academic_rollover_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_placement_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/selected_academic_rollover_preview_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/academic_rollover_preview_test.dart",
+    "apps/mobile/test/managed_timetable_placement_preview_test.dart",
+    "apps/mobile/test/managed_timetable_test.dart",
+    "apps/mobile/test/selected_academic_rollover_preview_test.dart"
   ]
 }
