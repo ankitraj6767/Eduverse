@@ -1,9 +1,13 @@
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'academic_browse_test.dart' show firstYear,firstClass,yearsPath,firstClassesPath;
-import 'assigned_timetable_test.dart' show mathematics,firstTermId,nextTermId,termsPath,schoolClasses;
+import 'assigned_timetable_test.dart' show mathematics,firstTermId,nextTermId,termsPath,schoolClasses,firstTable;
 import 'workspace_directory_test.dart' show DirectoryAdapter,allowedSchool,failure;
 import 'workspace_session_test.dart' show FakeAuth,MemoryVault,now,issued;
 
@@ -21,17 +25,17 @@ void main(){
   late DirectoryAdapter api;
   final school=SchoolMembership.fromJson(_manager);
   late bool grant,lateLoss,lateIdentityDrift,reviewSeen;
-  late String membershipName;
+  late String membershipName,expectedBearer;
   late List<Map<String,Object?>> terms;
   late Map<String,Object?> body;
   Map<String,Object?> basis()=>{'source':_source,'target':_target,'sourcePeriods':[_period],
     'fingerprint':'a'*64,'alreadyRecorded':false,'targetContainsOtherPeriods':false};
   setUp(()async{
-    grant=true;lateLoss=false;lateIdentityDrift=false;reviewSeen=false;membershipName='Oak Grove';terms=[_source,_target];body=basis();
+    grant=true;lateLoss=false;lateIdentityDrift=false;reviewSeen=false;membershipName='Oak Grove';expectedBearer='Bearer access-initial';terms=[_source,_target];body=basis();
     session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('access-rotated',expires:600),MemoryVault(),now:()=>now);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));directory=SchoolDirectory(dio,session);
     api=DirectoryAdapter((r){
-      expect(r.method,'GET');expect(r.data,isNull);expect(r.headers['Authorization'],'Bearer access-initial');
+      expect(r.method,'GET');expect(r.data,isNull);expect(r.headers['Authorization'],expectedBearer);
       expect(r.followRedirects,isFalse);
       if(r.path==_path){
         expect(r.queryParameters,{'sourceTerm':firstTermId});
@@ -46,6 +50,7 @@ void main(){
         yearsPath=>(200,[firstYear]),
         firstClassesPath=>(200,[firstClass]),
         termsPath=>(200,terms),
+        firstTable=>(200,[_period]),
         _=>(404,null),
       };
     });
@@ -141,5 +146,101 @@ void main(){
     expect(rotated.token,'access-rotated');expect(session.generation,generation);
     expect(r.fingerprint,isNull);expect(r.sourcePeriods,isEmpty);
     expect(directory.isCurrentTimetableTermCopy(school,selected.first,selected.last,r),isFalse);
+  });
+
+  test('copy target discovery excludes source and requires current exact original source metadata',()async{
+    final selected=await select();
+    final choices=await directory.timetableCopyTargets(school,selected.first,cancel:CancelToken());
+    expect(choices.map((term)=>term.label),['Target term']);
+    expect(api.requests.where((r)=>r.path==_path),isEmpty);
+    terms=[{..._source,'label':'Changed source'},_target];
+    await expectLater(directory.timetableCopyTargets(school,selected.first,cancel:CancelToken()),failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.where((r)=>r.path==_path),isEmpty);
+  });
+  Future<void> tap(WidgetTester tester,String label,String expected,{double step=140})async{
+    final target=find.text(label);
+    if(target.hitTestable().evaluate().isEmpty){
+      if(target.evaluate().length==1){await tester.ensureVisible(target);await tester.pump();}
+      else{await tester.scrollUntilVisible(target,step,scrollable:find.byType(Scrollable).first);await tester.pump();}
+    }
+    expect(target.hitTestable(),findsOneWidget);
+    await tester.runAsync(()async{await tester.tap(target.hitTestable());});
+    for(var i=0;i<100;i++){
+      await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+      await tester.pump(const Duration(milliseconds:10));
+      if(find.text(expected).evaluate().isNotEmpty){break;}
+    }
+    expect(find.text(expected),findsOneWidget);
+  }
+  Future<void> openSource(WidgetTester tester)async{
+    await tester.pumpWidget(ProviderScope(overrides:[
+      workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory)),
+    ],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    await tap(tester,'Oak Grove','Read school timetable');
+    await tap(tester,'Read school timetable','Choose timetable academic year');
+    await tap(tester,'Choose timetable academic year','Year One');
+    await tap(tester,'Year One','Grade One');
+    await tap(tester,'Grade One','Source term');
+    await tap(tester,'Source term','MATH1 · Mathematics');
+    expect(api.requests.where((r)=>r.path==_path),isEmpty);
+  }
+  Future<void> selectTarget(WidgetTester tester)async{
+    await openSource(tester);
+    await tap(tester,'Review copy to another term','Load same-class target terms');
+    expect(api.requests.where((r)=>r.path==_path),isEmpty);
+    await tap(tester,'Load same-class target terms','Target term');
+    expect(find.text('Source term'),findsNothing);
+    await tap(tester,'Target term','Check exact source and target copy evidence');
+    expect(api.requests.where((r)=>r.path==_path),isEmpty);
+  }
+  testWidgets('exact selected source and distinct target review is GET-only, recorded other periods not full schedule',(tester)async{
+    body={...basis(),'alreadyRecorded':true,'targetContainsOtherPeriods':true};
+    await selectTarget(tester);
+    await tap(tester,'Check exact source and target copy evidence','Reviewed source periods: 1');
+    expect(find.text('The exact reviewed copy is recorded; other target periods are also recorded. This is not a complete target timetable.'),findsOneWidget);
+    expect(find.text('a'*64),findsNothing);
+    expect(api.requests.where((r)=>r.path==_path),hasLength(1));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+    await tap(tester,'Back to recorded timetable','Recorded weekly timetable',step:-140);
+    expect(find.text('Reviewed source periods: 1'),findsNothing);
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);expect(tester.takeException(),isNull);
+  });
+  testWidgets('late dual grant loss suppresses native review without any copy request',(tester)async{
+    await selectTarget(tester);lateLoss=true;
+    await tap(tester,'Check exact source and target copy evidence','The exact selected terms, stored source periods, target evidence or current authority could not be verified. No copy request was sent.');
+    expect(find.text('Reviewed source periods: 1'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_path),hasLength(1));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);expect(tester.takeException(),isNull);
+  });
+  testWidgets('raw suspend/resume drops selected copy pane and returns fresh scoped catalogue',(tester)async{
+    await selectTarget(tester);
+    await tap(tester,'Check exact source and target copy evidence','Reviewed source periods: 1');
+    final epoch=session.suspendProtectedReads();
+    await session.resumeProtectedReads(epoch,revalidate:false);
+    for(var i=0;i<100&&find.text('Choose timetable year').evaluate().isEmpty;i++){
+      await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+      await tester.pump(const Duration(milliseconds:10));
+    }
+    expect(find.text('Choose timetable year'),findsOneWidget);
+    expect(find.text('Reviewed source periods: 1'),findsNothing);
+    expect(find.text('Load same-class target terms'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_path),hasLength(1));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);expect(tester.takeException(),isNull);
+  });
+  testWidgets('same-generation token refresh drops parent copy route and reopens fresh catalogue',(tester)async{
+    await selectTarget(tester);
+    await tap(tester,'Check exact source and target copy evidence','Reviewed source periods: 1');
+    final lease=await session.access(),generation=session.generation;expectedBearer='Bearer access-rotated';
+    final rotated=await session.access(rejected:lease);
+    expect(rotated.token,'access-rotated');expect(session.generation,generation);
+    for(var i=0;i<100&&find.text('Choose timetable year').evaluate().isEmpty;i++){
+      await tester.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+      await tester.pump(const Duration(milliseconds:10));
+    }
+    expect(find.text('Choose timetable year'),findsOneWidget);
+    expect(find.text('Reviewed source periods: 1'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_path),hasLength(1));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);expect(tester.takeException(),isNull);
   });
 }

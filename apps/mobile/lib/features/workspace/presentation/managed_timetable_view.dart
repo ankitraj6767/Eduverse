@@ -15,6 +15,8 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
   bool _started = false;
   bool _preview = false;
   bool _creation = false;
+  AccessLease? _copyLease;
+  VoidCallback? _copyCleanup;
   ManagedPlacementProposal? _creationProposal;
   int? _creationGeneration, _creationEpoch;
   WorkspaceSession? _observedSession;
@@ -38,8 +40,44 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
     _creationEpoch = null;
   }
 
+  void _clearCopy({bool resetScope = false}) {
+    final unregister = _copyCleanup;
+    _copyCleanup = null;
+    unregister?.call();
+    _copyLease = null;
+    if (resetScope) {
+      _term = null; _course = null; _year = null;
+    }
+  }
+
+  Future<void> _openCopy(ManagedTimetableTerm source, SchoolMembership school, WorkspaceRuntime runtime) async {
+    final session = runtime.session;
+    final generation = session.generation, epoch = session.protectedReadEpoch;
+    bool current() => mounted && identical(_term, source) && identical(widget.school, school) &&
+        identical(widget.runtime, runtime) && !_preview && !_creation && _copyLease == null &&
+        school.canReadManagedTimetable && session.phase == SessionPhase.signedIn && !session.protectedReadsSuspended &&
+        session.generation == generation && session.protectedReadEpoch == epoch;
+    if (!current()) return;
+    try {
+      final lease = await session.access();
+      if (!current() || !session.isCurrentBearer(lease)) return;
+      final unregister = session.registerAccessCleanup(lease, () {
+        if (mounted && identical(_copyLease, lease)) {
+          setState(() => _clearCopy(resetScope: true));
+        }
+      });
+      setState(() { _copyCleanup = unregister; _copyLease = lease; });
+    } on NoWorkspaceSession {
+      // No copy review opens on a changed or expired lease.
+    }
+  }
+
   void _creationScopeChanged() {
     final session = widget.runtime.session;
+    final copyLease = _copyLease;
+    if (mounted && copyLease != null && !session.isCurrentBearer(copyLease)) {
+      setState(() => _clearCopy(resetScope: true));
+    }
     if (mounted && _creation && (session.phase != SessionPhase.signedIn ||
         session.protectedReadsSuspended || session.generation != _creationGeneration ||
         session.protectedReadEpoch != _creationEpoch)) {
@@ -51,6 +89,7 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
   void dispose() {
     _observedSession?.removeListener(_creationScopeChanged);
     _clearCreation();
+    _clearCopy();
     super.dispose();
   }
   AcademicYear? _year;
@@ -65,6 +104,7 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
       _started = false;
       _preview = false;
       _clearCreation();
+      _clearCopy();
       _listenToSession();
       _year = null;
       _course = null;
@@ -77,7 +117,9 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
       widget.onBack();
     } else {
       setState(() {
-        if (_creation) {
+        if (_copyLease != null) {
+          _clearCopy();
+        } else if (_creation) {
           _clearCreation();
         } else if (_preview) {
           _preview = false;
@@ -150,6 +192,13 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
           onTap: () => setState(() => _term = item)),
       );
     }
+    final copyLease = _copyLease;
+    if (copyLease != null && session.isCurrentBearer(copyLease)) {
+      return _ReviewedTimetableCopyView(
+        key: ValueKey(('reviewed-timetable-copy', scope, term, copyLease)),
+        school: school, runtime: runtime, source: term, lease: copyLease, onBack: _back,
+      );
+    }
     if (_creation && _creationGeneration == session.generation &&
         _creationEpoch == session.protectedReadEpoch && school.permissions.contains('academics.read')) {
       final proposal = _creationProposal;
@@ -202,6 +251,8 @@ class _ManagedTimetableViewState extends State<_ManagedTimetableView> {
             setState(() => _preview = true);
           }
         }, child: const Text('Check proposed weekly placement')),
+        OutlinedButton(onPressed: () => unawaited(_openCopy(term, school, runtime)),
+          child: const Text('Review copy to another term')),
         if (school.permissions.contains('academics.read'))
           OutlinedButton(onPressed: () {
             if (mounted && identical(_term,term) && identical(widget.school,school) &&

@@ -22,6 +22,9 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   final _end = TextEditingController();
   final _staffMonthInput = TextEditingController();
   bool _staffRegister = false;
+  AccessLease? _classEventDraftLease;
+  VoidCallback? _classEventDraftCleanup;
+  Object? _classEventDraftOpening;
   bool _draftReplacementMode = false;
   StaffCalendarRegisterItem? _draftReplacement;
   StaffCalendarRegisterItem? _staffPoint;
@@ -35,6 +38,10 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_classEventDraftLease!=null||_classEventDraftOpening!=null) {
+      setState(_returnFromClassEventDraft);
+      return true;
+    }
     if (_staffPoint != null) {
       setState(() => _staffPoint = null);
       return true;
@@ -73,6 +80,45 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
     return true;
   }
 
+  void _releaseClassEventDraftOwner(){
+    _classEventDraftCleanup?.call();_classEventDraftCleanup=null;
+    _classEventDraftLease=null;_classEventDraftOpening=null;
+  }
+  void _returnFromClassEventDraft(){
+    _releaseClassEventDraftOwner();
+    // This entry comes only from the unqueried staff register picker.
+    // Never retain or automatically reopen a calendar month after creation.
+    _staffMonth=null;_staffMonthInvalid=false;_staffMonthInput.clear();
+  }
+  Future<void> _openClassEventDraft()async{
+    final school=widget.school,runtime=widget.runtime,session=widget.runtime.session;
+    final generation=session.generation,epoch=session.protectedReadEpoch;
+    bool current()=>mounted&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
+      _staffRegister&&_staffMonth==null&&!_draftReplacementMode&&_draftReplacement==null&&_staffPoint==null&&
+      _classEventDraftLease==null&&school.canReviewClassCalendarEventDraft&&
+      session.phase==SessionPhase.signedIn&&!session.protectedReadsSuspended&&
+      session.generation==generation&&session.protectedReadEpoch==epoch;
+    if(!current()||_classEventDraftOpening!=null){return;}
+    final opening=Object();
+    setState(()=>_classEventDraftOpening=opening);
+    try{
+      final lease=await session.access();
+      if(!mounted||!identical(_classEventDraftOpening,opening)){return;}
+      if(!current()||!session.isCurrentBearer(lease)){
+        setState(_releaseClassEventDraftOwner);return;
+      }
+      _classEventDraftLease=lease;
+      _classEventDraftCleanup=session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_classEventDraftLease,lease)){
+          setState(_returnFromClassEventDraft);
+        }
+      });
+      setState(()=>_classEventDraftOpening=null);
+    }catch(_){
+      if(mounted&&identical(_classEventDraftOpening,opening)){setState(_releaseClassEventDraftOwner);}
+    }
+  }
+
   void _open([SchoolCalendarWindow? window]) {
     if (!mounted || _range != null) return;
     final session = widget.runtime.session;
@@ -107,6 +153,10 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   void _clearDraftReplacementOnLock() {
     final session = widget.runtime.session;
     final point = _staffPoint;
+    final creation=_classEventDraftLease;
+    if(mounted&&creation!=null&&!session.isCurrentBearer(creation)){
+      setState(_returnFromClassEventDraft);
+    }
     if (mounted && point != null &&
         !widget.runtime.directory.canCheckStaffCalendarEvent(widget.school,point)) {
       setState(() {
@@ -134,6 +184,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
         !identical(oldWidget.runtime, widget.runtime)) {
       if (_capacityEvent != null) _eventReturn = null;
       _capacityEvent = null;
+      _releaseClassEventDraftOwner();
       _staffRegister = false;
       _draftReplacementMode = false;
       _draftReplacement = null;
@@ -147,6 +198,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   @override
   void dispose() {
     widget.runtime.session.removeListener(_clearDraftReplacementOnLock);
+    _releaseClassEventDraftOwner();
     _draftReplacement = null;
     _staffPoint = null;
     _start.dispose();
@@ -158,6 +210,19 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   @override
   Widget build(BuildContext context) {
     final replacementEnabled = ref.watch(calendarDraftReplacementFeatureProvider) && widget.school.permissions.contains('calendar.manage');
+    final creation=_classEventDraftLease;
+    if(creation!=null){
+      if(!widget.runtime.session.isCurrentBearer(creation)){
+        return ListView(padding:const EdgeInsets.all(16),children:[
+          const Text('The private calendar draft review is no longer current.'),
+          OutlinedButton(onPressed:_returnToRange,child:const Text('Return to staff calendar register')),
+        ]);
+      }
+      return _ClassCalendarEventDraftView(
+        key:ValueKey(('class-event-draft',widget.school,widget.runtime,creation)),
+        school:widget.school,runtime:widget.runtime,lease:creation,onBack:_returnToRange,
+      );
+    }
     if (_staffPoint case final selected?) {
       return _StaffCalendarEventPointPane(
         key:ObjectKey(selected),school:widget.school,runtime:widget.runtime,
@@ -431,7 +496,12 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
       return _List(
         count: replacementEnabled ? 6 : 5,
         item: (_, index) => switch (index) {
-          0 => _Heading('Staff calendar register', school.displayName),
+          0 => Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            _Heading('Staff calendar register', school.displayName),
+            if(!replacementMode&&school.canReviewClassCalendarEventDraft)
+              OutlinedButton(onPressed:_classEventDraftOpening==null?_openClassEventDraft:null,
+                child:const Text('Review creation of a class event draft')),
+          ]),
           1 => Text(replacementMode
             ? 'Review only a never-published class EVENT draft. Nothing changes until you explicitly confirm native review.'
             : 'Read staff event and closure dates for one school month. Nothing is published or changed here.'),

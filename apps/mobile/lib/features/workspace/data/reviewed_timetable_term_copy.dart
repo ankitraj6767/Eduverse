@@ -84,6 +84,40 @@ final class ReviewedTimetableTermCopy {
 }
 
 extension ReviewedTimetableTermCopyDirectory on SchoolDirectory {
+  Future<List<ManagedTimetableTerm>> timetableCopyTargets(SchoolMembership school,
+      ManagedTimetableTerm source,{required CancelToken cancel})async{
+    final year=source._year,course=source._course;
+    final AccessLease lease;
+    try{lease=await _session.access();}on NoWorkspaceSession{throw _signedOut;}
+    void current(){
+      if(cancel.isCancelled||!_session.isCurrentBearer(lease)||!school.canReadManagedTimetable||
+          year._discoveryScope!=_academicDiscoveryScope(school)||year._schoolId!=school.id||
+          !_matchesClass(school,year,course)||!identical(course._selectedYear,year)){
+        throw _forbidden;
+      }
+    }
+    Future<void> prove()async{
+      current();
+      final members=await _readMemberships(cancel:cancel,retryUnauthorized:false,requireCompleteResponse:true,exactPrivateJson:true);
+      current();
+      final exact=members.where((m)=>m.id==school.id);
+      if(members.map((m)=>_comparisonId(m.id)).toSet().length!=members.length||exact.length!=1||
+          !exact.single.canReadManagedTimetable||exact.single.slug.value!=school.slug.value||
+          exact.single.displayName!=school.displayName){
+        throw _forbidden;
+      }
+    }
+    await prove();
+    final terms=await managedTimetableTerms(school,year,course,cancel:cancel);
+    await prove();
+    final known=terms.where((term)=>term._id==source._id);
+    if(known.length!=1||known.single.label!=source.label||
+        known.single.startsOn!=source.startsOn||known.single.endsOn!=source.endsOn){
+      throw _forbidden;
+    }
+    return List.unmodifiable(terms.where((term)=>canReviewTimetableTermCopy(school,source,term)));
+  }
+
   bool canReviewTimetableTermCopy(SchoolMembership school,ManagedTimetableTerm source,ManagedTimetableTerm target){
     final year=source._year,course=source._course;
     return school.canReadManagedTimetable&&source._id!=target._id&&
