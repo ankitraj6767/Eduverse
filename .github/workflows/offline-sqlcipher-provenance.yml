@@ -1,0 +1,72 @@
+name: Exact public SQLCipher native attestation verification only
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-provenance.json
+permissions:
+  contents: read
+  attestations: read
+jobs:
+  provenance-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify literal one-use trigger
+        run: /usr/bin/python3 -B -I scripts/qa/offline_sqlcipher_provenance.py guard --control "$GITHUB_WORKSPACE"
+      - name: Verify public native artifact provenance and SBOM (never execute artifact)
+        shell: bash
+        env:
+          PUBLIC_ATTESTATION_READ_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          unset verifier_token
+          verifier_token="$PUBLIC_ATTESTATION_READ_TOKEN"
+          unset PUBLIC_ATTESTATION_READ_TOKEN
+          [[ -n "$verifier_token" ]]
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-sqlcipher-provenance.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/tmp"
+          local_env=(env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8 CI=true GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1)
+          fetch() {
+            "${local_env[@]}" /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --location --max-time 120 --max-filesize "$1" "$2" --output "$3" >/dev/null 2>&1
+          }
+          # Bootstrap verifier from official pinned CLI release bytes; no PATH fallback.
+          fetch 32000000 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz "$private/gh.tar.gz"
+          printf '%s  %s\n' 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e "$private/gh.tar.gz" | sha256sum -c --status
+          tar -xOzf "$private/gh.tar.gz" gh_2.108.0_linux_amd64/bin/gh > "$private/gh"
+          chmod 700 "$private/gh"
+          version=$("${local_env[@]}" "$private/gh" --version 2>/dev/null)
+          [[ "${version%%$'\n'*}" == 'gh version 2.108.0 '* ]]
+          printf '%s\n' 'VERIFIER_PIN gh v2.108.0 official Linux amd64 archive SHA256 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e'
+          asset="$private/libsqlcipher4.x64.linux.so"
+          fetch 12000000 https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.x64.linux.so "$asset"
+          printf '%s  %s\n' c09f57de6f0652fd7470d7acda7aa160f3478ca4fb5dbf9aa5a9fe38b1132e8f "$asset" | sha256sum -c --status
+          verify() {
+            local kind="$1" output="$2"
+            # Only this exact public GitHub API verification command receives
+            # the ephemeral read-only token. No auth login, no probe execution.
+            if ! (ulimit -f 16384; printf '%s' "$verifier_token" | \
+              "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/scripts/qa/offline_sqlcipher_provenance.py" launch \
+                --private "$private" --kind "$kind" > "$output" 2>/dev/null); then
+              printf '%s\n' 'PUBLIC_ATTESTATION_VERIFICATION_FAILED'
+              exit 1
+            fi
+          }
+          verify https://slsa.dev/provenance/v1 "$private/slsa.json"
+          verify https://cyclonedx.org/bom "$private/bom.json"
+          unset verifier_token
+          "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/scripts/qa/offline_sqlcipher_provenance.py" validate --slsa "$private/slsa.json" --bom "$private/bom.json"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain --untracked-files=all)" ]]
+          printf '%s\n' 'Attestation-only evidence. Native artifact was never loaded, built or executed; no storage/device/runtime claim.'
