@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "108b8a6b752280bcac20cbcdd57af5602d99fa6a",
+  "candidate": "6f1edd1afa4e0b79e45304d084e69a4bba6b5bc2",
+  "tree": "cc8f73f0e240f776aa67170b2a4a36c93383568a",
+  "paths": [
+    "apps/web/playwright.attendance-correction-browser-live.config.ts",
+    "apps/web/qa-attendance-correction-browser-live/attendance-correction.spec.ts",
+    "docs/SIGNED_ATTENDANCE_CORRECTION_BROWSER_SCOPE.md",
+    "infra/postgres/live-attendance-correction-browser-owner.sql",
+    "infra/postgres/live-attendance-correction-browser.sql",
+    "scripts/qa/live-attendance-correction-browser-identities.py",
+    "scripts/qa/run-signed-attendance-correction-browser.sh"
+  ]
+}
