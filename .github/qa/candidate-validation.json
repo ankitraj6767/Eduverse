@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "776b2c668214573cce0ddbbfbcffc67451c7a7d7",
-  "candidate": "ead73d9c94e3e01c7f2a185224cf063afca4edd6",
-  "tree": "bdcce3749c601fdae00613b5a886a69c4d210e9d",
+  "lane": "web",
+  "base": "27ad62bb3f14357929eda87c54f3ae1e3c8d49d7",
+  "candidate": "fb3b6154cfdbef3e6183089472afb93cef72412b",
+  "tree": "df66bab89dc0fe85bc9f9f4f05b0c6c360384657",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolHostelInventory.java",
-    "apps/api/src/main/java/com/eduverse/SchoolLibraryLoans.java",
-    "apps/api/src/test/java/com/eduverse/HostelInventoryCurrentReadAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/StaffLibraryLoanReadAuthorityTest.java"
+    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
+    "apps/web/lib/stock-read-authority.ts",
+    "apps/web/lib/stock-register-api.ts",
+    "apps/web/test/stock-read-authority.test.ts"
   ]
 }
