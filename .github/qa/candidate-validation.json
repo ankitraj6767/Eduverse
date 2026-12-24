@@ -1,21 +1,17 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "2f67c1ff99e140e5b1500282db05590640a306df",
-  "candidate": "99cfacca1e99c9ca14ee54c00f0caeccb4a11f02",
-  "tree": "f45a8f7a115960be124a767f3882c7e1ef402fba",
+  "lane": "flutter",
+  "base": "63b714782b9413598bc938ffe4d68a5328524d42",
+  "candidate": "f90ebd402e9e3a426b5415e7e8af94eefe9f5950",
+  "tree": "bd3dda0551f2c99c1a9a76c048fedf385671178d",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/inventory-stock/actions.ts",
-    "apps/web/app/workspace/[schoolId]/inventory-stock/write-form.tsx",
-    "apps/web/app/workspace/[schoolId]/transport-routes/[routeId]/service-day/page.tsx",
-    "apps/web/app/workspace/[schoolId]/transport-routes/[routeId]/service-day/trip-status/page.tsx",
-    "apps/web/e2e/fixture.mjs",
-    "apps/web/e2e/stock-register.spec.ts",
-    "apps/web/e2e/transport-route-service-day-fixture.mjs",
-    "apps/web/e2e/transport-route-service-day.spec.ts",
-    "apps/web/lib/stock-register-api.ts",
-    "apps/web/lib/transport-assigned-trip-status.ts",
-    "apps/web/test/stock-register.test.ts",
-    "apps/web/test/transport-assigned-recorded-end.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_fee_draft_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
+    "apps/mobile/test/attendance_batch_test.dart",
+    "apps/mobile/test/class_attendance_test.dart",
+    "apps/mobile/test/reviewed_attendance_test.dart",
+    "apps/mobile/test/reviewed_fee_draft_creation_test.dart"
   ]
 }
