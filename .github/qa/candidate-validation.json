@@ -1,12 +1,15 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "88d6761f1e3e5f2c18488f824647ca64911ec3e9",
-  "candidate": "fdbe738e9abd20f6f36eb9ea0778bd0bb1aa434b",
-  "tree": "777780a1b6171bbe10e95604e3e3aab9cee84f02",
+  "base": "f46276f0b972f2788154bea21236811998ed7234",
+  "candidate": "d966162d3f872f9cb72debb07f76b63985a48bd5",
+  "tree": "1a451656e48ffced10f56ce49509138cccd2ff40",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_timetable_term_copy.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_timetable_term_copy_view.dart",
-    "apps/mobile/test/reviewed_timetable_term_copy_test.dart"
+    "apps/mobile/lib/features/workspace/data/reviewed_manual_promotion.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/placement_provenance_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_promotion_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_manual_promotion_test.dart"
   ]
 }
