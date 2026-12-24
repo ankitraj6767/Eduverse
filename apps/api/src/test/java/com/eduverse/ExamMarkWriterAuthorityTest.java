@@ -177,6 +177,51 @@ class ExamMarkWriterAuthorityTest {
         }
     }
 
+    @Test void existingMarkApprovalReturnsExactPrivateNativeReceiptAndReadback()throws Exception{
+        var f=fixture(MANAGER,true);var peer=fixture(PEER);
+        record(peer,ENTER,0,71).andExpect(status().isOk());var peerBefore=stored(peer);
+        record(f,ENTER,0,71).andExpect(status().isOk());
+        change(f,APPROVER,"APPROVE",1,1).andExpect(status().isOk());
+        change(f,PUBLISHER,"RELEASE",2,1).andExpect(status().isOk());
+        record(f,ENTER,3,74).andExpect(status().isOk());
+        var prior=mvc.perform(get(f.mark()).with(auth(APPROVER))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.revision").value(4))
+            .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.approvedVersion").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.releasedVersion").value(1)).andExpect(jsonPath("$.points").value(74))
+            .andExpect(jsonPath("$.maximumPoints").value(100)).andExpect(jsonPath("$.gradeLabel").value("SYN-A"))
+            .andReturn().getResponse();
+        var original=privateMarkEnvelope(prior);var before=stored(f);
+        var response=change(f,APPROVER,"APPROVE",4,2).andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(5)).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.approvedVersion").value(2)).andExpect(jsonPath("$.releasedVersion").value(1))
+            .andExpect(jsonPath("$.status").value("SCORED")).andExpect(jsonPath("$.points").value(74))
+            .andExpect(jsonPath("$.maximumPoints").value(100)).andExpect(jsonPath("$.gradeLabel").value("SYN-A"))
+            .andReturn().getResponse();
+        var approval=privateMarkEnvelope(response);
+        var fields=new java.util.HashSet<String>();approval.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder("revision","version","approvedVersion","releasedVersion","status","points","maximumPoints","gradeLabel");
+        for(String field:List.of("version","releasedVersion","status","points","maximumPoints","gradeLabel"))
+            assertThat(approval.path(field)).isEqualTo(original.path(field));
+        var readback=mvc.perform(get(f.mark()).with(auth(APPROVER))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        assertThat(privateMarkEnvelope(readback)).isEqualTo(approval);
+        var approved=stored(f);
+        // Only the original mark's approval pointer/revision and one audit
+        // may change, never a version, delivery, placement or policy row.
+        for(int index:List.of(0,1,3,4,5))assertThat(approved.get(index)).isEqualTo(before.get(index));
+        assertThat(approved.get(2)).isNotEqualTo(before.get(2));
+        assertThat(approved.get(6)).isNotEqualTo(before.get(6));
+        change(f,APPROVER,"APPROVE",4,2).andExpect(status().isConflict());
+        change(f,APPROVER,"APPROVE",5,2).andExpect(status().isConflict());
+        assertThat(stored(f)).isEqualTo(approved);assertThat(stored(peer)).isEqualTo(peerBefore);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from exam_mark where school_id=? and exam_id=? and student_id=? and revision=5 and current_version=2 and approved_version=2 and released_version=1",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from exam_mark_version where school_id=? and exam_id=? and student_id=?",f.school(),EXAM,STUDENT)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from exam_mark_delivery where school_id=? and exam_id=? and student_id=? and withdrawn_at is null",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and target_resource_id=? and action='exams.marks.approve'",f.school(),EXAM,STUDENT)).isEqualTo(2);
+        }
+    }
+
     // Match the mobile bounded private JSON envelope without assuming a
     // particular directive order or forcing a Content-Length header.
     private JsonNode privateMarkEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
@@ -253,7 +298,8 @@ class ExamMarkWriterAuthorityTest {
             Thread.sleep(50);exec(observer,"select pg_stat_clear_snapshot()");
         }
     }
-    private static Fixture fixture(String manager)throws Exception{
+    private static Fixture fixture(String manager)throws Exception{return fixture(manager,false);}
+    private static Fixture fixture(String manager,boolean withScale)throws Exception{
         UUID school=UUID.randomUUID();
         try(var c=db()){
             c.setAutoCommit(false);
@@ -271,7 +317,14 @@ class ExamMarkWriterAuthorityTest {
             exec(c,"insert into student(school_id,id,student_number,display_name) values (?,?,'SYNTH-EXAM','Synthetic fictional learner')",school,STUDENT);
             exec(c,"insert into student_placement(school_id,year_id,student_id,class_id) values (?,?,?,?)",school,YEAR,STUDENT,CLASS);
             exec(c,"insert into exam_session(school_id,year_id,term_id,class_id,subject_id,id,title,exam_on,starts_minute,ends_minute,state,revision) values (?,?,?,?,?,?,'Synthetic exam',date '2032-06-01',540,600,'PUBLISHED',1),(?,?,?,?,?,?,'Synthetic setup exam',date '2032-06-02',540,600,'DRAFT',0)",school,YEAR,TERM,CLASS,SUBJECT,EXAM,school,YEAR,TERM,CLASS,SUBJECT,SETUP_EXAM);
-            exec(c,"insert into exam_mark_policy(school_id,exam_id,maximum_points) values (?,?,100)",school,EXAM);
+            if(withScale){
+                UUID scale=id(8);
+                exec(c,"insert into exam_grading_scale(school_id,id,scale_key,label,version) values (?,?,'syn-a','Synthetic scale',1)",school,scale);
+                exec(c,"insert into exam_grading_band(school_id,scale_id,minimum_percent,grade_label) values (?,?,0,'SYN-B'),(?,?,70,'SYN-A')",school,scale,school,scale);
+                exec(c,"insert into exam_mark_policy(school_id,exam_id,maximum_points,grading_scale_id) values (?,?,100,?)",school,EXAM,scale);
+            }else{
+                exec(c,"insert into exam_mark_policy(school_id,exam_id,maximum_points) values (?,?,100)",school,EXAM);
+            }
             c.commit();return new Fixture(school,mr,er,ar,pr,manager);
         }
     }

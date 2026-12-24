@@ -155,3 +155,40 @@ test('strict private response rejects duplicate fields, cache, partial, unsuppor
     await assert.rejects(readMovePrivateJson(new Response(raw,{status,headers:{...headers,...extra}})));
   }
 });
+test('separate page and action module evaluations share the exact bounded move epoch without bypass',async()=>{
+  // Distinct module URL cache entries must exercise independently evaluated
+  // modules, not two references to the same import. Use a unique synthetic
+  // account key; all persisted/native proof remains outside this local guard.
+  const moduleUrl=new URL('../lib/conference-reschedule-ticket.ts',import.meta.url);
+  const pageUrl=new URL(moduleUrl),actionUrl=new URL(moduleUrl);
+  pageUrl.searchParams.set('synthetic-module','page');
+  actionUrl.searchParams.set('synthetic-module','action');
+  const page:typeof import('../lib/conference-reschedule-ticket.ts')=await import(pageUrl.href);
+  const action:typeof import('../lib/conference-reschedule-ticket.ts')=await import(actionUrl.href);
+  assert.notEqual(page.conferenceMoveEpochs,action.conferenceMoveEpochs);
+  const k=randomBytes(32),token='synthetic-cross-module-'+randomBytes(16).toString('hex');
+  const epochs=page.conferenceMoveEpochs(token,scope,target.id);assert.ok(epochs);
+  const selected={kind:'review' as const,scope,review};
+  const sealed=await page.sealConferenceMove(k,token,selected,epochs);
+  const held=await page.sealConferenceMove(k,token,selected,epochs);
+  const opened=await action.openConferenceMove(k,token,scope.school,sealed);
+  const competing=await action.openConferenceMove(k,token,scope.school,held);
+  assert.ok(opened?.kind==='review'&&competing?.kind==='review');
+  assert.deepEqual(opened.epochs,epochs);
+  assert.equal(action.claimConferenceMove(token,opened),true);
+  assert.equal(page.claimConferenceMove(token,competing),false);
+  assert.equal(page.claimConferenceMove(token,opened),false);
+  assert.equal(page.conferenceMoveEpochs(token,scope,target.id),null);
+  assert.equal(page.claimConferenceLegacyAction(token,scope.school,scope.child,'cancel',scope.booking),null);
+  assert.equal(page.finishConferenceMove(token,competing),false);
+  assert.equal(page.finishConferenceMove(token,opened),true);
+  assert.equal(action.claimConferenceMove(token,opened),false);
+  assert.equal(action.claimConferenceMove(token,competing),false);
+  const freshEpochs=page.conferenceMoveEpochs(token,scope,target.id);assert.ok(freshEpochs);
+  assert.notDeepEqual(freshEpochs,epochs);
+  const freshTicket=await page.sealConferenceMove(k,token,selected,freshEpochs);
+  const fresh=await action.openConferenceMove(k,token,scope.school,freshTicket);
+  assert.ok(fresh?.kind==='review');
+  assert.equal(action.claimConferenceMove(token,fresh),true);
+  assert.equal(page.finishConferenceMove(token,fresh),true);
+});

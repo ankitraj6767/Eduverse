@@ -19,15 +19,17 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
   StaffMarkExam? _exam;
   StaffMarkStudent? _student;
   StaffMarkStudent? _correction;
+  StaffMarkStudent? _approval;
   ({StaffRecordedMarkCursor after, int page})? _examPosition, _rosterPosition;
 
   @override
   void didUpdateWidget(covariant _StaffRecordedMarksView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_correction != null &&
+    if ((_correction != null || _approval != null) &&
         (!identical(oldWidget.school, widget.school) ||
          !identical(oldWidget.runtime, widget.runtime))) {
       _correction = null;
+      _approval = null;
       _student = null;
       _exam = null;
       _examPosition = null;
@@ -41,6 +43,21 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
     final runtime = widget.runtime;
     final exam = _exam;
     final student = _student;
+    final approval = _approval;
+    if (approval != null && identical(approval, student)) {
+      if (!runtime.directory.canReviewStaffRecordedMarkApproval(school, approval)) {
+        return const SizedBox.shrink();
+      }
+      return _StaffRecordedMarkApprovalView(
+        key: ValueKey(('recorded-mark-approval',school,runtime,approval,
+          runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,student:approval,
+        onBack:()=>setState(() {
+          _approval=null;
+          _student=null;
+        }),
+      );
+    }
     final correction = _correction;
     if (correction != null && identical(correction, student)) {
       if (!runtime.directory.canReviewStaffMarkCorrection(school, correction)) {
@@ -59,7 +76,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
     if (student != null) {
       return _withBack(
         'Back to this exam roster',
-        () => setState(() { _student = null; _correction = null; }),
+        () => setState(() { _student = null; _correction = null; _approval = null; }),
         _WorkspacePager<StaffRecordedMark, Never>(
           key: ObjectKey(student),
           load: (_, cancel) => runtime.directory.staffRecordedMark(
@@ -69,8 +86,12 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
           ),
           signOut: runtime.session.signOut,
           errorTitle: 'This exact recorded mark could not be verified',
-          content: (mark, page, first, _) => _List(
-            count: 7 + (runtime.directory.canReviewStaffMarkCorrection(school,student) ? 1 : 0),
+          content: (mark, page, first, _) {
+            final canCorrect = runtime.directory.canReviewStaffMarkCorrection(school,student);
+            final canApprove = !mark.approved &&
+                runtime.directory.canReviewStaffRecordedMarkApproval(school,student);
+            return _List(
+            count: 7 + (canCorrect ? 1 : 0) + (canApprove ? 1 : 0),
             item: (_, index) => switch (index) {
               0 => _Heading(
                 'Recorded mark',
@@ -103,12 +124,17 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
                     ? 'Current version recorded as released'
                     : 'Version ${mark.releasedVersion} remains recorded as released; current version is private',
               ),
-              _ => OutlinedButton(
+              7 when canCorrect => OutlinedButton(
                 onPressed: () => setState(() => _correction = student),
                 child: const Text('Review existing mark correction'),
               ),
+              _ => OutlinedButton(
+                onPressed: () => setState(() => _approval = student),
+                child: const Text('Review existing mark approval'),
+              ),
             },
-          ),
+          );
+          },
         ),
       );
     }
@@ -118,6 +144,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
         () => setState(() {
           _exam = null;
           _correction = null;
+          _approval = null;
           _rosterPosition = null;
         }),
         _WorkspacePager<
@@ -176,7 +203,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
                   title: Text(row.name),
                   subtitle: const Text('Read recorded mark'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => setState(() { _student = row; _correction = null; }),
+                  onTap: () => setState(() { _student = row; _correction = null; _approval = null; }),
                 ),
               );
             },

@@ -21,6 +21,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   _check;
   StaffReportReviewObservation? _draftPreview;
   StaffReportReviewObservation? _approval;
+  StaffReportReviewObservation? _release;
   StaffReportReviewObservation? _attendanceSource;
   StaffReportReviewObservation? _examSource;
   StaffReportReviewContinuity? _statusContinuity;
@@ -51,6 +52,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
       _check = null;
       _draftPreview = null;
       _approval = null;
+      _release = null;
       _attendanceSource = null;
       _examSource = null;
       _statusContinuity = null;
@@ -70,7 +72,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_approval != null) {
+      if (_release != null) {
+        _release = null;
+      } else if (_approval != null) {
         _approval = null;
       } else if (_examSource != null) {
         _examSource = null;
@@ -106,6 +110,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final source = _attendanceSource;
     final exam = _examSource;
     if (cohort == null) return _cohorts();
+    final release = _release;
+    if (release != null && learner != null && widget.runtime.directory.canReviewAssignedReportRelease(widget.school, cohort, learner, release)) {
+      return _AssignedReportReleaseView(
+        key: ValueKey(('assigned-report-release', widget.school, widget.runtime, cohort, learner, release, _generation, _epoch)),
+        school: widget.school, cohort: cohort, learner: learner, selection: release, runtime: widget.runtime,
+        onBack: () { _back(); },
+      );
+    }
     final approval = _approval;
     if (approval != null && learner != null && widget.runtime.directory.canReviewAssignedReportApproval(widget.school,cohort,learner,approval)) {
       return _AssignedReportApprovalView(
@@ -350,13 +362,15 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
             school.canCheckReleasedExamSource &&
             observed.canCheckReleasedExamSource;
         final showApproval = runtime.directory.canReviewAssignedReportApproval(school,cohort,learner,observed);
-        final firstIntent = 6 + (showPreview ? 1 : 0) + (showApproval ? 1 : 0);
+        final showRelease = runtime.directory.canReviewAssignedReportRelease(school, cohort, learner, observed);
+        final firstIntent = 6 + (showPreview ? 1 : 0) + (showApproval ? 1 : 0) + (showRelease ? 1 : 0);
         bool current() =>
             mounted &&
             _current &&
             _check == null &&
             _draftPreview == null &&
             _approval == null &&
+            _release == null &&
             _attendanceSource == null &&
             _examSource == null &&
             identical(_cohort, cohort) &&
@@ -402,6 +416,13 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
               OutlinedButton(
                 onPressed: () { if (current()) setState(() => _approval = observed); },
                 child: const Text('Review saved draft for exact approval'),
+              ),
+            _ when showRelease && index == 6 + (showPreview ? 1 : 0) + (showApproval ? 1 : 0) =>
+              OutlinedButton(
+                onPressed: () {
+                  if (current()) setState(() => _release = observed);
+                },
+                child: const Text('Review approved saved report for exact release'),
               ),
             _ when showSource && index == firstIntent + intents.length =>
               OutlinedButton(

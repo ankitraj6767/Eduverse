@@ -223,7 +223,28 @@ IssuedInvoiceRecordedEvidence _parseRecordedInvoiceEvidence(String input) {
 /// Minimal staff observation, not settlement, payment or reversal authority.
 enum RecordedStaffReceiptStatus { recorded, reversed }
 
+typedef _KnownStaffReceiptRow = ({
+  String id, String reference, String method, String receivedOn,
+  int amountMinor, DateTime createdAt, DateTime? reversedAt,
+});
+
 RecordedStaffReceiptStatus? _parseStaffReceiptPoint(
+  String input, {
+  required String receiptId,
+  required String reference,
+  required String after,
+  required String currency,
+  required int digits,
+  required BigInt total,
+}) {
+  final row = _parseStaffReceiptPointRow(input, receiptId: receiptId,
+    reference: reference, after: after, currency: currency, digits: digits, total: total);
+  if (row == null) return null;
+  return row.reversedAt == null
+    ? RecordedStaffReceiptStatus.recorded : RecordedStaffReceiptStatus.reversed;
+}
+
+_KnownStaffReceiptRow? _parseStaffReceiptPointRow(
   String input, {
   required String receiptId,
   required String reference,
@@ -287,13 +308,12 @@ RecordedStaffReceiptStatus? _parseStaffReceiptPoint(
     throw _invalid;
   }
   _date(row, 'receivedOn');
-  _directoryInstant(row, 'createdAt');
+  final createdAt = _directoryInstant(row, 'createdAt');
   // A bounded keyset read can return the next row if the exact ID is absent.
   // Never project that row's status, reference, or any financial metadata.
   if (id != receiptId || receiptReference != reference) return null;
-  return reversedAt == null
-      ? RecordedStaffReceiptStatus.recorded
-      : RecordedStaffReceiptStatus.reversed;
+  return (id:id, reference:receiptReference, method:row['method'] as String,
+    receivedOn:row['receivedOn'] as String, amountMinor:amount, createdAt:createdAt, reversedAt:reversedAt);
 }
 
 Map<String, Object?> _parseOneStaffReceipt(_StaffCategoryWire wire) {

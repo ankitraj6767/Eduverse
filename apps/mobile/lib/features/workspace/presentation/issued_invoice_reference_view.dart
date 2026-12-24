@@ -274,6 +274,12 @@ class _IssuedInvoiceReferenceViewState
                 match: selected,
                 isCurrent: () => _current && identical(_match, selected),
               ),
+            if (_match case final selected? when _school.canReviewStaffReceiptReversal)
+              _StaffReceiptReversalReviewSection(
+                key: ValueKey(('staff-receipt-reversal-review', selected)),
+                school: _school, runtime: _runtime, match: selected,
+                isCurrent: () => _current && identical(_match, selected),
+              ),
             if (evidence != null) ...[
               Semantics(
                 header: true,
@@ -472,5 +478,138 @@ class _KnownStaffReceiptSectionState extends State<_KnownStaffReceiptSection> {
         ),
       ],
     );
+  }
+}
+
+class _StaffReceiptReversalReviewSection extends StatefulWidget {
+  const _StaffReceiptReversalReviewSection({required super.key,required this.school,
+    required this.runtime,required this.match,required this.isCurrent});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final IssuedInvoiceReferenceMatch match;
+  final bool Function() isCurrent;
+  @override
+  State<_StaffReceiptReversalReviewSection> createState()=>_StaffReceiptReversalReviewSectionState();
+}
+
+class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversalReviewSection> {
+  final _reference=TextEditingController(),_reason=TextEditingController();
+  CancelToken? _opening,_pending;
+  AccessLease? _lease;
+  void Function()? _unregister;
+  StaffReceiptReversalReview? _review;
+  bool _opened=false,_invalid=false,_failed=false;
+  bool get _scopeCurrent=>mounted&&widget.isCurrent()&&widget.school.canReviewStaffReceiptReversal;
+  bool get _leaseCurrent {
+    final lease=_lease;
+    return _scopeCurrent&&lease!=null&&widget.runtime.session.isCurrentBearer(lease);
+  }
+  void _clearFields(){
+    _pending?.cancel();_pending=null;
+    _review?.forget();_review=null;
+    _reference.clear();_reason.clear();_invalid=false;_failed=false;
+  }
+  void _close(){
+    _opening?.cancel();_opening=null;
+    final unregister=_unregister;_unregister=null;_lease=null;
+    unregister?.call();
+    _clearFields();
+    _opened=false;
+  }
+  void _accessLost(){
+    // Raw protected-read relock and same-generation bearer replacement each
+    // invoke this owned lease cleanup even without a session notifier event.
+    _close();
+    if(mounted)setState((){});
+  }
+  Future<void> _open()async{
+    if(!_scopeCurrent||_opening!=null||_opened)return;
+    final school=widget.school,runtime=widget.runtime,match=widget.match;
+    final opening=CancelToken();
+    setState(()=>_opening=opening);
+    try{
+      final lease=await runtime.session.access();
+      if(!_scopeCurrent||!identical(_opening,opening)||opening.isCancelled||
+        !identical(widget.school,school)||!identical(widget.runtime,runtime)||!identical(widget.match,match)||
+        !runtime.session.isCurrentBearer(lease)){
+        return;
+      }
+      // Register before exposing any fields; a cleanup can revoke the entire
+      // review including unsent input, not only the directory's returned row.
+      _unregister=runtime.session.registerAccessCleanup(lease,_accessLost);
+      _lease=lease;
+      if(!_leaseCurrent){if(mounted)setState(_close);return;}
+      setState(()=>_opened=true);
+    }on NoWorkspaceSession {
+      if(mounted&&identical(_opening,opening))setState(_close);
+    }finally{
+      if(mounted&&identical(_opening,opening))setState(()=>_opening=null);
+    }
+  }
+  @override
+  void dispose(){_close();_reference.dispose();_reason.dispose();super.dispose();}
+  @override
+  void didUpdateWidget(covariant _StaffReceiptReversalReviewSection oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_scopeCurrent||!identical(oldWidget.school,widget.school)||
+      !identical(oldWidget.runtime,widget.runtime)||!identical(oldWidget.match,widget.match)){
+      _close();
+    }
+  }
+  Future<void> _prepare()async{
+    final lease=_lease,school=widget.school,runtime=widget.runtime,match=widget.match;
+    if(!_leaseCurrent||lease==null||!_opened||_pending!=null)return;
+    final ref=_reference.text,reason=normalizeStaffReceiptReversalReason(_reason.text);
+    if(!isFamilyReceiptReference(ref)||reason==null){
+      setState((){_review?.forget();_review=null;_invalid=true;_failed=false;});return;
+    }
+    FocusScope.of(context).unfocus();
+    final request=CancelToken();
+    setState((){_clearFields();_pending=request;});
+    StaffReceiptReversalReview? result;
+    try{
+      result=await runtime.directory.reviewKnownStaffReceiptReversal(school,match,ref,reason,cancel:request);
+    }on DirectoryFailure {
+      // Do not echo private attempted references, reasons or error payloads.
+    }
+    if(!_leaseCurrent||!identical(_lease,lease)||!identical(widget.school,school)||
+      !identical(widget.runtime,runtime)||!identical(widget.match,match)||
+      !identical(_pending,request)||request.isCancelled){result?.forget();return;}
+    setState((){_pending=null;_review=result;_failed=result==null;});
+  }
+  @override
+  Widget build(BuildContext context){
+    if(!_scopeCurrent)return const SizedBox.shrink();
+    if(!_opened){
+      return OutlinedButton(onPressed:_opening==null?_open:null,
+        child:const Text('Review an internal receipt reversal'));
+    }
+    if(!_leaseCurrent)return const SizedBox.shrink();
+    final review=_review,busy=_pending!=null;
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,spacing:8,children:[
+      const Text('Review one known active internal receipt. This review cannot reverse a receipt, refund or move money.'),
+      if(review?.method==null)...[
+        TextField(controller:_reference,enabled:!busy,obscureText:true,
+          decoration:const InputDecoration(labelText:'Known receipt reference for review'),
+          autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,
+          enableInteractiveSelection:false,autofillHints:null),
+        TextField(controller:_reason,enabled:!busy,
+          decoration:const InputDecoration(labelText:'Reason for reviewing the internal correction'),
+          maxLength:300,autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,autofillHints:null),
+        const Text('Use a brief internal correction reason. Do not include personal or bank details.'),
+        OutlinedButton(onPressed:busy?null:_prepare,child:const Text('Check exact active receipt for review')),
+      ],
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking active receipt review'),
+      if(_invalid)const Text('Enter the full receipt reference and a valid internal reason.'),
+      if(_failed)const Text('The exact active receipt review could not be verified. No reversal request was sent.'),
+      if(review!=null&&review.method!=null)...[
+        Text('Recorded method: ${review.method}'),
+        Text('Received date: ${review.receivedOn}'),
+        Text('Recorded amount: ${review.formattedAmount}'),
+        Text('Reviewed reason: ${review.reason}'),
+        const Text('Review only. No reversal request was sent. This does not establish any refund, bank settlement or accounting action.'),
+      ],
+      if(!busy)TextButton(onPressed:()=>setState(_close),child:const Text('Close reversal review')),
+    ]);
   }
 }

@@ -34,7 +34,12 @@ export async function openConferenceMove(key:Uint8Array,token:string,school:stri
 // just because time passed; capacity exhaustion fails closed.
 type Kind='book'|'cancel';
 type Fence={epoch:string;pending:string|null;idleUntil:number};
-const fences=new Map<string,Fence>(),idleTtl=20*60_000;
+// A page-render bundle and a server-action bundle can evaluate this module
+// separately in one Next.js process. Share the same bounded opaque fence;
+// native scope/locking remains authoritative across processes.
+const registry=globalThis as typeof globalThis&{eduverseConferenceMoveFenceV1?:Map<string,Fence>};
+const fences=registry.eduverseConferenceMoveFenceV1??=new Map<string,Fence>();
+const idleTtl=20*60_000;
 const opaque=()=>randomBytes(16).toString('hex');
 const actionKey=(token:string,school:string,child:string,kind:Kind,id:string)=>createHash('sha256')
   .update(JSON.stringify([bind(token),school,child,kind,id])).digest('hex');
