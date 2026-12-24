@@ -46,6 +46,7 @@ class ReviewedTimetableCopyTest{
         READ_ONLY="synthetic-timetable-copy-reader",MANAGE_ONLY="synthetic-timetable-copy-manage-only";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
+    private LocalDate fixtureToday;
     @TestConfiguration(proxyBeanMethods=false)
     static class ClaimsOnly{
         @Bean JwtDecoder decoder(){return token->{throw new JwtException("Synthetic fixture only");};}
@@ -55,6 +56,7 @@ class ReviewedTimetableCopyTest{
         try(var db=owner()){
             db.setAutoCommit(false);
             LocalDate today=LocalDate.now(ZoneOffset.UTC);
+            fixtureToday=today;
             for(UUID school:List.of(A,B,CLASH,WAIT,RACE,COLLISION,WIDE,TEACHER_WAIT)){
                 seedSchool(db,school,today);
                 seedPeriod(db,school,CLS,SOURCE,FIRST,SUBJECT_ONE,null,1,480,540,"Room A");
@@ -68,42 +70,63 @@ class ReviewedTimetableCopyTest{
         }
     }
     @Test void exactCopyAndLostResponseReplayRemainSeparateFromLaterSourceAndTargetChanges()throws Exception{
-        var reviewed=review(A,TARGET,ADMIN).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+        var reviewed=reviewEnvelope(review(A,TARGET,ADMIN).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.alreadyRecorded").value(false)).andExpect(jsonPath("$.sourcePeriods.length()").value(2))
             .andExpect(jsonPath("$.sourcePeriods[0].id").value(FIRST.toString())).andExpect(jsonPath("$.sourcePeriods[1].id").value(SECOND.toString()))
-            .andReturn().getResponse().getContentAsString();
-        assertThat(reviewed).doesNotContain(TEACHER,"teacherSubject");
-        String input=body(json.readTree(reviewed));
-        String first=copy(A,TARGET,ADMIN,input).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andReturn().getResponse());
+        assertThat(reviewed.path("source")).isEqualTo(expectedTerm(SOURCE,"Source term",fixtureToday.minusDays(40),fixtureToday.minusDays(10)));
+        assertThat(reviewed.path("target")).isEqualTo(expectedTerm(TARGET,"Target term",fixtureToday.plusDays(10),fixtureToday.plusDays(40)));
+        assertThat(reviewed.path("sourcePeriods").get(0)).isEqualTo(expectedPeriod(FIRST,SUBJECT_ONE,"SUB1","Synthetic one",1,"08:00","09:00","Room A"));
+        assertThat(reviewed.path("sourcePeriods").get(1)).isEqualTo(expectedPeriod(SECOND,SUBJECT_TWO,"SUB2","Synthetic two",2,"09:00","10:00","Room B"));
+        assertThat(reviewed.path("alreadyRecorded").booleanValue()).isFalse();
+        assertThat(reviewed.path("targetContainsOtherPeriods").booleanValue()).isFalse();
+
+        String input=body(reviewed),fingerprint=reviewed.path("fingerprint").asText();
+        UUID firstId=targetId(fingerprint,FIRST),secondId=targetId(fingerprint,SECOND);
+        var original=receiptEnvelope(copy(A,TARGET,ADMIN,input).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
             .andExpect(jsonPath("$.recordedPeriods.length()").value(2)).andExpect(jsonPath("$.targetContainsOtherPeriods").value(false))
-            .andReturn().getResponse().getContentAsString();
-        assertThat(first).doesNotContain(TEACHER,"teacherSubject");
-        var original=json.readTree(first);
-        assertThat(original.path("recordedPeriods").get(0).path("id").asText())
-            .isNotEqualTo(FIRST.toString());
-        assertThat(json.readTree(copy(A,TARGET,ADMIN,input).andExpect(status().isOk())
-            .andReturn().getResponse().getContentAsString())).isEqualTo(original);
+            .andReturn().getResponse());
+        assertThat(List.of(firstId,secondId)).doesNotHaveDuplicates().doesNotContain(FIRST,SECOND);
+        var expectedPeriods=json.createArrayNode()
+            .add(expectedPeriod(firstId,SUBJECT_ONE,"SUB1","Synthetic one",1,"08:00","09:00","Room A"))
+            .add(expectedPeriod(secondId,SUBJECT_TWO,"SUB2","Synthetic two",2,"09:00","10:00","Room B"));
+        assertThat(original.path("recordedPeriods")).isEqualTo(expectedPeriods);
+        assertThat(original.path("targetContainsOtherPeriods").booleanValue()).isFalse();
+        assertThat(receiptEnvelope(copy(A,TARGET,ADMIN,input).andExpect(status().isOk())
+            .andReturn().getResponse())).isEqualTo(original);
+        var expectedRecorded=reviewed.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)expectedRecorded).put("alreadyRecorded",true);
+        assertThat(reviewEnvelope(review(A,TARGET,ADMIN).andExpect(status().isOk()).andReturn().getResponse())).isEqualTo(expectedRecorded);
         assertCounts(A,2,2,1);
+        assertExactCopiedRows(A,firstId,secondId);
         // Historical replay describes immutable recorded periods, not
         // current teacher eligibility.
         try(var db=owner()){
             execute(db,"update school_membership set active=false where school_id=? and subject=?",A,TEACHER);
             try{
-                assertThat(json.readTree(copy(A,TARGET,ADMIN,input).andExpect(status().isOk())
-                    .andReturn().getResponse().getContentAsString())).isEqualTo(original);
-                review(A,TARGET,ADMIN).andExpect(status().isOk()).andExpect(jsonPath("$.alreadyRecorded").value(true));
+                assertThat(receiptEnvelope(copy(A,TARGET,ADMIN,input).andExpect(status().isOk())
+                    .andReturn().getResponse())).isEqualTo(original);
+                assertThat(reviewEnvelope(review(A,TARGET,ADMIN).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.alreadyRecorded").value(true)).andReturn().getResponse())).isEqualTo(expectedRecorded);
             }finally{execute(db,"update school_membership set active=true where school_id=? and subject=?",A,TEACHER);}
         }
         assertCounts(A,2,2,1);
         // Later independent target and source additions do not turn the
         // original exact copy into a false current whole-term receipt.
         schedule(A,TARGET,ADMIN,4,600,660).andExpect(status().isCreated());
+        ((com.fasterxml.jackson.databind.node.ObjectNode)expectedRecorded).put("targetContainsOtherPeriods",true);
+        assertThat(reviewEnvelope(review(A,TARGET,ADMIN).andExpect(status().isOk()).andReturn().getResponse())).isEqualTo(expectedRecorded);
         schedule(A,SOURCE,ADMIN,5,600,660).andExpect(status().isCreated());
-        var replay=json.readTree(copy(A,TARGET,ADMIN,input).andExpect(status().isOk()).andExpect(jsonPath("$.targetContainsOtherPeriods").value(true))
-            .andReturn().getResponse().getContentAsString());
-        assertThat(replay.path("recordedPeriods")).isEqualTo(original.path("recordedPeriods"));
+        var replay=receiptEnvelope(copy(A,TARGET,ADMIN,input).andExpect(status().isOk()).andExpect(jsonPath("$.targetContainsOtherPeriods").value(true))
+            .andReturn().getResponse());
+        var expectedReplay=original.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)expectedReplay).put("targetContainsOtherPeriods",true);
+        assertThat(replay).isEqualTo(expectedReplay);
+        assertExactCopiedRows(A,firstId,secondId);
         try(var db=owner()){
             assertThat(count(db,"select count(*) from class_timetable_period where school_id=? and class_id=? and term_id=?",A,CLS,SOURCE)).isEqualTo(3);
+            assertThat(count(db,"select count(*) from class_timetable_period where school_id=? and year_id=? and class_id=? and term_id=? and subject_id=? and weekday=4 and starts_minute=600 and ends_minute=660 and teacher_subject is null and room is null",A,YEAR,CLS,TARGET,SUBJECT_ONE)).isOne();
+            assertThat(count(db,"select count(*) from class_timetable_period where school_id=? and year_id=? and class_id=? and term_id=? and subject_id=? and weekday=5 and starts_minute=600 and ends_minute=660 and teacher_subject is null and room is null",A,YEAR,CLS,SOURCE,SUBJECT_ONE)).isOne();
         }
         assertCounts(A,3,4,1);
         // A fresh whole-source review cannot overwrite/merge that target.
@@ -171,7 +194,7 @@ class ReviewedTimetableCopyTest{
             try{await(blocker,"timetable_lock");}finally{blocker.rollback();}
             var first=a.get(15,TimeUnit.SECONDS);var second=b.get(15,TimeUnit.SECONDS);
             assertThat(List.of(first.getStatus(),second.getStatus())).containsExactlyInAnyOrder(201,200);
-            assertThat(json.readTree(first.getContentAsString())).isEqualTo(json.readTree(second.getContentAsString()));
+            assertThat(receiptEnvelope(first)).isEqualTo(receiptEnvelope(second));
         }
         assertCounts(RACE,2,2,1);
     }
@@ -220,6 +243,74 @@ class ReviewedTimetableCopyTest{
                     execute(other,"update school_membership set active=true where school_id=? and subject=?",TEACHER_WAIT,TEACHER);
                 }
             }
+        }
+    }
+    private JsonNode expectedTerm(UUID id,String label,LocalDate start,LocalDate end){
+        return json.createObjectNode().put("id",id.toString()).put("label",label).put("startsOn",start.toString()).put("endsOn",end.toString());
+    }
+    private JsonNode expectedPeriod(UUID id,UUID subject,String code,String label,int weekday,String start,String end,String room){
+        return json.createObjectNode().put("id",id.toString()).put("subjectId",subject.toString()).put("subjectCode",code)
+            .put("subjectLabel",label).put("weekday",weekday).put("startsAt",start).put("endsAt",end).put("room",room);
+    }
+    private JsonNode reviewEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        var value=privateEnvelope(response);
+        fields(value,"source","target","sourcePeriods","fingerprint","alreadyRecorded","targetContainsOtherPeriods");
+        fields(value.path("source"),"id","label","startsOn","endsOn");
+        fields(value.path("target"),"id","label","startsOn","endsOn");
+        assertThat(value.path("fingerprint").isTextual()).isTrue();
+        assertThat(value.path("fingerprint").asText()).matches("[0-9a-f]{64}");
+        assertThat(value.path("alreadyRecorded").isBoolean()).isTrue();
+        assertThat(value.path("targetContainsOtherPeriods").isBoolean()).isTrue();
+        assertThat(value.path("sourcePeriods").isArray()).isTrue();
+        assertThat(value.path("sourcePeriods").size()).isBetween(1,50);
+        for(var period:value.path("sourcePeriods"))fields(period,"id","subjectId","subjectCode","subjectLabel","weekday","startsAt","endsAt","room");
+        return value;
+    }
+    private JsonNode receiptEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        var value=privateEnvelope(response);
+        fields(value,"sourceTermId","targetTermId","recordedPeriods","targetContainsOtherPeriods");
+        assertThat(value.path("sourceTermId").asText()).isEqualTo(SOURCE.toString());
+        assertThat(value.path("targetTermId").asText()).isEqualTo(TARGET.toString());
+        assertThat(value.path("targetContainsOtherPeriods").isBoolean()).isTrue();
+        assertThat(value.path("recordedPeriods").isArray()).isTrue();
+        assertThat(value.path("recordedPeriods").size()).isBetween(1,50);
+        for(var period:value.path("recordedPeriods"))fields(period,"id","subjectId","subjectCode","subjectLabel","weekday","startsAt","endsAt","room");
+        return value;
+    }
+    private static void fields(JsonNode value,String...names){
+        assertThat(value.isObject()).isTrue();
+        var found=new java.util.HashSet<String>();value.fieldNames().forEachRemaining(found::add);
+        assertThat(found).containsExactlyInAnyOrder(names);
+    }
+    private JsonNode privateEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        assertThat(response.getHeaders("Content-Type")).hasSize(1);
+        assertThat(response.getContentType()).matches("(?i)application/json(?:;\\s*charset=\\s*utf-8)?");
+        var directives=response.getHeaders("Cache-Control").stream().flatMap(v->java.util.Arrays.stream(v.split(",",-1)))
+            .map(v->v.trim().toLowerCase(java.util.Locale.ROOT)).toList();
+        assertThat(directives).contains("no-store").doesNotHaveDuplicates().allMatch(java.util.Set.of("no-store","private","no-cache","max-age=0","must-revalidate")::contains);
+        assertThat(response.getHeaders("Age")).isEmpty();
+        assertThat(response.getHeaders("Content-Range")).isEmpty();
+        assertThat(response.getHeaders("Content-Encoding")).isEmpty();
+        byte[] bytes=response.getContentAsByteArray();
+        assertThat(bytes.length).isBetween(1,128*1024);
+        var lengths=response.getHeaders("Content-Length");
+        assertThat(lengths.size()).isLessThanOrEqualTo(1);
+        if(!lengths.isEmpty())assertThat(lengths.getFirst().trim()).isEqualTo(Integer.toString(bytes.length));
+        var value=json.reader().with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
+        assertThat(value.toString()).doesNotContain(TEACHER,"teacherSubject","teacher_subject","roomKey","room_key");
+        return value;
+    }
+    private static void assertExactCopiedRows(UUID school,UUID firstId,UUID secondId)throws Exception{
+        try(var db=owner()){
+            for(var term:List.of(SOURCE,TARGET)){
+                UUID first=term.equals(SOURCE)?FIRST:firstId,second=term.equals(SOURCE)?SECOND:secondId;
+                assertThat(count(db,"select count(*) from class_timetable_period where school_id=? and year_id=? and class_id=? and term_id=? and id=? and subject_id=? and weekday=1 and starts_minute=480 and ends_minute=540 and room='Room A' and room_key='room a' and teacher_subject is null",school,YEAR,CLS,term,first,SUBJECT_ONE)).isOne();
+                assertThat(count(db,"select count(*) from class_timetable_period where school_id=? and year_id=? and class_id=? and term_id=? and id=? and subject_id=? and weekday=2 and starts_minute=540 and ends_minute=600 and room='Room B' and room_key='room b' and teacher_subject=?",school,YEAR,CLS,term,second,SUBJECT_TWO,TEACHER)).isOne();
+            }
+            for(var targetId:List.of(firstId,secondId))
+                assertThat(count(db,"select count(*) from audit_event where school_id=? and actor_subject=? and resource_id=? and target_resource_id=? and action='academic.timetable.period-created'",school,ADMIN,targetId,CLS)).isOne();
+            assertThat(count(db,"select count(*) from audit_event where school_id=? and actor_subject=? and resource_id=? and target_resource_id=? and action='academic.timetable.term-copied'",school,ADMIN,TARGET,SOURCE)).isOne();
         }
     }
     private void assertCounts(UUID school,int target,int periodAudits,int copyAudits)throws Exception{
