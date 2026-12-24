@@ -9,11 +9,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -36,10 +40,10 @@ class ExamGradingScales {
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    ExamGradeScale create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<ExamGradeScale> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestBody @Valid SaveExamGradeScale input) {
-        return scales.create(SchoolDirectory.subject(jwt),school,input);
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .contentType(MediaType.APPLICATION_JSON).body(scales.create(SchoolDirectory.subject(jwt),school,input));
     }
 }
 
@@ -86,7 +90,7 @@ class ExamGradingScaleService {
         return new ExamGradeScale(id,scale.key(),scale.label(),scale.version(),bands);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamGradeScale create(String actor,UUID school,SaveExamGradeScale input) {
         allow(actor,school);
         var bands=validated(input.bands());
@@ -97,6 +101,7 @@ class ExamGradingScaleService {
         long previous=db.sql("""
             select coalesce(max(version),0) from exam_grading_scale where school_id=:school and scale_key=:key
             """).param("school",school).param("key",input.key()).query(Long.class).single();
+        schools.require(actor,school,"exams.manage");
         if(previous!=input.expectedVersion()) throw new ResponseStatusException(HttpStatus.CONFLICT);
         UUID id=UUID.randomUUID();
         String label=input.label().strip();
@@ -104,15 +109,38 @@ class ExamGradingScaleService {
         db.sql("""
             insert into exam_grading_scale(school_id,id,scale_key,label,version) values(:school,:id,:key,:label,:version)
             """).param("school",school).param("id",id).param("key",input.key()).param("label",label).param("version",previous+1).update();
+        schools.require(actor,school,"exams.manage");
         for(var band:bands) {
             db.sql("""
                 insert into exam_grading_band(school_id,scale_id,minimum_percent,grade_label) values(:school,:id,:threshold,:grade)
                 """).param("school",school).param("id",id).param("threshold",band.minimumPercent()).param("grade",band.gradeLabel()).update();
+            schools.require(actor,school,"exams.manage");
         }
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id)
             values(:audit,:school,:actor,'exams.grading-scale.version-created',:id)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("id",id).update();
+        schools.require(actor,school,"exams.manage");
+        // The immutable receipt is for this newly allocated version, not a
+        // latest-key scan. Recheck after every exact read and fail closed.
+        var saved=db.sql("select id,scale_key as key,label,version from exam_grading_scale where school_id=:school and id=:id")
+            .param("school",school).param("id",id).query(ExamGradeScaleSummary.class).optional();
+        schools.require(actor,school,"exams.manage");
+        if(saved.isEmpty()||!saved.get().equals(new ExamGradeScaleSummary(id,input.key(),label,previous+1)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        var savedBands=db.sql("""
+            select minimum_percent,grade_label from exam_grading_band where school_id=:school and scale_id=:id
+            order by minimum_percent desc
+            """).param("school",school).param("id",id).query(ExamGradeBand.class).list();
+        schools.require(actor,school,"exams.manage");
+        if(savedBands.size()!=bands.size())throw new ResponseStatusException(HttpStatus.CONFLICT);
+        for(int i=0;i<bands.size();i++){
+            // PostgreSQL's fixed decimal scale can add trailing zeros; its
+            // numerical value and exact label (and order) must match.
+            if(savedBands.get(i).minimumPercent().compareTo(bands.get(i).minimumPercent())!=0||
+                    !savedBands.get(i).gradeLabel().equals(bands.get(i).gradeLabel()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
         return new ExamGradeScale(id,input.key(),label,previous+1,bands);
     }
 

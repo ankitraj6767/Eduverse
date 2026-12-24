@@ -34,7 +34,7 @@ final class ExamGradeScaleAuthorityContractTest {
         var fixture = new RecordedFixture(false);
         var failure = assertThrows(ResponseStatusException.class, () -> fixture.service.create(ACTOR, SCHOOL, INPUT));
         assertEquals(HttpStatus.CONFLICT, failure.getStatusCode());
-        assertEquals(List.of("scope", "require", "module lock", "require", "scale lock", "require", "read revision"),
+        assertEquals(List.of("scope", "require", "module lock", "require", "scale lock", "require", "read revision", "require"),
             fixture.trace);
     }
 

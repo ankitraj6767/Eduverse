@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -170,21 +171,28 @@ class SchoolCampusDirectory {
         return row.orElseThrow(SchoolCampusDirectory::absent);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CampusCatalogueReceipt create(String actor,UUID school,NewCampusCatalogueRow input){
         access(actor,school,MANAGE);
         String code=input.code().strip();
         if(!code.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,31}"))throw invalid();
+        code=code.toUpperCase(Locale.ROOT);
         String label=label(input.label());
         UUID id=UUID.randomUUID();
         int inserted=db.sql("""
             insert into school_campus(school_id,id,code,label)
             values(:school,:id,:code,:label) on conflict do nothing
             """).param("school",school).param("id",id)
-            .param("code",code.toUpperCase(Locale.ROOT)).param("label",label).update();
+            .param("code",code).param("label",label).update();
         schools.require(actor,school,MANAGE);
         if(inserted!=1)throw conflict();
         audit(actor,school,id,"campus.created");
+        // Keep the existing manage-only authority; internal exact readback
+        // is not a campus-read grant. Audit and readback can each wait.
+        schools.require(actor,school,MANAGE);
+        var saved=exact(school,id,false);
+        schools.require(actor,school,MANAGE);
+        if(saved.isEmpty()||!saved.get().equals(new CampusCatalogueRow(id,code,label,"ACTIVE",0)))throw conflict();
         return new CampusCatalogueReceipt(id,0);
     }
 

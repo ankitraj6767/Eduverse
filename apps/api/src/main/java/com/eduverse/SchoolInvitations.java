@@ -227,6 +227,29 @@ class SchoolInvitationService {
         if (invitation.guardianStudentId()!=null) linkGuardian(subject,school,invitation.guardianStudentId());
         if (invitation.studentAccountStudentId()!=null) linkStudent(subject,school,invitation.studentAccountStudentId());
         audit(subject,school,invitation.id(),"school.invite.redeemed",subject);
+        // The guardian relationship lock, FK checks and either audit may wait
+        // after the initial active-school/membership checks. Reprove only this
+        // typed redemption's current authority before its transaction commits.
+        // Other invite kinds retain their existing bootstrap/account semantics.
+        if(invitation.guardianStudentId()!=null) requireCurrentGuardianRedemption(subject,school,invitation);
+    }
+
+    private void requireCurrentGuardianRedemption(String subject,UUID school,EnrollmentInvite invitation) {
+        boolean current=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join guardian_relationship g on g.school_id=m.school_id and g.subject=m.subject
+                    and g.revoked_at is null
+                join school_member_invite i on i.school_id=g.school_id and i.guardian_student_id=g.student_id
+                    and i.redeemed_subject=g.subject and i.redeemed_at is not null and i.revoked_at is null
+                where m.school_id=:school and m.subject=:subject and m.active
+                    and g.student_id=:student and i.id=:invite
+            )
+            """).param("school",school).param("subject",subject)
+            .param("student",invitation.guardianStudentId()).param("invite",invitation.id())
+            .query(Boolean.class).single();
+        if(!current)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private void grantInitialOwner(String subject,UUID school,EnrollmentInvite invite) {

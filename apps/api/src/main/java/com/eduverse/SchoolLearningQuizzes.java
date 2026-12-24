@@ -187,37 +187,46 @@ class LearningQuizService {
         this.db=db; this.schools=schools; this.learning=learning; this.staff=staff; this.json=json;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<LearningQuiz> staffList(String actor,UUID school,UUID year,UUID cls,UUID course,int limit,UUID after) {
-        staffCourse(actor,school,year,cls,course);
-        return page(school,course,limit,after,false);
+        // The existing staff quiz reads require the same author-only grant.
+        beginQuizWriter(actor,school,year,cls,course);
+        var selected=page(school,course,limit,after,false);
+        requireQuizWriter(actor,school,year,cls);
+        return selected;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningQuiz create(String actor,UUID school,UUID year,UUID cls,UUID course,NewLearningQuiz input) {
-        staffCourse(actor,school,year,cls,course);
+        beginQuizWriter(actor,school,year,cls,course);
         UUID id=UUID.randomUUID();
         var created=course(db.sql("""
             insert into learning_quiz(school_id,course_id,id,title) values(:school,:course,:id,:title)
             returning id,title,state,revision
             """),school,course).param("id",id).param("title",plain(input.title())).query(LearningQuiz.class).single();
+        requireQuizWriter(actor,school,year,cls);
         audit(actor,school,id,course,"learning.quiz.created");
-        return created;
+        requireQuizWriter(actor,school,year,cls);
+        var recorded=writerQuiz(actor,school,year,cls,course,id,false);
+        if(!recorded.equals(created))throw conflict();
+        return recorded;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffQuizPaper staffPaper(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz) {
-        staffCourse(actor,school,year,cls,course);
-        var item=quiz(school,course,quiz,false,false);
-        recheckStaff(actor,school,year,cls);
-        return staffPaper(school,course,item);
+        beginQuizWriter(actor,school,year,cls,course);
+        var item=writerQuiz(actor,school,year,cls,course,quiz,false);
+        var selected=staffPaper(school,course,item);
+        // Do not disclose the private prompt, choices or correct index after
+        // a question-table wait removed the actor's exact current authority.
+        requireQuizWriter(actor,school,year,cls);
+        return selected;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffQuizPaper append(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz,NewQuizQuestion input) {
-        staffCourse(actor,school,year,cls,course);
-        var present=quiz(school,course,quiz,false,true);
-        recheckStaff(actor,school,year,cls);
+        beginQuizWriter(actor,school,year,cls,course);
+        var present=writerQuiz(actor,school,year,cls,course,quiz,true);
         requireDraft(present,input.expectedRevision());
         var choices=input.choices().stream().map(LearningQuizService::plain).toList();
         // Canonically equal spellings cannot represent two different answer choices.
@@ -225,6 +234,7 @@ class LearningQuizService {
             choices.stream().map(it->Normalizer.normalize(it,Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
                 .distinct().count()!=choices.size()) throw badRequest();
         int position=exact(db.sql("select coalesce(max(position),0)+1"+QUESTIONS),school,course,quiz).query(Integer.class).single();
+        requireQuizWriter(actor,school,year,cls);
         if(position>50) throw conflict();
         UUID id=UUID.randomUUID();
         exact(db.sql("""
@@ -232,20 +242,31 @@ class LearningQuizService {
             values(:school,:course,:quiz,:id,:position,:prompt,cast(:choices as jsonb),:correct)
             """),school,course,quiz).param("id",id).param("position",position).param("prompt",plain(input.prompt()))
             .param("choices",serialize(choices)).param("correct",input.correctIndex()).update();
+        requireQuizWriter(actor,school,year,cls);
         audit(actor,school,id,quiz,"learning.quiz.question.created");
-        return staffPaper(school,course,change(school,course,quiz,false));
+        requireQuizWriter(actor,school,year,cls);
+        var changed=change(school,course,quiz,false);
+        requireQuizWriter(actor,school,year,cls);
+        var recorded=staffPaper(school,course,changed);
+        requireQuizWriter(actor,school,year,cls);
+        return recorded;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningQuiz publish(String actor,UUID school,UUID year,UUID cls,UUID course,UUID quiz,PublishLearningQuiz input) {
-        staffCourse(actor,school,year,cls,course);
-        var present=quiz(school,course,quiz,false,true);
-        recheckStaff(actor,school,year,cls);
+        beginQuizWriter(actor,school,year,cls,course);
+        var present=writerQuiz(actor,school,year,cls,course,quiz,true);
         requireDraft(present,input.expectedRevision());
-        if(exact(db.sql("select count(*)"+QUESTIONS),school,course,quiz).query(Long.class).single()==0) throw conflict();
+        long count=exact(db.sql("select count(*)"+QUESTIONS),school,course,quiz).query(Long.class).single();
+        requireQuizWriter(actor,school,year,cls);
+        if(count==0) throw conflict();
         var published=change(school,course,quiz,true);
+        requireQuizWriter(actor,school,year,cls);
         audit(actor,school,quiz,course,"learning.quiz.published");
-        return published;
+        requireQuizWriter(actor,school,year,cls);
+        var recorded=writerQuiz(actor,school,year,cls,course,quiz,false);
+        if(!recorded.equals(published))throw conflict();
+        return recorded;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
@@ -380,35 +401,72 @@ class LearningQuizService {
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffQuizCapability staffCapability(String actor,UUID school,UUID year,UUID cls,UUID id) {
-        staffCourse(actor,school,year,cls,id);
-        return course(db.sql("""
+        beginQuizWriter(actor,school,year,cls,id);
+        var selected=course(db.sql("""
             select c.title as course_title,c.state as course_state,a.label as class_label,a.section,y.label as year_label
             from learning_course c join academic_class a on a.school_id=c.school_id and a.year_id=c.year_id and a.id=c.class_id
             join academic_year y on y.school_id=c.school_id and y.id=c.year_id
             where c.school_id=:school and c.id=:course and c.year_id=:year and c.class_id=:cls
-            """),school,id).param("year",year).param("cls",cls).query(StaffQuizCapability.class).single();
+            """),school,id).param("year",year).param("cls",cls).query(StaffQuizCapability.class).optional();
+        requireQuizWriter(actor,school,year,cls);
+        return selected.orElseThrow(LearningQuizService::notFound);
     }
 
-    private void staffCourse(String actor,UUID school,UUID year,UUID cls,UUID course) {
+    // The existing author policy is literal quiz manage plus effective academic
+    // manage or this exact class assignment. Keep the same module -> class ->
+    // course -> quiz ordering. Never acquire another scoped key after a row.
+    private void beginQuizWriter(String actor,UUID school,UUID year,UUID cls,UUID course) {
+        schools.scope(school);
+        requireQuizWriter(actor,school,year,cls);
         learning.scope(school);
-        // Class → course → quiz keeps assignment and archive checks stable.
-        schools.require(actor,school,MANAGE);
+        requireQuizWriter(actor,school,year,cls);
         ClassStaffService.scopedLock(db,school,year,cls,actor,true);
-        recheckStaff(actor,school,year,cls);
+        requireQuizWriter(actor,school,year,cls);
         var state=course(db.sql("""
             select state from learning_course where school_id=:school and id=:course
                 and year_id=:year and class_id=:class for share
             """),school,course).param("year",year).param("class",cls)
-            .query(String.class).optional().orElseThrow(LearningQuizService::notFound);
-        recheckStaff(actor,school,year,cls);
-        if(state.equals("ARCHIVED")) throw notFound();
+            .query(String.class).optional();
+        requireQuizWriter(actor,school,year,cls);
+        if(state.isEmpty()||state.get().equals("ARCHIVED"))throw notFound();
     }
 
-    private void recheckStaff(String actor,UUID school,UUID year,UUID cls) {
-        schools.require(actor,school,MANAGE);
-        if(!schools.hasPermission(actor,school,"academics.manage")&&!staff.assigned(actor,school,year,cls,false)) throw forbidden();
+    private void requireQuizWriter(String actor,UUID school,UUID year,UUID cls) {
+        boolean permitted=db.sql("""
+            with effective as (
+                select rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                  and not exists (
+                    select 1 from school_module_catalog module
+                    left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                    where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            )
+            select exists(select 1 from effective where permission='learning.quizzes.manage')
+              and exists (
+                select 1 from school_module_catalog c
+                left join school_module_setting setting on setting.school_id=:school and setting.module_key=c.module_key
+                where c.module_key='learning' and coalesce(setting.enabled,c.default_enabled))
+              and (exists(select 1 from effective where permission='academics.manage')
+                or exists(select 1 from class_staff a
+                    join school_membership m on m.school_id=a.school_id and m.subject=a.subject and m.active
+                    join school s on s.id=a.school_id and s.active
+                    where a.school_id=:school and a.year_id=:year and a.class_id=:class and a.subject=:actor))
+            """).param("school",school).param("actor",actor).param("year",year).param("class",cls)
+            .query(Boolean.class).single();
+        if(!permitted) throw forbidden();
+    }
+
+    private LearningQuiz writerQuiz(String actor,UUID school,UUID year,UUID cls,UUID course,UUID id,boolean write) {
+        LearningQuiz row;
+        try{row=quiz(school,course,id,false,write);}
+        catch(ResponseStatusException absent){requireQuizWriter(actor,school,year,cls);throw absent;}
+        requireQuizWriter(actor,school,year,cls);
+        return row;
     }
 
     private record StoredQuizOperation(int score,int total,boolean matches){}
