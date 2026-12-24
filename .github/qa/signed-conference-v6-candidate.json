@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "fda6fa0bc366722095bcb7f1d5672b8056438208",
+  "candidate": "10d288d7efb8c5ccf505a821020b59ecc9ac52f5",
+  "tree": "f7e94520ec413ef1843907624e00190c57763303",
+  "paths": [
+    "apps/web/playwright.conference-browser-live.config.ts",
+    "apps/web/qa-conference-browser-live/conference.spec.ts",
+    "docs/SIGNED_CONFERENCE_BROWSER_SCOPE.md",
+    "infra/postgres/live-conference-browser-owner.sql",
+    "infra/postgres/live-conference-browser.sql",
+    "scripts/qa/live-conference-browser-identities.py",
+    "scripts/qa/run-signed-conference-browser.sh"
+  ]
+}
