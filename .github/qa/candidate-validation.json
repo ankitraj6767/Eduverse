@@ -1,19 +1,11 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "a7b372202b157595cc6de71636e8f13c53459ace",
-  "candidate": "ce856ca677d5b7a55d312bd6373585cea62201c1",
-  "tree": "8530d4eceb5ffffab742a7869143d46ef41f1e78",
+  "base": "22c0c3d6b78653a12dfa5b3f73707634130e55e7",
+  "candidate": "8e7169f58e5746877e090ca99d00706fffadaf5f",
+  "tree": "d1a386b99e968b45cd522fa9500618dc2d43356b",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_manual_placement.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/data/staff_recorded_fee_intent.dart",
-    "apps/mobile/lib/features/workspace/presentation/issued_invoice_reference_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_manual_placement_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_recorded_fee_intent_section.dart",
-    "apps/mobile/lib/features/workspace/presentation/student_placements_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_manual_placement_test.dart",
-    "apps/mobile/test/staff_recorded_fee_intent_test.dart"
+    "apps/mobile/test/reviewed_manual_term_creation_test.dart",
+    "apps/mobile/test/student_recognition_test.dart"
   ]
 }
