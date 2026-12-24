@@ -12,6 +12,8 @@ class _PagedStudents extends StatefulWidget {
     required this.unavailableTitle,
     this.openPlacement,
     this.openRecognition,
+    this.canOpenNameCorrection,
+    this.openNameCorrection,
     this.loadTransport,
     super.key,
   });
@@ -22,6 +24,8 @@ class _PagedStudents extends StatefulWidget {
   final String unavailableTitle;
   final ValueChanged<StudentPlacementLink>? openPlacement;
   final ValueChanged<StaffRecognitionStudent>? openRecognition;
+  final bool Function(StudentSummary)? canOpenNameCorrection;
+  final ValueChanged<StudentSummary>? openNameCorrection;
   final Future<StaffTransportAssignment> Function(
     StaffTransportLearner learner,
     CancelToken cancel,
@@ -184,7 +188,9 @@ class _PagedStudentsState extends State<_PagedStudents> {
           final openRecognition = widget.openRecognition;
           final hasTransport = learner != null && loadTransport != null;
           final hasRecognition = recognition != null && openRecognition != null;
-          if (!hasTransport && !hasRecognition) return Card(child: tile);
+          final openNameCorrection = widget.openNameCorrection;
+          final hasNameCorrection = openNameCorrection != null && widget.canOpenNameCorrection?.call(student) == true;
+          if (!hasTransport && !hasRecognition && !hasNameCorrection) return Card(child: tile);
           final selected = hasTransport && identical(_transportSelection, learner);
           return Card(
             child: Column(
@@ -196,6 +202,14 @@ class _PagedStudentsState extends State<_PagedStudents> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (hasNameCorrection)
+                        Semantics(
+                          label: student.displayName,
+                          child: OutlinedButton(
+                            onPressed: () => openNameCorrection(student),
+                            child: const Text('Review display-name correction'),
+                          ),
+                        ),
                       if (hasRecognition)
                         Semantics(
                           label: student.displayName,

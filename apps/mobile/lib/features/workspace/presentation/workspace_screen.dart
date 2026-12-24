@@ -136,6 +136,7 @@ part 'paged_students.dart';
 part 'personal_exam_result_view.dart';
 part 'personal_exams_view.dart';
 part 'staff_exam_schedule_view.dart';
+part 'reviewed_manual_exam_draft_view.dart';
 part 'staff_recorded_marks_view.dart';
 part 'reviewed_staff_mark_correction_view.dart';
 part 'reviewed_staff_mark_approval_view.dart';
@@ -197,6 +198,7 @@ part 'reviewed_homework_creation_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
 part 'reviewed_manual_placement_view.dart';
+part 'reviewed_student_name_view.dart';
 part 'reviewed_withdrawal_view.dart';
 part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
@@ -402,6 +404,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _GuardianExamChooserReturn? _guardianExamChooserReturn;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  ({SchoolMembership school, StudentSummary row, WorkspaceRuntime runtime, int generation, int epoch})? _studentNameCorrection;
+  int _studentDirectoryRevision = 0;
+  VoidCallback? _studentNameCleanup;
   ({StudentPlacementLink student, int actor, int epoch})? _manualPlacement;
   ({StudentPlacement placement, StudentPlacementLink student, int actor, int epoch})? _staffDraftPairPlacement;
   StaffRecognitionStudent? _recognitionStudent;
@@ -499,6 +504,53 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     }
   }
 
+  void _clearStudentNameCorrection() {
+    final unregister = _studentNameCleanup;
+    _studentNameCleanup = null;
+    unregister?.call();
+    if (_studentNameCorrection != null) {
+      _studentNameCorrection = null;
+      _studentDirectoryRevision++;
+    }
+  }
+
+  void _clearStudentNameOnSessionChange() {
+    final selection = _studentNameCorrection;
+    final session = widget.runtime.session;
+    if (selection != null && (!identical(selection.runtime, widget.runtime) ||
+        selection.generation != session.generation || selection.epoch != session.protectedReadEpoch ||
+        session.protectedReadsSuspended || session.phase != SessionPhase.signedIn)) {
+      if (mounted) setState(_clearStudentNameCorrection);
+    }
+  }
+
+  Future<void> _openStudentNameCorrection(SchoolMembership school, StudentSummary row, WorkspaceRuntime runtime) async {
+    final session = runtime.session;
+    final revision = _studentDirectoryRevision;
+    bool current() => mounted && identical(_school, school) && _area == _WorkspaceArea.students &&
+      _studentDirectoryRevision == revision && _studentNameCorrection == null &&
+      _studentPlacement == null && _recognitionStudent == null && identical(widget.runtime, runtime) &&
+      runtime.directory.canReviewStudentName(school, row);
+    if (!current()) return;
+    try {
+      final lease = await session.access();
+      if (!current() || !session.isCurrentBearer(lease)) return;
+      final selection = (school: school, row: row, runtime: runtime,
+        generation: session.generation, epoch: session.protectedReadEpoch);
+      final unregister = session.registerAccessCleanup(lease, () {
+        if (mounted && _studentNameCorrection == selection) {
+          setState(_clearStudentNameCorrection);
+        }
+      });
+      setState(() {
+        _studentNameCleanup = unregister;
+        _studentNameCorrection = selection;
+      });
+    } on NoWorkspaceSession {
+      // No correction route opens for a changed or expired bearer.
+    }
+  }
+
   void _load() {
     _request?.cancel();
     final request = _request = CancelToken();
@@ -509,12 +561,25 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   void initState() {
     super.initState();
     widget.runtime.session.addListener(_clearLibraryReturnsOnLock);
+    widget.runtime.session.addListener(_clearStudentNameOnSessionChange);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SchoolPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime)) {
+      oldWidget.runtime.session.removeListener(_clearStudentNameOnSessionChange);
+      _clearStudentNameCorrection();
+      widget.runtime.session.addListener(_clearStudentNameOnSessionChange);
+    }
   }
 
   @override
   void dispose() {
     widget.runtime.session.removeListener(_clearLibraryReturnsOnLock);
+    widget.runtime.session.removeListener(_clearStudentNameOnSessionChange);
+    _clearStudentNameCorrection();
     _libraryReturnFences.clear();
     _request?.cancel();
     super.dispose();
@@ -752,6 +817,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       } else if (_recognitionStudent != null) {
         if (_recordedRecognition.currentState?._back() ?? false) return;
         _recognitionStudent = null;
+      } else if (_studentNameCorrection != null) {
+        _clearStudentNameCorrection();
       } else if (_studentPlacement != null) {
         _studentPlacement = null;
       } else if (_admission != null) {
@@ -2239,6 +2306,22 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   }
 
   Widget _studentPage(SchoolMembership school) {
+    final correction = _studentNameCorrection;
+    final runtime = widget.runtime;
+    final session = runtime.session;
+    if (correction != null && identical(correction.school, school) && identical(correction.runtime, runtime) &&
+        correction.generation == session.generation && correction.epoch == session.protectedReadEpoch &&
+        school.canCorrectStudentName) {
+      return _StudentNameCorrectionView(
+        key: ValueKey(('student-name-correction', correction)),
+        school: school, row: correction.row, runtime: runtime,
+        onBack: () {
+          if (mounted && identical(_school, school) && _studentNameCorrection == correction) {
+            setState(_clearStudentNameCorrection);
+          }
+        },
+      );
+    }
     final recognition = _recognitionStudent;
     if (recognition != null && school.canReadStaffRecognition) {
       return _StaffRecordedRecognitionView(
@@ -2386,9 +2469,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
       );
     }
     return _PagedStudents(
-      key: ValueKey(('students', school.id)),
+      key: ValueKey(('students', school.id, _studentDirectoryRevision)),
       title: school.displayName,
-      subtitle: 'Student directory · Read only',
+      subtitle: school.canCorrectStudentName ? 'Student directory · Selected record correction' : 'Student directory · Read only',
       empty: 'No students are listed.',
       unavailableTitle: 'Directory unavailable',
       signOut: widget.runtime.session.signOut,
@@ -2397,6 +2480,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         after: after,
         cancel: cancel,
       ),
+      canOpenNameCorrection: school.canCorrectStudentName
+          ? (row) => runtime.directory.canReviewStudentName(school, row)
+          : null,
+      openNameCorrection: school.canCorrectStudentName
+          ? (row) => unawaited(_openStudentNameCorrection(school, row, runtime))
+          : null,
       openPlacement: school.canReadPlacements
           ? (student) => setState(() => _studentPlacement = student)
           : null,

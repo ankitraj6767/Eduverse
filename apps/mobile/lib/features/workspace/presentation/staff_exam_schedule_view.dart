@@ -15,6 +15,7 @@ class _StaffExamScheduleView extends StatefulWidget {
 }
 class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
   StaffExamScheduleEntry? _selected;
+  bool _creating=false;
   int _refresh = 0;
   SchoolMembership get school => widget.school;
   WorkspaceRuntime get runtime => widget.runtime;
@@ -24,8 +25,8 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
     runtime.session.addListener(_privacy);
   }
   void _privacy() {
-    if (_selected != null && (runtime.session.phase != SessionPhase.signedIn || runtime.session.protectedReadsSuspended)) {
-      setState(() { _selected = null; _refresh++; });
+    if ((_selected != null || _creating) && (runtime.session.phase != SessionPhase.signedIn || runtime.session.protectedReadsSuspended)) {
+      setState(() { _selected = null; _creating=false; _refresh++; });
     }
   }
   @override
@@ -37,6 +38,7 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
     }
     if (!identical(oldWidget.school, school) || !identical(oldWidget.runtime, runtime)) {
       _selected = null;
+      _creating=false;
       _refresh++;
     }
   }
@@ -44,11 +46,19 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
   void dispose() {
     runtime.session.removeListener(_privacy);
     _selected = null;
+    _creating=false;
     super.dispose();
   }
   @override
   Widget build(BuildContext context) {
     final selected = _selected;
+    if (_creating && school.canReviewManualExamDraft) {
+      return _ReviewedManualExamDraftView(
+        key:ValueKey(('manual-exam-draft',school,runtime,runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,
+        onBack:()=>setState((){_creating=false;_refresh++;}),
+      );
+    }
     if (selected != null) {
       return _ReviewedExamStatePane(school: school, runtime: runtime, basis: selected,
         close: () => setState(() { _selected = null; _refresh++; }));
@@ -66,10 +76,14 @@ class _StaffExamScheduleViewState extends State<_StaffExamScheduleView> {
       count: data.rows.length + 3,
       item: (context, index) {
         if (index == 0) {
-          return _Heading(
-            'School examination schedule',
-            '${school.displayName} · Staff${school.permissions.contains('exams.manage') ? '' : ' · Read only'}\nDates and times are local to the school (24-hour clock).',
-          );
+          return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            _Heading(
+              'School examination schedule',
+              '${school.displayName} · Staff${school.permissions.contains('exams.manage') ? '' : ' · Read only'}\nDates and times are local to the school (24-hour clock).',
+            ),
+            if(school.canReviewManualExamDraft)
+              OutlinedButton(onPressed:()=>setState(()=>_creating=true),child:const Text('Review creation of a private exam draft')),
+          ]);
         }
         if (index == 1) {
           return _WorkspacePageStart(

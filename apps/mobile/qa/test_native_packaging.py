@@ -61,6 +61,241 @@ class NativePackagingSourceTest(unittest.TestCase):
             self.assertFalse((row.text or "").strip())
             self.assertFalse((row.tail or "").strip())
 
+    def assert_android_backup_source_sets(self, source_root):
+        """Inspect only standard checked-in app/src source sets, not merged APKs."""
+        expected = source_root / "main/res/xml/eduverse_data_extraction.xml"
+        backup = {
+            "allowBackup": "false",
+            "fullBackupContent": "false",
+            "dataExtractionRules": "@xml/eduverse_data_extraction",
+        }
+        backup_attributes = set(backup) | {
+            "backupAgent", "fullBackupOnly", "restoreAnyVersion",
+            "backupInForeground", "killAfterRestore",
+        }
+
+        def no_link(path):
+            self.assertFalse(path.is_symlink(), f"unreviewed symlink: {path}")
+
+        no_link(source_root)
+        self.assertTrue(source_root.is_dir())
+        extraction_files = []
+        main_seen = False
+        for source_set in sorted(source_root.iterdir()):
+            no_link(source_set)
+            if not source_set.is_dir():
+                continue
+            manifest = source_set / "AndroidManifest.xml"
+            no_link(manifest)
+            if manifest.exists():
+                self.assertTrue(manifest.is_file())
+                root = xml(manifest)
+                self.assertEqual(root.tag, "manifest")
+                apps = root.findall("application")
+                if source_set.name == "main":
+                    main_seen = True
+                    self.assertEqual(len(apps), 1)
+                else:
+                    self.assertLessEqual(len(apps), 1)
+                for app in apps:
+                    for key in backup_attributes:
+                        value = backup.get(key) if source_set.name == "main" else None
+                        self.assertEqual(app.get(A + key), value, f"{manifest}: {key}")
+                    # A whole-application merge override can erase the lower
+                    # manifest's private settings even without a direct value.
+                    self.assertIn(app.get(TOOLS + "node"), (None, "merge"), str(manifest))
+                    for directive in ("remove", "replace"):
+                        names = {
+                            name.strip().rsplit(":", 1)[-1]
+                            for name in app.get(TOOLS + directive, "").split(",")
+                        }
+                        self.assertFalse(names & backup_attributes, f"{manifest}: {directive}")
+            resources = source_set / "res"
+            no_link(resources)
+            if not resources.exists():
+                continue
+            self.assertTrue(resources.is_dir())
+            for folder in sorted(resources.iterdir()):
+                xml_folder = folder.name == "xml" or folder.name.startswith("xml-")
+                values_folder = folder.name == "values" or folder.name.startswith("values-")
+                if not (xml_folder or values_folder):
+                    continue
+                no_link(folder)
+                self.assertTrue(folder.is_dir())
+                if xml_folder:
+                    candidate = folder / expected.name
+                    no_link(candidate)
+                    if candidate.exists():
+                        self.assertTrue(candidate.is_file())
+                        extraction_files.append(candidate)
+                else:
+                    # AAPT2 also supports XML resource references declared as
+                    # named items or XML declarations in values files. The reserved extraction name
+                    # must not resolve via an alias instead of our reviewed XML.
+                    for value_file in sorted(folder.iterdir()):
+                        no_link(value_file)
+                        if value_file.suffix != ".xml":
+                            continue
+                        self.assertTrue(value_file.is_file())
+                        resources_xml = xml(value_file)
+                        self.assertEqual(resources_xml.tag, "resources")
+                        for item in resources_xml:
+                            if item.tag == "xml" or (item.tag == "item" and item.get("type") == "xml"):
+                                self.assertNotEqual(item.get("name"), expected.stem, str(value_file))
+        self.assertTrue(main_seen)
+        # Qualified resources can replace the default XML at runtime; a
+        # variant resource can override it at build time. Neither is reviewed.
+        self.assertEqual(extraction_files, [expected])
+        self.assert_unchanged_android_extraction_destinations(xml(expected))
+
+    def test_android_backup_source_sets_have_no_unreviewed_override(self):
+        self.assert_android_backup_source_sets(ANDROID)
+
+    def test_android_backup_source_set_synthetic_regressions(self):
+        from tempfile import TemporaryDirectory
+
+        def write(root, relative, value):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(value, encoding="utf-8")
+            return target
+
+        def manifest(application):
+            return (
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                'xmlns:tools="http://schemas.android.com/tools">' + application + '</manifest>'
+            )
+
+        rule = (
+            '<data-extraction-rules><cloud-backup><exclude domain="sharedpref" path="." />'
+            '</cloud-backup><device-transfer><exclude domain="sharedpref" path="." />'
+            '</device-transfer></data-extraction-rules>'
+        )
+
+        def baseline(root):
+            write(root, "main/AndroidManifest.xml", manifest(
+                '<application android:allowBackup="false" android:fullBackupContent="false" '
+                'android:dataExtractionRules="@xml/eduverse_data_extraction" />'
+            ))
+            write(root, "main/res/xml/eduverse_data_extraction.xml", rule)
+            # Legitimate unrelated app overlay and activity merger removal.
+            write(root, "profile/AndroidManifest.xml", manifest(
+                '<application android:label="fixture" tools:replace="android:label">'
+                '<activity android:name="fixture.Callback" tools:node="remove" />'
+                '</application>'
+            ))
+            write(root, "debug/res/xml/fixture_network.xml", "<fixture />")
+            write(root, "main/res/values/styles.xml", (
+                '<resources><style name="Fixture"><item name="eduverse_data_extraction">fixture</item>'
+                '</style><item type="xml" name="other_fixture">@xml/fixture_network</item>'
+                '<xml name="other_direct_fixture">@xml/fixture_network</xml></resources>'
+            ))
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline(root)
+            self.assert_android_backup_source_sets(root)
+
+        for source_set in ("debug", "profile", "release", "syntheticFlavorRelease"):
+            for attribute, value in (
+                ("allowBackup", "true"),
+                ("fullBackupContent", "@xml/fixture"),
+                ("dataExtractionRules", "@xml/fixture"),
+                ("backupAgent", "fixture.Agent"),
+                ("fullBackupOnly", "true"),
+                ("restoreAnyVersion", "true"),
+                ("backupInForeground", "true"),
+                ("killAfterRestore", "false"),
+            ):
+                with self.subTest(source_set=source_set, attribute=attribute), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    baseline(root)
+                    write(root, f"{source_set}/AndroidManifest.xml", manifest(
+                        f'<application android:{attribute}="{value}" />'
+                    ))
+                    with self.assertRaises(AssertionError):
+                        self.assert_android_backup_source_sets(root)
+
+        for attribute, value in (
+            ("remove", "android:allowBackup"),
+            ("remove", "alias:allowBackup"),
+            ("remove", "android:fullBackupContent, android:dataExtractionRules"),
+            ("replace", "android:label, android:dataExtractionRules"),
+            ("node", "replace"),
+            ("node", "remove"),
+            ("node", "removeAll"),
+        ):
+            with self.subTest(directive=attribute, value=value), TemporaryDirectory() as directory:
+                root = Path(directory)
+                baseline(root)
+                write(root, "release/AndroidManifest.xml", manifest(
+                    f'<application tools:{attribute}="{value}" />'
+                ))
+                with self.assertRaises(AssertionError):
+                    self.assert_android_backup_source_sets(root)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline(root)
+            write(root, "main/AndroidManifest.xml", manifest(
+                '<application android:allowBackup="false" android:fullBackupContent="false" '
+                'android:dataExtractionRules="@xml/eduverse_data_extraction" android:backupAgent="fixture.Agent" />'
+            ))
+            with self.assertRaises(AssertionError):
+                self.assert_android_backup_source_sets(root)
+
+        for relative in (
+            "release/res/xml/eduverse_data_extraction.xml",
+            "profile/res/xml/eduverse_data_extraction.xml",
+            "debug/res/xml/eduverse_data_extraction.xml",
+            "main/res/xml-v31/eduverse_data_extraction.xml",
+            "syntheticFlavor/res/xml-v36/eduverse_data_extraction.xml",
+        ):
+            with self.subTest(resource=relative), TemporaryDirectory() as directory:
+                root = Path(directory)
+                baseline(root)
+                write(root, relative, rule)
+                with self.assertRaises(AssertionError):
+                    self.assert_android_backup_source_sets(root)
+
+        for relative in (
+            "main/res/values/aliases.xml",
+            "release/res/values/aliases.xml",
+            "profile/res/values-v31/aliases.xml",
+            "debug/res/values/aliases.xml",
+            "syntheticFlavor/res/values-v36/aliases.xml",
+        ):
+            for declaration in (
+                '<item type="xml" name="eduverse_data_extraction">@xml/fixture_network</item>',
+                '<xml name="eduverse_data_extraction">@xml/fixture_network</xml>',
+            ):
+                with self.subTest(xml_alias=relative, declaration=declaration), TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    baseline(root)
+                    write(root, relative, f"<resources>{declaration}</resources>")
+                    with self.assertRaises(AssertionError):
+                        self.assert_android_backup_source_sets(root)
+
+        # A source-set, manifest or resource symlink must not redirect this
+        # source-only inspection. Targets contain only disposable fixtures.
+        for relative, target in (
+            ("release", "profile"),
+            ("release/AndroidManifest.xml", "profile/AndroidManifest.xml"),
+            ("release/res", "main/res"),
+            ("release/res/xml", "main/res/xml"),
+            ("release/res/xml/eduverse_data_extraction.xml", "main/res/xml/eduverse_data_extraction.xml"),
+            ("release/res/values", "main/res/values"),
+            ("release/res/values/aliases.xml", "main/res/values/styles.xml"),
+        ):
+            with self.subTest(symlink=relative), TemporaryDirectory() as directory:
+                root = Path(directory)
+                baseline(root)
+                link = root / relative
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(root / target)
+                with self.assertRaises(AssertionError):
+                    self.assert_android_backup_source_sets(root)
+
     def test_android_extraction_policy_rejects_unreviewed_destination_or_include(self):
         # Parsed only here; fixture values do not describe any app or device.
         # Android 16 QPR2 documents a separately configured iOS destination.

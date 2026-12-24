@@ -90,6 +90,7 @@ part 'reviewed_assigned_course_append.dart';
 part 'assigned_timetable.dart';
 part 'managed_timetable.dart';
 part 'managed_timetable_placement_preview.dart';
+part 'reviewed_timetable_term_copy.dart';
 part 'reviewed_manual_period.dart';
 part 'own_teacher_day_timetable.dart';
 part 'staff_cover_assignment.dart';
@@ -179,6 +180,7 @@ part 'member_transport_trips.dart';
 part 'personal_exam_results.dart';
 part 'personal_exams.dart';
 part 'staff_exam_schedule.dart';
+part 'reviewed_manual_exam_draft.dart';
 part 'staff_recorded_marks.dart';
 part 'reviewed_staff_mark_correction.dart';
 part 'reviewed_staff_mark_approval.dart';
@@ -231,6 +233,7 @@ part 'assigned_private_homework_publication.dart';
 part 'reviewed_homework_creation.dart';
 part 'student_placements.dart';
 part 'reviewed_manual_placement.dart';
+part 'reviewed_student_name.dart';
 part 'reviewed_withdrawal.dart';
 part 'placement_transition_context.dart';
 part 'student_graduation.dart';
@@ -704,6 +707,13 @@ class SchoolDirectory {
     if (after != null && !_studentNumber.hasMatch(after)) throw _invalid;
     final generation = _session.generation;
     final epoch = _session.protectedReadEpoch;
+    // Only an exact stable bearer and both literal grants may produce an
+    // opaque selection for name correction. Ordinary readers are unchanged.
+    AccessLease? nameLease;
+    if (school.canCorrectStudentName) {
+      try { nameLease = await _session.access(); }
+      on NoWorkspaceSession { throw _signedOut; }
+    }
     void ensureCurrent() {
       if (_session.generation != generation ||
           _session.protectedReadEpoch != epoch) {
@@ -746,14 +756,27 @@ class SchoolDirectory {
         before.canReadStaffRecognition &&
         current.canReadStaffRecognition;
     final keepPlacements = current.canReadPlacements;
+    StudentPage attachNameSelection(StudentPage result) {
+      final lease = nameLease;
+      if (lease != null && _session.isCurrentBearer(lease) && before.canCorrectStudentName &&
+          current.canCorrectStudentName && before.slug.value == school.slug.value &&
+          current.slug.value == school.slug.value && before.displayName == school.displayName &&
+          current.displayName == school.displayName) {
+        final selection = _StudentNameSelection(this, school, lease);
+        for (final row in result.students) {
+          _studentNameSelections[row] = selection;
+        }
+      }
+      return result;
+    }
     if (!addTransport &&
         !addRecognition &&
         (keepPlacements || placementScope == null)) {
-      return page;
+      return attachNameSelection(page);
     }
     final transportScope = _staffTransportAssignmentScope(school);
     final recognitionScope = _staffHonourScope(school);
-    return StudentPage(
+    return attachNameSelection(StudentPage(
       List<StudentSummary>.unmodifiable(
         page.students.map(
           (row) => StudentSummary._(
@@ -771,7 +794,7 @@ class SchoolDirectory {
         ),
       ),
       page.next,
-    );
+    ));
   }
 
   Future<StudentPage> classRoster(

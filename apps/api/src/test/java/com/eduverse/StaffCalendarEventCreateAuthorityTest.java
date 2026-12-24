@@ -54,8 +54,27 @@ class StaffCalendarEventCreateAuthorityTest {
                 .andExpect(jsonPath("$.title").value("Synthetic private new event")).andReturn().getResponse();
             UUID item=UUID.fromString(json.readTree(response.getContentAsString()).path("id").asText());
             assertThat(item.version()).isEqualTo(4);
+            if(!schoolwide){
+                var receipt=privateEventEnvelope(response);
+                assertClassDraft(receipt,item);
+                var beforeRead=stored(f);
+                var beforeRegistration=registration(f);
+                var point=mvc.perform(get(f.path(item)).with(auth(MANAGER)).accept("application/json"))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+                var observed=privateEventEnvelope(point);
+                assertClassDraft(observed,item);
+                assertThat(observed).isEqualTo(receipt);
+                assertThat(stored(f)).isEqualTo(beforeRead);
+                assertThat(registration(f)).isEqualTo(beforeRegistration);
+                assertThat(stored(peer)).isEqualTo(peerBefore);
+            }
             try(var c=db()){
-                assertThat(count(c,"select count(*) from school_calendar_event where school_id=? and id=? and year_id=? and state='DRAFT' and revision=0 and event_kind='EVENT' and (class_id is not distinct from cast(? as uuid))",f.school(),item,YEAR,schoolwide?null:CLASS)).isEqualTo(1);
+                assertThat(count(c,"select count(*) from school_calendar_event where school_id=? and id=? and year_id=? and state='DRAFT' and revision=0 and event_kind='EVENT' and (class_id is not distinct from cast(? as uuid)) and title='Synthetic private new event' and starts_on=date '2032-08-01' and ends_on=date '2032-08-02'",f.school(),item,YEAR,schoolwide?null:CLASS)).isEqualTo(1);
+                assertThat(count(c,"select count(*) from school_calendar_event where school_id=?",f.school())).isEqualTo(schoolwide?5:6);
+                assertThat(count(c,"select count(*) from school_calendar_event where school_id=? and event_kind='CLOSURE'",f.school())).isEqualTo(1);
+                assertThat(count(c,"select count(*) from audit_event where school_id=?",f.school())).isEqualTo(schoolwide?1:2);
+                assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=?",f.school(),item)).isEqualTo(1);
+                assertThat(count(c,"select count(*) from school_event_registration_seat where school_id=? and event_id=?",f.school(),item)).isZero();
                 assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and action='calendar.event.created' and actor_subject=?",f.school(),item,MANAGER)).isEqualTo(1);
                 assertThat(count(c,"select count(*) from school_event_seat_config where school_id=? and event_id=?",f.school(),item)).isZero();
             }
@@ -118,6 +137,48 @@ class StaffCalendarEventCreateAuthorityTest {
             }
             assertThat(stored(f)).isEqualTo(before);assertThat(registration(f)).isEqualTo(seats);assertThat(stored(peer)).isEqualTo(peerBefore);
         }
+    }
+
+    private void assertClassDraft(com.fasterxml.jackson.databind.JsonNode body,UUID item){
+        assertThat(body.isObject()).isTrue();
+        assertThat(body.size()).isEqualTo(12);
+        assertThat(body.path("id").isTextual()).isTrue();
+        assertThat(body.path("id").textValue()).isEqualTo(item.toString());
+        assertThat(body.path("yearId").textValue()).isEqualTo(YEAR.toString());
+        assertThat(body.path("classId").textValue()).isEqualTo(CLASS.toString());
+        assertThat(body.path("title").textValue()).isEqualTo("Synthetic private new event");
+        assertThat(body.path("kind").textValue()).isEqualTo("EVENT");
+        assertThat(body.path("startsOn").textValue()).isEqualTo("2032-08-01");
+        assertThat(body.path("endsOn").textValue()).isEqualTo("2032-08-02");
+        assertThat(body.path("state").textValue()).isEqualTo("DRAFT");
+        assertThat(body.path("revision").isIntegralNumber()).isTrue();
+        assertThat(body.path("revision").longValue()).isZero();
+        assertThat(body.path("yearLabel").textValue()).isEqualTo("Synthetic year");
+        assertThat(body.path("classLabel").textValue()).isEqualTo("Synthetic class");
+        assertThat(body.path("section").textValue()).isEqualTo("A");
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode privateEventEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        var media=response.getHeaders("Content-Type");
+        assertThat(media).hasSize(1);
+        assertThat(media.getFirst().trim()).matches("(?i)application/json(?:[ \\t]*;[ \\t]*charset[ \\t]*=[ \\t]*(?:utf-8|\\\"utf-8\\\"))?");
+        var allowed=java.util.Set.of("no-store","private","no-cache","max-age=0","must-revalidate");
+        var directives=response.getHeaders("Cache-Control").stream().flatMap(value->java.util.Arrays.stream(value.split(",",-1)))
+            .map(value->value.trim().toLowerCase(java.util.Locale.ROOT)).toList();
+        assertThat(directives).contains("no-store").doesNotHaveDuplicates().allMatch(allowed::contains);
+        assertThat(response.getHeaders("Age")).isEmpty();
+        assertThat(response.getHeaders("Content-Range")).isEmpty();
+        assertThat(response.getHeaders("Content-Encoding")).isEmpty();
+        byte[] bytes=response.getContentAsByteArray();
+        assertThat(bytes.length).isBetween(1,4096);
+        var lengths=response.getHeaders("Content-Length");
+        assertThat(lengths.size()).isLessThanOrEqualTo(1);
+        if(!lengths.isEmpty()){
+            assertThat(lengths.getFirst().trim()).matches("0|[1-9][0-9]{0,7}");
+            assertThat(lengths.getFirst().trim()).isEqualTo(Integer.toString(bytes.length));
+        }
+        return json.reader().with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
     }
 
     private ResultActions create(Fixture f,String actor,UUID year,UUID cls,String kind,String from,String to)throws Exception{

@@ -1,6 +1,7 @@
 /// Test-only conformance contract for a future offline attendance journal.
 ///
-/// All keys are synthetic opaque strings. This suite uses no learner payload,
+/// All keys and payload tags are synthetic opaque strings, not real data or digests.
+/// This suite uses no learner payload,
 /// device key, clock, filesystem, database, network, or actual authorization.
 /// Passing it cannot qualify encrypted persistence or process/device recovery.
 library;
@@ -12,6 +13,7 @@ enum SyntheticJournalPhase { prepared, reserved, dispatchClaimed }
 
 typedef SyntheticJournalSnapshot = ({
   SyntheticJournalKey key,
+  String payloadTag,
   int revision,
   SyntheticJournalPhase phase,
 });
@@ -20,6 +22,7 @@ typedef SyntheticJournalSnapshot = ({
 /// journal. It is deliberately not part of a serialized draft snapshot.
 abstract interface class SyntheticReservation {
   SyntheticJournalKey get key;
+  String get payloadTag;
 }
 
 abstract interface class SyntheticAttendanceJournal {
@@ -33,11 +36,11 @@ abstract interface class SyntheticAttendanceJournal {
   Future<bool> claimDispatch(SyntheticReservation reservation);
 }
 
-typedef SyntheticAttendanceReceipt = ({SyntheticJournalKey key});
+typedef SyntheticAttendanceReceipt = ({SyntheticJournalKey key,String payloadTag});
 
 abstract interface class SyntheticAttendanceEndpoint {
-  Future<void> dispatch(SyntheticJournalKey key);
-  Future<SyntheticAttendanceReceipt?> observe(SyntheticJournalKey key);
+  Future<void> dispatch(SyntheticJournalKey key,String payloadTag);
+  Future<SyntheticAttendanceReceipt?> observe(SyntheticJournalKey key,String payloadTag);
 }
 
 enum SyntheticJournalFault {
@@ -81,7 +84,7 @@ final class SyntheticJournalClient {
     _reservationAttempted=true;
     try {
       final ack=await _journal.reserve(_prepared);
-      if(ack==null||ack.key!=_prepared.key)return false;
+      if(ack==null||ack.key!=_prepared.key||ack.payloadTag!=_prepared.payloadTag)return false;
       _ack=ack;
       return true;
     } catch (_) {
@@ -97,7 +100,7 @@ final class SyntheticJournalClient {
     _ack=null;
     try {
       if(!await _journal.claimDispatch(ack))return false;
-      await _endpoint.dispatch(_prepared.key);
+      await _endpoint.dispatch(_prepared.key,_prepared.payloadTag);
       return true;
     } catch (_) {
       // Any ambiguous reservation/dispatch/result remains observation only.
@@ -113,11 +116,45 @@ final class SyntheticJournalClient {
     _dispatchAttempted=true;
     _ack=null;
     try {
-      final result=await _endpoint.observe(_prepared.key);
-      return result?.key==_prepared.key?result:null;
+      final result=await _endpoint.observe(_prepared.key,_prepared.payloadTag);
+      return result!=null&&result.key==_prepared.key&&result.payloadTag==_prepared.payloadTag?result:null;
     } catch (_) {
       return null;
     }
+  }
+}
+
+/// A deliberately misbound acknowledgement: the real synthetic reservation can
+/// commit, but the caller must not treat a different tag as its send right.
+final class _MisboundReservation implements SyntheticReservation {
+  const _MisboundReservation(this.key,this.payloadTag);
+  @override final SyntheticJournalKey key;
+  @override final String payloadTag;
+}
+final class _MisboundJournal implements SyntheticAttendanceJournal {
+  _MisboundJournal(this.delegate);
+  final SyntheticAttendanceJournal delegate;
+  int claims=0;
+  @override
+  Future<SyntheticReservation?> reserve(SyntheticJournalSnapshot prepared)async{
+    final ack=await delegate.reserve(prepared);
+    return ack==null?null:_MisboundReservation(ack.key,'synthetic-different-payload');
+  }
+  @override
+  Future<bool> claimDispatch(SyntheticReservation reservation){
+    claims++;
+    return delegate.claimDispatch(reservation);
+  }
+}
+final class _MisboundObservationEndpoint implements SyntheticAttendanceEndpoint {
+  const _MisboundObservationEndpoint(this.delegate);
+  final SyntheticAttendanceEndpoint delegate;
+  @override
+  Future<void> dispatch(SyntheticJournalKey key,String payloadTag)=>delegate.dispatch(key,payloadTag);
+  @override
+  Future<SyntheticAttendanceReceipt?> observe(SyntheticJournalKey key,String payloadTag)async{
+    final result=await delegate.observe(key,payloadTag);
+    return result==null?null:(key:result.key,payloadTag:'synthetic-different-payload');
   }
 }
 
@@ -247,12 +284,76 @@ void runOfflineJournalConformance(OfflineJournalConformanceFixture Function() fi
     final f=fixture(),saved=f.initial,first=client(f);
     expect(await first.reserveOnce(),isTrue);expect(await first.dispatchOnce(),isTrue);
     final foreign=(key:(scope:'synthetic-other-scope',operation:saved.key.operation),
-      revision:saved.revision,phase:saved.phase);
+      payloadTag:saved.payloadTag,revision:saved.revision,phase:saved.phase);
     final wrong=client(f,foreign);
     expect(await wrong.reserveOnce(),isFalse);
     expect(await wrong.dispatchOnce(),isFalse);
     expect(await wrong.observeOriginal(),isNull);
     expect(f.dispatches,1);expect(f.serverRecords,1);
+  });
+
+  test('same operation and scope cannot bind a substituted synthetic payload',()async{
+    final f=fixture(),saved=f.initial;
+    final changed=(key:saved.key,payloadTag:'synthetic-different-payload',revision:saved.revision,phase:saved.phase);
+    final wrong=client(f,changed);
+    expect(await wrong.reserveOnce(),isFalse);
+    expect(await wrong.dispatchOnce(),isFalse);
+    expect(f.authoritativePhase,SyntheticJournalPhase.prepared);
+    final original=client(f,saved);
+    expect(await original.reserveOnce(),isTrue);
+    expect(await original.dispatchOnce(),isTrue);
+    expect((await original.observeOriginal())?.payloadTag,saved.payloadTag);
+    expect(await wrong.observeOriginal(),isNull);
+    expect(f.dispatches,1);expect(f.serverRecords,1);
+    final replay=client(f,changed);
+    expect(await replay.reserveOnce(),isFalse);
+    expect(await replay.dispatchOnce(),isFalse);
+    expect(await replay.observeOriginal(),isNull);
+    expect(f.dispatches,1);expect(f.serverRecords,1);
+  });
+
+  test('committed reservation with misbound acknowledgement never authorizes dispatch',()async{
+    final f=fixture(),saved=f.initial;
+    final journal=_MisboundJournal(f.openJournal());
+    final c=SyntheticJournalClient(journal,f.endpoint,saved);
+    expect(await c.reserveOnce(),isFalse);
+    expect(f.authoritativePhase,SyntheticJournalPhase.reserved);
+    expect(await c.dispatchOnce(),isFalse);
+    expect(journal.claims,0);
+    expect(await c.observeOriginal(),isNull);
+    final reopened=client(f,saved);
+    expect(await reopened.reserveOnce(),isFalse);
+    expect(await reopened.dispatchOnce(),isFalse);
+    expect(f.dispatches,0);expect(f.serverRecords,0);
+  });
+
+  test('endpoint independently refuses a mismatched opaque tag after the exact journal claim',()async{
+    final f=fixture(),saved=f.initial,journal=f.openJournal();
+    final ack=await journal.reserve(saved);
+    expect(ack,isNotNull);
+    final acknowledged=ack!;
+    expect(await journal.claimDispatch(acknowledged),isTrue);
+    await expectLater(f.endpoint.dispatch(saved.key,'synthetic-different-payload'),throwsA(anything));
+    expect(f.dispatches,1);expect(f.serverRecords,0);
+    expect(await f.endpoint.observe(saved.key,saved.payloadTag),isNull);
+    expect(await journal.reserve(saved),isNull);
+    expect(await journal.claimDispatch(acknowledged),isFalse);
+  });
+
+  test('same operation receipt with contradictory payload tag is not original evidence',()async{
+    final f=fixture(),saved=f.initial;
+    final c=SyntheticJournalClient(f.openJournal(),_MisboundObservationEndpoint(f.endpoint),saved);
+    expect(await c.reserveOnce(),isTrue);
+    f.faultOnce(SyntheticJournalFault.afterServerCommitBeforeReply);
+    expect(await c.dispatchOnce(),isFalse);
+    expect(await c.observeOriginal(),isNull);
+    expect(await c.dispatchOnce(),isFalse);
+    final reopened=client(f,saved);
+    expect(await reopened.reserveOnce(),isFalse);
+    final observed=await reopened.observeOriginal();
+    expect(observed?.key,saved.key);
+    expect(observed?.payloadTag,saved.payloadTag);
+    expect(f.dispatches,1);expect(f.serverRecords,1);expect(f.observations,2);
   });
 
   test('untrusted current lineage fails closed; no simulated restoration claim',()async{
