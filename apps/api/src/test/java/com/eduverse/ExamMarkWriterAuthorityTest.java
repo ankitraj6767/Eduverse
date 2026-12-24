@@ -222,6 +222,63 @@ class ExamMarkWriterAuthorityTest {
         }
     }
 
+    @Test void existingMarkReleaseReturnsExactPrivateNativeReceiptAndReadback()throws Exception{
+        var f=fixture(MANAGER,true);var peer=fixture(PEER,true);
+        record(peer,ENTER,0,71).andExpect(status().isOk());var peerBefore=stored(peer);
+        record(f,ENTER,0,71).andExpect(status().isOk());
+        change(f,APPROVER,"APPROVE",1,1).andExpect(status().isOk());
+        change(f,PUBLISHER,"RELEASE",2,1).andExpect(status().isOk());
+        record(f,ENTER,3,74).andExpect(status().isOk());
+        change(f,APPROVER,"APPROVE",4,2).andExpect(status().isOk());
+        var prior=mvc.perform(get(f.mark()).with(auth(PUBLISHER))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.revision").value(5))
+            .andExpect(jsonPath("$.version").value(2)).andExpect(jsonPath("$.approvedVersion").value(2))
+            .andExpect(jsonPath("$.releasedVersion").value(1)).andExpect(jsonPath("$.status").value("SCORED"))
+            .andExpect(jsonPath("$.points").value(74)).andExpect(jsonPath("$.maximumPoints").value(100))
+            .andExpect(jsonPath("$.gradeLabel").value("SYN-A")).andReturn().getResponse();
+        var original=privateMarkEnvelope(prior);var before=stored(f);var historical=firstDeliveryFingerprint(f);
+        change(f,APPROVER,"RELEASE",5,2).andExpect(status().isForbidden());
+        assertThat(stored(f)).isEqualTo(before);
+        var response=change(f,PUBLISHER,"RELEASE",5,2).andExpect(status().isOk())
+            .andExpect(jsonPath("$.revision").value(6)).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.approvedVersion").value(2)).andExpect(jsonPath("$.releasedVersion").value(2))
+            .andExpect(jsonPath("$.status").value("SCORED")).andExpect(jsonPath("$.points").value(74))
+            .andExpect(jsonPath("$.maximumPoints").value(100)).andExpect(jsonPath("$.gradeLabel").value("SYN-A"))
+            .andReturn().getResponse();
+        var released=privateMarkEnvelope(response);
+        var fields=new java.util.HashSet<String>();released.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder("revision","version","approvedVersion","releasedVersion","status","points","maximumPoints","gradeLabel");
+        for(String field:List.of("version","approvedVersion","status","points","maximumPoints","gradeLabel"))
+            assertThat(released.path(field)).isEqualTo(original.path(field));
+        var readback=mvc.perform(get(f.mark()).with(auth(PUBLISHER))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andReturn().getResponse();
+        assertThat(privateMarkEnvelope(readback)).isEqualTo(released);
+        var after=stored(f);
+        // Release changes the review revision/released pointer, appends exact
+        // delivery metadata and audit, but does not rewrite any saved mark.
+        for(int index:List.of(0,1,3,5))assertThat(after.get(index)).isEqualTo(before.get(index));
+        for(int index:List.of(2,4,6))assertThat(after.get(index)).isNotEqualTo(before.get(index));
+        assertThat(firstDeliveryFingerprint(f)).isEqualTo(historical);
+        change(f,PUBLISHER,"RELEASE",5,2).andExpect(status().isConflict());
+        change(f,PUBLISHER,"RELEASE",6,2).andExpect(status().isConflict());
+        assertThat(stored(f)).isEqualTo(after);assertThat(stored(peer)).isEqualTo(peerBefore);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from exam_mark where school_id=? and exam_id=? and student_id=? and revision=6 and current_version=2 and approved_version=2 and released_version=2",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from exam_mark_version where school_id=? and exam_id=? and student_id=?",f.school(),EXAM,STUDENT)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from exam_mark_delivery where school_id=? and exam_id=? and student_id=? and mark_version in (1,2) and withdrawn_at is null",f.school(),EXAM,STUDENT)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and target_resource_id=? and actor_subject=? and action='exams.marks.release'",f.school(),EXAM,STUDENT,PUBLISHER)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and target_resource_id=? and action='exams.marks.approve'",f.school(),EXAM,STUDENT)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and target_resource_id=? and action='exams.marks.recorded'",f.school(),EXAM,STUDENT)).isEqualTo(2);
+        }
+    }
+
+    private static String firstDeliveryFingerprint(Fixture f)throws Exception{
+        try(var c=db();var p=c.prepareStatement("select md5(to_jsonb(d)::text) from exam_mark_delivery d where school_id=? and exam_id=? and student_id=? and mark_version=1")){
+            p.setObject(1,f.school());p.setObject(2,EXAM);p.setObject(3,STUDENT);
+            try(var r=p.executeQuery()){assertThat(r.next()).isTrue();String fingerprint=r.getString(1);assertThat(r.next()).isFalse();return fingerprint;}
+        }
+    }
+
     // Match the mobile bounded private JSON envelope without assuming a
     // particular directive order or forcing a Content-Length header.
     private JsonNode privateMarkEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{

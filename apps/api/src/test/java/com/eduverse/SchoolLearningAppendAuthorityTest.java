@@ -47,14 +47,44 @@ class SchoolLearningAppendAuthorityTest {
 
     @Test void existingOrderRevisionCapAndDraftOnlySemanticsRemain()throws Exception{
         var f=fixture(MANAGER);var peer=fixture(PEER);var peerBefore=stored(peer);
+        var previous=readDraft(f,MANAGER);
+        assertThat(previous.path("course").path("id").asText()).isEqualTo(DRAFT.toString());
+        assertThat(previous.path("course").path("subjectId").asText()).isEqualTo(SUBJECT.toString());
+        assertThat(previous.path("course").path("subjectLabel").asText()).isEqualTo("Synthetic science");
+        assertThat(previous.path("course").path("title").asText()).isEqualTo("Synthetic course");
+        assertThat(previous.path("course").path("summary").asText()).isEqualTo("Synthetic course summary");
+        assertThat(previous.path("course").path("state").asText()).isEqualTo("DRAFT");
+        assertThat(previous.path("course").path("revision").isIntegralNumber()).isTrue();
+        assertThat(previous.path("course").path("revision").longValue()).isZero();
+        assertThat(previous.path("lessons").size()).isZero();
         for(int revision=0;revision<2;revision++){
             String actor=revision==0?MANAGER:TEACHER;
+            assertThat(readDraft(f,actor)).isEqualTo(previous);
             var response=append(f.path(CLASS,DRAFT),actor,revision).andExpect(status().isCreated())
                 .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.position").value(revision+1))
                 .andExpect(jsonPath("$.title").value("Synthetic private lesson"))
                 .andExpect(jsonPath("$.body").value("Synthetic private content"))
                 .andReturn().getResponse();
-            UUID lesson=UUID.fromString(json.readTree(response.getContentAsString()).path("id").asText());
+            // Native permits 18,000 UTF-16 body units plus 140 title units;
+            // even six-byte JSON escaping per unit fits a 128 KiB lesson receipt.
+            var receipt=privateEnvelope(response,128*1024);
+            exactFields(receipt,"id","position","title","body");
+            assertThat(receipt.path("id").isTextual()).isTrue();
+            assertThat(receipt.path("position").isIntegralNumber()).isTrue();
+            assertThat(receipt.path("position").intValue()).isEqualTo(revision+1);
+            assertThat(receipt.path("title").isTextual()).isTrue();
+            assertThat(receipt.path("title").asText()).isEqualTo("Synthetic private lesson");
+            assertThat(receipt.path("body").isTextual()).isTrue();
+            assertThat(receipt.path("body").asText()).isEqualTo("Synthetic private content");
+            UUID lesson=UUID.fromString(receipt.path("id").asText());
+            assertThat(lesson.toString()).isEqualTo(receipt.path("id").asText());
+            for(var prior:previous.path("lessons"))assertThat(prior.path("id").asText()).isNotEqualTo(lesson.toString());
+            var expected=previous.deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode)expected.path("course")).put("revision",revision+1);
+            ((com.fasterxml.jackson.databind.node.ArrayNode)expected.path("lessons")).add(receipt);
+            var fresh=readDraft(f,actor);
+            assertThat(fresh).isEqualTo(expected);
+            previous=fresh;
             try(var c=db()){
                 assertThat(count(c,"select count(*) from learning_lesson where school_id=? and course_id=? and id=? and position=?",f.school(),DRAFT,lesson,revision+1)).isEqualTo(1);
                 assertThat(count(c,"select revision from learning_course where school_id=? and id=?",f.school(),DRAFT)).isEqualTo(revision+1);
@@ -152,6 +182,41 @@ class SchoolLearningAppendAuthorityTest {
             assertThat(count(c,"select count(*) from learning_lesson where school_id=? and course_id=?",f.school(),DRAFT)).isEqualTo(2);
             assertThat(count(c,"select count(*) from audit_event where school_id=? and action='learning.lesson.created'",f.school())).isEqualTo(2);
         }
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode readDraft(Fixture f,String actor)throws Exception{
+        String path=f.path(CLASS,DRAFT);
+        var response=mvc.perform(get(path.substring(0,path.length()-"/lessons".length())).with(jwt().jwt(j->j.subject(actor))))
+            .andExpect(status().isOk()).andReturn().getResponse();
+        // Existing bounded staff course detail clients permit 200 lessons.
+        var result=privateEnvelope(response,24*1024*1024);
+        exactFields(result,"course","lessons");
+        exactFields(result.path("course"),"id","subjectId","subjectLabel","title","summary","state","revision");
+        assertThat(result.path("lessons").isArray()).isTrue();
+        for(var lesson:result.path("lessons"))exactFields(lesson,"id","position","title","body");
+        return result;
+    }
+    private static void exactFields(com.fasterxml.jackson.databind.JsonNode value,String...names){
+        assertThat(value.isObject()).isTrue();
+        var fields=new java.util.HashSet<String>();value.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder(names);
+    }
+    private com.fasterxml.jackson.databind.JsonNode privateEnvelope(org.springframework.mock.web.MockHttpServletResponse response,int bound)throws Exception{
+        assertThat(response.getHeaders("Content-Type")).hasSize(1);
+        assertThat(response.getContentType()).matches("(?i)application/json(?:;\\s*charset=\\s*utf-8)?");
+        var directives=response.getHeaders("Cache-Control").stream().flatMap(v->java.util.Arrays.stream(v.split(",",-1)))
+            .map(v->v.trim().toLowerCase(java.util.Locale.ROOT)).toList();
+        assertThat(directives).contains("no-store").doesNotHaveDuplicates().allMatch(java.util.Set.of("no-store","private","no-cache","max-age=0","must-revalidate")::contains);
+        assertThat(response.getHeaders("Age")).isEmpty();
+        assertThat(response.getHeaders("Content-Range")).isEmpty();
+        assertThat(response.getHeaders("Content-Encoding")).isEmpty();
+        byte[] bytes=response.getContentAsByteArray();
+        assertThat(bytes.length).isBetween(1,bound);
+        var lengths=response.getHeaders("Content-Length");
+        assertThat(lengths.size()).isLessThanOrEqualTo(1);
+        if(!lengths.isEmpty())assertThat(lengths.getFirst().trim()).isEqualTo(Integer.toString(bytes.length));
+        return json.reader().with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
     }
 
     private void assertDenied(org.springframework.mock.web.MockHttpServletResponse response,String path)throws Exception{

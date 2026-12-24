@@ -138,6 +138,7 @@ part 'staff_exam_schedule_view.dart';
 part 'staff_recorded_marks_view.dart';
 part 'reviewed_staff_mark_correction_view.dart';
 part 'reviewed_staff_mark_approval_view.dart';
+part 'reviewed_staff_mark_release_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
 part 'staff_report_review_view.dart';

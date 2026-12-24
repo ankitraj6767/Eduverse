@@ -48,9 +48,9 @@ class ExamCalendars {
     }
 
     @PostMapping("/exam-sessions")
-    @ResponseStatus(HttpStatus.CREATED)
-    ExamSession create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewExam body) {
-        return exams.create(SchoolDirectory.subject(jwt),school,body);
+    ResponseEntity<ExamSession> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewExam body) {
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(exams.create(SchoolDirectory.subject(jwt),school,body));
     }
 
     @PutMapping("/exam-sessions/{id}/state")
@@ -115,24 +115,34 @@ class ExamCalendarService {
         return exact;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamSession create(String actor,UUID school,NewExam body) {
-        return createWithId(actor,school,body,UUID.randomUUID(),UUID.randomUUID());
+        return createWithProof(actor,school,body,UUID.randomUUID(),UUID.randomUUID(),()->authorize(actor,school,true));
     }
 
     // The reviewed replacement caller holds the same native target resource
     // locks and exact original row. Legacy creation keeps its random IDs.
     ExamSession createWithId(String actor,UUID school,NewExam body,UUID id,UUID auditId){
+        return createWithProof(actor,school,body,id,auditId,()->{});
+    }
+
+    private ExamSession createWithProof(String actor,UUID school,NewExam body,UUID id,UUID auditId,Runnable current){
         access(actor,school,true);
-        var prepared=prepareReplacementTarget(school,body,null);
+        var prepared=prepareReplacementTarget(school,body,null,current);
+        current.run();
         db.sql("""
             insert into exam_session(school_id,year_id,term_id,class_id,subject_id,id,title,exam_on,starts_minute,ends_minute,room,room_key)
             values(:school,:year,:term,:class,:subject,:id,:title,:day,:start,:end,:room,:room_key)
             """).param("school",school).param("year",body.yearId()).param("term",body.termId()).param("class",body.classId())
             .param("subject",body.subjectId()).param("id",id).param("title",body.title().strip()).param("day",body.examOn())
             .param("start",prepared.start()).param("end",prepared.end()).param("room",prepared.room()).param("room_key",prepared.canonical()).update();
+        current.run();
         auditWithId(actor,school,id,"exams.session.created",auditId);
-        return find(school,id);
+        current.run();
+        ExamSession exact;
+        try{exact=find(school,id);}catch(ResponseStatusException missing){current.run();throw missing;}
+        current.run();
+        return exact;
     }
 
     private record PreparedExam(int start,int end,String room,String canonical){}
@@ -141,35 +151,49 @@ class ExamCalendarService {
     // still-unmodified original draft when reviewing its replacement.
     void validateReplacementTarget(UUID school,NewExam body,UUID exclude){prepareReplacementTarget(school,body,exclude);}
     private PreparedExam prepareReplacementTarget(UUID school,NewExam body,UUID exclude){
+        return prepareReplacementTarget(school,body,exclude,()->{});
+    }
+
+    private PreparedExam prepareReplacementTarget(UUID school,NewExam body,UUID exclude,Runnable current){
         int start=minutes(body.startsAt()),end=minutes(body.endsAt());
         if(end<=start) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var term=db.sql("""
             select id,label,starts_on,ends_on from academic_term
             where school_id=:school and year_id=:year and id=:term
             """).param("school",school).param("year",body.yearId()).param("term",body.termId())
-            .query(AcademicTerm.class).optional().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(body.examOn().isBefore(term.startsOn()) || body.examOn().isAfter(term.endsOn()))
+            .query(AcademicTerm.class).optional();
+        current.run();
+        var exactTerm=term.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if(body.examOn().isBefore(exactTerm.startsOn()) || body.examOn().isAfter(exactTerm.endsOn()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         boolean exists=db.sql("""
             select exists(select 1 from academic_class c join academic_subject s on s.school_id=c.school_id and s.year_id=c.year_id
                 where c.school_id=:school and c.year_id=:year and c.id=:class and s.id=:subject)
             """).param("school",school).param("year",body.yearId()).param("class",body.classId()).param("subject",body.subjectId())
             .query(Boolean.class).single();
+        current.run();
         if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        if(SchoolCalendarService.closed(db,school,body.yearId(),body.classId(),body.examOn()))
-            throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks this exam date");
+        boolean closed=SchoolCalendarService.closed(db,school,body.yearId(),body.classId(),body.examOn());
+        current.run();
+        if(closed) throw new ResponseStatusException(HttpStatus.LOCKED,"Published school calendar closure blocks this exam date");
         String room=body.room()==null||body.room().isBlank()?null:body.room().strip();
         String canonical=room==null?null:room.toLowerCase(Locale.ROOT);
         if(canonical!=null && canonical.length()>100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         lock(school,body.examOn(),"class:"+body.classId());
-        if(canonical!=null) lock(school,body.examOn(),"room:"+canonical);
+        current.run();
+        if(canonical!=null) {
+            lock(school,body.examOn(),"room:"+canonical);
+            current.run();
+        }
         var overlap=db.sql("""
             select exists(select 1 from exam_session where school_id=:school and exam_on=:day and state<>'CANCELLED'
                 and starts_minute<:end and ends_minute>:start and (class_id=:class or room_key=:room)
             """+(exclude==null?"":" and id<>:exclude")+")").param("school",school).param("day",body.examOn()).param("end",end).param("start",start)
             .param("class",body.classId()).param("room",canonical);
         if(exclude!=null)overlap.param("exclude",exclude);
-        if(overlap.query(Boolean.class).single())throw new ResponseStatusException(HttpStatus.CONFLICT);
+        boolean overlapping=overlap.query(Boolean.class).single();
+        current.run();
+        if(overlapping)throw new ResponseStatusException(HttpStatus.CONFLICT);
         return new PreparedExam(start,end,room,canonical);
     }
 

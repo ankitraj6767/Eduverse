@@ -181,6 +181,7 @@ part 'staff_exam_schedule.dart';
 part 'staff_recorded_marks.dart';
 part 'reviewed_staff_mark_correction.dart';
 part 'reviewed_staff_mark_approval.dart';
+part 'reviewed_staff_mark_release.dart';
 part 'staff_grade_scales.dart';
 part 'staff_report_templates.dart';
 part 'staff_report_review.dart';
