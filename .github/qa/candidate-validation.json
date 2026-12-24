@@ -1,16 +1,12 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "2ed819c00bf3dd52f8b809a3a1a87f5cc4ad19ee",
-  "candidate": "bb25780b1f2ce14df7a6818d9a6978a33ea627c3",
-  "tree": "d0fe374d33d94ab79bcf0fd476da039f489b5c13",
+  "lane": "flutter",
+  "base": "b2f83429388fcbbdbb0ae630ee531375aeb8bde7",
+  "candidate": "0a5c71f618bfd2ed90c369186dedf4fbc909f1f1",
+  "tree": "39ce310bd949d2c8aa08e93eb020a9b0a059d5bd",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
-    "apps/web/e2e/stock-alerts.spec.ts",
-    "apps/web/lib/stock-read-authority.ts",
-    "apps/web/lib/stock-register-api.ts",
-    "apps/web/test/stock-alert-triage.test.ts",
-    "apps/web/test/stock-movement-review.test.ts",
-    "apps/web/test/stock-read-authority.test.ts"
+    "apps/mobile/lib/features/workspace/data/reviewed_admission_pipeline_copy.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_admission_pipeline_copy_view.dart",
+    "apps/mobile/test/reviewed_admission_pipeline_copy_test.dart"
   ]
 }
