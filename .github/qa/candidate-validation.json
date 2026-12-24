@@ -1,16 +1,15 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "ee6bee6f98ef9f1791999bcb015755719a7102e8",
-  "candidate": "d88d264d28f729137f4b15bbff5736867ac3fb90",
-  "tree": "ad9bc87eecdd71c8cc3306dc18dc40a5078c7ec2",
+  "base": "6d486a002e9e7e04aafc4837f6943de977abfa23",
+  "candidate": "bb28c0dfe8aaa10072c0e8a8800f4ab861d762ac",
+  "tree": "2104034c601f5da94c3932671dd85504dcf1e9e7",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_published_homework_unpublish.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_course_archive.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_private_homework_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_published_homework_unpublish_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_course_archive_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
     "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_published_homework_unpublish_test.dart"
+    "apps/mobile/test/reviewed_assigned_course_archive_test.dart"
   ]
 }
