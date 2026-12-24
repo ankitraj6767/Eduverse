@@ -95,6 +95,9 @@ class _StaffLibraryCatalogView extends StatefulWidget {
 class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   StaffCatalogBook? _book;
   bool _publishingTitle=false;
+  bool _creatingTitle=false,_freshTitleRegister=false;
+  AccessLease? _creationEntryLease,_creationOwner;
+  VoidCallback? _creationUnregister;
   StaffCatalogBook? _queueBook;
   (int, int)? _queueEpoch;
 
@@ -102,6 +105,44 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     _publishingTitle=false;
     _book=null;
     _bookPosition=null;
+  }
+
+  void _forgetTitleCreation({bool fresh=true}){
+    _creationUnregister?.call();_creationUnregister=null;
+    _creationEntryLease=null;_creationOwner=null;_creatingTitle=false;
+    _book=null;_bookPosition=null;_freshTitleRegister=fresh;
+  }
+
+  Future<StaffCatalogPage<StaffCatalogBook>> _readTitleRegister(SchoolMembership school,
+      WorkspaceRuntime runtime,StaffCatalogCursor? after,CancelToken cancel)async{
+    AccessLease? lease;
+    _creationEntryLease=null;
+    if(runtime.directory.canReviewLibraryTitleCreation(school)){
+      try{lease=await runtime.session.access();}catch(_){
+        // The ordinary catalogue remains available without a creation lease.
+      }
+    }
+    final page=await _readPage(cancel,()=>runtime.directory.staffLibraryBooks(school,after:after,cancel:cancel));
+    if(mounted&&!cancel.isCancelled&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
+        !_creatingTitle&&!_freshTitleRegister&&_book==null&&lease!=null&&runtime.session.isCurrentBearer(lease)){
+      _creationEntryLease=lease;
+    }
+    return page;
+  }
+
+  void _openTitleCreation(){
+    final school=widget.school,runtime=widget.runtime,lease=_creationEntryLease,session=runtime.session;
+    if(_book!=null||_creatingTitle||_freshTitleRegister||!runtime.directory.canReviewLibraryTitleCreation(school)){return;}
+    if(lease==null||!session.isCurrentBearer(lease)){
+      setState(_forgetTitleCreation);return;
+    }
+    try{
+      _creationOwner=lease;
+      _creationUnregister=session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_creationOwner,lease)){setState(_forgetTitleCreation);}
+      });
+      setState((){_bookPosition=null;_creatingTitle=true;});
+    }on NoWorkspaceSession{setState(_forgetTitleCreation);}
   }
 
   void _forgetQueue() {
@@ -132,6 +173,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
+      _forgetTitleCreation(fresh:false);
       _book = null;
       _publishingTitle=false;
       _forgetQueue();
@@ -141,6 +183,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       _retirementCopy = null;
       _forgetCopyLoan();
     } else {
+      if(_creatingTitle&&!widget.school.permissions.contains('library.manage')){
+        _forgetTitleCreation();
+      }
       if(_publishingTitle&&!widget.school.permissions.contains('library.manage')){
         _forgetTitlePublication();
       }
@@ -148,6 +193,13 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       if (!widget.school.canReadStaffCirculation) _forgetCopyLoan();
       if (!widget.school.canReadStaffReservationQueue) _forgetQueue();
     }
+  }
+
+  @override
+  void dispose(){
+    _creationUnregister?.call();_creationUnregister=null;
+    _creationEntryLease=null;_creationOwner=null;
+    super.dispose();
   }
 
   Future<({T? value})> _copyLoanResult<T extends Object>(
@@ -404,7 +456,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   bool _back() {
-    if (_publishingTitle) {
+    if (_creatingTitle) {
+      setState(_forgetTitleCreation);
+    } else if (_freshTitleRegister) {
+      return false;
+    } else if (_publishingTitle) {
       setState(_forgetTitlePublication);
     } else if (_retirementCopy != null) {
       setState(() => _retirementCopy = null);
@@ -433,6 +489,22 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    if(_creatingTitle){
+      final owner=_creationOwner;
+      if(owner==null||!runtime.session.isCurrentBearer(owner)){
+        return _Notice('Private title creation is no longer current','Return for a fresh register load.',
+          actions:[('Return to library titles',()=>setState(_forgetTitleCreation))]);
+      }
+      return _ReviewedLibraryTitleCreationView(
+        key:ValueKey(('reviewed-library-title-creation',school,runtime,owner)),
+        school:school,runtime:runtime,lease:owner,close:()=>setState(_forgetTitleCreation),
+      );
+    }
+    if(_freshTitleRegister){
+      return _Notice('Fresh library register required','The private title review was cleared. Load the current register explicitly.',
+        actions:runtime.session.phase==SessionPhase.signedIn&&!runtime.session.protectedReadsSuspended
+          ?[('Load fresh library register',()=>setState(()=>_freshTitleRegister=false))]:const []);
+    }
     if(selected!=null&&_publishingTitle){
       return _ReviewedLibraryTitlePublicationView(
         key:ValueKey(('reviewed-library-title',school,runtime,selected,runtime.session.generation,runtime.session.protectedReadEpoch)),
@@ -464,14 +536,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     if (selected == null) {
       content = _WorkspacePager<StaffCatalogPage<StaffCatalogBook>, StaffCatalogCursor>(
         initialPosition: _bookPosition,
-        load: (after, cancel) => _readPage(
-          cancel,
-          () => runtime.directory.staffLibraryBooks(
-            school,
-            after: after,
-            cancel: cancel,
-          ),
-        ),
+        load: (after, cancel) => _readTitleRegister(school,runtime,after,cancel),
         signOut: runtime.session.signOut,
         errorTitle: 'Staff book register could not be verified',
         content: (page, number, first, next) => SingleChildScrollView(
@@ -484,6 +549,8 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                 runtime: runtime,
               ),
               const Text('Choose an exact book to review its record.'),
+              if(runtime.directory.canReviewLibraryTitleCreation(school))
+                OutlinedButton(onPressed:_openTitleCreation,child:const Text('Review creation of a private library title')),
               for (final book in page.rows)
                 ListTile(
                   title: Text(book.title),

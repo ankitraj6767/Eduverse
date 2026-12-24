@@ -127,6 +127,7 @@ part 'member_library_reservations_view.dart';
 part 'member_library_view.dart';
 part 'staff_library_catalog_view.dart';
 part 'reviewed_library_title_publication_view.dart';
+part 'reviewed_library_title_creation_view.dart';
 part 'member_library_dashboard_tile.dart';
 part 'member_transport_view.dart';
 part 'assigned_transport_routes_view.dart';
