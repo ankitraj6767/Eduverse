@@ -1,0 +1,14 @@
+name: eduverse_offline_sqlcipher_host_probe
+description: Isolated synthetic host-only SQLCipher dependency probe. Not a product package.
+publish_to: none
+version: 0.0.1
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+dependencies:
+  crypto: 3.0.8
+  drift: 2.36.0
+  sqlite3: 3.9.4
+hooks:
+  user_defines:
+    sqlite3:
+      source: sqlcipher4

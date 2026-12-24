@@ -95,6 +95,9 @@ export default async function RecordedStudentPlacements({params,searchParams}:{
       {!view?<><p role="status">No placement records are shown. Retry the same student’s history.</p>
         <a className="button secondary" href={origin&&typeof query.admission==='string' ? retry+(from.data?'&':'?')+new URLSearchParams({admission:query.admission}) : retry}>Retry this placement history</a></>:<>
         <p>These are recorded class placements by academic year. They do not confirm current enrollment, transfers or promotions.</p>
+        {['students.read','academics.read','academics.manage'].every(grant=>school.permissions.includes(grant))&&
+          <p><a className="button secondary" href={'/workspace/'+school.id+'/students/'+record.id+'/placements/reviewed'} referrerPolicy="no-referrer">
+            Review a selected manual placement</a></p>}
         {view.items.length?<ol className="academic-list">{view.items.map(row=><li key={row.yearId}>
           <div><strong>{row.yearLabel}</strong>
             <p><time dateTime={row.startsOn}>{row.startsOn}</time> to <time dateTime={row.endsOn}>{row.endsOn}</time></p>

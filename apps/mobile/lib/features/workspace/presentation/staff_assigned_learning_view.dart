@@ -37,6 +37,10 @@ class _StaffAssignedLearningViewState
   AccessLease? _archiveEntryLease;
   AccessLease? _archiveOwner;
   VoidCallback? _archiveUnregister;
+  bool _creatingPrivateCourse = false;
+  AccessLease? _courseCreationEntryLease;
+  AccessLease? _courseCreationOwner;
+  VoidCallback? _courseCreationUnregister;
   AccessLease? _correctionEntryLease;
   AccessLease? _correctionOwner;
   VoidCallback? _correctionUnregister;
@@ -57,7 +61,7 @@ class _StaffAssignedLearningViewState
   @override
   void didUpdateWidget(covariant _StaffAssignedLearningView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse) &&
+    if ((_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse || _creatingPrivateCourse) &&
         (!identical(widget.school, oldWidget.school) ||
          !identical(widget.assigned, oldWidget.assigned) ||
          !identical(widget.runtime, oldWidget.runtime))) {
@@ -68,6 +72,7 @@ class _StaffAssignedLearningViewState
   @override
   void dispose() {
     _releaseArchiveOwner();
+    _releaseCourseCreationOwner();
     _releaseLessonCorrectionOwner();
     _request?.cancel();
     super.dispose();
@@ -85,6 +90,7 @@ class _StaffAssignedLearningViewState
     final request = _freshRequest();
     setState(() {
       _releaseArchiveOwner();
+      _releaseCourseCreationOwner();
       _releaseLessonCorrectionOwner();
       _busy = true;
       _selection = null;
@@ -95,10 +101,18 @@ class _StaffAssignedLearningViewState
       _appendingPrivateDraft = false;
       _correctingPrivateLesson = false;
       _archivingPublishedCourse = false;
+      _creatingPrivateCourse = false;
       _freshAfterEdit = false;
       _page = null;
     });
     StaffAssignedCoursesPage? loaded;
+    AccessLease? creationLease;
+    if(widget.runtime.directory.canReviewAssignedCourseCreation(widget.school,widget.assigned)){
+      try{creationLease=await widget.runtime.session.access();}catch(_){
+        // The ordinary list is unchanged; creation needs the exact current lease.
+      }
+      if(!_accept(request)){return;}
+    }
     try {
       loaded = await widget.runtime.directory.assignedStaffCourses(
         widget.school,
@@ -113,6 +127,9 @@ class _StaffAssignedLearningViewState
     setState(() {
       _page = loaded;
       _busy = false;
+      if(loaded!=null&&creationLease!=null&&widget.runtime.session.isCurrentBearer(creationLease)){
+        _courseCreationEntryLease=creationLease;
+      }
     });
   }
 
@@ -126,6 +143,7 @@ class _StaffAssignedLearningViewState
       _detail = null;
       _correctionEntryLease = null;
       _archiveEntryLease = null;
+      _courseCreationEntryLease = null;
     });
     StaffAssignedCourseDetail? loaded;
     AccessLease? correctionLease;
@@ -177,8 +195,14 @@ class _StaffAssignedLearningViewState
     _archiveEntryLease=null;_archiveOwner=null;
   }
 
+  void _releaseCourseCreationOwner(){
+    _courseCreationUnregister?.call();_courseCreationUnregister=null;
+    _courseCreationEntryLease=null;_courseCreationOwner=null;
+  }
+
   void _clearEditReturn() {
     _releaseArchiveOwner();
+    _releaseCourseCreationOwner();
     _releaseLessonCorrectionOwner();
     _request?.cancel();
     _request = null;
@@ -187,6 +211,7 @@ class _StaffAssignedLearningViewState
     _appendingPrivateDraft = false;
     _correctingPrivateLesson = false;
     _archivingPublishedCourse = false;
+    _creatingPrivateCourse = false;
     _browsingQuizStatus = false;
     _selection = null;
     _detail = null;
@@ -261,6 +286,36 @@ class _StaffAssignedLearningViewState
     }on NoWorkspaceSession{clearOwned();}
   }
 
+  void _openCourseCreation(){
+    final lease=_courseCreationEntryLease;
+    if(!_current||_busy||_page==null||_selection!=null||_detail!=null||
+        _creatingPrivateCourse||!widget.runtime.directory.canReviewAssignedCourseCreation(widget.school,widget.assigned)){
+      return;
+    }
+    final school=widget.school,assigned=widget.assigned,runtime=widget.runtime,session=runtime.session;
+    final generation=session.generation;
+    bool sameScope()=>mounted&&identical(widget.school,school)&&identical(widget.assigned,assigned)&&
+      identical(widget.runtime,runtime)&&session.generation==generation;
+    void clearOwned(){
+      if(!mounted){return;}
+      final leave=sameScope();
+      setState(_clearEditReturn);
+      if(leave){widget.onRawScopeLost();}
+    }
+    if(lease==null||!session.isCurrentBearer(lease)){clearOwned();return;}
+    try{
+      _courseCreationOwner=lease;
+      _courseCreationUnregister=session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_courseCreationOwner,lease)){clearOwned();}
+      });
+      setState((){
+        _request?.cancel();_request=null;_page=null;
+        _pages..clear()..add(null);
+        _creatingPrivateCourse=true;
+      });
+    }on NoWorkspaceSession{clearOwned();}
+  }
+
   void _leavePrivateDraftEdit() {
     if (!mounted) return;
     setState(_clearEditReturn);
@@ -268,7 +323,7 @@ class _StaffAssignedLearningViewState
 
   bool _back() {
     if (!_current) return false;
-    if (_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse) {
+    if (_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse || _creatingPrivateCourse) {
       _leavePrivateDraftEdit();
       return true;
     }
@@ -302,6 +357,20 @@ class _StaffAssignedLearningViewState
     final page = _page;
     final selection = _selection;
     final opened = selection != null;
+    if (_creatingPrivateCourse) {
+      final owner=_courseCreationOwner;
+      if(owner==null||!widget.runtime.session.isCurrentBearer(owner)){
+        return ListView(padding:const EdgeInsets.all(16),children:[
+          const Text('The private course creation scope is no longer current.'),
+          OutlinedButton(onPressed:_leavePrivateDraftEdit,child:const Text('Return to class courses')),
+        ]);
+      }
+      return _AssignedCourseCreationView(
+        key:ValueKey(('assigned-course-creation',widget.school,widget.assigned,widget.runtime,_epoch)),
+        school:widget.school,assigned:widget.assigned,runtime:widget.runtime,lease:owner,
+        onBack:_leavePrivateDraftEdit,
+      );
+    }
     if (_editingPrivateDraft && selection != null && detail != null) {
       return _AssignedCourseDraftEditView(
         key: ValueKey(('assigned-course-draft-edit', widget.school,
@@ -440,6 +509,9 @@ class _StaffAssignedLearningViewState
           const Text('This class course page could not be verified.'),
         if (!opened && page?.items.isEmpty == true)
           const Text('No courses are available on this page.'),
+        if (page != null && !opened &&
+            widget.runtime.directory.canReviewAssignedCourseCreation(widget.school,widget.assigned))
+          OutlinedButton(onPressed:_openCourseCreation,child:const Text('Review creation of a private course')),
         if (page != null)
           for (final course in page.items)
             Card(
