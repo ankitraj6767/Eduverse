@@ -350,12 +350,17 @@ class FeeRecordedPaymentService {
         if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     RecordedFeePayment reverse(String actor,UUID school,UUID invoice,UUID payment,ReverseRecordedFeePayment input) {
-        access(actor,school,REVERSE);
-        issued(school,invoice,true);
-        access(actor,school,REVERSE);
-        var row=find(school,invoice,payment);
+        schools.scope(school);
+        reverseAuthority(actor,school);
+        var account=key("""
+            select f.currency,f.issued_at,s.timezone from fee_invoice f join school s on s.id=f.school_id and s.active
+            where f.school_id=:school and f.id=:invoice and f.state='ISSUED' for update of f
+            """,school,invoice).query(RecordedFeeInvoice.class).optional();
+        reverseAuthority(actor,school);
+        account.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var row=reverseReceipt(actor,school,invoice,payment);
         String explanation=input.reason().strip();
         // Replays compare the exact saved reason; do not accept text that UTF-8 storage would change.
         if(explanation.isBlank()||explanation.codePoints().anyMatch(ch->Character.isISOControl(ch)
@@ -365,6 +370,7 @@ class FeeRecordedPaymentService {
             String old=key("""
                 select reason from fee_recorded_payment_reversal where school_id=:school and invoice_id=:invoice and payment_id=:payment
                 """,school,invoice).param("payment",payment).query(String.class).single();
+            reverseAuthority(actor,school);
             if(!old.equals(explanation)) throw conflict();
             return row;
         }
@@ -372,8 +378,35 @@ class FeeRecordedPaymentService {
             insert into fee_recorded_payment_reversal(school_id,invoice_id,payment_id,reason)
             values(:school,:invoice,:payment,:reason)
             """,school,invoice).param("payment",payment).param("reason",explanation).update();
+        reverseAuthority(actor,school);
         audit(actor,school,invoice,payment,"fees.payment.offline-reversed");
-        return find(school,invoice,payment);
+        reverseAuthority(actor,school);
+        return reverseReceipt(actor,school,invoice,payment);
+    }
+
+    private RecordedFeePayment reverseReceipt(String actor,UUID school,UUID invoice,UUID payment) {
+        var row=key(PROJECTION+" and p.id=:payment",school,invoice).param("payment",payment)
+            .query(RecordedFeePayment.class).optional();
+        reverseAuthority(actor,school);
+        return row.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    // Keep the two existing permissions in one current snapshot. The invoice
+    // lock orders ledger writes, not membership/grant changes. A late denial
+    // rolls back the reversal and audit without changing the recorded receipt.
+    private void reverseAuthority(String actor,UUID school) {
+        boolean permitted=db.sql("""
+            select count(distinct rp.permission)=2
+            from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+            left join school_module_setting pref on pref.school_id=m.school_id and pref.module_key=mod.module_key
+            where m.school_id=:school and m.subject=:actor and m.active
+              and rp.permission in ('fees.read','fees.payments.reverse') and coalesce(pref.enabled,mod.default_enabled,true)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!permitted)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     private void access(String actor,UUID school,String extra) {

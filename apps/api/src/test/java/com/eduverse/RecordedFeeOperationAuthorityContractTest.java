@@ -121,6 +121,7 @@ final class RecordedFeeOperationAuthorityContractTest {
             fixture.authority(true, true);
             fixture.readReceipt(() -> new RecordedFeePayment(RECEIPT, "RCPT-SYNTHETIC", "CASH", RECEIVED, 45,
                 ISSUED.plusDays(2), false, null));
+            fixture.authority(true,true);
             var reason = "Duplicate entry " + unpaired + " to review";
             assertFalse(reason.equals(storageRoundTrip(reason)));
             assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
@@ -141,20 +142,61 @@ final class RecordedFeeOperationAuthorityContractTest {
         fixture.invoiceLockCheck();
         fixture.authority(true, true);
         fixture.readReceipt(() -> original);
+        fixture.authority(true,true);
         fixture.write("insert into fee_recorded_payment_reversal(school_id,invoice_id,payment_id,reason)",
                 bindings -> assertEquals(Map.of("school", SCHOOL, "invoice", INVOICE,
                         "payment", RECEIPT, "reason", reason), bindings));
+        fixture.authority(true,true);
         fixture.audit("fees.payment.offline-reversed", () -> RECEIPT);
+        fixture.authority(true,true);
         fixture.readReceipt(() -> reversed);
+        fixture.authority(true,true);
         assertEquals(reversed, fixture.reverse("  " + reason + "  "));
         fixture.done();
 
         fixture.invoiceLockCheck();
         fixture.authority(true, true);
         fixture.readReceipt(() -> reversed);
+        fixture.authority(true,true);
         fixture.expect("from fee_recorded_payment_reversal where school_id=:school and invoice_id=:invoice and payment_id=:payment",
                 Map.of("school", SCHOOL, "invoice", INVOICE, "payment", RECEIPT), String.class, "single", reason);
+        fixture.authority(true,true);
         assertEquals(reversed, fixture.reverse(reason));
+        fixture.done();
+    }
+
+    @Test void reversalWithLateReadbackAuthorityLossDoesNotDeliverReceipt() {
+        var fixture=new Fixture();
+        fixture.operation=REVERSE;
+        var original=new RecordedFeePayment(RECEIPT,"RCPT-SYNTHETIC","CASH",RECEIVED,45,ISSUED,false,null);
+        var reversed=new RecordedFeePayment(RECEIPT,original.receiptReference(),original.method(),RECEIVED,45,ISSUED,true,ISSUED.plusDays(3));
+        fixture.invoiceLockCheck();
+        fixture.authority(true,true);
+        fixture.readReceipt(()->original);
+        fixture.authority(true,true);
+        fixture.write("insert into fee_recorded_payment_reversal(school_id,invoice_id,payment_id,reason)",
+            bindings->assertEquals(Map.of("school",SCHOOL,"invoice",INVOICE,"payment",RECEIPT,"reason","Correction"),bindings));
+        fixture.authority(true,true);
+        fixture.audit("fees.payment.offline-reversed",()->RECEIPT);
+        fixture.authority(true,true);
+        fixture.readReceipt(()->reversed);
+        fixture.authority(true,false);
+        assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,()->fixture.reverse("Correction")).getStatusCode());
+        fixture.done();
+    }
+
+    @Test void reversedReceiptReplayReprovesAuthorityAfterExactSavedReason() {
+        var fixture=new Fixture();
+        fixture.operation=REVERSE;
+        var reversed=new RecordedFeePayment(RECEIPT,"RCPT-SYNTHETIC","CASH",RECEIVED,45,ISSUED,true,ISSUED.plusDays(3));
+        fixture.invoiceLockCheck();
+        fixture.authority(true,true);
+        fixture.readReceipt(()->reversed);
+        fixture.authority(true,true);
+        fixture.expect("from fee_recorded_payment_reversal where school_id=:school and invoice_id=:invoice and payment_id=:payment",
+            Map.of("school",SCHOOL,"invoice",INVOICE,"payment",RECEIPT),String.class,"single","Correction");
+        fixture.authority(false,true);
+        assertEquals(HttpStatus.FORBIDDEN,assertThrows(ResponseStatusException.class,()->fixture.reverse("Correction")).getStatusCode());
         fixture.done();
     }
 
@@ -266,7 +308,7 @@ final class RecordedFeeOperationAuthorityContractTest {
         }
 
         void invoiceLockCheck() {
-            if(operation.equals(RECORD))schoolScope();
+            schoolScope();
             authority(true, true);
             expect("f.school_id=:school and f.id=:invoice and f.state='ISSUED' for update of f",
                     Map.of("school", SCHOOL, "invoice", INVOICE), RecordedFeeInvoice.class,
@@ -334,9 +376,8 @@ final class RecordedFeeOperationAuthorityContractTest {
                 expect("select count(distinct rp.permission)=2",Map.of("school",SCHOOL,"actor",ACTOR),
                     Boolean.class,"single",canRead&&canRecord);
             }else{
-                schoolScope();
-                permission(READ, canRead);
-                if (canRead) permission(operation, canRecord);
+                expect("rp.permission in ('fees.read','fees.payments.reverse')",Map.of("school",SCHOOL,"actor",ACTOR),
+                    Boolean.class,"single",canRead&&canRecord);
             }
         }
 
