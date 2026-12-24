@@ -483,27 +483,63 @@ class HelpdeskService {
         return new HelpdeskRecoveryContext(item.revision(),canReturn);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HelpdeskRecoveryReceipt returnToQueue(String actor,UUID school,UUID id,long expected) {
-        module(school);
-        schools.require(actor,school,RECOVER);
+        schools.scope(school);
+        requireRecoveryAuthority(actor,school,null);
         // Same module -> exact ticket order as claim, cancellation, resolve and message append.
-        var item=lock(actor,school,id,false);
-        schools.require(actor,school,RECOVER);
-        if(item.revision()!=expected||!orphaned(school,item)) throw conflict();
+        SchoolModuleService.lock(db,school,"helpdesk",true);
+        requireRecoveryAuthority(actor,school,null);
+        var selected=exact(db.sql("select state,revision,assigned_subject"+TICKET+" and id=:id for update"),school,id)
+            .query(HelpdeskTicketState.class).optional();
+        requireRecoveryAuthority(actor,school,null);
+        var item=selected.orElseThrow(HelpdeskService::notFound);
+        if(item.revision()!=expected||!item.state().equals("IN_PROGRESS")||item.assignedSubject()==null||
+            item.revision()>MAX_RECOVERY_REVISION) throw conflict();
+        String prior=item.assignedSubject();
+        requireRecoveryAuthority(actor,school,prior);
         var result=exact(db.sql("""
             update helpdesk_ticket set state='OPEN',assigned_subject=null,revision=revision+1
             where school_id=:school and id=:id and state='IN_PROGRESS' and revision=:revision
               and assigned_subject=:previous
             returning id,state,revision
-            """),school,id).param("revision",expected).param("previous",item.assignedSubject())
+            """),school,id).param("revision",expected).param("previous",prior)
             .query(HelpdeskRecoveryReceipt.class).optional().orElseThrow(HelpdeskService::conflict);
-        // Grants are not bound to ticket locks. Observe again before accepting;
-        // any failure rolls the entire recovery back, without an audit.
-        schools.require(actor,school,RECOVER);
-        if(schools.hasPermission(item.assignedSubject(),school,MANAGE)) throw conflict();
+        requireRecoveryAuthority(actor,school,prior);
         audit(actor,school,id,"helpdesk.ticket.requeued");
-        return result;
+        requireRecoveryAuthority(actor,school,prior);
+        var saved=exact(db.sql("select state,revision,assigned_subject"+TICKET+" and id=:id"),school,id)
+            .query(HelpdeskTicketState.class).optional();
+        requireRecoveryAuthority(actor,school,prior);
+        var receipt=new HelpdeskRecoveryReceipt(id,"OPEN",expected+1);
+        if(!receipt.equals(result)||saved.isEmpty()||!saved.get().equals(new HelpdeskTicketState("OPEN",expected+1,null)))
+            throw conflict();
+        return receipt;
+    }
+
+    private record RecoveryAuthority(boolean canRecover,boolean priorCanManage){}
+    private void requireRecoveryAuthority(String actor,UUID school,String prior) {
+        // Both current rights must be evaluated together, including after the
+        // action's final audit/readback waits. A restored prior manager is not
+        // an orphan. A late denial rolls back the exact transition and audit.
+        var authority=db.sql("""
+            with permitted as (
+                select m.subject,rp.permission from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                join school_module_catalog catalog on catalog.module_key='helpdesk'
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=catalog.module_key
+                where m.school_id=:school and m.active and coalesce(setting.enabled,catalog.default_enabled)
+                    and m.subject in (:actor,:prior)
+                    and rp.permission in ('helpdesk.queue.recover','helpdesk.queue.manage')
+            )
+            select exists(select 1 from permitted where subject=:actor and permission='helpdesk.queue.recover') as can_recover,
+                exists(select 1 from permitted where subject=:prior and permission='helpdesk.queue.manage') as prior_can_manage
+            """).param("school",school).param("actor",actor).param("prior",prior,java.sql.Types.VARCHAR)
+            .query(RecoveryAuthority.class).single();
+        if(!authority.canRecover())throw forbidden();
+        if(authority.priorCanManage())throw conflict();
     }
 
     private static final String OWN_RELEASE_ACTION="helpdesk.ticket.own-claim-released";
