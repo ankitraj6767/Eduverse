@@ -1,17 +1,21 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "d3f3a99d18dbe5fcc6ac2733d9016ce3c4204201",
-  "candidate": "0e13bf1b449588dbc87ea04e4d85c153d1dedc85",
-  "tree": "22d7d63b971cf4fd027bcef61bc4c65d60d67e36",
+  "base": "266cf95d908b678c15380183c0175b269d6e567f",
+  "candidate": "b575d0f4d8f9a86faee5105fa052d40817bad314",
+  "tree": "dc0be0c7dc62a1ee63c561109f2f2d741dc2c9d5",
   "paths": [
     "apps/mobile/lib/features/workspace/data/reviewed_fee_draft_creation.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/test/attendance_batch_test.dart",
-    "apps/mobile/test/class_attendance_test.dart",
-    "apps/mobile/test/reviewed_attendance_test.dart",
-    "apps/mobile/test/reviewed_fee_draft_creation_test.dart"
+    "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_school_notice_creation.dart",
+    "apps/mobile/lib/features/workspace/presentation/fee_plans_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_grade_scales_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_helpdesk_categories_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_school_notice_draft_view.dart",
+    "apps/mobile/test/reviewed_fee_draft_creation_test.dart",
+    "apps/mobile/test/reviewed_helpdesk_category_creation_test.dart",
+    "apps/mobile/test/reviewed_school_notice_creation_test.dart",
+    "apps/mobile/test/staff_grade_scales_test.dart",
+    "apps/mobile/test/staff_school_notice_draft_test.dart"
   ]
 }
