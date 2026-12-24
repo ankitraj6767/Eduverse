@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "1f727e759809dfbf6e4df8f878a69c791968aa7c",
-  "candidate": "a36b790eb0146b02accacc4cd77b30035d652619",
-  "tree": "bb181df9b54b1e1a74d7ff0a4f2d06f6f09fc18c",
+  "base": "eb1ac34d2e0639d3d3540a3cab6ce210604a3a47",
+  "candidate": "637b24d767f3cab7afb6711452fb0ce41d6f9d5f",
+  "tree": "ff1d6351316af591ec9f97bc2e4beb1db7513170",
   "paths": [
     "apps/mobile/lib/features/workspace/data/reviewed_assigned_lesson_correction.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
