@@ -1,9 +1,14 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -37,7 +42,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @EnabledIfEnvironmentVariable(named="EDU_RUN_PG_TESTS",matches="true")
 class PlacementWriterLockTest {
     private static final UUID MAIN=id(1),OTHER=id(2),RACE=id(3),GRANT=id(4),SOURCE_WAIT=id(5),ROLLBACK=id(6),YEARS=id(7),
-        CATALOGUE=id(18),DIRECT_FK=id(19),PROMOTE_FK=id(20),PROMOTE_SOURCE_FK=id(21);
+        CATALOGUE=id(18),DIRECT_FK=id(19),PROMOTE_FK=id(20),PROMOTE_SOURCE_FK=id(21),
+        RECEIPT=id(22),REPLAY_HIT=id(23),REPLAY_CONFLICT=id(24),REPLAY_ABSENT=id(25),SOURCE_HIT=id(26),SOURCE_ABSENT=id(27),RECEIPT_PEER=id(28);
     private static final UUID S1=id(8),S2=id(9),NEXT=id(10),C1=id(11),C2=id(12),A=id(13),B=id(14),LEARNER=id(15),SIBLING=id(16),ROLE=id(17);
     private static final String WRITER="synthetic-placement-writer", DENIED="synthetic-placement-read-only";
     @Autowired MockMvc mvc;
@@ -49,7 +55,7 @@ class PlacementWriterLockTest {
 
     @BeforeAll
     void seed()throws Exception{
-        for(var school:List.of(MAIN,OTHER,RACE,GRANT,SOURCE_WAIT,ROLLBACK,YEARS,CATALOGUE,DIRECT_FK,PROMOTE_FK,PROMOTE_SOURCE_FK)) {
+        for(var school:List.of(MAIN,OTHER,RACE,GRANT,SOURCE_WAIT,ROLLBACK,YEARS,CATALOGUE,DIRECT_FK,PROMOTE_FK,PROMOTE_SOURCE_FK,RECEIPT,REPLAY_HIT,REPLAY_CONFLICT,REPLAY_ABSENT,SOURCE_HIT,SOURCE_ABSENT,RECEIPT_PEER)) {
             execute("""
                 insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled)
                    values('%1$s','placement-key-%2$s','Synthetic placement school','#164E63','UTC','en-IN',false);
@@ -70,6 +76,7 @@ class PlacementWriterLockTest {
                 insert into role_permission values('%1$s','%14$s','academics.manage'),('%1$s','%14$s','students.read');
                 """.formatted(school,school.toString().substring(34),S1,S2,NEXT,C1,C2,A,B,LEARNER,SIBLING,WRITER,DENIED,ROLE));
         }
+        promotionReceipt(promote(RECEIPT_PEER,S1,LEARNER,A,WRITER));
     }
 
     @Test
@@ -267,6 +274,137 @@ class PlacementWriterLockTest {
         assertThat(placements(ROLLBACK,LEARNER)).isOne();
         assertThat(promotions(ROLLBACK)).isOne();
         assertThat(audits(ROLLBACK,LEARNER,"academic.student.placed")).isOne();
+    }
+
+
+    @Test
+    void originalPromotionPrivateExactReceiptAndHistoricalReplayLeaveOtherRowsUnchanged()throws Exception{
+        var peer=historyFingerprint(RECEIPT_PEER);
+        // Preserve both original source placements, even when their date windows overlap.
+        var historical=placementHistoryFingerprint(RECEIPT);
+        JsonNode created=promotionReceipt(promote(RECEIPT,S1,LEARNER,A,WRITER));
+        assertThat(created.get("studentId").asText()).isEqualTo(LEARNER.toString());
+        assertThat(created.get("sourceYearId").asText()).isEqualTo(S1.toString());
+        assertThat(created.get("targetYearId").asText()).isEqualTo(NEXT.toString());
+        assertThat(created.get("targetClassId").asText()).isEqualTo(A.toString());
+        var at=OffsetDateTime.parse(created.get("promotedAt").asText());
+        try(var conn=db();var sql=conn.prepareStatement("""
+            select count(*) from student_promotion where school_id=? and student_id=? and source_year_id=?
+                and target_year_id=? and target_class_id=? and promoted_at=?
+            """)){
+            sql.setObject(1,RECEIPT);sql.setObject(2,LEARNER);sql.setObject(3,S1);
+            sql.setObject(4,NEXT);sql.setObject(5,A);sql.setObject(6,at);
+            try(var row=sql.executeQuery()){assertThat(row.next()).isTrue();assertThat(row.getLong(1)).isOne();}
+        }
+        assertThat(placements(RECEIPT,LEARNER)).isOne();
+        assertThat(promotions(RECEIPT)).isOne();
+        assertThat(audits(RECEIPT,LEARNER,"academic.student.placed")).isOne();
+        assertThat(audits(RECEIPT,LEARNER,"academic.student.promoted")).isOne();
+        assertThat(scalar("""
+            select count(*) from audit_event where school_id='%s' and resource_id='%s'
+              and target_resource_id='%s' and actor_subject='%s'
+              and action in ('academic.student.placed','academic.student.promoted')
+            """.formatted(RECEIPT,LEARNER,A,WRITER))).isEqualTo(2);
+        assertThat(placementHistoryFingerprint(RECEIPT)).isEqualTo(historical);
+        var recorded=historyFingerprint(RECEIPT);
+        assertThat(promotionReceipt(promote(RECEIPT,S1,LEARNER,A,WRITER))).isEqualTo(created);
+        privatePromotionDenial(promote(RECEIPT,S1,LEARNER,B,WRITER),409);
+        privatePromotionDenial(promote(RECEIPT,S1,SIBLING,A,WRITER),404);
+        privatePromotionDenial(promote(RECEIPT,S1,LEARNER,A,DENIED),403);
+        assertThat(historyFingerprint(RECEIPT)).isEqualTo(recorded);
+        assertThat(historyFingerprint(RECEIPT_PEER)).isEqualTo(peer);
+    }
+
+    @Test
+    void lateRecordedRelationWaitReprovesBeforeExactReplayConflictOrAbsentSourceCheck()throws Exception{
+        for(var school:List.of(REPLAY_HIT,REPLAY_CONFLICT,REPLAY_ABSENT)){
+            if(!school.equals(REPLAY_ABSENT))promotionReceipt(promote(school,S1,LEARNER,A,WRITER));
+            var unchanged=historyFingerprint(school);
+            var peer=historyFingerprint(RECEIPT_PEER);
+            try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                try(var statement=blocker.createStatement()){statement.execute("lock table student_promotion in access exclusive mode");}
+                var pending=pool.submit(()->promote(school,S1,LEARNER,school.equals(REPLAY_CONFLICT)?B:A,WRITER));
+                try{
+                    awaitBlockedBy(blocker,"from student_promotion");
+                    revoke(school);
+                }finally{blocker.rollback();}
+                privatePromotionDenial(pending.get(10,TimeUnit.SECONDS),403);
+            }
+            assertThat(historyFingerprint(school)).isEqualTo(unchanged);
+            assertThat(historyFingerprint(RECEIPT_PEER)).isEqualTo(peer);
+        }
+    }
+
+    @Test
+    void lateSourceRelationWaitReprovesBeforePresentOrAbsentSourceResult()throws Exception{
+        for(var school:List.of(SOURCE_HIT,SOURCE_ABSENT)){
+            var student=school.equals(SOURCE_HIT)?LEARNER:SIBLING;
+            var unchanged=historyFingerprint(school);
+            var peer=historyFingerprint(RECEIPT_PEER);
+            try(var blocker=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                try(var statement=blocker.createStatement()){statement.execute("lock table student_placement in access exclusive mode");}
+                var pending=pool.submit(()->promote(school,S1,student,A,WRITER));
+                try{
+                    awaitBlockedBy(blocker,"from student_placement p join academic_year");
+                    revoke(school);
+                }finally{blocker.rollback();}
+                privatePromotionDenial(pending.get(10,TimeUnit.SECONDS),403);
+            }
+            assertThat(historyFingerprint(school)).isEqualTo(unchanged);
+            assertThat(historyFingerprint(RECEIPT_PEER)).isEqualTo(peer);
+        }
+    }
+
+    private static JsonNode promotionReceipt(ResultActions response)throws Exception{
+        var raw=response.andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentType(MediaType.APPLICATION_JSON)).andReturn().getResponse();
+        assertThat(raw.getContentAsByteArray().length).isBetween(1,4096);
+        assertThat(raw.getHeader("Content-Range")).isNull();
+        var value=new ObjectMapper().readTree(raw.getContentAsByteArray());
+        assertThat(value.isObject()).isTrue();
+        var keys=new HashSet<String>();
+        value.fieldNames().forEachRemaining(keys::add);
+        assertThat(keys).isEqualTo(Set.of("studentId","sourceYearId","targetYearId","targetClassId","promotedAt"));
+        return value;
+    }
+
+    private static void privatePromotionDenial(ResultActions response,int expected)throws Exception{
+        var raw=response.andExpect(status().is(expected)).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON)).andReturn().getResponse();
+        assertThat(raw.getContentAsByteArray().length).isBetween(1,4096);
+        var problem=new ObjectMapper().readTree(raw.getContentAsByteArray());
+        assertThat(problem.get("status").asInt()).isEqualTo(expected);
+        for(var field:List.of("studentId","sourceYearId","targetYearId","targetClassId","promotedAt")){
+            assertThat(problem.has(field)).isFalse();
+        }
+    }
+
+    private static String placementHistoryFingerprint(UUID school)throws Exception{
+        return fingerprint("""
+            select md5(coalesce(string_agg(row_to_json(p)::text,'|' order by p.year_id,p.student_id),''))
+            from student_placement p where p.school_id=? and p.year_id<>?
+            """,school,NEXT);
+    }
+
+    private static String historyFingerprint(UUID school)throws Exception{
+        return fingerprint("""
+            select md5(
+                coalesce((select string_agg(row_to_json(p)::text,'|' order by p.year_id,p.student_id)
+                          from student_placement p where p.school_id=?),'')||'/'||
+                coalesce((select string_agg(row_to_json(p)::text,'|' order by p.source_year_id,p.student_id)
+                          from student_promotion p where p.school_id=?),'')||'/'||
+                coalesce((select string_agg(row_to_json(a)::text,'|' order by a.id)
+                          from audit_event a where a.school_id=?),''))
+            """,school,school,school);
+    }
+
+    private static String fingerprint(String query,UUID... scope)throws Exception{
+        try(var conn=db();var sql=conn.prepareStatement(query)){
+            for(int i=0;i<scope.length;i++)sql.setObject(i+1,scope[i]);
+            try(var result=sql.executeQuery()){assertThat(result.next()).isTrue();return result.getString(1);}
+        }
     }
 
     private static void assertNoPlacementMutation(UUID school)throws Exception{

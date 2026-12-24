@@ -13,6 +13,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -103,26 +104,46 @@ class SchoolAnnouncementService {
     StaffAnnouncement exact(String actor,UUID school,UUID year,UUID cls,UUID notice) {
         return find(school,year,cls,notice,access(actor,school,year,cls,false),false);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffAnnouncement create(String actor,UUID school,NewAnnouncement input) {
         access(actor,school,input.yearId(),input.classId(),true);
+        requireCurrentTransitionAccess(actor,school,input.yearId(),input.classId());
         UUID id=UUID.randomUUID();
         db.sql("""
             insert into school_announcement(school_id,id,year_id,class_id,title,body)
             values(:school,:id,:year,:class,:title,:body)
             """).param("school",school).param("id",id).param("year",input.yearId()).param("class",input.classId())
             .param("title",plain(input.title(),false)).param("body",plain(input.body(),true)).update();
+        requireCurrentTransitionAccess(actor,school,input.yearId(),input.classId());
         audit(actor,school,input.classId(),id,"announcements.draft.created");
-        return find(school,input.yearId(),input.classId(),id,true,false);
+        requireCurrentTransitionAccess(actor,school,input.yearId(),input.classId());
+        var saved=find(school,input.yearId(),input.classId(),id,true,false);
+        requireCurrentTransitionAccess(actor,school,input.yearId(),input.classId());
+        return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffAnnouncement edit(String actor,UUID school,UUID year,UUID cls,UUID id,EditAnnouncement input) {
-        var current=review(actor,school,year,cls,id,input.expectedRevision());
-        if(!current.state().equals("DRAFT")) throw conflict();
+        // Preserve the initial existing scope and lock order. Following the
+        // notice-row wait, use the same exact current proof as publication;
+        // do not acquire a new assignment lock after the notice lock.
+        access(actor,school,year,cls,true);
+        requireCurrentTransitionAccess(actor,school,year,cls);
+        final StaffAnnouncement current;
+        try{current=find(school,year,cls,id,true,true);}
+        catch(ResponseStatusException unavailable){
+            requireCurrentTransitionAccess(actor,school,year,cls);
+            throw unavailable;
+        }
+        requireCurrentTransitionAccess(actor,school,year,cls);
+        if(current.revision()!=input.expectedRevision()||!current.state().equals("DRAFT")) throw conflict();
         db.sql("update school_announcement set title=:title,body=:body,revision=revision+1 where school_id=:school and id=:id")
             .param("school",school).param("id",id).param("title",plain(input.title(),false)).param("body",plain(input.body(),true)).update();
+        requireCurrentTransitionAccess(actor,school,year,cls);
         audit(actor,school,cls,id,"announcements.draft.updated");
-        return find(school,year,cls,id,true,false);
+        requireCurrentTransitionAccess(actor,school,year,cls);
+        var saved=find(school,year,cls,id,true,false);
+        requireCurrentTransitionAccess(actor,school,year,cls);
+        return saved;
     }
     @Transactional
     StaffAnnouncement transition(String actor,UUID school,UUID year,UUID cls,UUID id,AnnouncementPublication input) {

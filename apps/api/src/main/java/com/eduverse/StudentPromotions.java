@@ -7,6 +7,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -34,9 +36,16 @@ class StudentPromotions {
     }
 
     @PutMapping("/academic-years/{source}/students/{student}/promotion")
-    StudentPromotion promote(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID source,
+    ResponseEntity<?> promote(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID source,
             @PathVariable UUID student,@Valid @RequestBody PromotionInput body) {
-        return promotions.promote(SchoolDirectory.subject(jwt),school,source,student,body);
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(promotions.promote(SchoolDirectory.subject(jwt),school,source,student,body));
+        } catch(ResponseStatusException denied) {
+            // Keep the existing generic problem response and status; no private receipt on denial.
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(denied.getStatusCode()));
+        }
     }
 }
 
@@ -86,22 +95,23 @@ class StudentPromotionService {
         db.sql("select 1 from (select pg_advisory_xact_lock(hashtextextended(:key,0))) as promotion_lock")
             .param("key","eduverse:promotion:"+school+":"+source+":"+student).query(Integer.class).single();
         academics.placementAuthority(actor,school);
-        var existing=db.sql("""
-            select student_id,source_year_id,target_year_id,target_class_id,promoted_at from student_promotion
-            where school_id=:school and source_year_id=:source and student_id=:student
-            """).param("school",school).param("source",source).param("student",student).query(StudentPromotion.class).optional();
+        var existing=recorded(school,source,student);
+        // Reprove even for an absent row or a conflicting historical target.
+        academics.placementAuthority(actor,school);
         if(existing.isPresent()) {
             if(!existing.get().targetYearId().equals(body.targetYearId()) || !existing.get().targetClassId().equals(body.targetClassId()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
             return existing.get();
         }
-        LocalDate previousEnd=db.sql("""
+        var sourceEnd=db.sql("""
             select y.ends_on from student_placement p join academic_year y on y.school_id=p.school_id and y.id=p.year_id
             where p.school_id=:school and p.year_id=:source and p.student_id=:student
-            """).param("school",school).param("source",source).param("student",student).query(LocalDate.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if(!AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId()))
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+            """).param("school",school).param("source",source).param("student",student).query(LocalDate.class).optional();
+        academics.placementAuthority(actor,school);
+        LocalDate previousEnd=sourceEnd.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        boolean nextYear=AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId());
+        academics.placementAuthority(actor,school);
+        if(!nextYear)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
         // A new promotion is prospective even if its target placement was
         // already recorded. Only the exact prior promotion above is replay.
         var sourceClass=academics.guardProspectivePromotionSource(actor,school,source,student,null);
@@ -121,11 +131,20 @@ class StudentPromotionService {
         // denial rolls back the complete enclosing V24 transaction.
         academics.guardProspectivePromotionSource(actor,school,source,student,sourceClass);
         academics.guardProspectiveTarget(actor,school,body.targetYearId(),student,body.targetClassId());
-        if(!AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId()))
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
-        // Existing permissions are jointly re-proved after every blocking
-        // write, even while withdrawal activation remains off.
+        boolean stillNextYear=AcademicNextYearPolicy.permits(db,school,previousEnd,body.targetYearId());
         academics.placementAuthority(actor,school);
-        return result;
+        if(!stillNextYear)throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY);
+        var saved=recorded(school,source,student);
+        // Exact immutable receipt after audit/readback; denial or divergence rolls back.
+        academics.placementAuthority(actor,school);
+        if(saved.isEmpty()||!saved.get().equals(result))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return saved.get();
+    }
+
+    private java.util.Optional<StudentPromotion> recorded(UUID school,UUID source,UUID student) {
+        return db.sql("""
+            select student_id,source_year_id,target_year_id,target_class_id,promoted_at from student_promotion
+            where school_id=:school and source_year_id=:source and student_id=:student
+            """).param("school",school).param("source",source).param("student",student).query(StudentPromotion.class).optional();
     }
 }
