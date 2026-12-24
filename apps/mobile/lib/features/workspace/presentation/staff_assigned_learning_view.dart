@@ -29,6 +29,7 @@ class _StaffAssignedLearningViewState
   bool _browsingQuizStatus = false;
   bool _editingPrivateDraft = false;
   bool _publishingPrivateDraft = false;
+  bool _appendingPrivateDraft = false;
   bool _freshAfterEdit = false;
 
   bool get _current =>
@@ -46,7 +47,7 @@ class _StaffAssignedLearningViewState
   @override
   void didUpdateWidget(covariant _StaffAssignedLearningView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((_editingPrivateDraft || _publishingPrivateDraft) &&
+    if ((_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft) &&
         (!identical(widget.school, oldWidget.school) ||
          !identical(widget.assigned, oldWidget.assigned) ||
          !identical(widget.runtime, oldWidget.runtime))) {
@@ -77,6 +78,7 @@ class _StaffAssignedLearningViewState
       _browsingQuizStatus = false;
       _editingPrivateDraft = false;
       _publishingPrivateDraft = false;
+      _appendingPrivateDraft = false;
       _freshAfterEdit = false;
       _page = null;
     });
@@ -130,6 +132,7 @@ class _StaffAssignedLearningViewState
     _request = null;
     _editingPrivateDraft = false;
     _publishingPrivateDraft = false;
+    _appendingPrivateDraft = false;
     _browsingQuizStatus = false;
     _selection = null;
     _detail = null;
@@ -148,7 +151,7 @@ class _StaffAssignedLearningViewState
 
   bool _back() {
     if (!_current) return false;
-    if (_editingPrivateDraft || _publishingPrivateDraft) {
+    if (_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft) {
       _leavePrivateDraftEdit();
       return true;
     }
@@ -204,6 +207,13 @@ class _StaffAssignedLearningViewState
         onBack: _leavePrivateDraftEdit,
       );
     }
+    if (_appendingPrivateDraft && selection != null && detail != null) {
+      return _AssignedCourseAppendView(
+        key: ValueKey(('assigned-course-append', widget.school, widget.assigned, widget.runtime, selection, _epoch)),
+        school: widget.school, assigned: widget.assigned, choice: selection,
+        runtime: widget.runtime, onBack: _leavePrivateDraftEdit,
+      );
+    }
     if (_browsingQuizStatus && selection != null && detail != null) {
       return _ManagedCourseQuizStatusView(
         school: widget.school,
@@ -255,6 +265,12 @@ class _StaffAssignedLearningViewState
           OutlinedButton(
             onPressed: () => setState(() => _publishingPrivateDraft = true),
             child: const Text('Review private course publication'),
+          ),
+        if (selection != null && detail.state == StaffCourseState.draft && detail.lessons.length < 200 &&
+            widget.runtime.directory.canReviewAssignedCourseAppend(widget.school, widget.assigned, selection))
+          OutlinedButton(
+            onPressed: () => setState(() => _appendingPrivateDraft = true),
+            child: const Text('Review one new private lesson'),
           ),
         TextButton(onPressed: _loadPage, child: const Text('Back to courses')),
       ] else ...[

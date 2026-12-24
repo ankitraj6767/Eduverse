@@ -49,6 +49,7 @@ part 'assigned_classes_view.dart';
 part 'staff_assigned_learning_view.dart';
 part 'reviewed_assigned_course_draft_edit_view.dart';
 part 'reviewed_assigned_course_publication_view.dart';
+part 'reviewed_assigned_course_append_view.dart';
 part 'attendance_correction_review_view.dart';
 part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
