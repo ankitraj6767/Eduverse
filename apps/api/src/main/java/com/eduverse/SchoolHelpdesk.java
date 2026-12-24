@@ -20,6 +20,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -71,9 +73,15 @@ class SchoolHelpdesk {
     }
 
     @PostMapping(CATEGORIES)
-    ResponseEntity<StaffHelpdeskCategory> addCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<?> addCategory(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
         @Valid @RequestBody NewHelpdeskCategory input) {
-        return reply(HttpStatus.CREATED,service.addCategory(SchoolDirectory.subject(jwt),school,input));
+        try {
+            return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(service.addCategory(SchoolDirectory.subject(jwt),school,input));
+        } catch(ResponseStatusException unavailable) {
+            return ResponseEntity.status(unavailable.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(unavailable.getStatusCode()));
+        }
     }
 
     @PutMapping(CATEGORIES+"/{category}")
@@ -299,19 +307,29 @@ class HelpdeskService {
         return page("select id,code,label"+CATEGORY+" and enabled",school,limit,after).query(MemberHelpdeskCategory.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffHelpdeskCategory addCategory(String actor,UUID school,NewHelpdeskCategory input) {
-        module(school);
-        schools.require(actor,school,CATEGORIES);
-        var item=db.sql("""
+        beginCategory(actor,school);
+        UUID id=UUID.randomUUID();
+        String code=canonical(input.code()),label=plain(input.label(),false);
+        var selected=db.sql("""
             insert into helpdesk_category(school_id,id,code,label) values(:school,:id,:code,:label)
             on conflict do nothing returning
-            """+CATEGORY_FIELDS).param("school",school).param("id",UUID.randomUUID())
-            .param("code",canonical(input.code())).param("label",plain(input.label(),false))
-            .query(StaffHelpdeskCategory.class).optional().orElseThrow(HelpdeskService::conflict);
-        schools.require(actor,school,CATEGORIES);
-        audit(actor,school,item.id(),"helpdesk.category.created");
-        return item;
+            """+CATEGORY_FIELDS).param("school",school).param("id",id)
+            .param("code",code).param("label",label)
+            .query(StaffHelpdeskCategory.class).optional();
+        // A duplicate code or blocking insertion cannot disclose current
+        // category facts after the original grant or module is lost.
+        categoryAuthority(actor,school);
+        var item=selected.orElseThrow(HelpdeskService::conflict);
+        var expected=new StaffHelpdeskCategory(id,code,label,true,0);
+        if(!expected.equals(item))throw conflict();
+        audit(actor,school,id,"helpdesk.category.created");
+        categoryAuthority(actor,school);
+        var saved=categoryRow(school,id,false);
+        categoryAuthority(actor,school);
+        if(saved.isEmpty()||!expected.equals(saved.get()))throw conflict();
+        return saved.get();
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

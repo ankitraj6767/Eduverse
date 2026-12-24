@@ -19,7 +19,11 @@ import java.util.Currency;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -36,17 +40,25 @@ class FeePlans {
     FeePlans(FeePlanService plans) { this.plans=plans; }
 
     @GetMapping
-    List<FeePlanSummary> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<?> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return plans.list(SchoolDirectory.subject(jwt),school,limit,after);
+        return privateRead(()->plans.list(SchoolDirectory.subject(jwt),school,limit,after));
     }
     @GetMapping("/currencies")
-    List<FeeCurrency> currencies(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
-        return plans.currencies(SchoolDirectory.subject(jwt),school);
+    ResponseEntity<?> currencies(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school) {
+        return privateRead(()->plans.currencies(SchoolDirectory.subject(jwt),school));
     }
     @GetMapping("/{id}")
-    FeePlanView read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
-        return plans.read(SchoolDirectory.subject(jwt),school,id);
+    ResponseEntity<?> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return privateRead(()->plans.read(SchoolDirectory.subject(jwt),school,id));
+    }
+    private static ResponseEntity<?> privateRead(java.util.function.Supplier<?> read) {
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON).body(read.get());
+        } catch(ResponseStatusException denied) {
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(denied.getStatusCode()));
+        }
     }
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -91,28 +103,43 @@ class FeePlanService {
     private final SchoolService schools;
     FeePlanService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<FeeCurrency> currencies(String actor,UUID school) {
         readable(actor,school);
-        return Currency.getAvailableCurrencies().stream()
+        var result=Currency.getAvailableCurrencies().stream()
             .filter(c->c.getDefaultFractionDigits()>=0 && c.getDefaultFractionDigits()<=3)
             .sorted(java.util.Comparator.comparing(Currency::getCurrencyCode))
             .map(c->new FeeCurrency(c.getCurrencyCode(),c.getDefaultFractionDigits())).toList();
+        requireReadable(actor,school);
+        return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<FeePlanSummary> list(String actor,UUID school,int limit,UUID after) {
         readable(actor,school);
         var query=db.sql(SELECT+(after==null?"":" and id>:after")+" order by id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(FeePlanSummary.class).list();
+        var result=query.query(FeePlanSummary.class).list();
+        requireReadable(actor,school);
+        return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     FeePlanView read(String actor,UUID school,UUID id) {
         readable(actor,school);
-        return detail(school,id);
+        FeePlanView result;
+        try {
+            result=detail(school,id);
+        } catch(ResponseStatusException missing) {
+            // The exact header query can wait, including for unknown IDs.
+            // Re-prove before disclosing an absence.
+            requireReadable(actor,school);
+            throw missing;
+        }
+        // Both header and immutable line reads can wait independently.
+        requireReadable(actor,school);
+        return result;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
@@ -195,9 +222,14 @@ class FeePlanService {
     }
 
     private void readable(String actor,UUID school) {
+        requireReadable(actor,school);
+        schools.scope(school);
+    }
+    private void requireReadable(String actor,UUID school) {
+        // Preserve the existing OR grant, including its current membership,
+        // active school and module-availability predicates.
         if(!schools.hasPermission(actor,school,"fees.read")&&!schools.hasPermission(actor,school,"fees.manage"))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        schools.scope(school);
     }
 
     private static String labelForStorage(String input) {

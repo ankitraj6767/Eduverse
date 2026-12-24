@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -29,14 +30,23 @@ class ExamGradingScales {
     ExamGradingScales(ExamGradingScaleService scales) { this.scales=scales; }
 
     @GetMapping
-    List<ExamGradeScaleSummary> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<?> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return scales.list(SchoolDirectory.subject(jwt),school,limit,after);
+        return privateRead(()->scales.list(SchoolDirectory.subject(jwt),school,limit,after));
     }
 
     @GetMapping("/{id}")
-    ExamGradeScale get(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
-        return scales.get(SchoolDirectory.subject(jwt),school,id);
+    ResponseEntity<?> get(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return privateRead(()->scales.get(SchoolDirectory.subject(jwt),school,id));
+    }
+
+    private static ResponseEntity<?> privateRead(java.util.function.Supplier<?> read) {
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON).body(read.get());
+        } catch(ResponseStatusException denied) {
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(denied.getStatusCode()));
+        }
     }
 
     @PostMapping
@@ -62,7 +72,7 @@ class ExamGradingScaleService {
     private final SchoolService schools;
     ExamGradingScaleService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<ExamGradeScaleSummary> list(String actor,UUID school,int limit,UUID after) {
         allow(actor,school);
         var sql="""
@@ -74,19 +84,24 @@ class ExamGradingScaleService {
         var query=db.sql(sql+(after==null?"":" and scale.id>:after")+" order by scale.id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(ExamGradeScaleSummary.class).list();
+        var rows=query.query(ExamGradeScaleSummary.class).list();
+        schools.require(actor,school,"exams.manage");
+        return rows;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ExamGradeScale get(String actor,UUID school,UUID id) {
         allow(actor,school);
-        var scale=db.sql("select id,scale_key as key,label,version from exam_grading_scale where school_id=:school and id=:id")
-            .param("school",school).param("id",id).query(ExamGradeScaleSummary.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var selected=db.sql("select id,scale_key as key,label,version from exam_grading_scale where school_id=:school and id=:id")
+            .param("school",school).param("id",id).query(ExamGradeScaleSummary.class).optional();
+        // A relation wait must not expose either the exact version or its absence.
+        schools.require(actor,school,"exams.manage");
+        var scale=selected.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         var bands=db.sql("""
             select minimum_percent,grade_label from exam_grading_band where school_id=:school and scale_id=:id
             order by minimum_percent desc
             """).param("school",school).param("id",id).query(ExamGradeBand.class).list();
+        schools.require(actor,school,"exams.manage");
         return new ExamGradeScale(id,scale.key(),scale.label(),scale.version(),bands);
     }
 
