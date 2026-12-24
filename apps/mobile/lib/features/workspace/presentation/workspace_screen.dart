@@ -140,6 +140,7 @@ part 'reviewed_staff_mark_correction_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
 part 'staff_report_review_view.dart';
+part 'reviewed_assigned_report_approval_view.dart';
 part 'reviewed_report_draft_author_view.dart';
 part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';

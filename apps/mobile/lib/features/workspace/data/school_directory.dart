@@ -182,6 +182,7 @@ part 'reviewed_staff_mark_correction.dart';
 part 'staff_grade_scales.dart';
 part 'staff_report_templates.dart';
 part 'staff_report_review.dart';
+part 'reviewed_assigned_report_approval.dart';
 part 'reviewed_report_draft_author.dart';
 part 'released_report_cards.dart';
 part 'report_card_availability.dart';

@@ -20,6 +20,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   ({StaffReportReviewObservation status, StaffReportReviewIntent intent})?
   _check;
   StaffReportReviewObservation? _draftPreview;
+  StaffReportReviewObservation? _approval;
   StaffReportReviewObservation? _attendanceSource;
   StaffReportReviewObservation? _examSource;
   StaffReportReviewContinuity? _statusContinuity;
@@ -49,6 +50,7 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     setState(() {
       _check = null;
       _draftPreview = null;
+      _approval = null;
       _attendanceSource = null;
       _examSource = null;
       _statusContinuity = null;
@@ -68,7 +70,9 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
   bool _back() {
     if (!_current || _cohort == null) return false;
     setState(() {
-      if (_examSource != null) {
+      if (_approval != null) {
+        _approval = null;
+      } else if (_examSource != null) {
         _examSource = null;
       } else if (_attendanceSource != null) {
         _attendanceSource = null;
@@ -102,6 +106,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
     final source = _attendanceSource;
     final exam = _examSource;
     if (cohort == null) return _cohorts();
+    final approval = _approval;
+    if (approval != null && learner != null && widget.runtime.directory.canReviewAssignedReportApproval(widget.school,cohort,learner,approval)) {
+      return _AssignedReportApprovalView(
+        key: ValueKey(('assigned-report-approval',widget.school,widget.runtime,cohort,learner,approval,_generation,_epoch)),
+        school: widget.school,cohort: cohort,learner: learner,selection: approval,runtime: widget.runtime,
+        onBack: () { _back(); },
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -337,12 +349,14 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
         final showExam =
             school.canCheckReleasedExamSource &&
             observed.canCheckReleasedExamSource;
-        final firstIntent = 6 + (showPreview ? 1 : 0);
+        final showApproval = runtime.directory.canReviewAssignedReportApproval(school,cohort,learner,observed);
+        final firstIntent = 6 + (showPreview ? 1 : 0) + (showApproval ? 1 : 0);
         bool current() =>
             mounted &&
             _current &&
             _check == null &&
             _draftPreview == null &&
+            _approval == null &&
             _attendanceSource == null &&
             _examSource == null &&
             identical(_cohort, cohort) &&
@@ -384,6 +398,11 @@ class _StaffReportReviewViewState extends State<_StaffReportReviewView> {
               },
               child: const Text('Preview saved draft'),
             ),
+            _ when showApproval && index == 6 + (showPreview ? 1 : 0) =>
+              OutlinedButton(
+                onPressed: () { if (current()) setState(() => _approval = observed); },
+                child: const Text('Review saved draft for exact approval'),
+              ),
             _ when showSource && index == firstIntent + intents.length =>
               OutlinedButton(
                 onPressed: () {
