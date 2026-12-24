@@ -1,5 +1,7 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.List;
@@ -38,9 +40,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class LearningDraftEditLateAuthorityTest {
     private static final UUID MANAGE_LOSS=id(1),MEMBER_LOSS=id(2),ASSIGNMENT_LOSS=id(3),BROAD_LOSS=id(4),
         NORMAL_ASSIGNED=id(5),NORMAL_BROAD=id(6),YEAR=id(7),CLASS=id(8),PEER_CLASS=id(9),SUBJECT=id(10),
-        COURSE=id(11),PEER_COURSE=id(12),LESSON=id(13),ROLE=id(14),FALLBACK_COURSE=id(15),FALLBACK_LESSON=id(16),ROW_LOSS=id(17);
+        COURSE=id(11),PEER_COURSE=id(12),LESSON=id(13),ROLE=id(14),FALLBACK_COURSE=id(15),FALLBACK_LESSON=id(16),ROW_LOSS=id(17),
+        EXACT_LESSON=id(18),EXACT_TARGET=id(19),EXACT_TAIL=id(20);
     private static final String ACTOR="synthetic-learning-private-edit";
     @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
     @TestConfiguration(proxyBeanMethods=false)
     static class ClaimsOnly {
         @Bean JwtDecoder decoder(){return token->{throw new JwtException("Synthetic fixture only");};}
@@ -48,9 +52,9 @@ class LearningDraftEditLateAuthorityTest {
     @BeforeAll void seed()throws Exception{
         try(var db=owner()){
             db.setAutoCommit(false);
-            for(var school:List.of(MANAGE_LOSS,MEMBER_LOSS,ASSIGNMENT_LOSS,BROAD_LOSS,NORMAL_ASSIGNED,NORMAL_BROAD,FALLBACK_COURSE,FALLBACK_LESSON,ROW_LOSS)){
+            for(var school:List.of(MANAGE_LOSS,MEMBER_LOSS,ASSIGNMENT_LOSS,BROAD_LOSS,NORMAL_ASSIGNED,NORMAL_BROAD,FALLBACK_COURSE,FALLBACK_LESSON,ROW_LOSS,EXACT_LESSON)){
                 boolean fallback=school.equals(FALLBACK_COURSE)||school.equals(FALLBACK_LESSON);
-                boolean assigned=fallback||school.equals(MANAGE_LOSS)||school.equals(ASSIGNMENT_LOSS)||school.equals(NORMAL_ASSIGNED);
+                boolean assigned=fallback||school.equals(MANAGE_LOSS)||school.equals(ASSIGNMENT_LOSS)||school.equals(NORMAL_ASSIGNED)||school.equals(EXACT_LESSON);
                 execute(db,"insert into school(id,slug,display_name,brand_color,timezone,locale,public_enabled) values (?,?,'Synthetic learning school','#164E63','UTC','en-IN',false)",
                     school,"synthetic-learning-edit-"+school.toString().substring(34));
                 execute(db,"insert into school_module_setting(school_id,module_key,enabled,revision) values (?,'learning',true,1)",school);
@@ -71,6 +75,11 @@ class LearningDraftEditLateAuthorityTest {
                     """,school,YEAR,CLASS,SUBJECT,COURSE,school,YEAR,PEER_CLASS,SUBJECT,PEER_COURSE);
                 execute(db,"insert into learning_lesson(school_id,course_id,id,position,title,body) values (?,?,?,1,'Synthetic original lesson','Synthetic original body'),(?,?,?,1,'Synthetic peer lesson','Synthetic peer body')",
                     school,COURSE,LESSON,school,PEER_COURSE,LESSON);
+                if(school.equals(EXACT_LESSON))execute(db,"""
+                    insert into learning_lesson(school_id,course_id,id,position,title,body)
+                    values (?,?,?,2,'Synthetic target lesson','Synthetic target body'),
+                           (?,?,?,3,'Synthetic tail lesson','Synthetic tail body')
+                    """,school,COURSE,EXACT_TARGET,school,COURSE,EXACT_TAIL);
             }
             db.commit();
         }
@@ -182,6 +191,98 @@ class LearningDraftEditLateAuthorityTest {
             assertThat(count(db,"select count(*) from audit_event where school_id=? and action in ('learning.course.updated','learning.lesson.updated')",ROW_LOSS)).isZero();
             assertUnchangedPeer(db,ROW_LOSS);
         }
+    }
+    @Test void exactPrivateAssignedLessonCorrectionPreservesCompleteOrderedCourse()throws Exception{
+        UUID school=EXACT_LESSON;
+        String path="/api/v1/schools/"+school+"/academic-years/"+YEAR+"/classes/"+CLASS+"/learning-courses/"+COURSE;
+        var before=readPrivateCourse(path);
+        var course=before.path("course");
+        assertThat(course.path("id").asText()).isEqualTo(COURSE.toString());
+        assertThat(course.path("subjectId").asText()).isEqualTo(SUBJECT.toString());
+        assertThat(course.path("subjectLabel").asText()).isEqualTo("Synthetic subject");
+        assertThat(course.path("title").asText()).isEqualTo("Synthetic original course");
+        assertThat(course.path("summary").asText()).isEqualTo("Synthetic original summary");
+        assertThat(course.path("state").asText()).isEqualTo("DRAFT");
+        assertThat(course.path("revision").isIntegralNumber()).isTrue();
+        assertThat(course.path("revision").longValue()).isZero();
+        var lessons=before.path("lessons");
+        assertThat(lessons.size()).isEqualTo(3);
+        exactLesson(lessons.get(0),LESSON,1,"Synthetic original lesson","Synthetic original body");
+        exactLesson(lessons.get(1),EXACT_TARGET,2,"Synthetic target lesson","Synthetic target body");
+        exactLesson(lessons.get(2),EXACT_TAIL,3,"Synthetic tail lesson","Synthetic tail body");
+        var response=correctExactLesson(path).andExpect(status().isOk()).andReturn().getResponse();
+        var received=privateEnvelope(response,128*1024);
+        exactLesson(received,EXACT_TARGET,2,"Synthetic changed lesson","Synthetic changed body");
+        // Compare the entire closed response: only target title/body and
+        // course revision can change. Prefix, suffix, order and scope stay exact.
+        var expected=before.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)expected.path("course")).put("revision",1);
+        ((com.fasterxml.jackson.databind.node.ArrayNode)expected.path("lessons")).set(1,received);
+        assertThat(readPrivateCourse(path)).isEqualTo(expected);
+        correctExactLesson(path).andExpect(status().isConflict());
+        assertThat(readPrivateCourse(path)).isEqualTo(expected);
+        try(var db=owner()){
+            assertThat(count(db,"select count(*) from learning_course where school_id=? and id=? and class_id=? and subject_id=? and state='DRAFT' and revision=1 and published_at is null and title='Synthetic original course' and summary='Synthetic original summary'",school,COURSE,CLASS,SUBJECT)).isOne();
+            assertThat(count(db,"select count(*) from learning_lesson where school_id=? and course_id=?",school,COURSE)).isEqualTo(3);
+            assertThat(count(db,"select count(*) from learning_lesson where school_id=? and course_id=? and id=? and position=1 and title='Synthetic original lesson' and body='Synthetic original body'",school,COURSE,LESSON)).isOne();
+            assertThat(count(db,"select count(*) from learning_lesson where school_id=? and course_id=? and id=? and position=2 and title='Synthetic changed lesson' and body='Synthetic changed body'",school,COURSE,EXACT_TARGET)).isOne();
+            assertThat(count(db,"select count(*) from learning_lesson where school_id=? and course_id=? and id=? and position=3 and title='Synthetic tail lesson' and body='Synthetic tail body'",school,COURSE,EXACT_TAIL)).isOne();
+            assertThat(count(db,"select count(*) from audit_event where school_id=? and actor_subject=? and resource_id=? and target_resource_id=? and action='learning.lesson.updated'",school,ACTOR,EXACT_TARGET,COURSE)).isOne();
+            assertThat(count(db,"select count(*) from audit_event where school_id=?",school)).isOne();
+            assertUnchangedPeer(db,school);
+        }
+    }
+    private ResultActions correctExactLesson(String path)throws Exception{
+        return mvc.perform(put(path+"/lessons/"+EXACT_TARGET).with(jwt().jwt(j->j.subject(ACTOR)))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""
+                {"title":"  Synthetic changed lesson  ","body":"Synthetic changed body","expectedRevision":0}
+                """));
+    }
+    private JsonNode readPrivateCourse(String path)throws Exception{
+        var response=mvc.perform(get(path).with(jwt().jwt(j->j.subject(ACTOR))))
+            .andExpect(status().isOk()).andReturn().getResponse();
+        var result=privateEnvelope(response,24*1024*1024);
+        exactFields(result,"course","lessons");
+        exactFields(result.path("course"),"id","subjectId","subjectLabel","title","summary","state","revision");
+        assertThat(result.path("lessons").isArray()).isTrue();
+        for(var lesson:result.path("lessons"))exactFields(lesson,"id","position","title","body");
+        return result;
+    }
+    private static void exactLesson(JsonNode receipt,UUID id,int position,String title,String body){
+        exactFields(receipt,"id","position","title","body");
+        assertThat(receipt.path("id").isTextual()).isTrue();
+        assertThat(receipt.path("id").asText()).isEqualTo(id.toString());
+        assertThat(receipt.path("position").isIntegralNumber()).isTrue();
+        assertThat(receipt.path("position").intValue()).isEqualTo(position);
+        assertThat(receipt.path("title").isTextual()).isTrue();
+        assertThat(receipt.path("title").asText()).isEqualTo(title);
+        assertThat(receipt.path("body").isTextual()).isTrue();
+        assertThat(receipt.path("body").asText()).isEqualTo(body);
+    }
+    private static void exactFields(JsonNode value,String...names){
+        assertThat(value.isObject()).isTrue();
+        var fields=new java.util.HashSet<String>();value.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder(names);
+    }
+    // Same bounded native lesson/detail envelopes as the append acceptance
+    // test: 128 KiB covers all valid escaped lesson text, 24 MiB covers 200 rows.
+    private JsonNode privateEnvelope(org.springframework.mock.web.MockHttpServletResponse response,int bound)throws Exception{
+        assertThat(response.getHeaders("Content-Type")).hasSize(1);
+        assertThat(response.getContentType()).matches("(?i)application/json(?:;\\s*charset=\\s*utf-8)?");
+        var directives=response.getHeaders("Cache-Control").stream().flatMap(v->java.util.Arrays.stream(v.split(",",-1)))
+            .map(v->v.trim().toLowerCase(java.util.Locale.ROOT)).toList();
+        assertThat(directives).contains("no-store").doesNotHaveDuplicates().allMatch(java.util.Set.of("no-store","private","no-cache","max-age=0","must-revalidate")::contains);
+        assertThat(response.getHeaders("Age")).isEmpty();
+        assertThat(response.getHeaders("Content-Range")).isEmpty();
+        assertThat(response.getHeaders("Content-Encoding")).isEmpty();
+        byte[] bytes=response.getContentAsByteArray();
+        assertThat(bytes.length).isBetween(1,bound);
+        var lengths=response.getHeaders("Content-Length");
+        assertThat(lengths.size()).isLessThanOrEqualTo(1);
+        if(!lengths.isEmpty())assertThat(lengths.getFirst().trim()).isEqualTo(Integer.toString(bytes.length));
+        return json.reader().with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
     }
     private static void assertUnchangedPeer(Connection db,UUID school)throws Exception{
         assertThat(count(db,"select count(*) from learning_course where school_id=? and id=? and class_id=? and state='DRAFT' and revision=0 and published_at is null and title='Synthetic peer course' and summary='Synthetic peer summary'",school,PEER_COURSE,PEER_CLASS)).isEqualTo(1);
