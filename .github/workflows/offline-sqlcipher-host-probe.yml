@@ -1,0 +1,123 @@
+name: Exact synthetic Linux SQLCipher file qualification only
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-host-probe.json
+permissions:
+  contents: read
+jobs:
+  synthetic-host-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: e74216028c09e6fb30ef2ec0d66d652e1870665a
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify one-use trigger and exact frozen synthetic source
+        run: /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_host_probe.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Qualify exact encrypted synthetic host file only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-sqlcipher-host.XXXXXX")
+          trap 'status=$?; rm -rf -- "$private" >/dev/null 2>&1 || status=1; exit "$status"' EXIT
+          mkdir -m 700 "$private/home" "$private/pub-cache" "$private/tmp" "$private/probe" "$private/probe/bin" "$private/runtime" "$private/runtime-home" "$private/runtime-tmp"
+          source="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_host_probe"
+          cp -- "$source/pubspec.yaml" "$source/pubspec.lock" "$private/probe/"
+          cp -- "$source/bin/probe.dart" "$private/probe/bin/"
+          cd "$private/probe"
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' ]]
+          [[ "$(git hash-object --no-filters bin/probe.dart)" == '8fe4c341440db5d3a8122251316a700f7a6a458e' ]]
+          check_lock() {
+            [[ -f pubspec.lock && ! -L pubspec.lock && "$(wc -c < pubspec.lock)" == 6229 && ! -e pubspec_overrides.yaml ]]
+            printf '%s  %s\n' 7eb7abb2a3b16099e122adea869a5586185b0b46e3c0a012fb36e6b1de3c3c51 pubspec.lock | sha256sum -c --status
+          }
+          check_lock
+          local_env=(env -i PATH=/usr/bin:/bin HOME="$private/home" LANG=C.UTF-8 CI=true
+            PUB_CACHE="$private/pub-cache" TMPDIR="$private/tmp" PUB_HOSTED_URL=https://pub.dev
+            DART_DISABLE_ANALYTICS=true FLUTTER_SUPPRESS_ANALYTICS=true)
+          "${local_env[@]}" /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$private/flutter.tar.xz" >/dev/null 2>&1
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$private/flutter.tar.xz" | sha256sum -c --status
+          tar -xJf "$private/flutter.tar.xz" -C "$private"
+          rm -- "$private/flutter.tar.xz"
+          dart="$private/flutter/bin/cache/dart-sdk/bin/dart"
+          [[ -x "$dart" ]]
+          version=$("${local_env[@]}" "$dart" --version 2>&1)
+          [[ "${#version}" -le 256 && "$version" != *$'\n'* ]]
+          [[ "$version" =~ ^Dart[[:space:]]SDK[[:space:]]version:[[:space:]]3\.14\.0[[:space:]]\(stable\)[[:space:]] && "$version" == *'on "linux_x64"' ]]
+          printf '%s\n' 'SDK_VERIFIED Flutter 3.50.1 archive; Dart 3.14.0 stable Linux x64.'
+          "${local_env[@]}" "$dart" --disable-analytics >/dev/null 2>&1
+          stage() {
+            local label="$1"; shift
+            if "${local_env[@]}" "$dart" "$@" >/dev/null 2>&1; then
+              printf 'HOST_STAGE %s SUCCESS\n' "$label"
+            else
+              local status=$?
+              printf 'HOST_STAGE %s FAILED EXIT %d\n' "$label" "$status"
+              exit 1
+            fi
+            check_lock
+          }
+          # The lock is the reviewed byte-exact output of resolution run51616985453.
+          # No unconstrained resolution, overrides, shared cache or product files.
+          stage lock pub get --enforce-lockfile --no-precompile
+          stage analyze analyze --fatal-infos
+          stage build build cli --target=bin/probe.dart --output="$private/output"
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' ]]
+          [[ "$(git hash-object --no-filters bin/probe.dart)" == '8fe4c341440db5d3a8122251316a700f7a6a458e' ]]
+          # Provenance-only run51625643375/job159572095986 cryptographically
+          # verified this exact public digest and signed dependency graph.
+          "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_host_probe.py" bundle --output "$private/output"
+          cd "$private/runtime"
+          # No network input or credential is provided; no loaded native
+          # artifact other than the verified native library is selected.
+          # Do not retain raw native stderr, even for negative-key tests.
+          status=0
+          (env -i PATH=/usr/bin:/bin HOME="$private/runtime-home" TMPDIR="$private/runtime-tmp" LANG=C.UTF-8 \
+            "$private/output/bundle/bin/probe" >"$private/probe-stdout" 2>/dev/null) || status=$?
+          [[ -f "$private/probe-stdout" && ! -L "$private/probe-stdout" && "$(wc -c < "$private/probe-stdout")" -le 256 ]]
+          # Never print arbitrary probe output. Only fixed synthetic stage names.
+          if [[ "$status" == 0 ]] && cmp -s "$private/probe-stdout" <(printf '%s\n' 'Synthetic SQLCipher host-only probe passed.'); then
+            [[ -z "$(find "$private/runtime-tmp" -mindepth 1 -print -quit)" && -z "$(find "$private/runtime" -mindepth 1 -print -quit)" ]]
+          else
+            for label in bundle native-cipher synthetic-key drift-create two-connection-cas negative-read final-reopen; do
+              if cmp -s "$private/probe-stdout" <(printf 'Synthetic SQLCipher host-only probe failed at %s.\n' "$label"); then
+                printf 'HOST_PROBE_FAILED_STAGE %s EXIT %d\n' "$label" "$status"
+                exit 1
+              fi
+            done
+            printf '%s\n' 'HOST_PROBE_FAILED_UNEXPECTED_OR_CLEANUP'
+            exit 1
+          fi
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          # Require the entire private SDK/cache/build/runtime tree gone before
+          # emitting the success marker. Failure still exits nonzero.
+          cd "$GITHUB_WORKSPACE"
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT
+          printf '%s\n' 'HOST_PROBE_PASS exact mapped native asset; encrypted file and rollback-journal sentinel exclusion; no/wrong-key and tampered read rejection; exact two-connection CAS and reopen receipt integrity; synthetic only.'
+          printf '%s\n' 'Linux host synthetic qualification only; no mobile/device/storage activation, production key or data, physical reboot, network sync, or Scenario E claim.'
