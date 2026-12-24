@@ -271,6 +271,101 @@ class StaffSurveyTransitionAuthorityTest {
         }
     }
 
+
+    @Test void draftCreationExactReceiptAndOrderedDefinitionLeaveExistingBallotsAndPeerUntouched()throws Exception{
+        var f=fixture(MANAGER,true);var peer=fixture(PEER,true);
+        var before=stored(f);var peerBefore=stored(peer);var ballots=rows(f,"school_staff_survey_ballot");
+        create(f,READER).andExpect(status().isForbidden());
+        create(peer,MANAGER).andExpect(status().isForbidden());
+        assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+        var response=create(f,MANAGER).andExpect(status().isCreated())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith("application/json"))
+            .andExpect(jsonPath("$.length()").value(3))
+            .andExpect(jsonPath("$.state").value("DRAFT")).andExpect(jsonPath("$.revision").value(0))
+            .andReturn().getResponse();
+        UUID created=UUID.fromString(new com.fasterxml.jackson.databind.ObjectMapper()
+            .readTree(response.getContentAsString()).get("id").asText());
+        assertThat(created).isNotEqualTo(SURVEY);
+        author(f,created,MANAGER).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.title").value("Synthetic new team survey"))
+            .andExpect(jsonPath("$.questions.length()").value(2))
+            .andExpect(jsonPath("$.questions[0].prompt").value("Choose a process"))
+            .andExpect(jsonPath("$.questions[0].choices[0]").value("Written"))
+            .andExpect(jsonPath("$.questions[0].choices[1]").value("Meeting"))
+            .andExpect(jsonPath("$.questions[1].prompt").value("Choose a time"))
+            .andExpect(jsonPath("$.questions[1].choices[0]").value("Morning"))
+            .andExpect(jsonPath("$.questions[1].choices[1]").value("Afternoon"));
+        author(peer,created,PEER).andExpect(status().isNotFound());
+        try(var c=owner()){
+            assertThat(count(c,"select count(*) from school_staff_survey where school_id=? and id=? and title=? and definition=cast(? as jsonb) and state='OPEN' and revision=1",f.school(),SURVEY,TITLE,DEFINITION)).isEqualTo(1);
+            assertThat(count(c,"select count(*) from school_staff_survey where school_id=? and id=? and state='DRAFT' and revision=0",f.school(),created)).isEqualTo(1);
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and actor_subject=? and action='survey.draft.created'",f.school(),created,MANAGER)).isEqualTo(1);
+        }
+        assertThat(rows(f,"school_staff_survey_ballot")).isEqualTo(ballots);
+        assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    @Test void actualDraftInsertAndAuditWaitsRollBackOnLateAuthorityLoss()throws Exception{
+        for(String loss:List.of("manage","member","school")){
+            for(boolean audit:List.of(false,true)){
+                var f=fixture(MANAGER,true);var peer=fixture(PEER,true);
+                var before=stored(f);var peerBefore=stored(peer);
+                try(var blocker=owner();var observer=owner();var pool=Executors.newSingleThreadExecutor()){
+                    blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                    execute(blocker,"lock table "+(audit?"audit_event":"school_staff_survey")+" in access exclusive mode");
+                    var pending=pool.submit(()->create(f,MANAGER).andReturn().getResponse());
+                    try{
+                        await(observer,pid,audit?"%insert into audit_event%":"%insert into school_staff_survey%",pending);
+                        revoke(f,loss);
+                    }finally{blocker.rollback();}
+                    var denied=pending.get(30,TimeUnit.SECONDS);
+                    assertThat(denied.getStatus()).isEqualTo(403);
+                    assertThat(denied.getHeader("Cache-Control")).isEqualTo("no-cache, no-store, max-age=0, must-revalidate");
+                    assertThat(denied.getContentAsString()).doesNotContain("Synthetic new team survey","Choose a process");
+                }
+                assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+            }
+        }
+    }
+
+    @Test void draftCreationChecksCurrentManagerBeforeAndAfterExistingModuleLock()throws Exception{
+        var denied=fixture(MANAGER,true);var deniedBefore=stored(denied);
+        try(var blocker=owner();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);moduleExclusive(blocker,denied.school());
+            var pending=pool.submit(()->create(denied,READER).andReturn().getResponse().getStatus());
+            try{assertThat(pending.get(10,TimeUnit.SECONDS)).isEqualTo(403);}finally{blocker.rollback();}
+        }
+        assertThat(stored(denied)).isEqualTo(deniedBefore);
+        for(String loss:List.of("manage","module")){
+            var f=fixture(MANAGER,true);var before=stored(f);
+            try(var blocker=owner();var observer=owner();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                moduleExclusive(blocker,f.school());
+                var pending=pool.submit(()->create(f,MANAGER).andReturn().getResponse().getStatus());
+                try{
+                    await(observer,pid,"%pg_advisory_xact_lock_shared%module_lock%",pending);
+                    if(loss.equals("module")){
+                        execute(blocker,"update school_module_setting set enabled=false,revision=revision+1 where school_id=? and module_key='surveys'",f.school());
+                        blocker.commit();
+                    }else revoke(f,loss);
+                }finally{blocker.rollback();}
+                assertThat(pending.get(30,TimeUnit.SECONDS)).isEqualTo(403);
+            }
+            assertThat(stored(f)).isEqualTo(before);
+        }
+    }
+
+    private ResultActions create(Fixture f,String actor)throws Exception{
+        return mvc.perform(post("/api/v1/schools/"+f.school()+"/staff-surveys").with(jwt().jwt(j->j.subject(actor)))
+            .contentType("application/json").content("""
+                {"title":" Synthetic new team survey ","questions":[
+                  {"prompt":" Choose a process ","choices":[" Written ","Meeting"]},
+                  {"prompt":"Choose a time","choices":["Morning","Afternoon"]}]}
+                """));
+    }
+
     private ResultActions list(Fixture f,String actor,int limit,UUID after)throws Exception{
         var request=get("/api/v1/schools/"+f.school()+"/staff-surveys")
             .with(jwt().jwt(j->j.subject(actor))).param("limit",Integer.toString(limit));

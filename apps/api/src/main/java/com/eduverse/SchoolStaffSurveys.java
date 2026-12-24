@@ -248,11 +248,12 @@ class SchoolStaffSurveyService {
         schools.require(actor,school,MANAGE);
         return new StaffSurveyDefinition(row.id(),row.title(),row.state(),row.revision(),definition(row));
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffSurveyReceipt save(String actor,UUID school,UUID survey,String title,List<StaffSurveyQuestion> questions,long expected){
-        access(actor,school,MANAGE);
-        var definition=encode(questions);
         boolean creating=survey==null;
+        if(creating)currentManageScope(actor,school);
+        else access(actor,school,MANAGE);
+        var definition=encode(questions);
         if(creating)survey=UUID.randomUUID();
         else {
             var row=survey(school,survey,true);
@@ -267,6 +268,17 @@ class SchoolStaffSurveyService {
         var saved=exact(statement,school,survey).param("title",title).param("definition",definition).query(StaffSurveyReceipt.class).single();
         schools.require(actor,school,MANAGE);
         audit(actor,school,survey,creating?"survey.draft.created":"survey.draft.edited");
+        if(creating){
+            // The audit insert may wait after draft insertion. Do not commit
+            // or return a receipt under a former effective manager grant.
+            schools.require(actor,school,MANAGE);
+            var current=survey(school,survey,false);
+            schools.require(actor,school,MANAGE);
+            if(!saved.equals(new StaffSurveyReceipt(survey,"DRAFT",0))||
+                !current.id().equals(saved.id())||!current.state().equals(saved.state())||
+                current.revision()!=saved.revision()||!current.title().equals(title)||
+                !definition(current).equals(questions))throw conflict();
+        }
         return saved;
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)

@@ -290,11 +290,19 @@ class SchoolLibraryService {
         return copy.orElseThrow(SchoolLibraryService::notFound);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LibraryCopy addCopy(String actor,UUID school,UUID book,AddLibraryCopy input) {
-        access(actor,school,true);
+        beginTitleAccess(actor,school,true);
         boolean reservations=SchoolLibraryReservationService.lockEnabled(db,school);
-        var state=reservations?SchoolLibraryReservationService.bookLock(db,school,book,true):book(school,book,true).state();
+        titleAuthority(actor,school,true);
+        final String state;
+        try {
+            state=reservations?SchoolLibraryReservationService.bookLock(db,school,book,true):book(school,book,true).state();
+        }catch(ResponseStatusException absent){
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND)titleAuthority(actor,school,true);
+            throw absent;
+        }
+        titleAuthority(actor,school,true);
         if(state.equals("ARCHIVED")) throw conflict();
         String code=input.accessionCode().strip().toUpperCase(Locale.ROOT);
         if(!code.matches("^[A-Z0-9][A-Z0-9.-]{0,39}$")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -303,9 +311,14 @@ class SchoolLibraryService {
             insert into library_copy(school_id,book_id,id,accession_code) values(:school,:book,:id,:code)
             on conflict do nothing
             """,school,book).param("id",copy).param("code",code).update();
+        titleAuthority(actor,school,true);
         if(added!=1) throw conflict();
         audit(actor,school,copy,"library.copy.added");
-        return singleCopy(school,book,copy);
+        titleAuthority(actor,school,true);
+        var recorded=singleCopy(school,book,copy);
+        titleAuthority(actor,school,true);
+        if(!recorded.equals(new LibraryCopy(copy,code,"ACTIVE",0)))throw conflict();
+        return recorded;
     }
 
     @Transactional
