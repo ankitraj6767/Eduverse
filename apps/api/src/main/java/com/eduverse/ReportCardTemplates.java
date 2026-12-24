@@ -5,12 +5,15 @@ import jakarta.validation.constraints.*;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -21,20 +24,22 @@ class ReportCardTemplates {
     ReportCardTemplates(ReportCardTemplateService templates) { this.templates=templates; }
 
     @GetMapping
-    List<ReportTemplateSummary> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<List<ReportTemplateSummary>> list(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return templates.list(SchoolDirectory.subject(jwt),school,limit,after);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(templates.list(SchoolDirectory.subject(jwt),school,limit,after));
     }
 
     @GetMapping("/{id}")
-    ReportTemplate read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
-        return templates.get(SchoolDirectory.subject(jwt),school,id);
+    ResponseEntity<ReportTemplate> read(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(templates.get(SchoolDirectory.subject(jwt),school,id));
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    ReportTemplate create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@RequestBody @Valid NewReportTemplate input) {
-        return templates.create(SchoolDirectory.subject(jwt),school,input);
+    ResponseEntity<ReportTemplate> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@RequestBody @Valid NewReportTemplate input) {
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+            .body(templates.create(SchoolDirectory.subject(jwt),school,input));
     }
 }
 
@@ -55,7 +60,7 @@ class ReportCardTemplateService {
     private final SchoolService schools;
     ReportCardTemplateService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<ReportTemplateSummary> list(String actor,UUID school,int limit,UUID after) {
         scope(actor,school,false);
         var sql="""
@@ -66,23 +71,32 @@ class ReportCardTemplateService {
         var query=db.sql(sql+(after==null?"":" and t.id>:after")+" order by t.id limit :limit")
             .param("school",school).param("limit",limit);
         if(after!=null) query.param("after",after);
-        return query.query(ReportTemplateSummary.class).list();
+        var result=query.query(ReportTemplateSummary.class).list();
+        authorize(actor,school,false);
+        return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ReportTemplate get(String actor,UUID school,UUID id) {
         scope(actor,school,false);
-        var template=db.sql("select id,template_key as key,label,version from report_card_template where school_id=:school and id=:id")
-            .param("school",school).param("id",id).query(ReportTemplateSummary.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+        return exact(school,id,()->authorize(actor,school,false));
+    }
+
+    private ReportTemplate exact(UUID school,UUID id,Runnable current){
+        var candidate=db.sql("select id,template_key as key,label,version from report_card_template where school_id=:school and id=:id")
+            .param("school",school).param("id",id).query(ReportTemplateSummary.class).optional();
+        // A relation wait can precede either a present or absent result.
+        current.run();
+        var template=candidate.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         var sections=db.sql("""
             select section_key as kind,heading from report_card_template_section
             where school_id=:school and template_id=:id order by position
             """).param("school",school).param("id",id).query(ReportTemplateSection.class).list();
+        current.run();
         return new ReportTemplate(id,template.key(),template.label(),template.version(),sections);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     ReportTemplate create(String actor,UUID school,NewReportTemplate input) {
         scope(actor,school,true);
         String label=plain(input.label());
@@ -97,12 +111,14 @@ class ReportCardTemplateService {
         long current=db.sql("""
             select coalesce(max(version),0) from report_card_template where school_id=:school and template_key=:key
             """).param("school",school).param("key",input.key()).query(Long.class).single();
+        schools.require(actor,school,CONFIGURE);
         if(current!=input.expectedVersion()) throw new ResponseStatusException(HttpStatus.CONFLICT);
         UUID id=UUID.randomUUID();
         db.sql("""
             insert into report_card_template(school_id,id,template_key,label,version)
             values(:school,:id,:key,:label,:version)
             """).param("school",school).param("id",id).param("key",input.key()).param("label",label).param("version",current+1).update();
+        schools.require(actor,school,CONFIGURE);
         int position=0;
         for(var section:sections) {
             db.sql("""
@@ -110,12 +126,19 @@ class ReportCardTemplateService {
                 values(:school,:id,:position,:kind,:heading)
                 """).param("school",school).param("id",id).param("position",++position)
                 .param("kind",section.kind()).param("heading",section.heading()).update();
+            schools.require(actor,school,CONFIGURE);
         }
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id)
             values(:audit,:school,:actor,'reports.cards.template.version-created',:id)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor).param("id",id).update();
-        return new ReportTemplate(id,input.key(),label,current+1,sections);
+        schools.require(actor,school,CONFIGURE);
+        // Header, ordered section rows and audit belong to one private
+        // version creation. A current grant loss rolls all of them back.
+        var recorded=exact(school,id,()->schools.require(actor,school,CONFIGURE));
+        var expected=new ReportTemplate(id,input.key(),label,current+1,sections);
+        if(!recorded.equals(expected))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return recorded;
     }
 
     private static String plain(String input) {
@@ -127,6 +150,10 @@ class ReportCardTemplateService {
 
     private void scope(String actor,UUID school,boolean write) {
         schools.scope(school);
+        authorize(actor,school,write);
+    }
+
+    private void authorize(String actor,UUID school,boolean write) {
         if(write) schools.require(actor,school,CONFIGURE);
         else if(!schools.hasPermission(actor,school,CONFIGURE)&&!schools.hasPermission(actor,school,DRAFT))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
