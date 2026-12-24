@@ -33,6 +33,10 @@ class _StaffAssignedLearningViewState
   bool _publishingPrivateDraft = false;
   bool _appendingPrivateDraft = false;
   bool _correctingPrivateLesson = false;
+  bool _archivingPublishedCourse = false;
+  AccessLease? _archiveEntryLease;
+  AccessLease? _archiveOwner;
+  VoidCallback? _archiveUnregister;
   AccessLease? _correctionEntryLease;
   AccessLease? _correctionOwner;
   VoidCallback? _correctionUnregister;
@@ -53,7 +57,7 @@ class _StaffAssignedLearningViewState
   @override
   void didUpdateWidget(covariant _StaffAssignedLearningView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson) &&
+    if ((_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse) &&
         (!identical(widget.school, oldWidget.school) ||
          !identical(widget.assigned, oldWidget.assigned) ||
          !identical(widget.runtime, oldWidget.runtime))) {
@@ -63,6 +67,7 @@ class _StaffAssignedLearningViewState
 
   @override
   void dispose() {
+    _releaseArchiveOwner();
     _releaseLessonCorrectionOwner();
     _request?.cancel();
     super.dispose();
@@ -79,6 +84,7 @@ class _StaffAssignedLearningViewState
     if (!_current) return;
     final request = _freshRequest();
     setState(() {
+      _releaseArchiveOwner();
       _releaseLessonCorrectionOwner();
       _busy = true;
       _selection = null;
@@ -88,6 +94,7 @@ class _StaffAssignedLearningViewState
       _publishingPrivateDraft = false;
       _appendingPrivateDraft = false;
       _correctingPrivateLesson = false;
+      _archivingPublishedCourse = false;
       _freshAfterEdit = false;
       _page = null;
     });
@@ -118,12 +125,20 @@ class _StaffAssignedLearningViewState
       _selection = selection;
       _detail = null;
       _correctionEntryLease = null;
+      _archiveEntryLease = null;
     });
     StaffAssignedCourseDetail? loaded;
     AccessLease? correctionLease;
     if(widget.runtime.directory.canReviewAssignedLessonCorrection(widget.school,widget.assigned,selection)){
       try{correctionLease=await widget.runtime.session.access();}catch(_){
         // An ordinary view may still load; no correction can open without its own current lease.
+      }
+      if(!_accept(request)){return;}
+    }
+    AccessLease? archiveLease;
+    if(widget.runtime.directory.canReviewAssignedCourseArchive(widget.school,widget.assigned,selection)){
+      try{archiveLease=await widget.runtime.session.access();}catch(_){
+        // Ordinary read may remain available, but archive needs an owned lease.
       }
       if(!_accept(request)){return;}
     }
@@ -145,6 +160,10 @@ class _StaffAssignedLearningViewState
           widget.runtime.session.isCurrentBearer(correctionLease)){
         _correctionEntryLease=correctionLease;
       }
+      if(loaded!=null&&loaded.state==StaffCourseState.published&&archiveLease!=null&&
+          widget.runtime.session.isCurrentBearer(archiveLease)){
+        _archiveEntryLease=archiveLease;
+      }
     });
   }
 
@@ -153,7 +172,13 @@ class _StaffAssignedLearningViewState
     _correctionEntryLease=null;_correctionOwner=null;
   }
 
+  void _releaseArchiveOwner(){
+    _archiveUnregister?.call();_archiveUnregister=null;
+    _archiveEntryLease=null;_archiveOwner=null;
+  }
+
   void _clearEditReturn() {
+    _releaseArchiveOwner();
     _releaseLessonCorrectionOwner();
     _request?.cancel();
     _request = null;
@@ -161,6 +186,7 @@ class _StaffAssignedLearningViewState
     _publishingPrivateDraft = false;
     _appendingPrivateDraft = false;
     _correctingPrivateLesson = false;
+    _archivingPublishedCourse = false;
     _browsingQuizStatus = false;
     _selection = null;
     _detail = null;
@@ -205,6 +231,36 @@ class _StaffAssignedLearningViewState
     }on NoWorkspaceSession{clearOwned();}
   }
 
+  void _openPublishedArchive(){
+    final selected=_selection,detail=_detail,lease=_archiveEntryLease;
+    if(!_current||_busy||selected==null||detail==null||detail.state!=StaffCourseState.published||
+        _archivingPublishedCourse||_editingPrivateDraft||_publishingPrivateDraft||
+        _appendingPrivateDraft||_correctingPrivateLesson||_browsingQuizStatus||
+        !widget.runtime.directory.canReviewAssignedCourseArchive(widget.school,widget.assigned,selected)){
+      return;
+    }
+    final school=widget.school,assigned=widget.assigned,runtime=widget.runtime,session=runtime.session;
+    final generation=session.generation;
+    bool sameScope()=>mounted&&identical(widget.school,school)&&identical(widget.assigned,assigned)&&
+      identical(widget.runtime,runtime)&&session.generation==generation;
+    void clearOwned(){
+      if(!mounted){return;}
+      final leave=sameScope();
+      setState(_clearEditReturn);
+      // A raw epoch or bearer change must not keep the previous opaque class
+      // or any selected private course. Explicit school/class reselect only.
+      if(leave){widget.onRawScopeLost();}
+    }
+    if(lease==null||!session.isCurrentBearer(lease)){clearOwned();return;}
+    try{
+      _archiveOwner=lease;
+      _archiveUnregister=session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_archiveOwner,lease)){clearOwned();}
+      });
+      setState(()=>_archivingPublishedCourse=true);
+    }on NoWorkspaceSession{clearOwned();}
+  }
+
   void _leavePrivateDraftEdit() {
     if (!mounted) return;
     setState(_clearEditReturn);
@@ -212,7 +268,7 @@ class _StaffAssignedLearningViewState
 
   bool _back() {
     if (!_current) return false;
-    if (_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson) {
+    if (_editingPrivateDraft || _publishingPrivateDraft || _appendingPrivateDraft || _correctingPrivateLesson || _archivingPublishedCourse) {
       _leavePrivateDraftEdit();
       return true;
     }
@@ -289,6 +345,20 @@ class _StaffAssignedLearningViewState
         runtime:widget.runtime,onBack:_leavePrivateDraftEdit,
       );
     }
+    if (_archivingPublishedCourse && selection != null && detail != null) {
+      final owner=_archiveOwner;
+      if(owner==null||!widget.runtime.session.isCurrentBearer(owner)){
+        return ListView(padding:const EdgeInsets.all(16),children:[
+          const Text('The private course review is no longer current.'),
+          OutlinedButton(onPressed:_leavePrivateDraftEdit,child:const Text('Return to class courses')),
+        ]);
+      }
+      return _AssignedCourseArchiveView(
+        key:ValueKey(('assigned-course-archive',widget.school,widget.assigned,widget.runtime,selection,_epoch)),
+        school:widget.school,assigned:widget.assigned,choice:selection,runtime:widget.runtime,
+        lease:owner,onBack:_leavePrivateDraftEdit,
+      );
+    }
     if (_browsingQuizStatus && selection != null && detail != null) {
       return _ManagedCourseQuizStatusView(
         school: widget.school,
@@ -352,6 +422,12 @@ class _StaffAssignedLearningViewState
           OutlinedButton(
             onPressed:_openLessonCorrection,
             child:const Text('Review correction of one existing lesson'),
+          ),
+        if (selection != null && detail.state == StaffCourseState.published &&
+            widget.runtime.directory.canReviewAssignedCourseArchive(widget.school,widget.assigned,selection))
+          OutlinedButton(
+            onPressed:_openPublishedArchive,
+            child:const Text('Review archiving this published course'),
           ),
         TextButton(onPressed: _loadPage, child: const Text('Back to courses')),
       ] else ...[

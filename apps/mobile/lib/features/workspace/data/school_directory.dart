@@ -86,6 +86,7 @@ part 'assigned_classes.dart';
 part 'staff_assigned_learning.dart';
 part 'reviewed_assigned_course_draft_edit.dart';
 part 'reviewed_assigned_course_publication.dart';
+part 'reviewed_assigned_course_archive.dart';
 part 'reviewed_assigned_course_append.dart';
 part 'reviewed_assigned_lesson_correction.dart';
 part 'assigned_timetable.dart';
