@@ -10,6 +10,7 @@ class _StudentPlacementsView extends StatelessWidget {
     this.openTransitionContext,
     this.openRollover,
     this.openDraftPair,
+    this.openManualPlacement,
     super.key,
   });
 
@@ -21,6 +22,7 @@ class _StudentPlacementsView extends StatelessWidget {
   final ValueChanged<StudentPlacement>? openTransitionContext;
   final ValueChanged<StudentPlacement>? openRollover;
   final ValueChanged<StudentPlacement>? openDraftPair;
+  final VoidCallback? openManualPlacement;
 
   @override
   Widget build(
@@ -48,6 +50,14 @@ class _StudentPlacementsView extends StatelessWidget {
                 first: first,
                 label: 'Refresh placement history',
               ),
+              if (openManualPlacement case final open?)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: OutlinedButton(
+                    onPressed: open,
+                    child: const Text('Review one manual placement'),
+                  ),
+                ),
               if (openGraduation case final open?)
                 Align(
                   alignment: AlignmentDirectional.centerStart,

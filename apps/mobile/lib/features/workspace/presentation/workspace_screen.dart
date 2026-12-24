@@ -87,6 +87,7 @@ part 'staff_invoice_issue_view.dart';
 part 'staff_draft_invoice_pair_view.dart';
 part 'recorded_fee_receipt_summary_view.dart';
 part 'issued_invoice_reference_view.dart';
+part 'staff_recorded_fee_intent_section.dart';
 part 'admission_invoice_ownership_view.dart';
 part 'guardian_conference_view.dart';
 part 'managed_class_conference_schedule_view.dart';
@@ -187,6 +188,7 @@ part 'assigned_private_homework_publication_view.dart';
 part 'reviewed_homework_creation_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
+part 'reviewed_manual_placement_view.dart';
 part 'reviewed_withdrawal_view.dart';
 part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
@@ -392,6 +394,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _GuardianExamChooserReturn? _guardianExamChooserReturn;
   FamilyAccess? _familyExams;
   StudentPlacementLink? _studentPlacement;
+  ({StudentPlacementLink student, int actor, int epoch})? _manualPlacement;
   ({StudentPlacement placement, StudentPlacementLink student, int actor, int epoch})? _staffDraftPairPlacement;
   StaffRecognitionStudent? _recognitionStudent;
   final _recordedRecognition = GlobalKey<_StaffRecordedRecognitionViewState>();
@@ -725,6 +728,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _familyInvoiceReturnPage = null;
       } else if (_familyHomework != null) {
         _familyHomework = null;
+      } else if (_manualPlacement != null) {
+        _manualPlacement = null;
       } else if (_staffDraftPairPlacement != null) {
         _staffDraftPairPlacement = null;
       } else if (_placementRollover != null) {
@@ -2239,6 +2244,25 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     if (placement != null) {
       final rollover = _placementRollover;
       final session = widget.runtime.session;
+      final manual = _manualPlacement;
+      if (manual != null && identical(manual.student, placement) &&
+          widget.runtime.directory.canReviewManualPlacement(school, placement) &&
+          session.generation == manual.actor &&
+          session.protectedReadEpoch == manual.epoch) {
+        return _ReviewedManualPlacementView(
+          key: ValueKey(('manual-placement', school, widget.runtime, placement,
+            session.generation, session.protectedReadEpoch)),
+          school: school,
+          student: placement,
+          runtime: widget.runtime,
+          close: () {
+            if (identical(_school, school) && identical(_studentPlacement, placement) &&
+                _manualPlacement == manual) {
+              setState(() => _manualPlacement = null);
+            }
+          },
+        );
+      }
       final draftPair = _staffDraftPairPlacement;
       if (draftPair != null && identical(draftPair.student,placement) &&
           school.canSelectStaffDraftPair && session.phase == SessionPhase.signedIn &&
@@ -2313,6 +2337,18 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         school: school,
         student: placement,
         runtime: widget.runtime,
+        openManualPlacement: widget.runtime.directory.canReviewManualPlacement(school, placement)
+            ? () {
+                if (identical(_school, school) && identical(_studentPlacement, placement) &&
+                    _manualPlacement == null && _staffDraftPairPlacement == null &&
+                    _placementRollover == null && _placementTransitionContext == null &&
+                    _placementProvenance == null && !_showStudentGraduation &&
+                    widget.runtime.directory.canReviewManualPlacement(school, placement)) {
+                  setState(() => _manualPlacement = (student: placement,
+                    actor: session.generation, epoch: session.protectedReadEpoch));
+                }
+              }
+            : null,
         openDraftPair: school.canSelectStaffDraftPair ? (record) {
           if (identical(_school,school) && identical(_studentPlacement,placement) &&
               _staffDraftPairPlacement == null && school.canSelectStaffDraftPair &&

@@ -266,6 +266,14 @@ class _IssuedInvoiceReferenceViewState
                   });
                 },
               ),
+            if (_match case final selected? when _school.canRecordStaffOfflineReceipt)
+              _StaffRecordedFeeIntentSection(
+                key: ValueKey(('staff-recorded-fee-intent', selected)),
+                school: _school,
+                runtime: _runtime,
+                match: selected,
+                isCurrent: () => _current && identical(_match, selected),
+              ),
             if (evidence != null) ...[
               Semantics(
                 header: true,
