@@ -77,6 +77,7 @@ part 'admission_enrollment.dart';
 part 'reviewed_admission_enrollment.dart';
 part 'admission_bonafide_review.dart';
 part 'staff_admission_pipelines.dart';
+part 'reviewed_admission_pipeline_copy.dart';
 part 'recorded_admission_stage_summary.dart';
 part 'applicant_status.dart';
 part 'applicant_submission.dart';

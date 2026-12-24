@@ -21,10 +21,15 @@ class _StaffAdmissionPipelinesViewState
   bool _showFormPublication = false;
   bool _showIntake = false;
   String? _summaryLabel;
+  StaffAdmissionPipelineLink? _copySelection;
 
   @override
   void didUpdateWidget(covariant _StaffAdmissionPipelinesView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if(!identical(oldWidget.school,widget.school)||!identical(oldWidget.runtime,widget.runtime)||
+        !widget.school.permissions.contains('admissions.configure')){
+      _copySelection=null;
+    }
     if (_summaryLabel != null && (!identical(oldWidget.school,widget.school) ||
         !identical(oldWidget.runtime,widget.runtime) || !widget.school.canReadAdmissions)) {
       _summaryLabel = null;
@@ -100,6 +105,13 @@ class _StaffAdmissionPipelinesViewState
         runtime.session.phase == SessionPhase.signedIn &&
         !runtime.session.protectedReadsSuspended;
     if (_showFormPublication && canInspectForms) return _forms(school, runtime);
+    final copying=_copySelection;
+    if(copying!=null&&identical(copying,selection)&&
+        runtime.directory.canReviewKnownAdmissionPipelineCopy(school,copying)){
+      return _KnownAdmissionPipelineCopyReviewView(
+        key:ValueKey(('pipeline-copy-review',school,runtime,copying,runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,link:copying,onBack:()=>setState(()=>_copySelection=null));
+    }
     if (_summaryLabel case final label?) {
       if (selection != null && school.canReadAdmissions) {
         return _RecordedAdmissionStageSummaryView(school:school,runtime:runtime,pipeline:selection,
@@ -150,7 +162,7 @@ class _StaffAdmissionPipelinesViewState
               child: ListTile(
                 title: Text(row.label),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() { _selection = row.link; _summaryLabel = null; }),
+                onTap: () => setState(() { _selection = row.link; _summaryLabel = null; _copySelection=null; }),
               ),
             );
           },
@@ -163,7 +175,7 @@ class _StaffAdmissionPipelinesViewState
         Padding(
           padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 0),
           child: TextButton(
-            onPressed: () => setState(() { _selection = null; _showIntake = false; _summaryLabel = null; }),
+            onPressed: () => setState(() { _selection = null; _showIntake = false; _summaryLabel = null; _copySelection=null; }),
             child: const Text('Back to admissions pipelines'),
           ),
         ),
@@ -202,6 +214,9 @@ class _StaffAdmissionPipelinesViewState
                     if(school.canReadAdmissions)
                       OutlinedButton(onPressed:()=>setState(()=>_summaryLabel=pipeline.label),
                         child:const Text('Recorded admission stage summary')),
+                    if(runtime.directory.canReviewKnownAdmissionPipelineCopy(school,selection))
+                      OutlinedButton(onPressed:()=>setState(()=>_copySelection=selection),
+                        child:const Text('Review independent pipeline copy')),
                   ]);
                 }
                 if (index == pipeline.stages.length + 3) {

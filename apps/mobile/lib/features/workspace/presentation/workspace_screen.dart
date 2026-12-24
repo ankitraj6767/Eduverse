@@ -43,6 +43,7 @@ part 'reviewed_term_plan_view.dart';
 part 'admissions_view.dart';
 part 'reviewed_admission_enrollment_view.dart';
 part 'staff_admission_pipelines_view.dart';
+part 'reviewed_admission_pipeline_copy_view.dart';
 part 'recorded_admission_stage_summary_view.dart';
 part 'assigned_classes_view.dart';
 part 'staff_assigned_learning_view.dart';
