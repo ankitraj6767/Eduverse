@@ -1,13 +1,19 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "d367a9f0cfddeacb2d11dab9693b9f179f060cc6",
-  "candidate": "127dca12a6c6ee48e2f3632eb4df66855c4d89d9",
-  "tree": "9c2311c3745dc2878411c882da3096dcb7f216e4",
+  "lane": "flutter",
+  "base": "8fd5db8f6c5e0122b7eb1d89cdd5813aa2b24550",
+  "candidate": "17aa1af42ddf5aa9e16485aa1e847b2249f00402",
+  "tree": "afa541d51a82ded487792614e0f0d621a3d318ed",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/AdmissionCases.java",
-    "apps/api/src/main/java/com/eduverse/SchoolFacilities.java",
-    "apps/api/src/test/java/com/eduverse/AdmissionCaseCreateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/FacilityCatalogueCurrentAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_class_calendar_event_creation.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_timetable_term_copy.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_class_calendar_event_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_timetable_term_copy_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_class_calendar_event_creation_test.dart",
+    "apps/mobile/test/reviewed_timetable_term_copy_test.dart"
   ]
 }
