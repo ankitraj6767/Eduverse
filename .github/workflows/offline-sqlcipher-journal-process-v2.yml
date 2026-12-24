@@ -1,0 +1,122 @@
+name: Exact V2 bounded diagnostic synthetic SQLCipher Linux journal process
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-journal-process-v2.json
+permissions:
+  contents: read
+jobs:
+  journal-process-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: 8804dc2ef3704dbaae1a96d1866fa184df06b5de
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify one-use trigger and exact frozen synthetic source
+        run: /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_journal_process_v2.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Qualify exact partial synthetic process fixture only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-sqlcipher-journal.XXXXXX")
+          trap 'status=$?; rm -rf -- "$private" >/dev/null 2>&1 || status=1; exit "$status"' EXIT
+          mkdir -m 700 "$private/home" "$private/pub-cache" "$private/tmp" "$private/probe" "$private/probe/bin" "$private/probe/journal_contract" "$private/runtime" "$private/runtime-home" "$private/runtime-tmp"
+          source="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_host_probe"
+          cp -- "$source/pubspec.yaml" "$source/pubspec.lock" "$private/probe/"
+          cp -- "$source/bin/probe.dart" "$source/bin/journal_probe.dart" "$private/probe/bin/"
+          cp -- "$source/journal_contract/oracle_fixture.dart" "$private/probe/journal_contract/"
+          cd "$private/probe"
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' ]]
+          [[ "$(git hash-object --no-filters bin/probe.dart)" == 'e1d573ff8655a1fa430797ded3b98ce9dfe34d98' ]]
+          [[ "$(git hash-object --no-filters bin/journal_probe.dart)" == '4ac85d86b6b2f84132784243bf53fd2a4c444a38' ]]
+          [[ "$(git hash-object --no-filters journal_contract/oracle_fixture.dart)" == 'ee9c561eaa75cfb015f1529196ce1db2fed568ed' ]]
+          check_lock() {
+            [[ -f pubspec.lock && ! -L pubspec.lock && "$(wc -c < pubspec.lock)" == 6229 && ! -e pubspec_overrides.yaml ]]
+            printf '%s  %s\n' 7eb7abb2a3b16099e122adea869a5586185b0b46e3c0a012fb36e6b1de3c3c51 pubspec.lock | sha256sum -c --status
+          }
+          check_lock
+          local_env=(env -i PATH=/usr/bin:/bin HOME="$private/home" LANG=C.UTF-8 CI=true
+            PUB_CACHE="$private/pub-cache" TMPDIR="$private/tmp" PUB_HOSTED_URL=https://pub.dev
+            DART_DISABLE_ANALYTICS=true FLUTTER_SUPPRESS_ANALYTICS=true)
+          "${local_env[@]}" /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$private/flutter.tar.xz" >/dev/null 2>&1
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$private/flutter.tar.xz" | sha256sum -c --status
+          tar -xJf "$private/flutter.tar.xz" -C "$private"
+          rm -- "$private/flutter.tar.xz"
+          dart="$private/flutter/bin/cache/dart-sdk/bin/dart"
+          [[ -x "$dart" ]]
+          version=$("${local_env[@]}" "$dart" --version 2>&1)
+          [[ "${#version}" -le 256 && "$version" != *$'\n'* ]]
+          [[ "$version" =~ ^Dart[[:space:]]SDK[[:space:]]version:[[:space:]]3\.14\.0[[:space:]]\(stable\)[[:space:]] && "$version" == *'on "linux_x64"' ]]
+          printf '%s\n' 'SDK_VERIFIED Flutter 3.50.1 archive; Dart 3.14.0 stable Linux x64.'
+          "${local_env[@]}" "$dart" --disable-analytics >/dev/null 2>&1
+          stage() {
+            local label="$1"; shift
+            if "${local_env[@]}" "$dart" "$@" >/dev/null 2>&1; then
+              printf 'HOST_STAGE %s SUCCESS\n' "$label"
+            else
+              local status=$?
+              printf 'HOST_STAGE %s FAILED EXIT %d\n' "$label" "$status"
+              exit 1
+            fi
+            check_lock
+          }
+          # The lock is the reviewed byte-exact output of resolution run51616985453.
+          # No unconstrained resolution, overrides, shared cache or product files.
+          stage lock pub get --enforce-lockfile --no-precompile
+          analyze_status=0
+          "${local_env[@]}" "$dart" analyze --fatal-infos --format=machine > "$private/analyzer.raw" 2>/dev/null || analyze_status=$?
+          if [[ "$analyze_status" != 0 ]]; then
+            "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_journal_process_v2.py" sanitize --raw "$private/analyzer.raw" --package "$private/probe"
+            printf 'HOST_STAGE analyze FAILED EXIT %d\n' "$analyze_status"
+            exit 1
+          fi
+          [[ ! -s "$private/analyzer.raw" ]]
+          rm -- "$private/analyzer.raw"
+          check_lock
+          printf '%s\n' 'HOST_STAGE analyze SUCCESS'
+          [[ ! -e "$private/output" && ! -L "$private/output" ]]
+          stage build build cli --target=bin/journal_probe.dart --output="$private/output"
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' ]]
+          [[ "$(git hash-object --no-filters bin/probe.dart)" == 'e1d573ff8655a1fa430797ded3b98ce9dfe34d98' ]]
+          [[ "$(git hash-object --no-filters bin/journal_probe.dart)" == '4ac85d86b6b2f84132784243bf53fd2a4c444a38' ]]
+          [[ "$(git hash-object --no-filters journal_contract/oracle_fixture.dart)" == 'ee9c561eaa75cfb015f1529196ce1db2fed568ed' ]]
+          # Provenance-only run51625643375/job159572095986 cryptographically
+          # verified this exact public digest and signed dependency graph.
+          "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_journal_process_v2.py" bundle --output "$private/output" --runtime "$private/flutter/bin/cache/dart-sdk/bin/dartcliruntime"
+          # All runtime children are anonymous-pipe-only inside one bounded
+          # supervised process group. Fresh private runtime roots, no inherited
+          # credentials/cache, raw stderr discarded even during failures.
+          "${local_env[@]}" /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_journal_process_v2.py" run \
+            --output "$private/output" --runtime-dir "$private/runtime" \
+            --runtime-home "$private/runtime-home" --runtime-tmp "$private/runtime-tmp"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          cd "$GITHUB_WORKSPACE"
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT
+          printf '%s\n' 'JOURNAL_PROCESS_PASS exact mapped native asset; four worker SIGKILL before/after durable reservation/claim boundaries; keyed reopen+integrity+peer invariance; real competing SQLITE_BUSY and exact claim winner; fake endpoint one record, no resend; synthetic only.'
+          printf '%s\n' 'Partial Linux synthetic child-process qualification only; no whole coordinator/device crash, power loss, hot-journal recovery, product storage, mobile key lifecycle, rollback protection, real data, sync or Scenario E claim.'
