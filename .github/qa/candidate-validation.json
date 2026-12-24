@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "4775eecb27c15c7615885b2c84f9bca8ccf56e1b",
-  "candidate": "26e9f58f2d3b1073e06fa83307a7949c47564580",
-  "tree": "b94f091a1b82dbe589200ac792b4dfc9acfe4b74",
+  "lane": "web",
+  "base": "771dc09478679922695916ae42be8a7e356799fc",
+  "candidate": "fda1f20aaf8f79ddb5faffd4acfd6352ff836b1a",
+  "tree": "997b4fa2a3c27819cbffad5dcf85d32d84cb0da2",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_assigned_course_publication.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_course_publication_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_assigned_course_publication_test.dart"
+    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
+    "apps/web/lib/stock-read-authority.ts",
+    "apps/web/lib/stock-register-api.ts",
+    "apps/web/test/stock-alert-triage.test.ts",
+    "apps/web/test/stock-movement-review.test.ts",
+    "apps/web/test/stock-read-authority.test.ts"
   ]
 }
