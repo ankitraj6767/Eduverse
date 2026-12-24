@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "base": "e0ace86dc7f19a2e8732e8479240258135d21985",
+  "candidate": "6515b0421aeb2345a08655ead0d568167d720e8c",
+  "tree": "a08a616acb7613af31ac18901a2595ca8aca934a",
+  "paths": [
+    "apps/web/playwright.recorded-fee-browser-live.config.ts",
+    "apps/web/qa-recorded-fee-browser-live/recorded-fee.spec.ts",
+    "docs/SIGNED_RECORDED_FEE_BROWSER_SCOPE.md",
+    "infra/postgres/live-recorded-fee-browser-owner.sql",
+    "infra/postgres/live-recorded-fee-browser.sql",
+    "scripts/qa/live-recorded-fee-browser-identities.py",
+    "scripts/qa/run-signed-recorded-fee-browser.sh"
+  ]
+}
