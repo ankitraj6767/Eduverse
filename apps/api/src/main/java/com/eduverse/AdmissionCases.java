@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -45,10 +47,19 @@ class AdmissionCases {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cases.history(SchoolDirectory.subject(jwt),school,id,limit,after));
     }
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    AdmissionCase create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewAdmissionCase body) {
-        try { return cases.create(SchoolDirectory.subject(jwt),school,body); }
-        catch (DuplicateKeyException error) { throw new ResponseStatusException(HttpStatus.CONFLICT,"Admission reference already exists"); }
+    ResponseEntity<?> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewAdmissionCase body) {
+        try {
+            return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON).body(cases.create(SchoolDirectory.subject(jwt),school,body));
+        } catch (DuplicateKeyException error) {
+            return privateIntakeDenial(HttpStatus.CONFLICT);
+        } catch (ResponseStatusException denied) {
+            return privateIntakeDenial(denied.getStatusCode());
+        }
+    }
+    private static ResponseEntity<ProblemDetail> privateIntakeDenial(org.springframework.http.HttpStatusCode status) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
+            .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(status));
     }
     @PostMapping("/{id}/moves")
     AdmissionCase move(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
@@ -118,22 +129,54 @@ class AdmissionCaseService {
         return result;
     }
 
-    @Transactional
+    private record IntakeEntry(String stageKey,String stageLabel,String outcome) {}
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     AdmissionCase create(String actor,UUID school,NewAdmissionCase body) {
-        authorize(actor,school,"admissions.intake");
-        String entry=db.sql("""
-            select stage_key from admission_stage
+        intakeAuthority(actor,school);
+        var selected=db.sql("""
+            select stage_key,label as stage_label,outcome from admission_stage
             where school_id=:school and pipeline_id=:pipeline and entry_point
-            """).param("school",school).param("pipeline",body.pipelineId()).query(String.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            """).param("school",school).param("pipeline",body.pipelineId()).query(IntakeEntry.class).optional();
+        intakeAuthority(actor,school);
+        var entry=selected.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         UUID id=UUID.randomUUID();
-        db.sql("""
+        String name=body.applicantName().strip();
+        int inserted=db.sql("""
             insert into admission_case(school_id,id,pipeline_id,reference,applicant_name,stage_key)
-            values(:school,:id,:pipeline,:reference,:name,:stage)
+            values(:school,:id,:pipeline,:reference,:name,:stage) on conflict do nothing
             """).param("school",school).param("id",id).param("pipeline",body.pipelineId()).param("reference",body.reference())
-            .param("name",body.applicantName().strip()).param("stage",entry).update();
-        record(actor,school,id,0,null,entry,"admissions.case.created");
-        return find(school,id);
+            .param("name",name).param("stage",entry.stageKey()).update();
+        // Uniqueness and FK waits can occur here. Neither a conflict nor a
+        // successful creation may disclose the outcome after current grant loss.
+        intakeAuthority(actor,school);
+        if(inserted!=1)throw new ResponseStatusException(HttpStatus.CONFLICT);
+        record(actor,school,id,0,null,entry.stageKey(),"admissions.case.created",()->intakeAuthority(actor,school));
+        var recorded=db.sql(SELECT+" and a.id=:id").param("school",school).param("id",id)
+            .query(AdmissionCase.class).optional();
+        intakeAuthority(actor,school);
+        var expected=new AdmissionCase(id,body.pipelineId(),body.reference(),name,entry.stageKey(),entry.stageLabel(),entry.outcome(),0);
+        if(recorded.isEmpty()||!recorded.get().equals(expected))throw new ResponseStatusException(HttpStatus.CONFLICT);
+        return recorded.get();
+    }
+
+    private void intakeAuthority(String actor,UUID school) {
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        schools.scope(school);
+        boolean allowed=db.sql("""
+            select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
+                where m.school_id=:school and m.subject=:actor and m.active and (
+                    select count(distinct rp.permission) from membership_role mr
+                    join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                    left join school_module_catalog mod on mod.module_key=split_part(rp.permission,'.',1)
+                    left join school_module_setting pref on pref.school_id=mr.school_id and pref.module_key=mod.module_key
+                    where mr.school_id=m.school_id and mr.subject=:actor
+                        and rp.permission in ('admissions.read','admissions.intake')
+                        and coalesce(pref.enabled,mod.default_enabled,true)
+                )=2)
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!allowed)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
@@ -212,15 +255,21 @@ class AdmissionCaseService {
     }
 
     private void record(String actor,UUID school,UUID id,long revision,String from,String to,String action) {
+        record(actor,school,id,revision,from,to,action,()->{});
+    }
+
+    private void record(String actor,UUID school,UUID id,long revision,String from,String to,String action,Runnable reprove) {
         db.sql("""
             insert into admission_case_history(school_id,case_id,revision,actor_subject,previous_stage,next_stage)
             values(:school,:case,:revision,:actor,:previous,:next)
             """).param("school",school).param("case",id).param("revision",revision).param("actor",actor)
             .param("previous",from).param("next",to).update();
+        reprove.run();
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id) values(:audit,:school,:actor,:action,:case)
             """).param("audit",UUID.randomUUID()).param("school",school).param("actor",actor)
             .param("action",action).param("case",id).update();
+        reprove.run();
     }
 
     private void conflict() {

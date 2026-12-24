@@ -308,31 +308,33 @@ class SchoolFacilityService {
         return page(tenant(db.sql("select "+CATEGORY_FIELDS+CATS+page(after)),school),after,limit)
             .query(FacilityCategory.class).list();
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     FacilityReceipt createCategory(String actor,UUID school,String code,String label) {
-        access(actor,school,CAT_MANAGE);
-        var saved=tenant(db.sql("""
+        catalogueWriteAccess(actor,school);
+        var id=UUID.randomUUID();
+        var inserted=tenant(db.sql("""
             insert into school_facility_category(school_id,id,code,label) values(:school,:id,:code,:label)
             on conflict do nothing returning id,revision
-            """),school).param("id",UUID.randomUUID()).param("code",code).param("label",label).query(FacilityReceipt.class)
-            .optional().orElseThrow(SchoolFacilityService::conflict);
+            """),school).param("id",id).param("code",code).param("label",label).query(FacilityReceipt.class).optional();
         schools.require(actor,school,CAT_MANAGE);
+        var saved=inserted.orElseThrow(SchoolFacilityService::conflict);
         audit(actor,school,saved.id(),null,"facility.category.created");
-        return saved;
+        return verifyCatalogueCategory(actor,school,saved,new FacilityCategory(id,code,label,true,0));
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     FacilityReceipt editCategory(String actor,UUID school,UUID category,String label,boolean enabled,long expected) {
-        access(actor,school,CAT_MANAGE);
-        var old=category(school,category," for update");
-        schools.require(actor,school,CAT_MANAGE);
+        catalogueWriteAccess(actor,school);
+        var old=catalogueCategory(actor,school,category," for update");
         if(old.revision()!=expected)throw conflict();
         if(old.label().equals(label)&&old.enabled()==enabled)return new FacilityReceipt(old.id(),expected);
-        var saved=categoryQ(db.sql("""
+        var updated=categoryQ(db.sql("""
             update school_facility_category set label=:label,enabled=:enabled,revision=revision+1
             where school_id=:school and id=:category returning id,revision
-            """),school,category).param("label",label).param("enabled",enabled).query(FacilityReceipt.class).single();
+            """),school,category).param("label",label).param("enabled",enabled).query(FacilityReceipt.class).optional();
+        schools.require(actor,school,CAT_MANAGE);
+        var saved=updated.orElseThrow(SchoolFacilityService::conflict);
         audit(actor,school,category,null,"facility.category.edited");
-        return saved;
+        return verifyCatalogueCategory(actor,school,saved,new FacilityCategory(category,old.code(),label,enabled,expected+1));
     }
     @Transactional
     List<PrivateFacility> facilities(String actor,UUID school,UUID category,int limit,UUID after) {
@@ -346,33 +348,70 @@ class SchoolFacilityService {
         access(actor,school,CAT_READ);
         return room(school,category,facility,"");
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     FacilityReceipt createFacility(String actor,UUID school,UUID category,String code,String label,int capacity) {
-        access(actor,school,CAT_MANAGE);
-        var parent=category(school,category," for share");
-        schools.require(actor,school,CAT_MANAGE);
+        catalogueWriteAccess(actor,school);
+        var parent=catalogueCategory(actor,school,category," for share");
         if(!parent.enabled())throw notFound();
-        var saved=roomQ(db.sql("""
+        var id=UUID.randomUUID();
+        var inserted=roomQ(db.sql("""
             insert into school_facility(school_id,category_id,id,code,label,capacity)
             values(:school,:category,:facility,:code,:label,:capacity) on conflict do nothing returning id,revision
-            """),school,category,UUID.randomUUID()).param("code",code).param("label",label).param("capacity",capacity)
-            .query(FacilityReceipt.class).optional().orElseThrow(SchoolFacilityService::conflict);
+            """),school,category,id).param("code",code).param("label",label).param("capacity",capacity)
+            .query(FacilityReceipt.class).optional();
         schools.require(actor,school,CAT_MANAGE);
+        var saved=inserted.orElseThrow(SchoolFacilityService::conflict);
         audit(actor,school,saved.id(),category,"facility.registered");
-        return saved;
+        return verifyCatalogueFacility(actor,school,saved,new PrivateFacility(id,category,code,label,capacity,"AVAILABLE",0));
     }
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     FacilityReceipt editFacility(String actor,UUID school,UUID category,UUID facility,String label,int capacity,long expected) {
-        access(actor,school,CAT_MANAGE);
-        var old=room(school,category,facility," for update");
-        schools.require(actor,school,CAT_MANAGE);
+        catalogueWriteAccess(actor,school);
+        var old=catalogueFacility(actor,school,category,facility," for update");
         if(old.revision()!=expected||old.state().equals("RETIRED"))throw conflict();
         if(old.label().equals(label)&&old.capacity()==capacity)return new FacilityReceipt(facility,expected);
-        var saved=roomQ(db.sql("""
+        var updated=roomQ(db.sql("""
             update school_facility set label=:label,capacity=:capacity,revision=revision+1
             where school_id=:school and category_id=:category and id=:facility returning id,revision
-            """),school,category,facility).param("label",label).param("capacity",capacity).query(FacilityReceipt.class).single();
+            """),school,category,facility).param("label",label).param("capacity",capacity).query(FacilityReceipt.class).optional();
+        schools.require(actor,school,CAT_MANAGE);
+        var saved=updated.orElseThrow(SchoolFacilityService::conflict);
         audit(actor,school,facility,category,"facility.edited");
+        return verifyCatalogueFacility(actor,school,saved,
+            new PrivateFacility(facility,category,old.code(),label,capacity,old.state(),expected+1));
+    }
+    private void catalogueWriteAccess(String actor,UUID school){
+        // Reject an initially unauthorized request before it can wait on the
+        // existing module lock, then reprove after the lock is acquired.
+        schools.scope(school);
+        schools.require(actor,school,CAT_MANAGE);
+        SchoolModuleService.lock(db,school,"facilities",true);
+        schools.require(actor,school,CAT_MANAGE);
+    }
+    // Current catalogue authority is not stabilized by row or module locks.
+    // Reprove on either exact point hit/absence and after the audit/readback.
+    private FacilityCategory catalogueCategory(String actor,UUID school,UUID category,String lock){
+        var row=categoryQ(db.sql("select "+CATEGORY_FIELDS+CATS+" and id=:category"+lock),school,category)
+            .query(FacilityCategory.class).optional();
+        schools.require(actor,school,CAT_MANAGE);
+        return row.orElseThrow(SchoolFacilityService::notFound);
+    }
+    private PrivateFacility catalogueFacility(String actor,UUID school,UUID category,UUID facility,String lock){
+        var row=roomQ(db.sql("select "+ROOM_FIELDS+ROOMS+" and id=:facility"+lock),school,category,facility)
+            .query(PrivateFacility.class).optional();
+        schools.require(actor,school,CAT_MANAGE);
+        return row.orElseThrow(SchoolFacilityService::notFound);
+    }
+    private FacilityReceipt verifyCatalogueCategory(String actor,UUID school,FacilityReceipt saved,FacilityCategory expected){
+        schools.require(actor,school,CAT_MANAGE);
+        var current=catalogueCategory(actor,school,expected.id(),"");
+        if(!current.equals(expected)||!saved.equals(new FacilityReceipt(current.id(),current.revision())))throw conflict();
+        return saved;
+    }
+    private FacilityReceipt verifyCatalogueFacility(String actor,UUID school,FacilityReceipt saved,PrivateFacility expected){
+        schools.require(actor,school,CAT_MANAGE);
+        var current=catalogueFacility(actor,school,expected.categoryId(),expected.id(),"");
+        if(!current.equals(expected)||!saved.equals(new FacilityReceipt(current.id(),current.revision())))throw conflict();
         return saved;
     }
     @Transactional
