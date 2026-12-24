@@ -1,0 +1,94 @@
+name: Exact synthetic SQLCipher dependency resolution only
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-resolution-candidate.json
+permissions:
+  contents: read
+jobs:
+  resolution-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: 3befd05cd53c3bd757b88e7128c2240ee1e6e71f
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify literal one-use control and exact QA-only candidate
+        run: /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_resolution_candidate.py verify --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+      - name: Validate bounded lock parser with synthetic shape fixtures
+        run: /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_resolution_candidate.py self-test
+      - name: Resolve exact published packages only (no probe build or execution)
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-sqlcipher-resolution.XXXXXX")
+          trap 'rm -rf -- "$private"' EXIT
+          mkdir -m 700 "$private/home" "$private/pub-cache" "$private/tmp" "$private/probe"
+          # Only the exact literal dependency declaration is copied; the probe
+          # executable is never built, analyzed, loaded or run in this job.
+          cp -- "$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_host_probe/pubspec.yaml" "$private/probe/pubspec.yaml"
+          cd "$private/probe"
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' ]]
+          [[ ! -e pubspec.lock && ! -e pubspec_overrides.yaml ]]
+          local_env=(env -i PATH=/usr/bin:/bin HOME="$private/home" LANG=C.UTF-8 CI=true
+            PUB_CACHE="$private/pub-cache" TMPDIR="$private/tmp" PUB_HOSTED_URL=https://pub.dev
+            DART_DISABLE_ANALYTICS=true FLUTTER_SUPPRESS_ANALYTICS=true)
+          "${local_env[@]}" /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz \
+            --output "$private/flutter.tar.xz"
+          echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $private/flutter.tar.xz" | sha256sum -c -
+          tar -xJf "$private/flutter.tar.xz" -C "$private"
+          rm -- "$private/flutter.tar.xz"
+          dart="$private/flutter/bin/cache/dart-sdk/bin/dart"
+          [[ -x "$dart" ]]
+          version=$("${local_env[@]}" "$dart" --version 2>&1)
+          [[ "${#version}" -le 256 && "$version" != *$'\n'* ]]
+          [[ "$version" =~ ^Dart[[:space:]]SDK[[:space:]]version:[[:space:]]3\.14\.0[[:space:]]\(stable\)[[:space:]] && "$version" == *'on "linux_x64"' ]]
+          printf 'SDK_VERIFIED Flutter 3.50.1 archive SHA256 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678\n'
+          printf '%s\n' 'DART_SDK_VERIFIED 3.14.0 stable linux_x64'
+          "${local_env[@]}" "$dart" --disable-analytics >/dev/null 2>&1
+          resolve() {
+            local stage="$1"; shift
+            if "${local_env[@]}" "$dart" pub get --no-precompile "$@" >/dev/null 2>&1; then
+              return 0
+            else
+              local status=$?
+              printf 'RESOLUTION_FAILED_STAGE %s EXIT %d\n' "$stage" "$status"
+              exit 1
+            fi
+          }
+          resolve initial
+          [[ -f pubspec.lock && ! -L pubspec.lock && "$(wc -c < pubspec.lock)" -le 32768 ]]
+          first=$(sha256sum pubspec.lock | cut -d' ' -f1)
+          resolve enforce --enforce-lockfile
+          [[ "$(sha256sum pubspec.lock | cut -d' ' -f1)" == "$first" ]]
+          [[ "$(git hash-object --no-filters pubspec.yaml)" == '32d8c392372b1066ee6f95a9c0bfb6426af7ec46' && ! -e pubspec_overrides.yaml ]]
+          # Verify the publicly documented asset bytes only, do not load it.
+          "${local_env[@]}" /usr/bin/curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --max-filesize 12000000 \
+            https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.4/libsqlcipher4.x64.linux.so \
+            --output "$private/libsqlcipher4.x64.linux.so"
+          echo "c09f57de6f0652fd7470d7acda7aa160f3478ca4fb5dbf9aa5a9fe38b1132e8f  $private/libsqlcipher4.x64.linux.so" | sha256sum -c -
+          /usr/bin/python3 -B -I "$GITHUB_WORKSPACE/control/scripts/qa/offline_sqlcipher_resolution_candidate.py" emit --lock "$private/probe/pubspec.lock"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          printf '%s\n' 'Resolution-only lock and asset hash evidence; no build, execution, device, storage or attestation qualification.'
