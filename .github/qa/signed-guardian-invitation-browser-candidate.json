@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "d5e2a6fb45ff9893d67edeeeeb5e79f2b745ab58",
+  "candidate": "3555f9238611c5b3f5f9976e8afae82c907f1650",
+  "tree": "f7cc6c15e9cd06a3bf08a61e41e17e1da7c3004b",
+  "paths": [
+    "apps/web/playwright.guardian-invitation-live.config.ts",
+    "apps/web/qa-guardian-invitation-browser-live/guardian-invitation.spec.ts",
+    "docs/SIGNED_GUARDIAN_INVITATION_BROWSER_SCOPE.md",
+    "infra/postgres/live-guardian-invitation-browser-owner.sql",
+    "infra/postgres/live-guardian-invitation-browser.sql",
+    "scripts/qa/run-signed-guardian-invitation-browser.sh"
+  ]
+}
