@@ -18,7 +18,22 @@ class _StaffRecordedMarksView extends StatefulWidget {
 class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
   StaffMarkExam? _exam;
   StaffMarkStudent? _student;
+  StaffMarkStudent? _correction;
   ({StaffRecordedMarkCursor after, int page})? _examPosition, _rosterPosition;
+
+  @override
+  void didUpdateWidget(covariant _StaffRecordedMarksView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_correction != null &&
+        (!identical(oldWidget.school, widget.school) ||
+         !identical(oldWidget.runtime, widget.runtime))) {
+      _correction = null;
+      _student = null;
+      _exam = null;
+      _examPosition = null;
+      _rosterPosition = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -26,10 +41,25 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
     final runtime = widget.runtime;
     final exam = _exam;
     final student = _student;
+    final correction = _correction;
+    if (correction != null && identical(correction, student)) {
+      if (!runtime.directory.canReviewStaffMarkCorrection(school, correction)) {
+        return const SizedBox.shrink();
+      }
+      return _StaffMarkCorrectionView(
+        key: ValueKey(('recorded-mark-correction',school,runtime,correction,
+          runtime.session.generation,runtime.session.protectedReadEpoch)),
+        school:school,runtime:runtime,student:correction,
+        onBack:()=>setState(() {
+          _correction=null;
+          _student=null;
+        }),
+      );
+    }
     if (student != null) {
       return _withBack(
         'Back to this exam roster',
-        () => setState(() => _student = null),
+        () => setState(() { _student = null; _correction = null; }),
         _WorkspacePager<StaffRecordedMark, Never>(
           key: ObjectKey(student),
           load: (_, cancel) => runtime.directory.staffRecordedMark(
@@ -40,7 +70,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
           signOut: runtime.session.signOut,
           errorTitle: 'This exact recorded mark could not be verified',
           content: (mark, page, first, _) => _List(
-            count: 7,
+            count: 7 + (runtime.directory.canReviewStaffMarkCorrection(school,student) ? 1 : 0),
             item: (_, index) => switch (index) {
               0 => _Heading(
                 'Recorded mark',
@@ -66,12 +96,16 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
                     ? 'Current version approved'
                     : 'Current version not approved',
               ),
-              _ => Text(
+              6 => Text(
                 mark.releasedVersion == null
                     ? 'No release recorded'
                     : mark.releasedVersion == mark.version
                     ? 'Current version recorded as released'
                     : 'Version ${mark.releasedVersion} remains recorded as released; current version is private',
+              ),
+              _ => OutlinedButton(
+                onPressed: () => setState(() => _correction = student),
+                child: const Text('Review existing mark correction'),
               ),
             },
           ),
@@ -83,6 +117,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
         'Back to exam list',
         () => setState(() {
           _exam = null;
+          _correction = null;
           _rosterPosition = null;
         }),
         _WorkspacePager<
@@ -141,7 +176,7 @@ class _StaffRecordedMarksViewState extends State<_StaffRecordedMarksView> {
                   title: Text(row.name),
                   subtitle: const Text('Read recorded mark'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => setState(() => _student = row),
+                  onTap: () => setState(() { _student = row; _correction = null; }),
                 ),
               );
             },

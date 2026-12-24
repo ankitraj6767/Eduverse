@@ -134,6 +134,74 @@ class ExamMarkWriterAuthorityTest {
         }
     }
 
+    @Test void existingRecordedMarkCorrectionReturnsExactPrivateNativeReceiptAndReadback()throws Exception{
+        var f=fixture(MANAGER);var peer=fixture(PEER);
+        record(peer,ENTER,0,71).andExpect(status().isOk());var peerBefore=stored(peer);
+        record(f,ENTER,0,71).andExpect(status().isOk());
+        change(f,APPROVER,"APPROVE",1,1).andExpect(status().isOk());
+        change(f,PUBLISHER,"RELEASE",2,1).andExpect(status().isOk());
+        var prior=mvc.perform(get(f.mark()).with(auth(ENTER))).andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control","no-store")).andExpect(jsonPath("$.revision").value(3))
+            .andExpect(jsonPath("$.version").value(1)).andExpect(jsonPath("$.approvedVersion").value(1))
+            .andExpect(jsonPath("$.releasedVersion").value(1)).andExpect(jsonPath("$.points").value(71))
+            .andReturn().getResponse();
+        JsonNode original=privateMarkEnvelope(prior);
+        var response=record(f,ENTER,3,74).andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(header().string("Cache-Control",org.hamcrest.Matchers.containsString("no-store")))
+            .andExpect(header().doesNotExist("Content-Range")).andExpect(header().doesNotExist("Age"))
+            .andExpect(header().doesNotExist("Content-Encoding"))
+            .andExpect(jsonPath("$.revision").value(4)).andExpect(jsonPath("$.version").value(2))
+            .andExpect(jsonPath("$.approvedVersion").value(org.hamcrest.Matchers.nullValue()))
+            .andExpect(jsonPath("$.releasedVersion").value(1)).andExpect(jsonPath("$.status").value("SCORED"))
+            .andExpect(jsonPath("$.points").value(74)).andExpect(jsonPath("$.maximumPoints").value(100))
+            .andExpect(jsonPath("$.gradeLabel").value(org.hamcrest.Matchers.nullValue())).andReturn().getResponse();
+        var correction=privateMarkEnvelope(response);
+        var fields=new java.util.HashSet<String>();correction.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder("revision","version","approvedVersion","releasedVersion","status","points","maximumPoints","gradeLabel");
+        assertThat(correction.path("releasedVersion")).isEqualTo(original.path("releasedVersion"));
+        assertThat(correction.path("maximumPoints")).isEqualTo(original.path("maximumPoints"));
+        var readback=mvc.perform(get(f.mark()).with(auth(ENTER))).andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(header().doesNotExist("Content-Range")).andReturn().getResponse();
+        assertThat(privateMarkEnvelope(readback)).isEqualTo(correction);
+        var corrected=stored(f);
+        record(f,ENTER,3,74).andExpect(status().isConflict());
+        assertThat(stored(f)).isEqualTo(corrected);assertThat(stored(peer)).isEqualTo(peerBefore);
+        try(var c=db()){
+            assertThat(count(c,"select count(*) from exam_mark_version where school_id=? and exam_id=? and student_id=?",f.school(),EXAM,STUDENT)).isEqualTo(2);
+            assertThat(count(c,"select count(*) from exam_mark_version where school_id=? and exam_id=? and student_id=? and version=1 and points=71",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from exam_mark_version where school_id=? and exam_id=? and student_id=? and version=2 and points=74",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from exam_mark_delivery where school_id=? and exam_id=? and student_id=? and mark_version=1 and withdrawn_at is null",f.school(),EXAM,STUDENT)).isOne();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and resource_id=? and target_resource_id=? and action='exams.marks.recorded'",f.school(),EXAM,STUDENT)).isEqualTo(2);
+        }
+    }
+
+    // Match the mobile bounded private JSON envelope without assuming a
+    // particular directive order or forcing a Content-Length header.
+    private JsonNode privateMarkEnvelope(org.springframework.mock.web.MockHttpServletResponse response)throws Exception{
+        var media=response.getHeaders("Content-Type");
+        assertThat(media).hasSize(1);
+        assertThat(media.getFirst().trim()).matches("(?i)application/json(?:[ \\t]*;[ \\t]*charset[ \\t]*=[ \\t]*(?:utf-8|\\\"utf-8\\\"))?");
+        var allowed=java.util.Set.of("no-store","private","no-cache","max-age=0","must-revalidate");
+        var directives=response.getHeaders("Cache-Control").stream().flatMap(value->java.util.Arrays.stream(value.split(",",-1)))
+            .map(value->value.trim().toLowerCase(java.util.Locale.ROOT)).toList();
+        assertThat(directives).contains("no-store").doesNotHaveDuplicates().allMatch(allowed::contains);
+        assertThat(response.getHeaders("Age")).isEmpty();
+        assertThat(response.getHeaders("Content-Range")).isEmpty();
+        assertThat(response.getHeaders("Content-Encoding")).isEmpty();
+        byte[] bytes=response.getContentAsByteArray();
+        assertThat(bytes.length).isBetween(1,4096);
+        var lengths=response.getHeaders("Content-Length");
+        assertThat(lengths.size()).isLessThanOrEqualTo(1);
+        if(!lengths.isEmpty()){
+            assertThat(lengths.getFirst().trim()).matches("0|[1-9][0-9]{0,7}");
+            assertThat(lengths.getFirst().trim()).isEqualTo(Integer.toString(bytes.length));
+        }
+        return json.reader().with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
+    }
+
     private void prepare(Fixture f,Command c)throws Exception{
         if(c==Command.SETUP||c==Command.FIRST)return;
         record(f,ENTER,0,71).andExpect(status().isOk());
