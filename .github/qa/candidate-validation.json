@@ -1,18 +1,15 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "ab997d0878697c0f5560f28f843255a743d59d19",
-  "candidate": "fc711221408752163a7658dbd3ac0877ed29e7a2",
-  "tree": "b1a1d2f78c11e54e3873f25161ed75e164fc3141",
+  "lane": "flutter",
+  "base": "202b10503eb05117ef13f2eff454a6322c913797",
+  "candidate": "cbc4bdb7e3b54ff0d2512038fc9842bb4db32a40",
+  "tree": "43e12befd09a0dc8247e66e71f5124e562b1ca42",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/Guardians.java",
-    "apps/api/src/main/java/com/eduverse/SchoolHostelInventory.java",
-    "apps/api/src/main/java/com/eduverse/SchoolLearningQuizzes.java",
-    "apps/api/src/main/java/com/eduverse/SchoolLibrary.java",
-    "apps/api/src/test/java/com/eduverse/GuardianChildCurrentMembershipContractTest.java",
-    "apps/api/src/test/java/com/eduverse/GuardianChildPageCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/HostelInventoryCreateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/LearningQuizMemberReadAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/LibraryTitleCreateAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_course_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_course_creation_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/reviewed_assigned_course_creation_test.dart"
   ]
 }
