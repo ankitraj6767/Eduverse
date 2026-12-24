@@ -17,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -159,46 +160,46 @@ class SchoolHostelInventoryService {
         return new HostelInventoryCapabilities(read,manage);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<HostelBuilding> buildings(String actor,UUID school,boolean inactive,int limit,UUID after) {
-        read(actor,school,inactive);
-        return page(BUILDINGS,HostelBuilding.class,school,null,null,inactive,limit,after);
+        beginCurrentRead(actor,school,inactive);
+        return checkedRead(actor,school,inactive,()->page(BUILDINGS,HostelBuilding.class,school,null,null,inactive,limit,after));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelBuilding building(String actor,UUID school,UUID building,boolean inactive) {
-        read(actor,school,inactive);
-        return building(school,building,inactive,"");
+        beginCurrentRead(actor,school,inactive);
+        return checkedRead(actor,school,inactive,()->building(school,building,inactive,""));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<HostelRoom> rooms(String actor,UUID school,UUID building,boolean inactive,int limit,UUID after) {
-        read(actor,school,inactive);
-        building(school,building,inactive," for share");
-        return page(ROOMS,HostelRoom.class,school,building,null,inactive,limit,after);
+        beginCurrentRead(actor,school,inactive);
+        checkedRead(actor,school,inactive,()->building(school,building,inactive," for share"));
+        return checkedRead(actor,school,inactive,()->page(ROOMS,HostelRoom.class,school,building,null,inactive,limit,after));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelRoom room(String actor,UUID school,UUID building,UUID room,boolean inactive) {
-        read(actor,school,inactive);
-        building(school,building,inactive," for share");
-        return room(school,building,room,inactive,"");
+        beginCurrentRead(actor,school,inactive);
+        checkedRead(actor,school,inactive,()->building(school,building,inactive," for share"));
+        return checkedRead(actor,school,inactive,()->room(school,building,room,inactive,""));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<HostelBed> beds(String actor,UUID school,UUID building,UUID room,boolean inactive,int limit,UUID after) {
-        read(actor,school,inactive);
-        building(school,building,inactive," for share");
-        room(school,building,room,inactive," for share");
-        return page(BEDS,HostelBed.class,school,building,room,inactive,limit,after);
+        beginCurrentRead(actor,school,inactive);
+        checkedRead(actor,school,inactive,()->building(school,building,inactive," for share"));
+        checkedRead(actor,school,inactive,()->room(school,building,room,inactive," for share"));
+        return checkedRead(actor,school,inactive,()->page(BEDS,HostelBed.class,school,building,room,inactive,limit,after));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelBed bed(String actor,UUID school,UUID building,UUID room,UUID bed,boolean inactive) {
-        read(actor,school,inactive);
-        building(school,building,inactive," for share");
-        room(school,building,room,inactive," for share");
-        return bed(school,building,room,bed,inactive);
+        beginCurrentRead(actor,school,inactive);
+        checkedRead(actor,school,inactive,()->building(school,building,inactive," for share"));
+        checkedRead(actor,school,inactive,()->room(school,building,room,inactive," for share"));
+        return checkedRead(actor,school,inactive,()->bed(school,building,room,bed,inactive));
     }
 
     @Transactional
@@ -347,10 +348,38 @@ class SchoolHostelInventoryService {
         if(room!=null) query.param("room",room);
         return query;
     }
-    private void read(String actor,UUID school,boolean inactive) {
-        scope(school);
-        schools.require(actor,school,READ);
-        if(inactive) schools.require(actor,school,MANAGE);
+    private void beginCurrentRead(String actor,UUID school,boolean inactive) {
+        schools.scope(school);
+        currentReadAuthority(actor,school,inactive);
+        SchoolModuleService.lock(db,school,"hostel",true);
+        currentReadAuthority(actor,school,inactive);
+    }
+    private void currentReadAuthority(String actor,UUID school,boolean inactive) {
+        boolean allowed=db.sql("""
+            select count(distinct rp.permission)=:required from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+              and (rp.permission='hostel.inventory.read' or (:inactive and rp.permission='hostel.inventory.manage'))
+              and not exists (
+                select 1 from school_module_catalog module
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                where module.module_key='hostel' and not coalesce(setting.enabled,module.default_enabled))
+            """).param("school",school).param("actor",actor).param("inactive",inactive)
+            .param("required",inactive?2:1).query(Boolean.class).single();
+        if(!allowed)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+    // Each existing hierarchy/leaf read can wait. Absence also requires current authority.
+    private <T> T checkedRead(String actor,UUID school,boolean inactive,java.util.function.Supplier<T> query) {
+        T value;
+        try { value=query.get(); }
+        catch(ResponseStatusException absent) {
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND) currentReadAuthority(actor,school,inactive);
+            throw absent;
+        }
+        currentReadAuthority(actor,school,inactive);
+        return value;
     }
     private void write(String actor,UUID school) {
         scope(school);

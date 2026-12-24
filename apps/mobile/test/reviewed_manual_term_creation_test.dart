@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart' show AppLifecycleState,Scrollable,
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'academic_browse_test.dart' show firstId,firstYear,firstClass,firstClassesPath,yearsPath;
+import 'academic_browse_test.dart' show firstId,firstYear,firstClass,firstClassesPath,yearsPath,secondId,secondYear;
 import 'workspace_directory_test.dart' show DirectoryAdapter,allowedSchool,schoolId;
 import 'workspace_session_test.dart' show FakeAuth,MemoryVault,now,issued;
 
@@ -155,6 +155,57 @@ void main(){
     observeWire=_record;expect(await check(a),ReviewedTermCreationOutcome.observed);
     expect(count(_observation),4);expect(count(_base),1);
     await expectLater(review(changed),throwsA(isA<DirectoryFailure>()));
+  });
+  test('uncertain exact term creation fences only its selected academic year',()async{
+    const secondBase='$yearsPath/$secondId/terms';
+    const secondStart='2029-03-01';
+    const secondTerm='dd252db6-aa55-4fca-8431-33ac5a41c53c';
+    const pathsByYear={firstId:_base,secondId:secondBase};
+    const datesByYear={firstId:_start,secondId:secondStart};
+    const termByYear={firstId:_term,secondId:secondTerm};
+    final recordedYears=<String>{};
+    adapter=DirectoryAdapter((r){
+      if(r.path=='/api/v1/me/schools')return (200,[_member]);
+      if(r.path==yearsPath)return (200,[firstYear,secondYear]);
+      expect(r.method,'POST');expect(r.queryParameters,isEmpty);expect(r.followRedirects,isFalse);
+      expect(r.headers['Authorization'],'Bearer access-initial');
+      final selected=pathsByYear.entries.singleWhere((entry)=>
+        r.path==entry.value||r.path=='${entry.value}/creation-review'||r.path=='${entry.value}/creation-observation');
+      final yearId=selected.key,base=selected.value,day=datesByYear[yearId]!;
+      expect(r.data,{'label':_label,'startsOn':day,'endsOn':day});
+      if(r.path=='$base/creation-review'){
+        if(recordedYears.contains(yearId))return (409,null);
+        return (200,{'schoolId':schoolId,'yearId':yearId,'label':_label,'startsOn':day,
+          'endsOn':day,'observation':'UNUSED_AT_REVIEW'});
+      }
+      final row={'id':termByYear[yearId]!,'label':_label,'startsOn':day,'endsOn':day};
+      if(r.path==base){
+        expect(recordedYears.add(yearId),isTrue);
+        return yearId==firstId?(503,null):(201,row);
+      }
+      if(r.path=='$base/creation-observation')return recordedYears.contains(yearId)?(200,row):(404,null);
+      throw StateError('Unexpected exact-year operation');
+    });
+    dio.httpClientAdapter=adapter;
+    final years=await directory.academicYears(_school);
+    final first=years.singleWhere((y)=>y.id==firstId),second=years.singleWhere((y)=>y.id==secondId);
+    final firstProposal=ReviewedTermCreationProposal.prepare(_school,first,_label,_start,_end)!;
+    final secondProposal=ReviewedTermCreationProposal.prepare(_school,second,_label,secondStart,secondStart)!;
+    final uncertain=await review(firstProposal);
+    expect(await send(uncertain),ReviewedTermCreationOutcome.uncertain);
+    expect(count(_base),1);expect(count(_observation),0);expect(count(secondBase),0);
+    final independent=await review(secondProposal);
+    expect(await send(independent),ReviewedTermCreationOutcome.recorded);
+    expect(count(secondBase),1);expect(count('$secondBase/creation-observation'),1);
+    expect(count(_base),1);expect(count(_observation),0);
+    final firstReviews=count(_review);
+    await expectLater(review(firstProposal),throwsA(isA<DirectoryFailure>()));
+    expect(count(_review),firstReviews);
+    expect(await send(uncertain),ReviewedTermCreationOutcome.notSent);
+    expect(await check(uncertain),ReviewedTermCreationOutcome.observed);
+    expect(count(_base),1);expect(count(_observation),1);
+    expect(count(secondBase),1);expect(count('$secondBase/creation-observation'),1);
+    expect(recordedYears,unorderedEquals([firstId,secondId]));
   });
   test('receipt id contradiction with exact observed stored term never reports verified create',()async{
     final a=await review(proposal(await year()));receiptWire={..._record,'id':schoolId};

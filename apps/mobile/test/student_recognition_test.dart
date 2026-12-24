@@ -466,6 +466,63 @@ void main() {
       );
     },
   );
+  testWidgets(
+    'back from pending linked detail cancels and cannot disclose it for another child',
+    (tester) async {
+      final pending = Completer<(int, Object?)>();
+      final second = {
+        ..._honour(2),
+        'title': 'Synthetic second child honour',
+      };
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == _detail(1, child: 1)) return pending.future;
+        if (r.path == _linked(2)) return (200, [second]);
+        if (r.path == _detail(2, child: 2)) return (200, second);
+        return _standard(r);
+      });
+      await open(tester, adapter);
+      await tapList(tester, 'Linked child’s recognition');
+      await tapList(tester, 'Linked child 1');
+      await tapList(tester, 'Creative science project 1', settle: false);
+      await tester.pump();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      final old = adapter.requests.last;
+      expect(old.path, _detail(1, child: 1));
+      expect(old.cancelToken?.isCancelled, isFalse);
+
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(old.cancelToken?.isCancelled, isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a linked child'), findsOneWidget);
+      expect(find.text('Creative science project 1'), findsNothing);
+      await tapList(tester, 'Linked child 2');
+      expect(find.text('Synthetic second child honour'), findsOneWidget);
+      expect(find.text('Creative science project 1'), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _detail(2, child: 2)), isEmpty);
+      await tapList(tester, 'Synthetic second child honour');
+      expect(find.text('Recognition details'), findsOneWidget);
+      expect(find.text('Synthetic second child honour'), findsOneWidget);
+
+      pending.complete((200, _honour(1)));
+      await tester.pumpAndSettle();
+      expect(find.text('Recognition details'), findsOneWidget);
+      expect(find.text('Synthetic second child honour'), findsOneWidget);
+      expect(find.text('Creative science project 1'), findsNothing);
+      expect(find.text('Linked child 1'), findsNothing);
+      expect(find.text('Linked child 2'), findsNothing);
+      expect(find.text(_id(1)), findsNothing);
+      expect(find.text(_id(2)), findsNothing);
+      expect(adapter.requests.where((r) => r.path == _detail(1, child: 1)), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _detail(2, child: 2)), hasLength(1));
+      expect(adapter.requests.where((r) => r.path == _root || r.path == _student), isEmpty);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
   test(
     'malformed role capabilities and opposite lanes never issue content reads',
     () async {

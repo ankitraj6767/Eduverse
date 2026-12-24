@@ -17,6 +17,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -145,16 +146,50 @@ class SchoolLibraryLoanService {
         return query.query(LendableLibraryCopy.class).list();
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<StaffLibraryLoan> staff(String actor,UUID school,int limit,UUID after) {
-        staffAccess(actor,school,false);
-        return page(STAFF,"l.id",school,limit,after).query(StaffLibraryLoan.class).list();
+        beginStaffRead(actor,school);
+        var rows=page(STAFF,"l.id",school,limit,after).query(StaffLibraryLoan.class).list();
+        reproveStaffRead(actor,school);
+        return rows;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffLibraryLoan exact(String actor,UUID school,UUID loan) {
-        staffAccess(actor,school,false);
-        return staffLoan(school,loan);
+        beginStaffRead(actor,school);
+        var row=db.sql(STAFF+" and l.id=:loan").param("school",school).param("loan",loan)
+            .query(StaffLibraryLoan.class).optional();
+        reproveStaffRead(actor,school);
+        return row.orElseThrow(SchoolLibraryLoanService::notFound);
+    }
+
+    private void beginStaffRead(String actor,UUID school) {
+        schools.scope(school);
+        reproveStaffRead(actor,school);
+        SchoolModuleService.lock(db,school,"library",true);
+        reproveStaffRead(actor,school);
+    }
+
+    // A relation wait can outlive a membership/grant/school change. The current
+    // existing read-or-manage authority must coexist in a fresh snapshot even
+    // when the list is empty or the exact loan is absent. Writers retain their
+    // separate existing locks, helpers, and policy.
+    private void reproveStaffRead(String actor,UUID school) {
+        boolean allowed=db.sql("""
+            select exists(
+                select 1 from school_membership m
+                join school s on s.id=m.school_id and s.active
+                join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+                join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+                where m.school_id=:school and m.subject=:actor and m.active
+                    and rp.permission in ('library.loans.read','library.loans.manage')
+                    and not exists (
+                        select 1 from school_module_catalog module
+                        left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                        where module.module_key='library' and not coalesce(setting.enabled,module.default_enabled))
+            )
+            """).param("school",school).param("actor",actor).query(Boolean.class).single();
+        if(!allowed)throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
     @Transactional(readOnly=true)
