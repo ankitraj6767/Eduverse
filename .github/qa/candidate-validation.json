@@ -1,10 +1,11 @@
 {
   "version": 1,
   "lane": "api",
-  "base": "2a8aa7f32e6d675c2f8de155acb5635043596bf1",
-  "candidate": "f2daf1204c588580e02e84751037256e73ce7cd5",
-  "tree": "1fd89d13c3e6cfa7e93fc46e02d8bd3c67625bf3",
+  "base": "27a89011fb5e55006bb4d519b373471f69429b4c",
+  "candidate": "b09a5259b6c942587d68be75c8386c2df649d8a6",
+  "tree": "08b4b4926f19ee87fb42d7eb1fc9404200c96cb8",
   "paths": [
-    "apps/api/src/test/java/com/eduverse/ReviewedTimetableCopyTest.java"
+    "apps/api/src/main/java/com/eduverse/ReportCardTemplates.java",
+    "apps/api/src/test/java/com/eduverse/ReportTemplateCurrentAuthorityTest.java"
   ]
 }
