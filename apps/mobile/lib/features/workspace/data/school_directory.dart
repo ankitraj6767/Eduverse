@@ -84,6 +84,7 @@ part 'applicant_cancellation.dart';
 part 'assigned_classes.dart';
 part 'staff_assigned_learning.dart';
 part 'reviewed_assigned_course_draft_edit.dart';
+part 'reviewed_assigned_course_publication.dart';
 part 'assigned_timetable.dart';
 part 'managed_timetable.dart';
 part 'managed_timetable_placement_preview.dart';
