@@ -200,6 +200,7 @@ part 'released_report_cards.dart';
 part 'report_card_availability.dart';
 part 'school_calendar.dart';
 part 'reviewed_class_calendar_event_creation.dart';
+part 'reviewed_class_calendar_event_publication.dart';
 part 'staff_surveys.dart';
 part 'staff_survey_draft_editor.dart';
 part 'reviewed_staff_survey_publication.dart';

@@ -157,6 +157,7 @@ part 'released_report_cards_view.dart';
 part 'report_card_availability_view.dart';
 part 'school_calendar_view.dart';
 part 'reviewed_class_calendar_event_creation_view.dart';
+part 'reviewed_class_calendar_event_publication_view.dart';
 part 'staff_audit_timeline_view.dart';
 part 'staff_surveys_view.dart';
 part 'staff_survey_draft_editor_view.dart';

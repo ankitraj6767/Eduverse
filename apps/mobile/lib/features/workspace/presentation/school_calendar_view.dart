@@ -25,6 +25,9 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   AccessLease? _classEventDraftLease;
   VoidCallback? _classEventDraftCleanup;
   Object? _classEventDraftOpening;
+  StaffCalendarRegisterItem? _classEventPublication;
+  AccessLease? _publicationEntryLease,_publicationLease;
+  VoidCallback? _publicationCleanup;
   bool _draftReplacementMode = false;
   StaffCalendarRegisterItem? _draftReplacement;
   StaffCalendarRegisterItem? _staffPoint;
@@ -38,6 +41,10 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   String? _invalidRange;
 
   bool _returnToRange() {
+    if (_classEventPublication!=null) {
+      setState(_returnFromClassEventPublication);
+      return true;
+    }
     if (_classEventDraftLease!=null||_classEventDraftOpening!=null) {
       setState(_returnFromClassEventDraft);
       return true;
@@ -78,6 +85,49 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
       _eventReturn = null;
     });
     return true;
+  }
+
+  void _releaseClassEventPublicationOwner(){
+    _publicationCleanup?.call();_publicationCleanup=null;
+    _publicationEntryLease=null;_publicationLease=null;_classEventPublication=null;
+  }
+  void _returnFromClassEventPublication(){
+    _releaseClassEventPublicationOwner();
+    _staffPoint=null;_staffMonth=null;_staffMonthInvalid=false;_staffMonthInput.clear();
+  }
+  Future<StaffCalendarRegisterPage> _loadStaffPublicationPage(SchoolMembership school,WorkspaceRuntime runtime,
+      SchoolCalendarRange month,bool replacementMode,StaffCalendarRegisterCursor? after,CancelToken cancel)async{
+    AccessLease? lease;
+    _publicationEntryLease=null;
+    if(!replacementMode&&school.permissions.contains('calendar.manage')){
+      try{lease=await runtime.session.access();}catch(_){
+        // Existing staff read can still run; publishing requires a current lease.
+      }
+    }
+    final page=await runtime.directory.staffCalendarMonth(school,month,after:after,
+      includeDraftReplacement:replacementMode,cancel:cancel);
+    if(mounted&&!cancel.isCancelled&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
+        identical(_staffMonth,month)&&!replacementMode&&_classEventPublication==null&&
+        lease!=null&&runtime.session.isCurrentBearer(lease)){
+      _publicationEntryLease=lease;
+    }
+    return page;
+  }
+  void _openClassEventPublication(StaffCalendarRegisterItem entry,SchoolCalendarRange month){
+    final school=widget.school,runtime=widget.runtime,session=runtime.session,lease=_publicationEntryLease;
+    if(!mounted||!_staffRegister||!identical(_staffMonth,month)||_draftReplacementMode||_draftReplacement!=null||
+        _staffPoint!=null||_classEventDraftLease!=null||_classEventPublication!=null||
+        !runtime.directory.canReviewClassCalendarEventPublication(school,entry)){return;}
+    if(lease==null||!session.isCurrentBearer(lease)){
+      setState(_returnFromClassEventPublication);return;
+    }
+    try{
+      _publicationLease=lease;
+      _publicationCleanup=session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_publicationLease,lease)){setState(_returnFromClassEventPublication);}
+      });
+      setState(()=>_classEventPublication=entry);
+    }on NoWorkspaceSession{setState(_returnFromClassEventPublication);}
   }
 
   void _releaseClassEventDraftOwner(){
@@ -153,6 +203,10 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   void _clearDraftReplacementOnLock() {
     final session = widget.runtime.session;
     final point = _staffPoint;
+    final publication=_publicationLease;
+    if(mounted&&publication!=null&&!session.isCurrentBearer(publication)){
+      setState(_returnFromClassEventPublication);
+    }
     final creation=_classEventDraftLease;
     if(mounted&&creation!=null&&!session.isCurrentBearer(creation)){
       setState(_returnFromClassEventDraft);
@@ -184,6 +238,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
         !identical(oldWidget.runtime, widget.runtime)) {
       if (_capacityEvent != null) _eventReturn = null;
       _capacityEvent = null;
+      _releaseClassEventPublicationOwner();
       _releaseClassEventDraftOwner();
       _staffRegister = false;
       _draftReplacementMode = false;
@@ -198,6 +253,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   @override
   void dispose() {
     widget.runtime.session.removeListener(_clearDraftReplacementOnLock);
+    _releaseClassEventPublicationOwner();
     _releaseClassEventDraftOwner();
     _draftReplacement = null;
     _staffPoint = null;
@@ -210,6 +266,19 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
   @override
   Widget build(BuildContext context) {
     final replacementEnabled = ref.watch(calendarDraftReplacementFeatureProvider) && widget.school.permissions.contains('calendar.manage');
+    final publication=_classEventPublication,publicationLease=_publicationLease;
+    if(publication!=null){
+      if(publicationLease==null||!widget.runtime.session.isCurrentBearer(publicationLease)){
+        return ListView(padding:const EdgeInsets.all(16),children:[
+          const Text('The private event publication review is no longer current.'),
+          OutlinedButton(onPressed:_returnToRange,child:const Text('Return to staff calendar register')),
+        ]);
+      }
+      return _ClassCalendarEventPublicationView(
+        key:ValueKey(('class-event-publication',widget.school,widget.runtime,publication,publicationLease)),
+        school:widget.school,runtime:widget.runtime,selection:publication,lease:publicationLease,onBack:_returnToRange,
+      );
+    }
     final creation=_classEventDraftLease;
     if(creation!=null){
       if(!widget.runtime.session.isCurrentBearer(creation)){
@@ -532,13 +601,7 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
       StaffCalendarRegisterCursor
     >(
       key: ValueKey((month, replacementMode)),
-      load: (after, cancel) => runtime.directory.staffCalendarMonth(
-        school,
-        month,
-        after: after,
-        includeDraftReplacement: replacementMode,
-        cancel: cancel,
-      ),
+      load: (after, cancel) => _loadStaffPublicationPage(school,runtime,month,replacementMode,after,cancel),
       signOut: runtime.session.signOut,
       errorTitle: 'Staff calendar month could not be verified',
       content: (data, page, first, next) => _List(
@@ -591,6 +654,9 @@ class _SchoolCalendarViewState extends ConsumerState<_SchoolCalendarView> {
                   setState(() => _staffPoint = entry);
                 }
               },child:const Text('Open exact staff calendar record')),
+              if(runtime.directory.canReviewClassCalendarEventPublication(school,entry))
+                OutlinedButton(onPressed:()=>_openClassEventPublication(entry,month),
+                  child:const Text('Review publication of this class event draft')),
             ]);
           }
           if (!runtime.directory.canReviewCalendarDraftReplacement(school, entry)) return tile;
