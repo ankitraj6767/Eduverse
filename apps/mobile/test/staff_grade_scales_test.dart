@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart'
 import 'my_children_test.dart'
     show activeMember, anotherSchoolId, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
-import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
+import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 
 const _tile = 'Exam grading scales';
 const _aList = '/api/v1/schools/$schoolId/exam-grading-scales';
@@ -79,7 +79,14 @@ void main() {
 
   setUp(() {
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    session = WorkspaceSession(
+      FakeAuth()..onRefresh = (_) => issued('grade-rotated', expires: 600),
+      MemoryVault(), now: () => now,
+    );
+    dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) {
+      response.headers.set('Cache-Control', 'no-store');
+      handler.next(response);
+    }));
     directory = SchoolDirectory(dio, session);
   });
   tearDown(() {
@@ -156,7 +163,7 @@ void main() {
         directory.staffGradeScales(b, after: page.next, cancel: CancelToken()),
         denied,
       );
-      expect(adapter.requests, hasLength(2));
+      expect(adapter.requests, hasLength(3));
       final bands = await directory.staffGradeScaleBands(
         a,
         selection,
@@ -174,7 +181,7 @@ void main() {
       );
       expect(last.rows.single.label, 'School scale 16');
       expect(last.next, isNull);
-      expect(adapter.requests.last.queryParameters, {
+      expect(adapter.requests.lastWhere((r) => r.path == _aList).queryParameters, {
         'after': _id(15),
         'limit': 15,
       });
@@ -488,4 +495,143 @@ void main() {
       );
     },
   );
+
+  test('late current management or school identity loss suppresses both list and exact bands', () async {
+    var revoke = false, loseOnRead = false, rename = false;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == membershipPath) {
+        return (200, [if (revoke) _reader else {
+          ..._a, if (rename) 'displayName': 'Changed school',
+        }]);
+      }
+      if (r.path == _aList || r.path == _detail) {
+        if (loseOnRead) revoke = true;
+        return r.path == _aList ? (200, [_row(1)]) : (200, _exact());
+      }
+      throw StateError('Unexpected grade route');
+    });
+    await signIn(adapter);
+    final selected = (await directory.staffGradeScales(a, cancel: CancelToken())).rows.single;
+    expect(adapter.requests.map((r) => r.path), [membershipPath, _aList, membershipPath]);
+    loseOnRead = true;
+    await expectLater(directory.staffGradeScaleBands(a, selected, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    revoke = false;
+    await expectLater(directory.staffGradeScales(a, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    loseOnRead = false; revoke = false; rename = true;
+    final before = adapter.requests.length;
+    await expectLater(directory.staffGradeScales(a, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.length, before + 1);
+    expect(adapter.requests.last.path, membershipPath);
+    expect(adapter.requests.where((r) => r.path == _detail), hasLength(1));
+  });
+
+  test('same-generation bearer rotation rejects a held exact response and obsolete row/cursor', () async {
+    final held = Completer<(int, Object?)>(), hit = Completer<void>();
+    var holdDetail = true;
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == membershipPath) return (200, [_a]);
+      if (r.path == _aList) return (200, List.generate(15, (i) => _row(i + 1)));
+      if (r.path == _detail) {
+        if (holdDetail) {
+          hit.complete();
+          return held.future;
+        }
+        return (200, _exact());
+      }
+      throw StateError('Unexpected grade route');
+    });
+    await signIn(adapter);
+    final page = await directory.staffGradeScales(a, cancel: CancelToken());
+    final old = await session.access();
+    final pending = directory.staffGradeScaleBands(a, page.rows.first, cancel: CancelToken());
+    final denied = expectLater(pending, failure(DirectoryFailureKind.signInRequired));
+    await hit.future;
+    final generation = session.generation;
+    await session.access(rejected: old);
+    expect(session.generation, generation);
+    held.complete((200, _exact()));
+    await denied;
+    final before = adapter.requests.length;
+    await expectLater(directory.staffGradeScaleBands(a, page.rows.first, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    await expectLater(directory.staffGradeScales(a, after: page.next, cancel: CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(adapter.requests.length, before);
+    holdDetail = false;
+    final fresh = await directory.staffGradeScales(a, cancel: CancelToken());
+    expect((await directory.staffGradeScaleBands(a, fresh.rows.first, cancel: CancelToken())).first.label,
+      'Distinction');
+    expect(adapter.requests.skip(before).every((r) =>
+      r.headers['Authorization'] == 'Bearer grade-rotated'), isTrue);
+  });
+
+  test('duplicate current memberships fail before grade transport, no retry or fallback', () async {
+    final adapter = DirectoryAdapter((r) {
+      if (r.path == membershipPath) return (200, [_a, _a]);
+      throw StateError('Unexpected grade route');
+    });
+    await signIn(adapter);
+    await expectLater(directory.staffGradeScales(a, cancel: CancelToken()),
+      failure(DirectoryFailureKind.invalidResponse));
+    expect(adapter.requests.map((r) => r.path), [membershipPath]);
+  });
+
+  test('native private response envelope required on list and exact point, no retries', () async {
+    String? fault;
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      membershipPath => (200, [_a]),
+      _aList => (200, [_row(1)]),
+      _detail => (200, _exact()),
+      _ => (404, null),
+    });
+    dio.interceptors.add(InterceptorsWrapper(onResponse: (r, h) {
+      if (r.requestOptions.path == _aList || r.requestOptions.path == _detail) {
+        switch (fault) {
+          case 'public': r.headers.set('Cache-Control', 'public');
+          case 'duplicate': r.headers.set('Cache-Control', ['no-store','no-store']);
+          case 'range': r.headers.set('Content-Range', 'bytes 0-9/10');
+          case 'age': r.headers.set('Age', '1');
+          case 'media': r.headers.set('Content-Type', 'text/html');
+          case 'length': r.headers.set('Content-Length', '1');
+          case 'encoding': r.headers.set('Content-Encoding', 'br');
+        }
+      }
+      h.next(r);
+    }));
+    await signIn(adapter);
+    final selected = (await directory.staffGradeScales(a, cancel: CancelToken())).rows.single;
+    for (final value in ['public','duplicate','range','age','media','length','encoding']) {
+      fault = value;
+      final before = adapter.requests.length;
+      await expectLater(directory.staffGradeScales(a, cancel: CancelToken()),
+        failure(DirectoryFailureKind.invalidResponse));
+      await expectLater(directory.staffGradeScaleBands(a, selected, cancel: CancelToken()),
+        failure(DirectoryFailureKind.invalidResponse));
+      expect(adapter.requests.skip(before).map((r) => r.path),
+        [membershipPath, _aList, membershipPath, _detail]);
+    }
+  });
+
+  test('Unicode labels and native exact fixed precision remain unchanged', () async {
+    final row = {..._row(1), 'label': 'विद्यालय'};
+    final adapter = DirectoryAdapter((r) => switch (r.path) {
+      membershipPath => (200, [_a]),
+      _aList => (200, [row]),
+      _detail => (200, {...row, 'bands': [
+        {'minimumPercent': 66.01, 'gradeLabel': 'उत्कृष्ट'},
+        {'minimumPercent': 0, 'gradeLabel': 'उत्तीर्ण'},
+      ]}),
+      _ => (404, null),
+    });
+    await signIn(adapter);
+    final selected = (await directory.staffGradeScales(a, cancel: CancelToken())).rows.single;
+    expect(selected.label, 'विद्यालय');
+    final bands = await directory.staffGradeScaleBands(a, selected, cancel: CancelToken());
+    expect(bands.map((b) => b.label), ['उत्कृष्ट','उत्तीर्ण']);
+    expect(bands.map((b) => b.minimumPercent), ['66.01%','0%']);
+    expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+  });
 }

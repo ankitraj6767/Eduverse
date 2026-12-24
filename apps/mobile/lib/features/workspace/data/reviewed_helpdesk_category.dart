@@ -392,3 +392,336 @@ List<_ReviewedCategoryState> _reviewedCategoryPageWire(String raw) {
   }
   return (identity:encoding==null||encoding=='identity',length:length==null?null:int.parse(length));
 }
+
+// Creation is deliberately separate from editing a known category revision.
+typedef HelpdeskCategoryCreationText = ({String code, String label});
+enum HelpdeskCategoryCreationOutcome { notSent, uncertain, recorded, observed }
+
+HelpdeskCategoryCreationText? reviewHelpdeskCategoryCreationText(String code, String label) {
+  // Match native raw UTF-16 Bean Validation bounds and Java strip. The label
+  // rejects ISO controls before strip, unlike the separate code normalization.
+  if (code.length > 32 || label.length > 120 ||
+      !_wellFormedCurriculumAuthorUnicode(code) ||
+      !_wellFormedCurriculumAuthorUnicode(label) ||
+      RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(label)) {
+    return null;
+  }
+  final rawCode = _appendJavaStrip(code), canonicalLabel = _appendJavaStrip(label);
+  if (RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$').stringMatch(rawCode) != rawCode ||
+      !reviewedHelpdeskCategoryLabel(canonicalLabel)) {
+    return null;
+  }
+  return (code: rawCode.toUpperCase(), label: canonicalLabel);
+}
+
+final _helpdeskCategoryCreationFences = Expando<_LessonDraftFences>();
+final _helpdeskCategoryCreationId = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+
+final class ReviewedHelpdeskCategoryCreation {
+  ReviewedHelpdeskCategoryCreation._(
+    this._directory, this._school, this._scope, this._lease, this._fence,
+    this._key, this._epoch, this._text,
+  );
+  final SchoolDirectory _directory;
+  final SchoolMembership _school;
+  final _ReviewedCategoryScope _scope;
+  final AccessLease _lease;
+  final _LessonDraftFences _fence;
+  final int _key, _epoch;
+  HelpdeskCategoryCreationText? _text;
+  _ReviewedCategoryState? _receipt;
+  void Function()? _unregister;
+  CancelToken? _transport;
+  bool _attempted = false, _busy = false, _finished = false, _contradiction = false;
+  HelpdeskCategoryCreationText? get text => _text;
+  bool get mayCheck => _attempted && !_busy && !_finished && !_contradiction &&
+      _text != null && _receipt != null;
+  void forget() {
+    _transport?.cancel();
+    _transport = null;
+    _unregister?.call();
+    _unregister = null;
+    _text = null;
+    _receipt = null;
+  }
+}
+
+extension ReviewedHelpdeskCategoryCreationDirectory on SchoolDirectory {
+  _LessonDraftFences _helpdeskCategoryCreationFence() {
+    var fence = _helpdeskCategoryCreationFences[this];
+    if (fence == null || fence.generation != _session.generation) {
+      fence = _LessonDraftFences(_session.generation);
+      _helpdeskCategoryCreationFences[this] = fence;
+    }
+    return fence;
+  }
+
+  bool _currentHelpdeskCategoryCreation(
+    SchoolMembership school, ReviewedHelpdeskCategoryCreation review,
+  ) => identical(this, review._directory) && identical(school, review._school) &&
+      school.canViewHelpdeskConfiguration &&
+      review._scope == _categoryEditScope(school) &&
+      _session.isCurrentBearer(review._lease) &&
+      identical(review._fence, _helpdeskCategoryCreationFence()) && review.text != null;
+
+  Future<ReviewedHelpdeskCategoryCreation> reviewHelpdeskCategoryCreation(
+    SchoolMembership school, String code, String label, {
+      required CancelToken cancel,
+    }) async {
+    final text = reviewHelpdeskCategoryCreationText(code, label);
+    if (text == null || !school.canViewHelpdeskConfiguration ||
+        _session.phase != SessionPhase.signedIn ||
+        _session.protectedReadsSuspended || cancel.isCancelled) {
+      throw _forbidden;
+    }
+    final scope = _categoryEditScope(school), fence = _helpdeskCategoryCreationFence();
+    final key = fence.key('${_categoryEditRoot(school)}/categories/${text.code}');
+    final epoch = fence.epoch(key);
+    if (!fence.mayReview(key)) throw _forbidden;
+    final AccessLease lease;
+    try {
+      lease = await _session.access();
+    } on NoWorkspaceSession {
+      throw _signedOut;
+    }
+    final review = await _withStaffFollowupTransport(cancel, (request) async {
+      final reader = _HelpdeskCategoryCreationReader(this, school, scope, lease, request);
+      await reader.prove();
+      if (!identical(fence, _helpdeskCategoryCreationFence()) ||
+          !fence.mayReview(key) || fence.epoch(key) != epoch) {
+        throw _forbidden;
+      }
+      return ReviewedHelpdeskCategoryCreation._(
+        this, school, scope, lease, fence, key, epoch, text,
+      );
+    });
+    try {
+      review._unregister = _session.registerAccessCleanup(lease, review.forget);
+      if (cancel.isCancelled || !canConfirmHelpdeskCategoryCreation(school, review)) {
+        review.forget();
+        throw _forbidden;
+      }
+      return review;
+    } on NoWorkspaceSession {
+      review.forget();
+      throw _signedOut;
+    }
+  }
+
+  bool canConfirmHelpdeskCategoryCreation(
+    SchoolMembership school, ReviewedHelpdeskCategoryCreation review,
+  ) => !review._attempted && !review._busy && !review._finished &&
+      !review._contradiction && _currentHelpdeskCategoryCreation(school, review) &&
+      review._fence.mayReview(review._key) &&
+      review._fence.epoch(review._key) == review._epoch;
+
+  Future<HelpdeskCategoryCreationOutcome> confirmHelpdeskCategoryCreation(
+    SchoolMembership school, ReviewedHelpdeskCategoryCreation review, {
+      required bool confirmed, required CancelToken cancel,
+    }) async {
+    final text = review.text;
+    if (!confirmed || text == null || !canConfirmHelpdeskCategoryCreation(school, review)) {
+      return HelpdeskCategoryCreationOutcome.notSent;
+    }
+    review._busy = true;
+    try {
+      final result = await _withStaffFollowupTransport(cancel, (request) async {
+        review._transport = request;
+        final reader = _HelpdeskCategoryCreationReader(
+          this, school, review._scope, review._lease, request,
+        );
+        await reader.prove();
+        final raw = await reader.wire(reader.base,
+          body: {'code': text.code, 'label': text.label}, beforeSend: () {
+            reader.current();
+            if (review._attempted || review.text != text ||
+                !_currentHelpdeskCategoryCreation(school, review) ||
+                !review._fence.reserve(review._key, review._epoch)) {
+              throw _forbidden;
+            }
+            // A code is reserved by native uniqueness even after disabling.
+            // A local attempted code is never released, including on success.
+            review._attempted = true;
+          },
+        );
+        final receipt = _reviewedCategoryPointWire(raw);
+        if (_helpdeskCategoryCreationId.stringMatch(receipt.id) != receipt.id ||
+            receipt.code != text.code || receipt.label != text.label ||
+            !receipt.enabled || receipt.revision != 0) {
+          review._contradiction = true;
+          throw _invalid;
+        }
+        if (review.text != text || !_currentHelpdeskCategoryCreation(school, review)) {
+          throw _forbidden;
+        }
+        review._receipt = receipt;
+        await _observeHelpdeskCategoryCreation(reader, review, receipt);
+        return HelpdeskCategoryCreationOutcome.recorded;
+      });
+      if (result == HelpdeskCategoryCreationOutcome.recorded &&
+          !cancel.isCancelled && _currentHelpdeskCategoryCreation(school, review) &&
+          !review._contradiction) {
+        review._finished = true;
+        review.forget();
+        return result;
+      }
+      return review._attempted ? HelpdeskCategoryCreationOutcome.uncertain : result;
+    } catch (_) {
+      return review._attempted
+          ? HelpdeskCategoryCreationOutcome.uncertain
+          : HelpdeskCategoryCreationOutcome.notSent;
+    } finally {
+      review._transport = null;
+      review._busy = false;
+      if (review._attempted && !review.mayCheck) review.forget();
+    }
+  }
+
+  Future<void> _observeHelpdeskCategoryCreation(
+    _HelpdeskCategoryCreationReader reader, ReviewedHelpdeskCategoryCreation review,
+    _ReviewedCategoryState receipt,
+  ) async {
+    await reader.prove();
+    final row = _reviewedCategoryPointWire(await reader.wire('${reader.base}/${receipt.id}'));
+    await reader.prove();
+    if (row != receipt) {
+      review._contradiction = true;
+      throw _invalid;
+    }
+    reader.current();
+  }
+
+  Future<HelpdeskCategoryCreationOutcome> checkHelpdeskCategoryCreation(
+    SchoolMembership school, ReviewedHelpdeskCategoryCreation review, {
+      required CancelToken cancel,
+    }) async {
+    final receipt = review._receipt;
+    if (receipt == null || !review.mayCheck ||
+        !_currentHelpdeskCategoryCreation(school, review)) {
+      return HelpdeskCategoryCreationOutcome.uncertain;
+    }
+    review._busy = true;
+    try {
+      await _withStaffFollowupTransport(cancel, (request) async {
+        review._transport = request;
+        final reader = _HelpdeskCategoryCreationReader(
+          this, school, review._scope, review._lease, request,
+        );
+        await _observeHelpdeskCategoryCreation(reader, review, receipt);
+      });
+      if (cancel.isCancelled || !_currentHelpdeskCategoryCreation(school, review) ||
+          review._contradiction) {
+        return HelpdeskCategoryCreationOutcome.uncertain;
+      }
+      review._finished = true;
+      review.forget();
+      return HelpdeskCategoryCreationOutcome.observed;
+    } catch (_) {
+      return HelpdeskCategoryCreationOutcome.uncertain;
+    } finally {
+      review._transport = null;
+      review._busy = false;
+      if (review._contradiction) review.forget();
+    }
+  }
+}
+
+// Neither the older category pager nor the edit transport is authority: this
+// creation slice keeps its own exact owned bearer from review through receipt.
+final class _HelpdeskCategoryCreationReader {
+  _HelpdeskCategoryCreationReader(this.directory, this.school, this.scope, this.lease, this.request);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final _ReviewedCategoryScope scope;
+  final AccessLease lease;
+  final CancelToken request;
+  String get base => '${directory._categoryEditRoot(school)}/categories';
+
+  void current() {
+    directory._categoryEditCurrent(school, scope, request);
+    if (!directory._session.isCurrentBearer(lease)) throw _signedOut;
+    _comparisonId(school.id);
+  }
+
+  Future<void> membership() async {
+    current();
+    final rows = await directory._readMemberships(
+      cancel: request, retryUnauthorized: false,
+      requireCompleteResponse: true, exactPrivateJson: true,
+    );
+    current();
+    final ids = rows.map((row) => _comparisonId(row.id)).toSet();
+    final exact = rows.where((row) => row.id == school.id);
+    if (ids.length != rows.length || exact.length != 1 ||
+        exact.single.slug.value != school.slug.value ||
+        exact.single.displayName != school.displayName ||
+        !exact.single.canViewHelpdeskConfiguration) {
+      throw _forbidden;
+    }
+  }
+
+  Future<void> prove() async {
+    await membership();
+    final raw = await wire('${directory._categoryEditRoot(school)}/capabilities');
+    if (!_StaffCategoryWire(raw).capability()) throw _forbidden;
+    await membership();
+    current();
+  }
+
+  Future<String> wire(String path, {
+    Map<String, Object?>? body, void Function()? beforeSend,
+  }) async {
+    ResponseBody? remaining;
+    try {
+      current();
+      if (body != null) {
+        if (beforeSend == null || path != base) throw _invalid;
+        beforeSend();
+      }
+      final response = await directory._dio.request<ResponseBody>(
+        path, data: body, cancelToken: request, options: Options(
+          method: body == null ? 'GET' : 'POST',
+          responseType: ResponseType.stream, followRedirects: false,
+          receiveDataWhenStatusError: false,
+          validateStatus: (code) => code == (body == null ? 200 : 201),
+          contentType: body == null ? null : Headers.jsonContentType,
+          headers: {
+            'Authorization': 'Bearer ${lease.token}',
+            'Accept': 'application/json', 'Cache-Control': 'no-store',
+          },
+        ),
+      );
+      remaining = response.data;
+      current();
+      final received = remaining, envelope = _reviewedCategoryEnvelope(response.headers);
+      if (received == null || response.statusCode != (body == null ? 200 : 201)) {
+        throw _invalid;
+      }
+      remaining = null;
+      final raw = await readBoundedUtf8Body(
+        received.stream, maxBytes: _reviewedCategoryLimit,
+        ensureCurrent: current, abort: request.cancel,
+      );
+      if (envelope.identity && envelope.length != null &&
+          utf8.encode(raw).length != envelope.length) {
+        throw _invalid;
+      }
+      current();
+      return raw;
+    } on DioException catch (error) {
+      current();
+      throw switch (error.response?.statusCode) {
+        401 => _signedOut,
+        403 || 404 || 409 => _forbidden,
+        _ => _unavailable,
+      };
+    } on FormatException {
+      throw _invalid;
+    } finally {
+      final body = remaining;
+      if (body != null) await body.stream.listen((_) {}).cancel();
+    }
+  }
+}

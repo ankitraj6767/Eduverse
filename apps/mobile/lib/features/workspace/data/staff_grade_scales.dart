@@ -5,12 +5,14 @@ typedef _StaffGradeScope = (Object, SchoolMembership, int, int);
 final class StaffGradeScale {
   const StaffGradeScale._(
     this._scope,
+    this._lease,
     this._id,
     this._key,
     this.label,
     this.version,
   );
   final _StaffGradeScope _scope;
+  final AccessLease _lease;
   final String _id;
   final String _key;
   final String label;
@@ -60,8 +62,9 @@ StaffGradeBand? previewStaffGradeBand(
 }
 
 final class StaffGradeScalesCursor {
-  const StaffGradeScalesCursor._(this._scope, this._id);
+  const StaffGradeScalesCursor._(this._scope, this._lease, this._id);
   final _StaffGradeScope _scope;
+  final AccessLease _lease;
   final String _id;
 }
 
@@ -79,6 +82,25 @@ const _staffGradePageSize = 15;
 // with <=24-unit labels and fixed-precision thresholds are smaller.
 const _staffGradeWireMax = 48 * 1024;
 
+({bool identity, int? length}) _staffGradePrivateEnvelope(Headers headers) {
+  List<String> values(String name) => headers.map.entries
+      .where((entry) => entry.key.toLowerCase() == name)
+      .expand((entry) => entry.value).toList();
+  final directives = values('cache-control').expand((value) => value.split(','))
+      .map((part) => part.trim().toLowerCase()).toList();
+  final ages = values('age'), lengths = values('content-length'), encodings = values('content-encoding');
+  final length = lengths.length == 1 ? lengths.single.trim() : null;
+  final encoding = encodings.length == 1 ? encodings.single.trim().toLowerCase() : null;
+  if (!_staffFollowupPrivateReceipt(headers) || directives.toSet().length != directives.length ||
+      ages.length > 1 || (ages.isNotEmpty && ages.single.trim() != '0') ||
+      encodings.length > 1 || (encoding != null && !['identity', 'gzip'].contains(encoding)) ||
+      lengths.length > 1 || (length != null &&
+        (RegExp(r'^(0|[1-9][0-9]{0,4})$').stringMatch(length) != length || int.parse(length) > _staffGradeWireMax))) {
+    throw _invalid;
+  }
+  return (identity: encoding == null || encoding == 'identity', length: length == null ? null : int.parse(length));
+}
+
 extension StaffGradeScalesDirectory on SchoolDirectory {
   _StaffGradeScope _gradeScope(SchoolMembership school) => (
     _staffGradeScaleAuthority,
@@ -93,14 +115,18 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
     required CancelToken cancel,
   }) async {
     final scope = _gradeScope(school);
-    if (after != null && after._scope != scope) throw _forbidden;
+    if (after != null && (after._scope != scope ||
+        !_session.isCurrentBearer(after._lease))) {
+      throw _forbidden;
+    }
     return _readGradeScale(
       school,
       scope,
       cancel,
       query: {'limit': _staffGradePageSize, 'after': ?after?._id},
-      parse: (wire) {
-        final rows = wire.summaries(scope);
+      selectionLease: after?._lease,
+      parse: (wire, lease) {
+        final rows = wire.summaries(scope, lease);
         var previous = after?._id;
         for (final row in rows) {
           if (previous != null && row._id.compareTo(previous) <= 0) {
@@ -111,7 +137,7 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
         return StaffGradeScalesPage._(
           List.unmodifiable(rows),
           rows.length == _staffGradePageSize
-              ? StaffGradeScalesCursor._(scope, rows.last._id)
+              ? StaffGradeScalesCursor._(scope, lease, rows.last._id)
               : null,
         );
       },
@@ -124,13 +150,16 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
     required CancelToken cancel,
   }) async {
     final scope = _gradeScope(school);
-    if (scale._scope != scope) throw _forbidden;
+    if (scale._scope != scope || !_session.isCurrentBearer(scale._lease)) {
+      throw _forbidden;
+    }
     return _readGradeScale(
       school,
       scope,
       cancel,
       id: scale._id,
-      parse: (wire) => wire.bands(scale),
+      selectionLease: scale._lease,
+      parse: (wire, _) => wire.bands(scale),
     );
   }
 
@@ -140,20 +169,16 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
     CancelToken cancel, {
     String? id,
     Map<String, Object>? query,
-    required T Function(_StaffGradeWire) parse,
+    AccessLease? selectionLease,
+    required T Function(_StaffGradeWire, AccessLease) parse,
   }) async {
-    bool current() =>
+    bool currentScope() =>
         !cancel.isCancelled &&
         !_session.protectedReadsSuspended &&
         _session.phase == SessionPhase.signedIn &&
         scope == _gradeScope(school);
     if (!school.canReadStaffGradeScales) throw _forbidden;
-    if (!current()) throw _signedOut;
-    final members = await memberships(cancel: cancel, retryUnauthorized: false);
-    if (!current()) throw _signedOut;
-    if (!members.any((m) => m.id == school.id && m.canReadStaffGradeScales)) {
-      throw _forbidden;
-    }
+    if (!currentScope()) throw _signedOut;
     final AccessLease lease;
     try {
       lease = await _session.access();
@@ -162,70 +187,104 @@ extension StaffGradeScalesDirectory on SchoolDirectory {
     } catch (_) {
       throw _unavailable;
     }
-    bool live() => current() && _session.isCurrent(lease);
-    if (!live()) throw _signedOut;
-    final transport = CancelToken();
-    CancelToken? forward = transport;
-    cancel.whenCancel.then<void>((_) {
-      forward?.cancel();
-    });
-    try {
-      final path = '/api/v1/schools/${school.id}/exam-grading-scales';
-      final response = await _dio.get<ResponseBody>(
-        id == null ? path : '$path/$id',
-        queryParameters: query,
-        cancelToken: transport,
-        options: Options(
-          responseType: ResponseType.stream,
-          validateStatus: (code) => code == 200,
-          followRedirects: false,
-          receiveDataWhenStatusError: false,
-          headers: {
-            'Authorization': 'Bearer ${lease.token}',
-            'Cache-Control': 'no-store',
-            'Accept': 'application/json',
-          },
-        ),
-      );
-      if (!live()) {
-        transport.cancel();
+    void current() {
+      if (!currentScope() || !_session.isCurrentBearer(lease) ||
+          (selectionLease != null && !_session.isCurrentBearer(selectionLease))) {
         throw _signedOut;
       }
-      if (id != null &&
-          response.headers.map.keys.any(
-            (name) => name.toLowerCase() == 'content-range',
-          )) {
-        transport.cancel();
-        throw _invalid;
+      _comparisonId(school.id);
+      if (id != null) _comparisonId(id);
+    }
+
+    return _withStaffFollowupTransport(cancel, (request) async {
+      void live() {
+        current();
+        if (request.isCancelled) throw _unavailable;
       }
-      final body = response.data;
-      if (body == null) throw _invalid;
-      final bytes = <int>[];
-      await for (final chunk in body.stream) {
-        if (!live()) {
-          transport.cancel();
-          throw _signedOut;
+
+      Future<void> prove() async {
+        live();
+        final members = await _readMemberships(
+          cancel: request, retryUnauthorized: false,
+          requireCompleteResponse: true, exactPrivateJson: true,
+        );
+        live();
+        final exact = members.where((m) => m.id == school.id);
+        if (exact.length != 1 ||
+            exact.single.slug.value != school.slug.value ||
+            exact.single.displayName != school.displayName ||
+            !exact.single.canReadStaffGradeScales) {
+          throw _forbidden;
         }
-        if (chunk.length > _staffGradeWireMax - bytes.length) {
-          transport.cancel();
+      }
+
+      ResponseBody? remaining;
+      try {
+        // Both native scale reads enforce the exact exams.manage grant and
+        // exams module. The same owned bearer must survive all three reads.
+        await prove();
+        final path = '/api/v1/schools/${school.id}/exam-grading-scales';
+        final response = await _dio.get<ResponseBody>(
+          id == null ? path : '$path/$id',
+          queryParameters: query,
+          cancelToken: request,
+          options: Options(
+            responseType: ResponseType.stream,
+            validateStatus: (code) => code == 200,
+            followRedirects: false,
+            receiveDataWhenStatusError: false,
+            headers: {
+              'Authorization': 'Bearer ${lease.token}',
+              'Cache-Control': 'no-store',
+              'Accept': 'application/json',
+            },
+          ),
+        );
+        remaining = response.data;
+        live();
+        final received = remaining, envelope = _staffGradePrivateEnvelope(response.headers);
+        if (received == null || response.statusCode != 200) throw _invalid;
+        remaining = null;
+        final raw = await readBoundedUtf8Body(
+          received.stream, maxBytes: _staffGradeWireMax,
+          ensureCurrent: live, abort: request.cancel,
+        );
+        live();
+        if (envelope.identity && envelope.length != null && utf8.encode(raw).length != envelope.length) {
           throw _invalid;
         }
-        bytes.addAll(chunk);
+        final result = parse(_StaffGradeWire(raw), lease);
+        await prove();
+        live();
+        return result;
+      } on DioException catch (error) {
+        live();
+        throw switch (error.response?.statusCode) {
+          401 => _signedOut,
+          403 || 404 => _forbidden,
+          _ => _unavailable,
+        };
+      } on FormatException {
+        throw _invalid;
+      } finally {
+        final body = remaining;
+        if (body != null) {
+          // A rejected private envelope must report its failure immediately.
+          // Abort upstream first, then detach the unread response without
+          // waiting for its cancellation future (which can stall a UI).
+          if (!request.isCancelled) request.cancel();
+          unawaited(_detachStaffGradeBody(body));
+        }
       }
-      if (!live()) throw _signedOut;
-      return parse(_StaffGradeWire(utf8.decode(bytes, allowMalformed: false)));
-    } on DioException catch (error) {
-      if (!live()) throw _signedOut;
-      throw switch (error.response?.statusCode) {
-        401 => _signedOut,
-        403 || 404 => _forbidden,
-        _ => _unavailable,
-      };
-    } on FormatException {
-      throw _invalid;
-    } finally {
-      forward = null;
-    }
+    });
+  }
+}
+
+Future<void> _detachStaffGradeBody(ResponseBody body) async {
+  try {
+    await body.stream.listen((_) {}).cancel();
+  } catch (_) {
+    // The request was aborted and the protected read already failed.
   }
 }
 
@@ -241,11 +300,12 @@ final class _StaffGradeWire {
     'version': _version,
   };
 
-  StaffGradeScale _summary(_StaffGradeScope scope, Map<String, Object?> row) {
+  StaffGradeScale _summary(_StaffGradeScope scope, AccessLease lease, Map<String, Object?> row) {
     final key = _field(row, 'key', 40);
     if (_gradeScaleKey.stringMatch(key) != key) throw _invalid;
     return StaffGradeScale._(
       scope,
+      lease,
       _id(row),
       key,
       _field(row, 'label', 100),
@@ -253,10 +313,10 @@ final class _StaffGradeWire {
     );
   }
 
-  List<StaffGradeScale> summaries(_StaffGradeScope scope) {
+  List<StaffGradeScale> summaries(_StaffGradeScope scope, AccessLease lease) {
     final keys = <String>{};
     final rows = _array(_staffGradePageSize, () {
-      final row = _summary(scope, _object(_summaryFields));
+      final row = _summary(scope, lease, _object(_summaryFields));
       if (!keys.add(row._key)) throw _invalid;
       return row;
     });
@@ -286,7 +346,7 @@ final class _StaffGradeWire {
       }),
     });
     _end();
-    final detail = _summary(selected._scope, fields);
+    final detail = _summary(selected._scope, selected._lease, fields);
     if (detail._id != selected._id ||
         detail._key != selected._key ||
         detail.label != selected.label ||
