@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "7e2392deeeef79d0f9d69c75461fe358ab099fc2",
-  "candidate": "63364d85c61fdb0869b59a23072af5b056bbfc0b",
-  "tree": "188d0332f1d77b969328343bdc759eaf4932804b",
+  "base": "ab89671ba1d4922d806177033247c409c0ba3f31",
+  "candidate": "b56210e9a5f78535726dcc70b7fa200fce2b635f",
+  "tree": "1afeda7ddca7088324d89d14c21c8768467b0e19",
   "paths": [
     "apps/mobile/lib/features/workspace/data/issued_invoice_recorded_evidence.dart",
     "apps/mobile/lib/features/workspace/data/reviewed_staff_receipt_reversal.dart",
