@@ -1,24 +1,18 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "e9b6b3ec90270247716790afdb53bf6839360345",
-  "candidate": "e590e56aa93265e249639411dc1cd09d95ef9263",
-  "tree": "b3cd7770fa00c4700ebb9a87a850cd801b59165a",
+  "lane": "flutter",
+  "base": "ed80211f7e852b20399d28a644ce4afd5a07e7eb",
+  "candidate": "4c5ae0b07c60db6e3bdeafe640110e44681280a6",
+  "tree": "235c4c85592b98ed0e01290416c9376beb0f40ee",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/FeePlans.java",
-    "apps/api/src/main/java/com/eduverse/SchoolAssets.java",
-    "apps/api/src/main/java/com/eduverse/SchoolCanteen.java",
-    "apps/api/src/main/java/com/eduverse/SchoolCurriculumObjectives.java",
-    "apps/api/src/main/java/com/eduverse/SchoolOperationalChecklists.java",
-    "apps/api/src/main/java/com/eduverse/SchoolStaffTerminology.java",
-    "apps/api/src/main/java/com/eduverse/WorkspaceQuickLinks.java",
-    "apps/api/src/test/java/com/eduverse/CanteenStaffReadCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/CurriculumDraftEditCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/FeePlanCreationLateAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/FeePlanLabelContractTest.java",
-    "apps/api/src/test/java/com/eduverse/OperationalChecklistConfigureCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/SchoolAssetReadCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/StaffTerminologyConfigureCurrentAuthorityTest.java",
-    "apps/api/src/test/java/com/eduverse/WorkspaceQuickLinkConfigureCurrentAuthorityTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_school_notice_creation.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_staff_grade_scale_version.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/data/staff_grade_scales.dart",
+    "apps/mobile/test/reviewed_helpdesk_category_creation_test.dart",
+    "apps/mobile/test/reviewed_school_notice_creation_test.dart",
+    "apps/mobile/test/reviewed_staff_grade_scale_version_test.dart",
+    "apps/mobile/test/staff_grade_scales_test.dart"
   ]
 }
