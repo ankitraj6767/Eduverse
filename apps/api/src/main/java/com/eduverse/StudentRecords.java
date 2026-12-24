@@ -65,11 +65,19 @@ class StudentRecordService {
 
     StudentRecordService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StudentRecord record(String actor,UUID school,UUID student) {
         schools.require(actor,school,"students.read");
         schools.scope(school);
-        return find(school,student);
+        StudentRecord exact;
+        try{exact=find(school,student);}catch(ResponseStatusException missing){
+            // Even a missing row can follow a relation wait. Do not disclose
+            // existence (or absence) after the existing read authority is lost.
+            schools.require(actor,school,"students.read");
+            throw missing;
+        }
+        schools.require(actor,school,"students.read");
+        return exact;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
