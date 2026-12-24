@@ -1,21 +1,18 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "266cf95d908b678c15380183c0175b269d6e567f",
-  "candidate": "b575d0f4d8f9a86faee5105fa052d40817bad314",
-  "tree": "dc0be0c7dc62a1ee63c561109f2f2d741dc2c9d5",
+  "base": "e0647432424dc960ae736d2d2ceeaa05864198fe",
+  "candidate": "440245274df9fc751e4b7f24ac821b4f33af015f",
+  "tree": "5091ec6d426fde640e5abdbdf01042ce1333ae4e",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_fee_draft_creation.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_helpdesk_category.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_school_notice_creation.dart",
-    "apps/mobile/lib/features/workspace/presentation/fee_plans_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_grade_scales_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_helpdesk_categories_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_school_notice_draft_view.dart",
-    "apps/mobile/test/reviewed_fee_draft_creation_test.dart",
-    "apps/mobile/test/reviewed_helpdesk_category_creation_test.dart",
-    "apps/mobile/test/reviewed_school_notice_creation_test.dart",
-    "apps/mobile/test/staff_grade_scales_test.dart",
-    "apps/mobile/test/staff_school_notice_draft_test.dart"
+    "apps/mobile/lib/features/workspace/data/reviewed_library_copy_creation.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_library_title_withdrawal.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_operational_template_configuration.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_staff_survey_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/test/reviewed_library_copy_creation_test.dart",
+    "apps/mobile/test/reviewed_library_title_withdrawal_test.dart",
+    "apps/mobile/test/reviewed_operational_template_configuration_test.dart",
+    "apps/mobile/test/reviewed_staff_survey_creation_test.dart"
   ]
 }
