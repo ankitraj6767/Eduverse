@@ -45,6 +45,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         school: school,
         assigned: assigned,
         runtime: runtime,
+        onRawScopeLost: () => _clearAssignedLearningScopeAfterRawLock(school,assigned,runtime),
       );
     }
     if (_showAssignedPrivateHomework && school.canReviewAssignedPrivateHomework) {

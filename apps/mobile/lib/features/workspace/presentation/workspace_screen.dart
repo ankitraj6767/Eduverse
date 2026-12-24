@@ -50,6 +50,7 @@ part 'staff_assigned_learning_view.dart';
 part 'reviewed_assigned_course_draft_edit_view.dart';
 part 'reviewed_assigned_course_publication_view.dart';
 part 'reviewed_assigned_course_append_view.dart';
+part 'reviewed_assigned_lesson_correction_view.dart';
 part 'attendance_correction_review_view.dart';
 part 'staff_class_announcements_view.dart';
 part 'staff_school_notice_draft_view.dart';
@@ -379,6 +380,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showStaffHomeworkDraftRelease = false;
   bool _showAssignedPrivateHomework = false;
   bool _showStaffAssignedLearning = false;
+  bool _freshSchoolsAfterLessonCorrection = false;
   bool _showClassActivity = false;
   final _staffAssignedLearning = GlobalKey<_StaffAssignedLearningViewState>();
   bool _showCorrectionReview = false;
@@ -603,6 +605,38 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   void _openStaffAssignedLearning() =>
       setState(() => _showStaffAssignedLearning = true);
+
+  void _clearAssignedLearningScopeAfterRawLock(
+      SchoolMembership school, AssignedClass assigned, WorkspaceRuntime runtime) {
+    if (!mounted || !identical(_school, school) || !identical(_assigned, assigned) ||
+        !identical(widget.runtime, runtime) || !_showStaffAssignedLearning ||
+        _area != _WorkspaceArea.assigned) {
+      return;
+    }
+    setState(() {
+      _request?.cancel();
+      _request = null;
+      _memberships = Future.value(<SchoolMembership>[]);
+      _school = null;
+      _assigned = null;
+      _area = null;
+      _classTool = null;
+      _showStaffAssignedLearning = false;
+      _freshSchoolsAfterLessonCorrection = true;
+    });
+  }
+
+  void _loadSchoolsAfterLessonCorrection() {
+    final session = widget.runtime.session;
+    if (!_freshSchoolsAfterLessonCorrection || session.phase != SessionPhase.signedIn ||
+        session.protectedReadsSuspended) {
+      return;
+    }
+    setState(() {
+      _freshSchoolsAfterLessonCorrection = false;
+      _load();
+    });
+  }
 
   void _openStaffHomeworkDraftRelease() =>
       setState(() => _showStaffHomeworkDraftRelease = true);
@@ -934,6 +968,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 key: _inviteForm,
                 runtime: widget.runtime,
                 onRedeemed: _invitationAccepted,
+              )
+            : _freshSchoolsAfterLessonCorrection
+            ? _Notice(
+                'Fresh school and class selection required',
+                'The private course review was cleared. Load current schools and select your class again.',
+                actions: session.protectedReadsSuspended
+                  ? const []
+                  : [('Load fresh schools and classes', _loadSchoolsAfterLessonCorrection)],
               )
             : school == null
             ? FutureBuilder(
