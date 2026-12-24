@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "676274458cbb2a17f16777a9d1e5d6b761b3f8ef",
+  "candidate": "bec2b185ce9668b85a1c0e58371e0cadd605808f",
+  "tree": "606b20d50055ee45107aaf8dcc2be85547bc4d6d",
+  "paths": [
+    "apps/web/playwright.quiz-browser-live.config.ts",
+    "apps/web/qa-quiz-browser-live/quiz.spec.ts",
+    "docs/SIGNED_QUIZ_BROWSER_SCOPE.md",
+    "infra/postgres/live-quiz-browser-owner.sql",
+    "infra/postgres/live-quiz-browser.sql",
+    "scripts/qa/run-signed-quiz-browser.sh"
+  ]
+}
