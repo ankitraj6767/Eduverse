@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "5885fbffa957bf30bd33383e41a75a74634fde8e",
-  "candidate": "0bf2f36b70416bc341393df3b2d48c65ac851520",
-  "tree": "e984f329deee92252bdcce91babd05fa54b20d54",
+  "base": "d27e4c16b9a9ba4e1a6d646c572b6b59f3137080",
+  "candidate": "853f2affc022e377a0331d7f8e1618a8c96a76f5",
+  "tree": "a4fb40ea29d86c94f21fbeb5a15b2251e5ddfef6",
   "paths": [
     "apps/mobile/lib/features/workspace/data/reviewed_campus_catalogue_creation.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
