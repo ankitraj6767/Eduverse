@@ -2,7 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable,TextField;
+import 'package:material_ui/material_ui.dart' show Scrollable,TextField,FilledButton;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,13 +37,16 @@ void main(){
   late DirectoryAdapter adapter;
   late List<Map<String,Object?>> memberships;
   late Object evidence,receipt;
-  late bool revokeAfter;
+  late bool revokeAfter,dropWrite,lateWriteRevoke,keepActive;
+  late Object writeReceipt;
+  const reversePath='$_base/6c7de460-14c2-4954-a12e-000000000082/reverse';
   final school=SchoolMembership.fromJson(_member);
   setUp(()async{
     session=WorkspaceSession(FakeAuth(),MemoryVault(),now:()=>now);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     directory=SchoolDirectory(dio,session);
     memberships=[_member];evidence=_healthy;receipt=ledger([_receipt]);revokeAfter=false;
+    dropWrite=false;lateWriteRevoke=false;keepActive=false;writeReceipt=_reversed;
     adapter=DirectoryAdapter((r){
       if(r.path=='/api/v1/me/schools')return (200,memberships);
       if(r.path==_lookup){expect(r.method,'POST');expect(r.data,{'reference':_ref});return (200,_locator);}
@@ -53,6 +56,12 @@ void main(){
         expect(r.queryParameters,{'limit':1,'after':'6c7de460-14c2-4954-a12e-000000000081'});
         if(revokeAfter)memberships=[{..._member,'permissions':['fees.read']}];
         return (200,receipt);
+      }
+      if(r.path==reversePath){
+        expect(r.method,'PUT');expect(r.data,{'reason':'Internal duplicate'});expect(r.queryParameters,isEmpty);
+        if(!keepActive)receipt=ledger([_reversed]);
+        if(lateWriteRevoke)memberships=[{..._member,'permissions':['fees.read']}];
+        return dropWrite?(503,null):(200,writeReceipt);
       }
       if(r.method=='GET')return (404,null);
       fail('Unexpected request: ${r.method} ${r.path}');
@@ -154,6 +163,81 @@ void main(){
     expect(r.reason,isNull);expect(r.method,isNull);expect(r.formattedAmount,isNull);
     await expectLater(review(selected),throwsA(isA<DirectoryFailure>()));noReversal();
   });
+  int puts()=>adapter.requests.where((q)=>q.method=='PUT').length;
+  Future<StaffReceiptReversalOutcome> confirm(IssuedInvoiceReferenceMatch selected,StaffReceiptReversalReview r)=>
+    directory.confirmStaffReceiptReversal(school,selected,r,cancel:CancelToken());
+  Future<StaffReceiptReversalOutcome> observe(IssuedInvoiceReferenceMatch selected)=>
+    directory.checkKnownStaffReceiptReversal(school,selected,_reference,cancel:CancelToken());
+
+  test('exact reviewed active receipt sends one internal reversal and independent same-row readback',()async{
+    final selected=await match(),r=await review(selected);
+    expect(puts(),0);
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.recorded);
+    expect(puts(),1);expect(r.attempted,isTrue);
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.notSent);
+    expect(await observe(selected),StaffReceiptReversalOutcome.observed);
+    expect(puts(),1);
+  });
+  test('unknown response and active observation retain original session fence, no resend',()async{
+    final selected=await match(),r=await review(selected);
+    dropWrite=true;keepActive=true;
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.uncertain);
+    expect(puts(),1);
+    expect(await observe(selected),StaffReceiptReversalOutcome.uncertain);
+    final reopened=await match();
+    await expectLater(review(reopened),throwsA(isA<DirectoryFailure>()));
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.notSent);
+    receipt=ledger([_reversed]);
+    expect(await observe(reopened),StaffReceiptReversalOutcome.observed);
+    expect(puts(),1);
+  });
+  test('changed exact row or dual grant before dispatch never sends',()async{
+    final selected=await match(),r=await review(selected);
+    receipt=ledger([{..._receipt,'amountMinor':501}]);
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.notSent);
+    receipt=ledger([_receipt]);
+    memberships=[{..._member,'permissions':['fees.read']}];
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.notSent);
+    expect(puts(),0);
+  });
+  test('valid contradictory returned reversal identity latches and cannot become observed',()async{
+    final selected=await match(),r=await review(selected);
+    writeReceipt={..._reversed,'amountMinor':501};
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.uncertain);
+    final before=adapter.requests.length;
+    expect(await observe(selected),StaffReceiptReversalOutcome.uncertain);
+    expect(adapter.requests.length,before);expect(puts(),1);
+  });
+  test('late grant loss after dispatch remains uncertain and fresh read-only authority needed',()async{
+    final selected=await match(),r=await review(selected);
+    lateWriteRevoke=true;
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.uncertain);
+    expect(puts(),1);
+    expect(await observe(selected),StaffReceiptReversalOutcome.uncertain);
+    memberships=[_member];
+    expect(await observe(selected),StaffReceiptReversalOutcome.observed);
+    expect(puts(),1);
+  });
+  test('same generation bearer rotation clears private review but keeps hashed unresolved no-resend fence',()async{
+    final selected=await match(),r=await review(selected);
+    dropWrite=true;keepActive=true;
+    expect(await confirm(selected,r),StaffReceiptReversalOutcome.uncertain);
+    final lease=await session.access(),generation=session.generation;
+    expect((await session.access(rejected:lease)).token,'access-refresh');
+    expect(session.generation,generation);expect(r.reason,isNull);expect(r.method,isNull);
+    final reopened=await match();
+    await expectLater(review(reopened),throwsA(isA<DirectoryFailure>()));
+    receipt=ledger([_reversed]);
+    expect(await observe(reopened),StaffReceiptReversalOutcome.observed);
+    expect(puts(),1);
+  });
+  test('two concurrently reviewed handles cannot claim a second reversal transport',()async{
+    final selected=await match(),a=await review(selected),b=await review(selected);
+    final results=await Future.wait([confirm(selected,a),confirm(selected,b)]);
+    expect(results.where((x)=>x==StaffReceiptReversalOutcome.recorded),hasLength(1));
+    expect(puts(),1);
+  });
+
   Future<void> tap(WidgetTester t,String label)async{
     final target=find.text(label).hitTestable();
     if(target.evaluate().isEmpty)await t.scrollUntilVisible(target,110,maxScrolls:35,scrollable:find.byType(Scrollable).first);
@@ -183,7 +267,7 @@ void main(){
         if(retained){
           await tap(t,'Check exact active receipt for review');
           expect(find.text('Reviewed reason: Internal duplicate'),findsOneWidget);
-          expect(find.textContaining('Review only. No reversal request was sent.'),findsOneWidget);
+          expect(find.textContaining('Review prepared. No reversal request has been sent.'),findsOneWidget);
         }else{
           expect(refController.text,_reference);expect(reasonController.text,'Internal duplicate');
         }
@@ -204,10 +288,56 @@ void main(){
         expect(find.textContaining('Recorded amount:'),findsNothing);
         expect(find.widgetWithText(TextField,'Known receipt reference for review'),findsNothing);
         expect(find.widgetWithText(TextField,'Reason for reviewing the internal correction'),findsNothing);
-        expect(find.text('Reverse receipt'),findsNothing);noReversal();
+        expect(find.text('Submit exact internal reversal request'),findsNothing);noReversal();
         expect(t.takeException(),isNull);
       });
     }
   }
+  Future<void> openReversalReview(WidgetTester t)async{
+    await t.pumpWidget(ProviderScope(overrides:[workspaceProvider.overrideWithValue(WorkspaceRuntime(session,directory))],
+        child:const EduverseApp(initialLocation:'/workspace')));
+    await t.pumpAndSettle();
+    await tap(t,'Oak Grove');await tap(t,'Check an issued invoice reference');
+    await t.enterText(find.byType(TextField).first,_ref);await tap(t,'Check exact reference');
+    await tap(t,'Review an internal receipt reversal');
+    await enter(t,'Known receipt reference for review',_reference);
+    await enter(t,'Reason for reviewing the internal correction','Internal duplicate');
+    await tap(t,'Check exact active receipt for review');
+  }
+  testWidgets('separate checkbox gates one internal reversal request and exact fresh receipt observation',(t)async{
+    await openReversalReview(t);
+    final button=find.widgetWithText(FilledButton,'Submit exact internal reversal request');
+    expect(button,findsOneWidget);
+    expect(t.widget<FilledButton>(button).onPressed,isNull);
+    expect(puts(),0);
+    await tap(t,'I confirm the exact internal receipt reversal request.');
+    expect(t.widget<FilledButton>(button).onPressed,isNotNull);
+    await tap(t,'Submit exact internal reversal request');
+    expect(puts(),1);
+    expect(adapter.requests.where((r)=>r.path==_base),hasLength(3));
+    expect(find.textContaining('An exact recorded internal reversal was observed.'),findsOneWidget);
+    expect(find.text('Reviewed reason: Internal duplicate'),findsNothing);
+    expect(button,findsNothing);
+    expect(t.takeException(),isNull);
+  });
+  testWidgets('uncertain request closes and reopens with exact evidence check only, never resend',(t)async{
+    await openReversalReview(t);
+    dropWrite=true;keepActive=true;
+    await tap(t,'I confirm the exact internal receipt reversal request.');
+    await tap(t,'Submit exact internal reversal request');
+    expect(puts(),1);
+    expect(find.textContaining('Do not submit it again.'),findsOneWidget);
+    await tap(t,'Close reversal review');
+    await tap(t,'Review an internal receipt reversal');
+    await tap(t,'Check unresolved internal reversal evidence');
+    await enter(t,'Original receipt reference for evidence check',_reference);
+    expect(find.text('Submit exact internal reversal request'),findsNothing);
+    receipt=ledger([_reversed]);
+    await tap(t,'Check exact reversal evidence only');
+    expect(find.textContaining('An exact recorded internal reversal was observed.'),findsOneWidget);
+    expect(puts(),1);
+    expect(find.text('Submit exact internal reversal request'),findsNothing);
+    expect(t.takeException(),isNull);
+  });
 
 }

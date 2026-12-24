@@ -498,7 +498,8 @@ class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversa
   AccessLease? _lease;
   void Function()? _unregister;
   StaffReceiptReversalReview? _review;
-  bool _opened=false,_invalid=false,_failed=false;
+  bool _opened=false,_invalid=false,_failed=false,_confirmed=false,_checking=false;
+  StaffReceiptReversalOutcome? _outcome;
   bool get _scopeCurrent=>mounted&&widget.isCurrent()&&widget.school.canReviewStaffReceiptReversal;
   bool get _leaseCurrent {
     final lease=_lease;
@@ -508,6 +509,7 @@ class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversa
     _pending?.cancel();_pending=null;
     _review?.forget();_review=null;
     _reference.clear();_reason.clear();_invalid=false;_failed=false;
+    _confirmed=false;_checking=false;_outcome=null;
   }
   void _close(){
     _opening?.cancel();_opening=null;
@@ -577,6 +579,34 @@ class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversa
       !identical(_pending,request)||request.isCancelled){result?.forget();return;}
     setState((){_pending=null;_review=result;_failed=result==null;});
   }
+  bool _canConfirm(StaffReceiptReversalReview review)=>_leaseCurrent&&_pending==null&&
+    widget.runtime.directory.canConfirmStaffReceiptReversal(widget.school,widget.match,review);
+  Future<void> _send()async{
+    final lease=_lease,school=widget.school,runtime=widget.runtime,match=widget.match,review=_review;
+    if(lease==null||review==null||!_confirmed||!_canConfirm(review))return;
+    final request=CancelToken();
+    setState((){_pending=request;_confirmed=false;});
+    final result=await runtime.directory.confirmStaffReceiptReversal(school,match,review,cancel:request);
+    if(!_leaseCurrent||!identical(_lease,lease)||!identical(widget.school,school)||
+      !identical(widget.runtime,runtime)||!identical(widget.match,match)||
+      !identical(_pending,request)||request.isCancelled){review.forget();return;}
+    setState((){_clearFields();_outcome=result;});
+  }
+  void _openCheck()=>setState((){_clearFields();_checking=true;});
+  Future<void> _check()async{
+    final lease=_lease,school=widget.school,runtime=widget.runtime,match=widget.match;
+    if(!_leaseCurrent||lease==null||!_checking||_pending!=null)return;
+    final reference=_reference.text;
+    if(!isFamilyReceiptReference(reference)){setState(()=>_invalid=true);return;}
+    FocusScope.of(context).unfocus();
+    final request=CancelToken();
+    setState((){_clearFields();_checking=true;_pending=request;});
+    final result=await runtime.directory.checkKnownStaffReceiptReversal(school,match,reference,cancel:request);
+    if(!_leaseCurrent||!identical(_lease,lease)||!identical(widget.school,school)||
+      !identical(widget.runtime,runtime)||!identical(widget.match,match)||
+      !identical(_pending,request)||request.isCancelled){return;}
+    setState((){_clearFields();_outcome=result;});
+  }
   @override
   Widget build(BuildContext context){
     if(!_scopeCurrent)return const SizedBox.shrink();
@@ -587,8 +617,8 @@ class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversa
     if(!_leaseCurrent)return const SizedBox.shrink();
     final review=_review,busy=_pending!=null;
     return Column(crossAxisAlignment:CrossAxisAlignment.start,spacing:8,children:[
-      const Text('Review one known active internal receipt. This review cannot reverse a receipt, refund or move money.'),
-      if(review?.method==null)...[
+      const Text('Review one known active internal receipt before a separate internal reversal confirmation. This cannot refund or move money.'),
+      if(review?.method==null&&!_checking&&_outcome==null)...[
         TextField(controller:_reference,enabled:!busy,obscureText:true,
           decoration:const InputDecoration(labelText:'Known receipt reference for review'),
           autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,
@@ -600,15 +630,36 @@ class _StaffReceiptReversalReviewSectionState extends State<_StaffReceiptReversa
         OutlinedButton(onPressed:busy?null:_prepare,child:const Text('Check exact active receipt for review')),
       ],
       if(busy)const LinearProgressIndicator(semanticsLabel:'Checking active receipt review'),
-      if(_invalid)const Text('Enter the full receipt reference and a valid internal reason.'),
+      if(_invalid)Text(_checking?'Enter the full original receipt reference.':'Enter the full receipt reference and a valid internal reason.'),
       if(_failed)const Text('The exact active receipt review could not be verified. No reversal request was sent.'),
       if(review!=null&&review.method!=null)...[
         Text('Recorded method: ${review.method}'),
         Text('Received date: ${review.receivedOn}'),
         Text('Recorded amount: ${review.formattedAmount}'),
         Text('Reviewed reason: ${review.reason}'),
-        const Text('Review only. No reversal request was sent. This does not establish any refund, bank settlement or accounting action.'),
+        if(!busy)const Text('Review prepared. No reversal request has been sent. This does not establish any refund, bank settlement or accounting action.'),
+        CheckboxListTile(value:_confirmed,onChanged:busy||!_canConfirm(review)?null:(checked)=>setState(()=>_confirmed=checked==true),
+          title:const Text('I confirm the exact internal receipt reversal request.')),
+        FilledButton(onPressed:_confirmed&&_canConfirm(review)?_send:null,
+          child:const Text('Submit exact internal reversal request')),
       ],
+      if(_checking)...[
+        const Text('Re-enter the original known receipt reference. This check reads only the exact recorded state and never resends the reversal.'),
+        TextField(controller:_reference,enabled:!busy,obscureText:true,
+          decoration:const InputDecoration(labelText:'Original receipt reference for evidence check'),
+          autocorrect:false,enableSuggestions:false,enableIMEPersonalizedLearning:false,
+          enableInteractiveSelection:false,autofillHints:null),
+        OutlinedButton(onPressed:busy?null:_check,child:const Text('Check exact reversal evidence only')),
+      ],
+      if(_outcome case final result?)
+        Semantics(liveRegion:true,child:Text(switch(result){
+          StaffReceiptReversalOutcome.notSent=>'No reversal request was sent by this confirmation. Start a fresh review if needed.',
+          StaffReceiptReversalOutcome.uncertain=>'The exact recorded reversal could not be verified. Do not submit it again. Check the original receipt evidence only.',
+          StaffReceiptReversalOutcome.recorded||StaffReceiptReversalOutcome.observed=>
+            'An exact recorded internal reversal was observed. This does not prove which attempt or actor recorded it, the saved reason, or any refund, funds movement or bank settlement.',
+        })),
+      if(!busy&&review==null&&!_checking)
+        OutlinedButton(onPressed:_openCheck,child:const Text('Check unresolved internal reversal evidence')),
       if(!busy)TextButton(onPressed:()=>setState(_close),child:const Text('Close reversal review')),
     ]);
   }
