@@ -65,12 +65,20 @@ _TimetableCopySnapshot _parseTimetableCopyReview(String raw,ManagedTimetableTerm
 }
 
 final class ReviewedTimetableTermCopy {
-  ReviewedTimetableTermCopy._(this._directory,this._school,this._source,this._target,this._lease,this._basis);
+  ReviewedTimetableTermCopy._(this._directory,this._school,this._source,this._target,this._lease,this._fence,this._key,this._epoch,this._basis);
   final SchoolDirectory _directory;
   final SchoolMembership _school;
   final ManagedTimetableTerm _source,_target;
   final AccessLease _lease;
+  final _LessonDraftFences _fence;
+  final int _key,_epoch;
   _TimetableCopySnapshot? _basis;
+  bool _attempted=false,_busy=false,_contradiction=false,_completed=false;
+  bool? _observedOther,_receiptOther;
+  bool get mayConfirm=>_basis!=null&&!_basis!.alreadyRecorded&&!_basis!.targetContainsOtherPeriods&&
+    !_attempted&&!_busy&&!_completed&&!_contradiction&&_fence.mayReview(_key)&&_fence.epoch(_key)==_epoch;
+  bool get mayCheck=>_basis!=null&&_attempted&&!_busy&&!_contradiction&&!_completed;
+  bool? get observedOtherPeriods=>_observedOther;
   void Function()? _unregister;
   String? get sourceLabel=>_basis?.source.label;
   String? get targetLabel=>_basis?.target.label;
@@ -80,7 +88,7 @@ final class ReviewedTimetableTermCopy {
   List<ManagedTimetablePeriod> get sourcePeriods=>List.unmodifiable(_basis?.periods.map((p)=>(
     subjectCode:p.subjectCode,subjectLabel:p.subjectLabel,weekday:p.weekday,startsAt:p.startsAt,endsAt:p.endsAt,room:p.room,
   ))??const <ManagedTimetablePeriod>[]);
-  void forget(){_unregister?.call();_unregister=null;_basis=null;}
+  void forget(){_unregister?.call();_unregister=null;_basis=null;_observedOther=null;_receiptOther=null;}
 }
 
 extension ReviewedTimetableTermCopyDirectory on SchoolDirectory {
@@ -137,8 +145,10 @@ extension ReviewedTimetableTermCopyDirectory on SchoolDirectory {
     try{lease=await _session.access();}on NoWorkspaceSession{throw _signedOut;}
     final reviewed=await _withStaffFollowupTransport(cancel,(request)async{
       final reader=_TimetableCopyReader(this,school,source,target,lease,request);
+      final fence=_timetableCopyFence(),key=fence.key(reader.path),epoch=fence.epoch(key);
       final snapshot=await reader.read();
-      return ReviewedTimetableTermCopy._(this,school,source,target,lease,snapshot);
+      if(!identical(fence,_timetableCopyFence())||fence.epoch(key)!=epoch)throw _forbidden;
+      return ReviewedTimetableTermCopy._(this,school,source,target,lease,fence,key,epoch,snapshot);
     });
     try{
       reviewed._unregister=_session.registerAccessCleanup(lease,reviewed.forget);
@@ -215,4 +225,181 @@ final class _TimetableCopyReader{
     await prove();current();
     return snapshot;
   }
+}
+
+enum TimetableCopyOutcome {notSent,uncertain,recorded,observed}
+final _timetableCopyFences=Expando<_LessonDraftFences>();
+
+bool _sameTimetableCopyBasis(_TimetableCopySnapshot a,_TimetableCopySnapshot b)=>
+  a.source==b.source&&a.target==b.target&&a.fingerprint==b.fingerprint&&
+  a.periods.length==b.periods.length&&List.generate(a.periods.length,(i)=>a.periods[i]==b.periods[i]).every((match)=>match);
+
+// Exact native/web deterministic target UUIDv8; this is a receipt
+// comparison only. Never send an invented ID to the native writer.
+String _copyRecordedPeriodId(String fingerprint,String sourceId){
+  final bytes=sha256.convert(ascii.encode('eduverse-timetable-term-copy-id-v1:$fingerprint:$sourceId')).bytes.take(16).toList();
+  bytes[6]=(bytes[6]&0x0f)|0x80;bytes[8]=(bytes[8]&0x3f)|0x80;
+  final hex=bytes.map((b)=>b.toRadixString(16).padLeft(2,'0')).join();
+  return '${hex.substring(0,8)}-${hex.substring(8,12)}-${hex.substring(12,16)}-${hex.substring(16,20)}-${hex.substring(20)}';
+}
+
+bool _checkTimetableCopyReceipt(String raw,int status,_TimetableCopySnapshot basis){
+  final wire=_StaffCategoryWire(raw);
+  final row=wire._object(4,(key)=>switch(key){
+    'sourceTermId'||'targetTermId'=>wire._string(),
+    'recordedPeriods'=>wire._comparisonArray(50,()=>_timetableCopyPeriodWire(wire)),
+    'targetContainsOtherPeriods'=>wire._boolean(),_=>throw _invalid,
+  });
+  wire._end();
+  final recorded=row['recordedPeriods'] as List<_TimetableCopyPeriod>,other=row['targetContainsOtherPeriods'] as bool;
+  if((status!=200&&status!=201)||_comparisonId(row['sourceTermId'])!=basis.source.id||
+      _comparisonId(row['targetTermId'])!=basis.target.id||recorded.length!=basis.periods.length||recorded.map((p)=>p.id).toSet().length!=recorded.length||
+      (status==201&&other)){
+    throw _invalid;
+  }
+  for(var i=0;i<recorded.length;i++){
+    final p=basis.periods[i];
+    final expected=(id:_copyRecordedPeriodId(basis.fingerprint,p.id),subjectId:p.subjectId,subjectCode:p.subjectCode,
+      subjectLabel:p.subjectLabel,weekday:p.weekday,startsAt:p.startsAt,endsAt:p.endsAt,room:p.room);
+    if(recorded[i]!=expected)throw _invalid;
+  }
+  return other;
+}
+
+extension ReviewedTimetableCopyMutation on SchoolDirectory {
+  _LessonDraftFences _timetableCopyFence(){
+    var fence=_timetableCopyFences[this];
+    if(fence==null||fence.generation!=_session.generation){
+      fence=_LessonDraftFences(_session.generation);_timetableCopyFences[this]=fence;
+    }
+    return fence;
+  }
+  bool _timetableCopyCurrent(ReviewedTimetableTermCopy review)=>
+    isCurrentTimetableTermCopy(review._school,review._source,review._target,review)&&
+    identical(review._fence,_timetableCopyFence());
+
+  Future<TimetableCopyOutcome> confirmTimetableTermCopy(SchoolMembership school,ManagedTimetableTerm source,
+      ManagedTimetableTerm target,ReviewedTimetableTermCopy review,{required bool confirmed,required CancelToken cancel})async{
+    final basis=review._basis;
+    if(!confirmed||basis==null||!review.mayConfirm||!_timetableCopyCurrent(review)||
+        !identical(school,review._school)||!identical(source,review._source)||!identical(target,review._target)){
+      return TimetableCopyOutcome.notSent;
+    }
+    review._busy=true;
+    try{
+      final outcome=await _withStaffFollowupTransport(cancel,(request)async{
+        final reader=_TimetableCopyReader(this,school,source,target,review._lease,request);
+        final before=await reader.read();
+        if(!_sameTimetableCopyBasis(basis,before)||review._key!=review._fence.key(reader.path)){
+          return TimetableCopyOutcome.notSent;
+        }
+        if(before.alreadyRecorded){
+          review._observedOther=before.targetContainsOtherPeriods;
+          return TimetableCopyOutcome.observed;
+        }
+        if(before.targetContainsOtherPeriods)return TimetableCopyOutcome.notSent;
+        await reader.prove();
+        int? receiptStatus;
+        bool? receiptOther;
+        try{
+          final response=await _postTimetableCopy(reader,basis,review,(){
+            reader.current();
+            if(!_timetableCopyCurrent(review)||!identical(review._basis,basis)||review._attempted||
+                !review._fence.reserve(review._key,review._epoch)){
+              throw _forbidden;
+            }
+            review._attempted=true;
+          });
+          receiptStatus=response.status;
+          try{
+            receiptOther=_checkTimetableCopyReceipt(response.raw,response.status,basis);
+            review._receiptOther=receiptOther;
+          }
+          catch(_){review._contradiction=true;throw _invalid;}
+        }catch(_){
+          if(!review._attempted)return TimetableCopyOutcome.notSent;
+          if(review._contradiction)return TimetableCopyOutcome.uncertain;
+        }
+        final observed=await _observeTimetableCopy(reader,review,basis,receiptOther:receiptOther);
+        if(!observed)return TimetableCopyOutcome.uncertain;
+        return receiptStatus==201?TimetableCopyOutcome.recorded:TimetableCopyOutcome.observed;
+      });
+      if((outcome==TimetableCopyOutcome.recorded||outcome==TimetableCopyOutcome.observed)&&
+          _timetableCopyCurrent(review)&&identical(review._basis,basis)&&!review._contradiction){
+        review._completed=true;
+        if(outcome==TimetableCopyOutcome.recorded){review._fence.recorded(review._key,review._epoch);}
+        return outcome;
+      }
+      if(outcome==TimetableCopyOutcome.recorded||outcome==TimetableCopyOutcome.observed){
+        return TimetableCopyOutcome.uncertain;
+      }
+      return review._attempted?TimetableCopyOutcome.uncertain:outcome;
+    }catch(_){return review._attempted?TimetableCopyOutcome.uncertain:TimetableCopyOutcome.notSent;}
+    finally{review._busy=false;}
+  }
+  Future<TimetableCopyOutcome> checkTimetableTermCopy(SchoolMembership school,ManagedTimetableTerm source,
+      ManagedTimetableTerm target,ReviewedTimetableTermCopy review,{required CancelToken cancel})async{
+    final basis=review._basis;
+    if(basis==null||!review.mayCheck||!_timetableCopyCurrent(review)||
+        !identical(school,review._school)||!identical(source,review._source)||!identical(target,review._target)){
+      return TimetableCopyOutcome.uncertain;
+    }
+    review._busy=true;
+    try{
+      final match=await _withStaffFollowupTransport(cancel,(request)=>
+        _observeTimetableCopy(_TimetableCopyReader(this,school,source,target,review._lease,request),review,basis));
+      if(match&&_timetableCopyCurrent(review)&&identical(review._basis,basis)&&!review._contradiction){
+        review._completed=true;return TimetableCopyOutcome.observed;
+      }
+      return TimetableCopyOutcome.uncertain;
+    }catch(_){return TimetableCopyOutcome.uncertain;}
+    finally{review._busy=false;}
+  }
+}
+
+Future<bool> _observeTimetableCopy(_TimetableCopyReader reader,ReviewedTimetableTermCopy review,
+    _TimetableCopySnapshot basis,{bool? receiptOther})async{
+  try{
+    final now=await reader.read();
+    if(!_sameTimetableCopyBasis(basis,now)||((receiptOther==true||review._receiptOther==true)&&!now.targetContainsOtherPeriods)){
+      review._contradiction=true;
+    }
+    if(review._contradiction||!now.alreadyRecorded||!identical(review._basis,basis))return false;
+    review._observedOther=now.targetContainsOtherPeriods;return true;
+  }on DirectoryFailure catch(error){
+    if(error.kind==DirectoryFailureKind.invalidResponse){review._contradiction=true;}
+    return false;
+  }
+}
+
+Future<({int status,String raw})> _postTimetableCopy(_TimetableCopyReader reader,_TimetableCopySnapshot basis,
+    ReviewedTimetableTermCopy review,void Function() beforeSend)async{
+  const bound=128*1024;
+  ResponseBody? remaining;
+  bool accepted=false;
+  try{
+    reader.current();beforeSend();
+    final reply=await reader.directory._dio.post<ResponseBody>(reader.path,
+      data:{'sourceTermId':basis.source.id,'periodIds':basis.periods.map((p)=>p.id).toList(),
+        'expectedFingerprint':basis.fingerprint},
+      cancelToken:reader.request,options:Options(responseType:ResponseType.stream,contentType:Headers.jsonContentType,
+        followRedirects:false,receiveDataWhenStatusError:false,validateStatus:(code)=>code==200||code==201,
+        headers:{'Authorization':'Bearer ${reader.lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+    accepted=true;remaining=reply.data;reader.current();
+    final envelope=_reportAuthorEnvelope(reply.headers,bound,false),stream=remaining;
+    if(stream==null)throw _invalid;
+    remaining=null;
+    final raw=await readBoundedUtf8Body(stream.stream,maxBytes:bound,ensureCurrent:reader.current,abort:reader.request.cancel);
+    if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+    reader.current();
+    return (status:reply.statusCode!,raw:raw);
+  }on DioException catch(error){
+    final status=error.response?.statusCode;
+    if(review._attempted&&status!=null&&status<500){review._contradiction=true;}
+    reader.current();
+    throw switch(status){401=>_signedOut,403||404||409=>_forbidden,_=>_unavailable};
+  }catch(_){
+    if(accepted)review._contradiction=true;
+    rethrow;
+  }finally{final body=remaining;if(body!=null){await body.stream.listen((_){}).cancel();}}
 }

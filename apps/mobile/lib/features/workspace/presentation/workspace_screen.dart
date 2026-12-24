@@ -145,6 +145,7 @@ part 'reviewed_staff_mark_approval_view.dart';
 part 'reviewed_staff_mark_release_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
+part 'reviewed_report_template_version_append_view.dart';
 part 'staff_report_review_view.dart';
 part 'reviewed_assigned_report_approval_view.dart';
 part 'reviewed_assigned_report_release_view.dart';
@@ -207,6 +208,7 @@ part 'placement_transition_context_view.dart';
 part 'student_graduation_view.dart';
 part 'private_graduation_release_view.dart';
 part 'placement_provenance_view.dart';
+part 'reviewed_manual_promotion_view.dart';
 part 'workspace_pager.dart';
 
 enum _WorkspaceArea {
@@ -416,6 +418,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   StaffRecognitionStudent? _recognitionStudent;
   final _recordedRecognition = GlobalKey<_StaffRecordedRecognitionViewState>();
   StudentPlacement? _placementProvenance;
+  ({SchoolMembership school,StudentPlacementLink student,StudentPlacement source,WorkspaceRuntime runtime,AccessLease lease})? _originalPromotion;
+  VoidCallback? _originalPromotionCleanup;
+  bool _freshSchoolsAfterPromotion=false;
   StudentPlacement? _placementTransitionContext;
   ({StudentPlacement placement, int actor, int epoch})? _placementRollover;
   final _knownRollover = GlobalKey<_AcademicRolloverViewState>();
@@ -555,6 +560,43 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     }
   }
 
+  void _clearOriginalPromotionScope(){
+    _originalPromotionCleanup?.call();_originalPromotionCleanup=null;_originalPromotion=null;
+    _request?.cancel();_request=null;
+    _memberships=Future.value(<SchoolMembership>[]);
+    _placementProvenance=null;_studentPlacement=null;_school=null;_area=null;
+    _freshSchoolsAfterPromotion=true;
+  }
+
+  void _openOriginalPromotion(SchoolMembership school,StudentPlacementLink student,StudentPlacement source,
+      WorkspaceRuntime runtime,AccessLease lease){
+    final session=runtime.session;
+    if(!mounted||_area!=_WorkspaceArea.students||!identical(_school,school)||
+        !identical(_studentPlacement,student)||!identical(_placementProvenance,source)||
+        !identical(widget.runtime,runtime)||_originalPromotion!=null||_manualPlacement!=null||
+        _staffDraftPairPlacement!=null||_placementRollover!=null||_placementTransitionContext!=null||
+        _showStudentGraduation||_recognitionStudent!=null||_studentNameCorrection!=null||
+        !runtime.directory.canReviewOriginalPromotion(school,source)||!session.isCurrentBearer(lease)){return;}
+    final route=(school:school,student:student,source:source,runtime:runtime,lease:lease);
+    try{
+      final unregister=session.registerAccessCleanup(lease,(){
+        if(mounted&&_originalPromotion==route){
+          setState(_clearOriginalPromotionScope);
+        }
+      });
+      setState((){_originalPromotion=route;_originalPromotionCleanup=unregister;});
+    }on NoWorkspaceSession{
+      if(mounted&&identical(_placementProvenance,source)){setState(_clearOriginalPromotionScope);}
+    }
+  }
+
+  void _loadSchoolsAfterPromotion(){
+    final session=widget.runtime.session;
+    if(!_freshSchoolsAfterPromotion||session.phase!=SessionPhase.signedIn||
+        session.protectedReadsSuspended){return;}
+    setState((){_freshSchoolsAfterPromotion=false;_load();});
+  }
+
   void _load() {
     _request?.cancel();
     final request = _request = CancelToken();
@@ -573,6 +615,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   void didUpdateWidget(covariant _SchoolPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.runtime, widget.runtime)) {
+      if(_originalPromotion!=null){_clearOriginalPromotionScope();}
       oldWidget.runtime.session.removeListener(_clearStudentNameOnSessionChange);
       _clearStudentNameCorrection();
       widget.runtime.session.addListener(_clearStudentNameOnSessionChange);
@@ -584,6 +627,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     widget.runtime.session.removeListener(_clearLibraryReturnsOnLock);
     widget.runtime.session.removeListener(_clearStudentNameOnSessionChange);
     _clearStudentNameCorrection();
+    _originalPromotionCleanup?.call();_originalPromotionCleanup=null;_originalPromotion=null;
     _libraryReturnFences.clear();
     _request?.cancel();
     super.dispose();
@@ -846,6 +890,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _placementRollover = null;
       } else if (_placementTransitionContext != null) {
         _placementTransitionContext = null;
+      } else if (_originalPromotion != null) {
+        _clearOriginalPromotionScope();
       } else if (_placementProvenance != null) {
         _placementProvenance = null;
       } else if (_showStudentGraduation) {
@@ -976,6 +1022,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 actions: session.protectedReadsSuspended
                   ? const []
                   : [('Load fresh schools and classes', _loadSchoolsAfterLessonCorrection)],
+              )
+            : _freshSchoolsAfterPromotion
+            ? _Notice(
+                'Fresh school and learner selection required',
+                'The private promotion review was cleared. Load current schools and select the source placement again.',
+                actions: session.protectedReadsSuspended
+                  ? const []
+                  : [('Load fresh schools and learners', _loadSchoolsAfterPromotion)],
               )
             : school == null
             ? FutureBuilder(
@@ -2449,6 +2503,25 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           runtime: widget.runtime,
         );
       }
+      final originalPromotion=_originalPromotion;
+      if(originalPromotion!=null){
+        if(!identical(originalPromotion.school,school)||!identical(originalPromotion.student,placement)||
+            !identical(originalPromotion.source,_placementProvenance)||!identical(originalPromotion.runtime,runtime)||
+            !session.isCurrentBearer(originalPromotion.lease)||
+            !runtime.directory.canReviewOriginalPromotion(school,originalPromotion.source)){
+          return _Notice('Private promotion review unavailable','Return for a fresh exact source selection.',
+            actions:[('Leave promotion review',(){
+              if(mounted&&_originalPromotion==originalPromotion){setState(_clearOriginalPromotionScope);}
+            })]);
+        }
+        return _ReviewedManualPromotionView(
+          key:ValueKey(('original-manual-promotion',originalPromotion)),
+          school:school,student:placement,source:originalPromotion.source,runtime:runtime,lease:originalPromotion.lease,
+          onBack:(){
+            if(mounted&&_originalPromotion==originalPromotion){setState(_clearOriginalPromotionScope);}
+          },
+        );
+      }
       final provenance = _placementProvenance;
       if (provenance != null && school.canReadPlacementProvenance) {
         return _PlacementProvenanceView(
@@ -2457,6 +2530,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
           student: placement,
           placement: provenance,
           runtime: widget.runtime,
+          openOriginalPromotion:runtime.directory.canReviewOriginalPromotion(school,provenance)
+            ?(lease)=>_openOriginalPromotion(school,placement,provenance,runtime,lease):null,
         );
       }
       if (_showStudentGraduation && school.canReadKnownStudentGraduation) {

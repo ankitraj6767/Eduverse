@@ -145,6 +145,12 @@ else:
                         trace("backup baseline assertion refused")
                         raise SystemExit(96)
                     if mode == "pristine-refusal" and args[8] == "--dbname=drill_current" and phase == "pristine":
+                        print("eduverse-recovery-probe=owner-catalog", file=sys.stderr)
+                        print("eduverse-recovery-probe=no-scope", file=sys.stderr)
+                        print("eduverse-recovery-probe=malformed", file=sys.stderr)
+                        print("eduverse-recovery-probe=malformed canary", file=sys.stderr)
+                        print("psql:/private/inert-canary/assert.sql:90: ERROR:  22P02", file=sys.stderr)
+                        print("psql:/private/inert-canary/assert.sql:90: ERROR:  XX000 extra canary", file=sys.stderr)
                         print("inert pristine assertion canary", file=sys.stderr)
                         raise SystemExit(94)
                     if mode == "repaired-refusal" and args[8] == "--dbname=drill_current" and phase == "repaired":
@@ -317,7 +323,10 @@ class SnapshotBoundary(unittest.TestCase):
             with self.subTest(mode=mode):
                 result, events = self.run_fixture(mode, "--apply-reviewed-synthetic", reviewed)
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stderr.strip(), "Recovery drill: unexpected listener or cluster paths")
+                self.assertEqual(result.stderr.strip().splitlines(), [
+                    "Recovery drill: unexpected listener or cluster paths",
+                    "Synthetic recovery diagnostic: stage=isolation status=1.",
+                ])
                 self.assertEqual([row[1] for row in events if row[0] == "isolation probe mocked"], [
                     "select current_setting('listen_addresses')",
                     "select current_setting('data_directory')",
@@ -340,7 +349,10 @@ class SnapshotBoundary(unittest.TestCase):
                 with self.subTest(mode=mode, arguments=arguments):
                     result, events = self.run_fixture(mode, *arguments)
                     self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stderr.strip(), "Recovery drill: " + diagnostic)
+                    self.assertEqual(result.stderr.strip().splitlines(), [
+                        "Recovery drill: " + diagnostic,
+                        "Synthetic recovery diagnostic: stage=isolation status=1.",
+                    ])
                     self.assertNotIn("canary", result.stdout + result.stderr)
                     self.assertEqual([row[1] for row in events if row[0] == "isolation probe mocked"], [
                         "select current_setting('listen_addresses')",
@@ -392,6 +404,10 @@ class SnapshotBoundary(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result, events = self.run_fixture("backup-baseline-refusal", *arguments)
                 self.assertEqual(result.returncode, 96, result.stderr)
+                self.assertEqual(result.stderr.strip().splitlines(), [
+                    "Synthetic recovery assertion diagnostic: stage=backup-assert probe=unknown sqlstate=unknown status=96.",
+                    "Synthetic recovery diagnostic: stage=backup-assert status=96.",
+                ])
                 self.assertIn("Synthetic archive SHA-256 matched before and after both restores:", result.stdout)
                 self.assertEqual([row for row in events if row[0] in
                                   {"archive restore mocked", "restored state assertion mocked",
@@ -417,7 +433,11 @@ class SnapshotBoundary(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result, events = self.run_fixture("pristine-refusal", *arguments)
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stderr.strip(), "Recovery drill: restored current-state copy failed baseline checks")
+                self.assertEqual(result.stderr.strip().splitlines(), [
+                    "Synthetic recovery assertion diagnostic: stage=current-pristine-assert probe=malformed sqlstate=22P02 status=94.",
+                    "Recovery drill: restored current-state copy failed baseline checks",
+                    "Synthetic recovery diagnostic: stage=current-pristine-assert status=1.",
+                ])
                 self.assertNotIn("canary", result.stdout + result.stderr)
                 self.assertIn(["archive restore mocked", "--dbname=drill_current"], events)
                 self.assertIn(["restored state assertion mocked", "--dbname=drill_current", "pristine"], events)
@@ -521,7 +541,10 @@ class SnapshotBoundary(unittest.TestCase):
                     self.assertIn("Verified synthetic preview:", result.stdout)
                     self.assertEqual("Reviewed repair verified:" in result.stdout, bool(arguments))
                     self.assertNotIn("Recovery rehearsal completed", result.stdout)
-                    self.assertEqual(result.stderr.strip(), "Recovery drill could not remove its private workspace.")
+                    self.assertEqual(result.stderr.strip().splitlines(), [
+                        "Recovery drill could not remove its private workspace.",
+                        "Synthetic recovery diagnostic: stage=cleanup status=1.",
+                    ])
                     stop_events = [row for row in events if row[0] in
                                    ("cluster operation mocked", "workspace removal mocked")]
                     self.assertEqual(stop_events, [["cluster operation mocked", "start"],

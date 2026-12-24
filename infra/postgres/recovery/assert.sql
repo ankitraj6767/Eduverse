@@ -5,8 +5,149 @@ select set_config('eduverse.drill.guardian', :'expected_guardian', true) as guar
        set_config('eduverse.drill.willow', :'expected_willow', true) as willow_setting,
        set_config('eduverse.drill.history', :'expected_history', true) as history_setting
 \gset
+\set VERBOSITY sqlstate
+\warn eduverse-recovery-probe=owner-catalog
+-- Each invocation uses a fresh private psql connection. Prove ownership,
+-- actual nonempty fixtures and fail-closed tenant context on the restored
+-- tables, not merely successful scoped reads.
+do $$
+declare
+  relation_name text;
+  cedar constant uuid:='ab100000-0000-4000-8000-000000000001';
+  willow constant uuid:='ab100000-0000-4000-8000-000000000002';
+  absent_school constant uuid:='00000000-0000-0000-0000-000000000000';
+begin
+  if current_user<>'drill_admin' or session_user<>'drill_admin'
+     or current_database() not in ('drill_source','drill_backup','drill_current')
+     or current_setting('listen_addresses')<>''
+     or nullif(current_setting('eduverse.school_id',true),'') is not null
+    then raise exception 'expected fresh private owner connection without tenant context'; end if;
+  if not exists(select 1 from pg_catalog.pg_roles where rolname='edu_app'
+      and rolcanlogin and not rolsuper and not rolbypassrls
+      and not rolcreaterole and not rolcreatedb)
+     or pg_catalog.pg_has_role('edu_app','drill_admin','MEMBER')
+    then raise exception 'restored runtime role can acquire owner authority'; end if;
+  foreach relation_name in array array[
+      'school_report_card','school_report_card_revision','school_report_card_review',
+      'admission_document','admission_document_blob','admission_document_verdict',
+      'guardian_relationship','class_attendance'] loop
+    if not exists(select 1 from pg_catalog.pg_class c
+        join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+        join pg_catalog.pg_roles r on r.oid=c.relowner
+        where n.nspname='public' and c.relname=relation_name and c.relkind='r'
+          and c.relrowsecurity and c.relforcerowsecurity and r.rolname='drill_admin'
+          and (relation_name='admission_document_verdict'
+            or pg_catalog.has_table_privilege('edu_app',c.oid,'SELECT')))
+      then raise exception 'restored tenant table owner/RLS/runtime ACL differs: %',relation_name; end if;
+  end loop;
+  if exists(select 1 from public.school where id=absent_school)
+     or not exists(select 1 from public.school_report_card where school_id=cedar
+         and id='ab760000-0000-4000-8000-000000000001')
+     or not exists(select 1 from public.school_report_card_revision where school_id=cedar
+         and card_id='ab760000-0000-4000-8000-000000000001' and version=2)
+     or not exists(select 1 from public.school_report_card_review where school_id=cedar
+         and card_id='ab760000-0000-4000-8000-000000000001' and released_version=2)
+     or not exists(select 1 from public.admission_document where school_id=cedar
+         and id='ab790000-0000-4000-8000-000000000001')
+     or not exists(select 1 from public.admission_document_blob where school_id=cedar
+         and document_id='ab790000-0000-4000-8000-000000000001')
+     or not exists(select 1 from public.admission_document_verdict where school_id=cedar
+         and document_id='ab790000-0000-4000-8000-000000000001' and event_id='qa-backup-clean')
+     or not exists(select 1 from public.guardian_relationship where school_id=cedar
+         and subject='qa-restore-guardian')
+     or (exists(select 1 from public.class_attendance where school_id=willow
+         and year_id='ab720000-0000-4000-8000-000000000003'
+         and class_id='ab730000-0000-4000-8000-000000000003'
+         and student_id='ab710000-0000-4000-8000-000000000003' and session_date='2025-05-30'))
+         is distinct from current_setting('eduverse.drill.willow')::boolean
+    then raise exception 'owner baseline or absent-school fixture differs'; end if;
+end $$;
+\warn eduverse-recovery-probe=owner-verdict-acl
+do $$
+declare
+  readable text[];
+begin
+  -- V117 deliberately replaced verdict table SELECT with the seven original
+  -- readable columns. Preserve that narrower ACL, not V20's earlier grant.
+  select array_agg(a.attname::text order by a.attname::text collate "C") into readable
+    from pg_catalog.pg_attribute a
+    where a.attrelid='public.admission_document_verdict'::regclass and a.attnum>0 and not a.attisdropped
+      and pg_catalog.has_column_privilege('edu_app',a.attrelid,a.attname::text,'SELECT');
+  if pg_catalog.has_table_privilege('edu_app','public.admission_document_verdict','SELECT')
+     or readable is distinct from array['created_at','document_id','event_id','object_version','school_id','sha256','verdict']
+     or pg_catalog.has_column_privilege('edu_app','public.admission_document_verdict','scanner_subject','SELECT')
+     or pg_catalog.has_column_privilege('edu_app','public.admission_document_verdict','scanner_subject','UPDATE')
+    then raise exception 'restored verdict column ACL differs from V117'; end if;
+end $$;
+\warn eduverse-recovery-probe=no-scope
 set local role edu_app;
+do $$
+declare
+  relation_name text;
+  tenant_context text;
+  visible boolean;
+  relations constant text[]:=array[
+      'school_report_card','school_report_card_revision','school_report_card_review',
+      'admission_document','admission_document_blob','admission_document_verdict',
+      'guardian_relationship','class_attendance'];
+begin
+  if current_user<>'edu_app' or nullif(current_setting('eduverse.school_id',true),'') is not null
+    then raise exception 'expected runtime connection without tenant context'; end if;
+  -- Observe unset scope before the first assignment, then explicit empty
+  -- and a valid UUID that the owner proved is not a school.
+  foreach relation_name in array relations loop
+    execute format('select exists(select school_id from public.%I)',relation_name) into visible;
+    if visible is distinct from false then raise exception 'unset tenant context disclosed %',relation_name; end if;
+  end loop;
+  foreach tenant_context in array array['','00000000-0000-0000-0000-000000000000'] loop
+    perform set_config('eduverse.school_id',tenant_context,true);
+    foreach relation_name in array relations loop
+      execute format('select exists(select school_id from public.%I)',relation_name) into visible;
+      if visible is distinct from false then raise exception 'empty or unknown tenant context disclosed %',relation_name; end if;
+    end loop;
+  end loop;
+end $$;
+\warn eduverse-recovery-probe=malformed
+do $$
+declare
+  relation_name text;
+  visible boolean;
+  relations constant text[]:=array[
+      'school_report_card','school_report_card_revision','school_report_card_review',
+      'admission_document','admission_document_blob','admission_document_verdict',
+      'guardian_relationship','class_attendance'];
+begin
+  perform set_config('eduverse.school_id','not-a-uuid',true);
+  foreach relation_name in array relations loop
+    -- The source/backup may have no attendance rows. Only demand a
+    -- malformed-context error when the owner proved a matching populated
+    -- fixture (all other listed tables are populated in every phase).
+    if relation_name='class_attendance' and not current_setting('eduverse.drill.willow')::boolean
+      then continue; end if;
+    begin
+      execute format('select exists(select school_id from public.%I)',relation_name) into visible;
+      raise exception 'malformed tenant context did not reject %',relation_name;
+    exception when invalid_text_representation then
+      -- Exact SQLSTATE 22P02 only: the tenant policy's UUID conversion.
+      null;
+    end;
+  end loop;
+end $$;
+\warn eduverse-recovery-probe=verdict-private
 set local eduverse.school_id='ab100000-0000-4000-8000-000000000001';
+do $$
+begin
+  -- Check the real restricted projection without reading a row or emitting
+  -- scanner values. A successful projection is a failure, not privacy proof.
+  begin
+    perform scanner_subject from public.admission_document_verdict where false;
+    raise exception 'restricted scanner projection was allowed';
+  exception when insufficient_privilege then
+    -- Exact SQLSTATE 42501 only.
+    null;
+  end;
+end $$;
+\warn eduverse-recovery-probe=cedar
 do $$
 declare
   cedar constant uuid:='ab100000-0000-4000-8000-000000000001';
@@ -76,6 +217,7 @@ begin
         and v.event_id='qa-current-quarantine' and v.verdict='UNSUPPORTED')
     then raise exception 'current quarantine was modified'; end if;
 end $$;
+\warn eduverse-recovery-probe=willow
 set local eduverse.school_id='ab100000-0000-4000-8000-000000000002';
 do $$
 declare

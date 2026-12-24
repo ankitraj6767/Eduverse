@@ -126,6 +126,7 @@ fi
 printf 'Synthetic SQL inventory SHA-256 %s.\n' "$inventory"
 work=$(mktemp -d /tmp/eduverse-recovery.XXXXXXXX)
 started=0
+stage=freeze
 clean() {
   code=$?
   trap - EXIT
@@ -133,15 +134,19 @@ clean() {
   if ((started)); then
     if ! timeout -k 3s 20s env -i PATH="$PATH" HOME="$work" LC_ALL=C "$pg_ctl" --pgdata="$work/pg" -m fast -w stop >/dev/null 2>&1; then
       echo 'Recovery drill could not stop its private server; kept its local workspace for cleanup.' >&2
+      printf 'Synthetic recovery diagnostic: stage=cleanup status=1.\n' >&2
       exit 1
     fi
   fi
   if ! rm -rf -- "$work" || [[ -e $work || -L $work ]]; then
     echo 'Recovery drill could not remove its private workspace.' >&2
+    printf 'Synthetic recovery diagnostic: stage=cleanup status=1.\n' >&2
     exit 1
   fi
   if ((code == 0 && started)); then
     echo 'Recovery rehearsal completed and private workspace removed.'
+  elif ((code != 0)); then
+    printf 'Synthetic recovery diagnostic: stage=%s status=%d.\n' "$stage" "$code" >&2
   fi
   exit "$code"
 }
@@ -169,6 +174,37 @@ cd -- "$work"
 safe=(env -i PATH="$PATH" HOME="$work" LC_ALL=C PGCONNECT_TIMEOUT=5 PGTZ=UTC)
 conn=(--host="$work/socket" --port=5432 --username=drill_admin --no-password)
 sql() { timeout -k 2s 45s "${safe[@]}" "$psql" "${conn[@]}" -X -q -v ON_ERROR_STOP=1 --dbname="$1" "${@:2}"; }
+# Keep raw psql diagnostics in the private drill workspace. Only fixed probe
+# names, a five-character SQLSTATE (when supplied by psql), and numeric status
+# may leave on failure. Successful assertion stdout must still be empty.
+assert_sql() {
+  local status probe=unknown sqlstate=unknown line
+  local output="$work/assert.out" errors="$work/assert.err"
+  if sql "$@" >"$output" 2>"$errors"; then
+    if [[ ! -s $output ]]; then return 0; fi
+    status=1
+  else
+    status=$?
+  fi
+  if [[ -f $errors && ! -L $errors && $(wc -c <"$errors") -le 16384 ]]; then
+    while IFS= read -r line; do
+      case "$line" in
+        eduverse-recovery-probe=owner-catalog) probe=owner-catalog ;;
+        eduverse-recovery-probe=owner-verdict-acl) probe=owner-verdict-acl ;;
+        eduverse-recovery-probe=verdict-private) probe=verdict-private ;;
+        eduverse-recovery-probe=no-scope) probe=no-scope ;;
+        eduverse-recovery-probe=malformed) probe=malformed ;;
+        eduverse-recovery-probe=cedar) probe=cedar ;;
+        eduverse-recovery-probe=willow) probe=willow ;;
+      esac
+      if [[ $line =~ ^psql:[^[:cntrl:]]+:[0-9]+:[[:space:]]+ERROR:[[:space:]]+([A-Z0-9]{5})$ ]]; then
+        sqlstate=${BASH_REMATCH[1]}
+      fi
+    done <"$errors"
+  fi
+  printf 'Synthetic recovery assertion diagnostic: stage=%s probe=%s sqlstate=%s status=%d.\n' "$stage" "$probe" "$sqlstate" "$status" >&2
+  return "$status"
+}
 db() {
   case "$1" in drill_source|drill_backup|drill_current) ;; *) die 'unexpected target';; esac
   timeout -k 2s 15s "${safe[@]}" "$createdb" "${conn[@]}" "$1"
@@ -196,9 +232,12 @@ restore_same_archive() {
 }
 
 elapsed=$SECONDS
+stage=init
 timeout -k 2s 30s "${safe[@]}" "$initdb" -D "$work/pg" --username=drill_admin --auth-local=trust --auth-host=reject   --no-locale --encoding=UTF8 --no-instructions >"$work/init.log" 2>&1 || die 'private cluster initialization failed'
 started=1
+stage=start
 timeout -k 2s 30s "${safe[@]}" "$pg_ctl" --pgdata="$work/pg" -l "$work/postgres.log" -w -t 20 start   -o "-c listen_addresses='' -c unix_socket_directories='$work/socket' -c unix_socket_permissions=0700 -c port=5432"   >"$work/start.log" 2>&1 || die 'private cluster did not start'
+stage=isolation
 listener=$(sql postgres -At -c "select current_setting('listen_addresses')") || die 'could not verify listener'
 data_dir=$(sql postgres -At -c "select current_setting('data_directory')") || die 'could not verify data directory'
 socket_dir=$(sql postgres -At -c "select current_setting('unix_socket_directories')") || die 'could not verify socket directory'
@@ -206,6 +245,7 @@ socket_dir=$(sql postgres -At -c "select current_setting('unix_socket_directorie
 socket_mode=$(sql postgres -At -c "select current_setting('unix_socket_permissions')" 2>/dev/null) ||
   die 'could not verify private socket permissions'
 [[ $socket_mode == 0700 ]] || die 'unexpected private socket permissions'
+stage=create-dbs
 sql postgres -c 'create role edu_app login nosuperuser nobypassrls'
 db drill_source
 db drill_backup
@@ -213,36 +253,47 @@ db drill_current
 
 # Migrate only the new source DB; the restored copies get their schema/ACLs
 # exclusively from this run's dump. Flyway history itself is not exercised.
+stage=migrate
 for migration in "${ordered[@]}"; do
   sql drill_source --single-transaction -f "$snapshot/${migration#"$repo/"}" >/dev/null || die "migration failed: ${migration##*/}"
 done
+stage=seed
 sql drill_source -v registrar_subject=qa-restore-registrar -f "$snapshot/infra/postgres/demo-school.sql"
 sql drill_source -v registrar_subject=qa-restore-registrar -v reviewer_subject=qa-restore-reviewer   -v publisher_subject=qa-restore-publisher -v guardian_subject=qa-restore-guardian   -v student_subject=qa-restore-student -f "$snapshot/infra/postgres/live-report-card.sql"
 sql drill_source -f "$fixtures/before.sql"
-sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+stage=source-assert
+assert_sql drill_source -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+stage=clock
 backup_clock=$(sql drill_source -At -c "select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" 2>/dev/null) ||
   die 'could not obtain synthetic pre-dump clock'
 [[ $backup_clock =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$ ]] ||
   die 'invalid synthetic pre-dump clock'
 printf 'Synthetic pre-dump clock: %s\n' "$backup_clock"
+stage=dump
 archive="$work/rehearsal.dump"
 timeout -k 3s 45s "${safe[@]}" "$pg_dump" "${conn[@]}" --format=custom --file="$archive" drill_source >/dev/null 2>&1 ||
   die 'synthetic backup creation failed'
 archive_sha=$(archive_fingerprint "$archive") || exit 1
 chmod 0400 -- "$archive"
-for target in drill_backup drill_current; do
-  restore_same_archive "$target"
-done
+stage=restore-backup
+restore_same_archive drill_backup
+stage=restore-current
+restore_same_archive drill_current
 printf 'Synthetic archive SHA-256 matched before and after both restores: %s.\n' "$archive_sha"
-sql drill_backup -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
+stage=backup-assert
+assert_sql drill_backup -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t -f "$fixtures/assert.sql"
 # Prove that the second restored copy is sound before the simulation can
 # overwrite controls (for example the guardian revocation timestamp).
-sql drill_current -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t \
-  -f "$fixtures/assert.sql" >/dev/null 2>&1 || die 'restored current-state copy failed baseline checks'
+stage=current-pristine-assert
+assert_sql drill_current -v expected_guardian=t -v expected_clean=t -v expected_willow=f -v expected_history=t \
+  -f "$fixtures/assert.sql" || die 'restored current-state copy failed baseline checks'
+stage=simulate
 sql drill_current -f "$fixtures/current.sql"
-sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=f -f "$fixtures/assert.sql"
+stage=current-simulated-assert
+assert_sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=f -f "$fixtures/assert.sql"
 # Export only the one reviewed missing revision, never identity/ACL/verdict
 # state, current publication pointers, binary objects or another tenant's rows.
+stage=preview
 sql drill_backup -f "$fixtures/preview.sql" >"$work/cedar-preview.csv"
 preview_size=$(wc -c < "$work/cedar-preview.csv")
 ((preview_size > 1 && preview_size <= 4096)) || die 'expected exactly one bounded complete reviewed preview row'
@@ -251,8 +302,10 @@ preview_last_byte=$(LC_ALL=C od -An -j "$((preview_size - 1))" -N1 -tx1 -- "$wor
   die 'expected exactly one bounded complete reviewed preview row'
 echo 'Verified synthetic preview: Cedar report-card history, revision 1 only.'
 if ((apply)); then
+  stage=apply
   sql drill_current -f "$fixtures/apply.sql"
-  sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=t -f "$fixtures/assert.sql"
+  stage=repaired-assert
+  assert_sql drill_current -v expected_guardian=f -v expected_clean=f -v expected_willow=t -v expected_history=t -f "$fixtures/assert.sql"
   echo 'Reviewed repair verified: Cedar history recovered; Willow activity and newer Cedar access denials retained.'
 else
   echo 'Preview only. After independently reviewing this frozen inventory, use --apply-reviewed-synthetic SHA256 for the isolated single-row repair.'
