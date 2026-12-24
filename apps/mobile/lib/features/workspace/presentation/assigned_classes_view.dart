@@ -54,6 +54,7 @@ extension _AssignedClassesRoutes on _SchoolPickerState {
         school: school,
         assigned: assigned,
         runtime: runtime,
+        onRawScopeLost: () => _clearAssignedHomeworkScopeAfterRawLock(school,assigned,runtime),
         onBack: () {
           if (identical(_school, school) && identical(_assigned, assigned) &&
               _showAssignedPrivateHomework) {

@@ -3,12 +3,12 @@ part of 'workspace_screen.dart';
 class _AssignedPrivateHomeworkView extends StatefulWidget {
   const _AssignedPrivateHomeworkView({
     super.key,required this.school,required this.runtime,
-    required this.assigned,required this.onBack,
+    required this.assigned,required this.onBack,required this.onRawScopeLost,
   });
   final SchoolMembership school;
   final WorkspaceRuntime runtime;
   final AssignedClass assigned;
-  final VoidCallback onBack;
+  final VoidCallback onBack,onRawScopeLost;
   @override
   State<_AssignedPrivateHomeworkView> createState()=>_AssignedPrivateHomeworkViewState();
 }
@@ -23,14 +23,14 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
   CancelToken? _request;
   PrivateHomeworkTaskPage? _page;
   PrivateHomeworkTaskReview? _detail;
-  bool _failed=false,_publication=false,_creation=false;
+  bool _failed=false,_publication=false,_creation=false,_unpublish=false;
   bool get _current=>mounted&&identical(widget.school,_school)&&
     identical(widget.runtime,_runtime)&&identical(widget.assigned,_assigned)&&
     _school.canReviewAssignedPrivateHomework&&_session.phase==SessionPhase.signedIn&&
     !_session.protectedReadsSuspended&&_session.generation==_generation&&
     _session.protectedReadEpoch==_epoch;
   void _clear() {
-    _request?.cancel();_request=null;_page=null;_detail=null;_failed=false;_publication=false;_creation=false;
+    _request?.cancel();_request=null;_page=null;_detail=null;_failed=false;_publication=false;_creation=false;_unpublish=false;
   }
   void _scopeChanged() {
     if(mounted&&!_current) setState(_clear);
@@ -81,6 +81,14 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
   Widget build(BuildContext context) {
     if(!_current) return const SizedBox.shrink();
     final page=_page,detail=_detail,busy=_request!=null;
+    if (_unpublish) {
+      return _ReviewedPublishedHomeworkUnpublishView(
+        key: ValueKey(('published-homework-unpublish', _school, _assigned, _runtime)),
+        school: _school,runtime: _runtime,assigned: _assigned,
+        onRawScopeLost: widget.onRawScopeLost,
+        onBack: () { if (_current) {setState(_clear);} },
+      );
+    }
     if (_creation) {
       return _ReviewedHomeworkCreationView(
         key: ValueKey(('private-homework-creation', _school, _assigned, _runtime)),
@@ -125,6 +133,12 @@ class _AssignedPrivateHomeworkViewState extends State<_AssignedPrivateHomeworkVi
             });
           }
         }, child: const Text('Review creation of a private homework draft')),
+      if (!busy)
+        OutlinedButton(onPressed: () {
+          if (_current && _request==null) {
+            setState(() {_clear();_unpublish=true;});
+          }
+        },child:const Text('Review unpublication of currently published homework')),
       if(!busy&&page==null&&detail==null)
         FilledButton(onPressed:()=>_load(),child:const Text('Load first homework page')),
       if(page!=null&&!busy)...[

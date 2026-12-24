@@ -233,6 +233,7 @@ part 'student_homework_feedback.dart';
 part 'staff_homework_draft_release.dart';
 part 'assigned_private_homework.dart';
 part 'assigned_private_homework_publication.dart';
+part 'reviewed_published_homework_unpublish.dart';
 part 'reviewed_homework_creation.dart';
 part 'student_placements.dart';
 part 'reviewed_manual_placement.dart';

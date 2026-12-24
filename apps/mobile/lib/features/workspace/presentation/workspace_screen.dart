@@ -198,6 +198,7 @@ part 'student_homework_feedback_view.dart';
 part 'staff_homework_draft_release_view.dart';
 part 'assigned_private_homework_view.dart';
 part 'assigned_private_homework_publication_view.dart';
+part 'reviewed_published_homework_unpublish_view.dart';
 part 'reviewed_homework_creation_view.dart';
 part 'student_homework_view.dart';
 part 'student_placements_view.dart';
@@ -383,6 +384,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   bool _showAssignedPrivateHomework = false;
   bool _showStaffAssignedLearning = false;
   bool _freshSchoolsAfterLessonCorrection = false;
+  bool _freshSchoolsAfterHomeworkUnpublish = false;
   bool _showClassActivity = false;
   final _staffAssignedLearning = GlobalKey<_StaffAssignedLearningViewState>();
   bool _showCorrectionReview = false;
@@ -670,14 +672,36 @@ class _SchoolPickerState extends State<_SchoolPicker> {
     });
   }
 
+  void _clearAssignedHomeworkScopeAfterRawLock(
+      SchoolMembership school, AssignedClass assigned, WorkspaceRuntime runtime) {
+    if (!mounted || !identical(_school, school) || !identical(_assigned, assigned) ||
+        !identical(widget.runtime, runtime) || !_showAssignedPrivateHomework ||
+        _area != _WorkspaceArea.assigned) {
+      return;
+    }
+    setState(() {
+      _request?.cancel();
+      _request = null;
+      _memberships = Future.value(<SchoolMembership>[]);
+      _school = null;
+      _assigned = null;
+      _area = null;
+      _classTool = null;
+      _showAssignedPrivateHomework = false;
+      _freshSchoolsAfterHomeworkUnpublish = true;
+    });
+  }
+
   void _loadSchoolsAfterLessonCorrection() {
     final session = widget.runtime.session;
-    if (!_freshSchoolsAfterLessonCorrection || session.phase != SessionPhase.signedIn ||
+    if ((!_freshSchoolsAfterLessonCorrection && !_freshSchoolsAfterHomeworkUnpublish) ||
+        session.phase != SessionPhase.signedIn ||
         session.protectedReadsSuspended) {
       return;
     }
     setState(() {
       _freshSchoolsAfterLessonCorrection = false;
+      _freshSchoolsAfterHomeworkUnpublish = false;
       _load();
     });
   }
@@ -1015,10 +1039,12 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                 runtime: widget.runtime,
                 onRedeemed: _invitationAccepted,
               )
-            : _freshSchoolsAfterLessonCorrection
+            : (_freshSchoolsAfterLessonCorrection || _freshSchoolsAfterHomeworkUnpublish)
             ? _Notice(
                 'Fresh school and class selection required',
-                'The private course review was cleared. Load current schools and select your class again.',
+                _freshSchoolsAfterHomeworkUnpublish
+                  ? 'The private homework review was cleared. Load current schools and select your class again.'
+                  : 'The private course review was cleared. Load current schools and select your class again.',
                 actions: session.protectedReadsSuspended
                   ? const []
                   : [('Load fresh schools and classes', _loadSchoolsAfterLessonCorrection)],
