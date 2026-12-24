@@ -18,6 +18,8 @@ class _StaffReportTemplatesView extends StatefulWidget {
 class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
   StaffReportTemplate? _selection;
   StaffReportTemplatesPage? _visibleCatalogue;
+  AccessLease? _creationEntryLease,_creationOwner;
+  VoidCallback? _creationCleanup;
   AccessLease? _versionAppendOwner;
   VoidCallback? _versionAppendCleanup;
   Object? _versionAppendOpening;
@@ -39,6 +41,46 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
       _session.generation == _account &&
       _session.protectedReadEpoch == _epoch;
 
+  void _releaseCreationOwner(){
+    _creationCleanup?.call();_creationCleanup=null;
+    _creationEntryLease=null;_creationOwner=null;
+  }
+  void _clearCreation(){
+    _releaseCreationOwner();
+    _selection=null;_visibleCatalogue=null;_returnPosition=null;_freshAfterAppend=true;
+    if(identical(widget.school,_school)&&identical(widget.runtime,_runtime)&&_session.generation==_account){
+      _epoch=_session.protectedReadEpoch;
+    }
+  }
+  Future<StaffReportTemplatesPage> _loadCatalogue(StaffReportTemplatesCursor? after,CancelToken cancel)async{
+    AccessLease? lease;
+    _creationEntryLease=null;
+    if(_runtime.directory.canReviewReportTemplateCreation(_school)){
+      try{lease=await _session.access();}catch(_){
+        // Ordinary template reading does not require a creation lease.
+      }
+    }
+    final page=await _runtime.directory.staffReportTemplates(_school,after:after,cancel:cancel);
+    if(_current&&!cancel.isCancelled&&_selection==null&&_creationOwner==null&&!_freshAfterAppend&&
+        lease!=null&&_session.isCurrentBearer(lease)){
+      _creationEntryLease=lease;
+    }
+    return page;
+  }
+  void _openCreation(StaffReportTemplatesPage page){
+    final lease=_creationEntryLease;
+    if(!_current||_selection!=null||!identical(_visibleCatalogue,page)||_creationOwner!=null||
+        _versionAppendOwner!=null||_versionAppendOpening!=null||
+        !_runtime.directory.canReviewReportTemplateCreation(_school)){return;}
+    if(lease==null||!_session.isCurrentBearer(lease)){setState(_clearCreation);return;}
+    try{
+      _creationOwner=lease;
+      _creationCleanup=_session.registerAccessCleanup(lease,(){
+        if(mounted&&identical(_creationOwner,lease)){setState(_clearCreation);}
+      });
+      setState((){_visibleCatalogue=null;_returnPosition=null;});
+    }on NoWorkspaceSession{setState(_clearCreation);}
+  }
   void _releaseVersionAppendOwner(){
     _versionAppendCleanup?.call();_versionAppendCleanup=null;
     _versionAppendOwner=null;_versionAppendOpening=null;
@@ -76,11 +118,14 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
   @override
   void didUpdateWidget(covariant _StaffReportTemplatesView oldWidget){
     super.didUpdateWidget(oldWidget);
+    if(!identical(widget.school,_school)||!identical(widget.runtime,_runtime)){
+      _releaseCreationOwner();
+    }
     if((!identical(widget.school,_school)||!identical(widget.runtime,_runtime))&&
         (_versionAppendOwner!=null||_versionAppendOpening!=null)){_clearVersionAppend();}
   }
   @override
-  void dispose(){_releaseVersionAppendOwner();_selection=null;_visibleCatalogue=null;_returnPosition=null;super.dispose();}
+  void dispose(){_releaseCreationOwner();_releaseVersionAppendOwner();_selection=null;_visibleCatalogue=null;_returnPosition=null;super.dispose();}
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +133,19 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _selection;
+    final creationOwner=_creationOwner;
+    if(creationOwner!=null){
+      if(!_session.isCurrentBearer(creationOwner)){
+        return ListView(padding:const EdgeInsets.all(16),children:[
+          const Text('The private template creation review is no longer current.'),
+          OutlinedButton(onPressed:()=>setState(_clearCreation),child:const Text('Return to report card templates')),
+        ]);
+      }
+      return _ReportTemplateCreationView(
+        key:ValueKey(('template-creation',school,runtime,creationOwner)),
+        school:school,runtime:runtime,lease:creationOwner,onBack:()=>setState(_clearCreation),
+      );
+    }
     final owner=_versionAppendOwner;
     if(owner!=null&&selected!=null){
       if(!_session.isCurrentBearer(owner)){
@@ -115,11 +173,7 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
         StaffReportTemplatesCursor
       >(
         initialPosition: _returnPosition,
-        load: (after, cancel) => runtime.directory.staffReportTemplates(
-          school,
-          after: after,
-          cancel: cancel,
-        ),
+        load: _loadCatalogue,
         signOut: runtime.session.signOut,
         errorTitle: 'Report card templates could not be loaded',
         content: (data, page, first, next) {
@@ -132,17 +186,20 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
             count: data.rows.length + 3,
             item: (_, index) {
               if (index == 0) {
-                return _Heading(
-                  'Report card templates',
-                  '${school.displayName} · Latest configured versions · Read only',
-                );
+                return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                  _Heading('Report card templates',
+                    '${school.displayName} · Latest configured versions · Read only'),
+                  if(runtime.directory.canReviewReportTemplateCreation(school)&&_creationEntryLease!=null&&
+                      _session.isCurrentBearer(_creationEntryLease!))
+                    OutlinedButton(onPressed:()=>_openCreation(data),child:const Text('Review a new report template')),
+                ]);
               }
               if (index == 1) {
                 return _WorkspacePageStart(
                   page: page,
                   first: () {
                     if (!currentPage()) return;
-                    _visibleCatalogue = null;
+                    _visibleCatalogue = null;_creationEntryLease=null;
                     first();
                   },
                   label: 'Refresh report card templates',
@@ -160,7 +217,7 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
                       ? null
                       : () {
                           if (!currentPage()) return;
-                          _visibleCatalogue = null;
+                          _visibleCatalogue = null;_creationEntryLease=null;
                           next(data.next!);
                         },
                 );
@@ -175,7 +232,7 @@ class _StaffReportTemplatesViewState extends State<_StaffReportTemplatesView> {
                     if (!currentPage()) return;
                     final cursor = data.sourcePageCursor;
                     setState(() {
-                      _visibleCatalogue = null;
+                      _visibleCatalogue = null;_creationEntryLease=null;
                       _returnPosition = cursor == null
                           ? null
                           : (after: cursor, page: page);

@@ -149,6 +149,7 @@ part 'reviewed_staff_mark_release_view.dart';
 part 'staff_grade_scales_view.dart';
 part 'staff_report_templates_view.dart';
 part 'reviewed_report_template_version_append_view.dart';
+part 'reviewed_report_template_creation_view.dart';
 part 'staff_report_review_view.dart';
 part 'reviewed_assigned_report_approval_view.dart';
 part 'reviewed_assigned_report_release_view.dart';
