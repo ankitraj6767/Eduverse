@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { academicView, signedSchool } from '../../../../lib/academic-view';
-import { ApiError } from '../../../../lib/api';
+import { ApiError, memberships } from '../../../../lib/api';
+import { currentStockReadAuthority, readWithStockAuthority } from '../../../../lib/stock-read-authority';
 import { key, sessionToken } from '../../../../lib/auth';
 import { schoolStockAlertCapability } from '../../../../lib/stock-alert-api';
 import { STOCK_ALERT_MANAGE, stockAlertPath } from '../../../../lib/stock-alert-contracts';
@@ -49,6 +50,16 @@ export default async function StockRegisterPage({ params, searchParams }: {
   const movement = view?.kind === 'movement-receipt' || view?.kind === 'history-movement' ? view : null;
   if ((view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'code-item' || view?.kind === 'ledger' || movement) && !permissions.canRead) notFound();
   if (view?.kind === 'write' && !permissions.canManage) notFound();
+  const normalRead = view?.kind === 'list' || view?.kind === 'item' || view?.kind === 'ledger' || movement !== null;
+  const requireCurrentRead = async () => {
+    const current = await currentStockReadAuthority(token, school.id, {
+      sessionToken, memberships: () => memberships(token, { requireCompleteResponse: true }),
+      capability: () => getStockCapability(token, school.id, true),
+    }).catch(() => null);
+    if (!current || (permissions.canManage && !current.canManage)) notFound();
+    return current;
+  };
+  const readCurrent = <T,>(read: () => Promise<T>) => readWithStockAuthority(requireCurrentRead, read);
   const sign = (choice: StockRegisterChoice) => sealStockRegister(key(), token, school.id, choice);
   const link = async (choice: StockRegisterChoice) => stockRegisterUrl(school.id, await sign(choice));
   const root = stockRegisterUrl(school.id);
@@ -57,10 +68,10 @@ export default async function StockRegisterPage({ params, searchParams }: {
     permissions.canManage ? link({ kind: 'write', mode: 'create' }) : null,
     permissions.canManage ? link({ kind: 'write', mode: 'known' }) : null,
   ]);
-  const items = view?.kind === 'list' ? await academicView(getStockItems(token, school.id, view.after)) : [];
+  const items = view?.kind === 'list' ? await academicView(readCurrent(() => getStockItems(token, school.id, view.after, true))) : [];
   const item = view?.kind === 'ledger'
-    ? await academicView(getStockItem(token, school.id, view.item).catch(ledgerItemReadUnavailable))
-    : view?.kind === 'item' ? await academicView(getStockItem(token, school.id, view.item)) : null;
+    ? await academicView(readCurrent(() => getStockItem(token, school.id, view.item, true).catch(ledgerItemReadUnavailable)))
+    : view?.kind === 'item' ? await academicView(readCurrent(() => getStockItem(token, school.id, view.item, true))) : null;
   const codeResult = view?.kind === 'code-item' ? await (async () => {
     const read = () => getStockCodeLookupCapability(token, school.id);
     if (!(await read()).canRead || await sessionToken() !== token) return null;
@@ -85,9 +96,9 @@ export default async function StockRegisterPage({ params, searchParams }: {
       ? stockAlertPath(school.id, item.id) + (item.active ? '' : '?view=read-only') : null).catch(() => null)
     : null;
   const ledger = item && view?.kind === 'ledger'
-    ? await academicView(getStockLedger(token, school.id, item.id, view.after).catch(movementReadUnavailable)) : [];
+    ? await academicView(readCurrent(() => getStockLedger(token, school.id, item.id, view.after).catch(movementReadUnavailable))) : [];
   const recorded = movement
-    ? await academicView(getExactStockMovement(token, school.id, movement).catch(movementReadUnavailable)) : null;
+    ? await academicView(readCurrent(() => getExactStockMovement(token, school.id, movement).catch(movementReadUnavailable))) : null;
   const recordedBack = movement?.kind === 'history-movement'
     ? await link({ kind: 'ledger', item: movement.item, after: movement.historyAfter })
     : movement ? await link({ kind:'item', item:movement.item }) : null;
@@ -109,6 +120,10 @@ export default async function StockRegisterPage({ params, searchParams }: {
     item && view?.kind === 'item' && item.active && permissions.canManage && item.revision < Number.MAX_SAFE_INTEGER
       ? sign({ kind: 'exact', item: item.id, expectedRevision: item.revision }) : null,
   ]);
+
+  // Link sealing and auxiliary reads can also suspend this render. Never expose
+  // an earlier private result or its controls after the final authority changes.
+  if (normalRead) await requireCurrentRead();
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private staff workspace" title="Inventory stock register">
     <RevalidatePrivatePage />

@@ -101,9 +101,11 @@ test('dual-read alert staff open the same item movement history only on explicit
   await expect(page.getByRole('button',{name:'Confirm change'})).toHaveCount(0);
   const trace=(await seen()).slice(start).filter(x=>x.tenant===full).slice(3);
   expect(trace.map(({resource,method})=>[resource,method])).toEqual([
-    ['capabilities','GET'],['items/'+item,'GET'],['items/'+item+'/movements','GET'],
+    ['capabilities','GET'],['capabilities','GET'],['items/'+item,'GET'],
+    ['capabilities','GET'],['capabilities','GET'],['items/'+item+'/movements','GET'],
+    ['capabilities','GET'],['capabilities','GET'],
   ]);
-  expect(trace.at(-1)?.query).toEqual({after:'0',limit:'25'});
+  expect(trace[5]?.query).toEqual({after:'0',limit:'25'});
 
   for(const school of [reader,'bac44569-1537-422e-86b5-7ea544a0cc5b']){
     const before=(await seen()).length;

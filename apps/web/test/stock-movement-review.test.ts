@@ -132,6 +132,11 @@ function fixture({quantity=4,canRead=true,canManage=true,exactStatus=200}:{
     },confirm:()=>{values[10]=true;}};
 }
 const reads=[membership,api+'/capabilities',exact].map(path=>({method:'GET',path,body:undefined}));
+// A normal page proves complete membership on both sides of the live capability,
+// before and after the private body and once more before rendering.
+const readProof=[membership,api+'/capabilities',membership];
+const pageReads=(body:string)=>[membership,api+'/capabilities',...readProof,body,...readProof,...readProof]
+  .map(path=>({method:'GET',path,body:undefined}));
 
 test('exact stock movement unable to fit the current balance stays in the editable draft and cannot be confirmed',async()=>{
   const f=fixture(),props=await f.open();
@@ -141,7 +146,7 @@ test('exact stock movement unable to fit the current balance stays in the editab
   assert.match(html,/The reviewed use exceeds stock at this item revision/);
   assert.match(html,/name="stock-amount"|id="stock-amount"/);
   assert.doesNotMatch(html,/Confirm change|Confirm this exact change/);
-  assert.deepEqual(f.calls,[...reads,...reads]);
+  assert.deepEqual(f.calls,[...pageReads(exact),...reads]);
 });
 
 test('an exact authorized balance review shows before and conditional after, then dispatches the unchanged sealed movement',async()=>{
@@ -152,7 +157,7 @@ test('an exact authorized balance review shows before and conditional after, the
   assert.match(view.html,/<dt>Balance at reviewed revision<\/dt><dd>4 boxes<\/dd>/);
   assert.match(view.html,/<dt>Balance if this movement is recorded<\/dt><dd>0 boxes<\/dd>/);
   assert.doesNotMatch(view.html,/Stock movement recorded/);
-  assert.deepEqual(f.calls,[...reads,...reads]);
+  assert.deepEqual(f.calls,[...pageReads(exact),...reads]);
   f.confirm();
   await f.interact(f.render(props));
   view=f.render(props);
@@ -182,7 +187,7 @@ test('native upper balance bound keeps an impossible receipt editable and accept
   await f.interact(f.render(props));
   const valid=f.render(props).html;
   assert.match(valid,/<dt>Balance if this movement is recorded<\/dt><dd>1000000000 boxes<\/dd>/);
-  assert.deepEqual(f.calls,[...reads,...reads,...reads]);
+  assert.deepEqual(f.calls,[...pageReads(exact),...reads,...reads]);
 });
 
 test('the new projection does not widen manage-only, denied, mismatched, or stale exact scope',async()=>{
@@ -221,7 +226,7 @@ test('a mounted item loses the balance preview when its active read capability i
   await f.interact(f.render(props));
   const html=f.render(props).html;
   assert.doesNotMatch(html,/Confirm change|Balance at reviewed revision|Balance if this movement is recorded/);
-  assert.deepEqual(f.calls,[...reads,...reads.slice(0,2)]);
+  assert.deepEqual(f.calls,[...pageReads(exact),...reads.slice(0,2)]);
   assert.equal(f.posts().length,0);
 });
 
@@ -348,9 +353,7 @@ test('a read-only later history row opens a fresh exact movement and returns to 
   assert.match(verified,/<dt>Balance at this movement<[/]dt><dd>4 → 0<[/]dd>/);
   assert.match(verified,/These are the balances at this recorded movement, not current stock/);
   assert.doesNotMatch(verified,/Confirm change|Stock movement recorded|Open current item|hidden stock actor/);
-  assert.deepEqual(f.calls.slice(before).map((c)=>[c.method,c.path]),[
-    ['GET',membership],['GET',api+'/capabilities'],['GET',exact+'/movements'],
-  ]);
+  assert.deepEqual(f.calls.slice(before),pageReads(exact+'/movements'));
   assert.deepEqual(Object.fromEntries(f.movementReads.at(-1)!.searchParams),{limit:'1',after:'6'});
   const back=href(verified,'Back to movement history');
   assert.deepEqual(await openStockRegister(key,selection(back),token,school),{kind:'ledger',item,after:5});
@@ -391,7 +394,7 @@ test('history waits for the same exact stock item after a preflight outage witho
     assert.equal(retry,history);
     assert.deepEqual(await openStockRegister(key,new URL(retry!,origin).searchParams.get('selection')!,token,school),
       {kind:'ledger',item,after:5});
-    assert.deepEqual(f.calls.slice(before),reads);
+    assert.deepEqual(f.calls.slice(before),pageReads(exact));
   }
   assert.equal(f.movementReads.length,0);
   assert.equal(f.posts().length,0);

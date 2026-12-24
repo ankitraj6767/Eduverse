@@ -11,16 +11,31 @@ const itemPath = (school: string, item: string) => root(school) + '/items/' + z.
 function page(path: string, after?: string) {
   return path + '?' + new URLSearchParams({ limit: String(STOCK_REGISTER_PAGE + 1), ...(after ? { after } : {}) });
 }
-export async function getStockCapability(token: string, school: string) {
-  return stockCapability.parse(await (await response(root(school) + '/capabilities', token)).json());
+export async function getStockCapability(token: string, school: string, requireComplete = false) {
+  const reply = await response(root(school) + '/capabilities', token);
+  if (requireComplete && (reply.status !== 200 || reply.headers.has('Content-Range'))) {
+    void reply.body?.cancel().catch(() => {});
+    throw new Error('Unverified stock authority');
+  }
+  return stockCapability.parse(await reply.json());
 }
-export async function getStockItems(token: string, school: string, after?: string) {
-  const rows = z.array(stockItem).max(STOCK_REGISTER_PAGE + 1).parse(await (await response(page(root(school) + '/items', after), token)).json());
+export async function getStockItems(token: string, school: string, after?: string, requireComplete = false) {
+  const reply = await response(page(root(school) + '/items', after), token);
+  if (requireComplete && (reply.status !== 200 || reply.headers.has('Content-Range'))) {
+    void reply.body?.cancel().catch(() => {});
+    throw new Error('Incomplete private stock page');
+  }
+  const rows = z.array(stockItem).max(STOCK_REGISTER_PAGE + 1).parse(await reply.json());
   if (!orderedStockItems(rows, after)) throw new Error('Unexpected private stock page');
   return rows;
 }
-export async function getStockItem(token: string, school: string, reference: string) {
-  const item = stockItem.parse(await (await response(itemPath(school, reference), token)).json());
+export async function getStockItem(token: string, school: string, reference: string, requireComplete = false) {
+  const reply = await response(itemPath(school, reference), token);
+  if (requireComplete && (reply.status !== 200 || reply.headers.has('Content-Range'))) {
+    void reply.body?.cancel().catch(() => {});
+    throw new Error('Incomplete private stock item');
+  }
+  const item = stockItem.parse(await reply.json());
   if (item.id !== reference) throw new Error('Unexpected private stock item');
   return item;
 }

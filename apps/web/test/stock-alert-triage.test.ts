@@ -231,7 +231,9 @@ test('viewing a retired item cutoff from its authorized exact stock record never
   assert.doesNotMatch(read,/Synthetic cutoff editor|Review and confirm a change/);
   assert.match(read,/Read-only view/);
   assert.doesNotMatch(read,/This item is retired/);
-  assert.deepEqual(f.calls.map(({path})=>path),[membershipsApi,inventory+'/capabilities',exactItem,stockApi+'/capabilities',...exactResultReads]);
+  const proof=[membershipsApi,inventory+'/capabilities',membershipsApi];
+  assert.deepEqual(f.calls.map(({path})=>path),[membershipsApi,inventory+'/capabilities',...proof,exactItem,...proof,
+    stockApi+'/capabilities',...proof,...exactResultReads]);
   assert.ok(f.calls.every(({query})=>Object.keys(query).length===0));
 });
 

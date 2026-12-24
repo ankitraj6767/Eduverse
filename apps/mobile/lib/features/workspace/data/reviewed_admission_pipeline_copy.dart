@@ -112,21 +112,182 @@ _PipelineCopyProof _pipelineCopyProof(String actor,String school,_PipelineCopyGr
   return _pipelineCopyProof(actor,school,graph,_pipelineCopyLabel(newLabel));
 }
 
+enum AdmissionPipelineCopyOutcome { notSent,uncertain,recorded,observed }
+
+final class _PipelineCopyAttempt{
+  bool busy=false,contradicted=false;
+  String? receiptInstant;
+}
+final class _PipelineCopyFence{
+  _PipelineCopyFence(this.generation);
+  final int generation;
+  final salt=(Random.secure().nextInt(1<<30),Random.secure().nextInt(1<<30));
+  final attempts=<int,_PipelineCopyAttempt>{};
+  int key(String school,String source,String operation)=>Object.hash(salt,school,source,operation);
+  _PipelineCopyAttempt? claim(int key){
+    if(attempts.containsKey(key)||attempts.length>=2048)return null;
+    return attempts[key]=_PipelineCopyAttempt()..busy=true;
+  }
+}
+final _pipelineCopyFences=Expando<_PipelineCopyFence>();
+
 final class KnownAdmissionPipelineCopyReview{
-  KnownAdmissionPipelineCopyReview._(this._source,this._newLabel);
+  KnownAdmissionPipelineCopyReview._(this._school,this._link,this._lease,this._fence,this._key,this._source,this._newLabel,this._proof);
+  final SchoolMembership _school;
+  final StaffAdmissionPipelineLink _link;
+  final AccessLease _lease;
+  final _PipelineCopyFence _fence;
+  final int _key;
   _PipelineCopyGraph? _source;
   String? _newLabel;
+  _PipelineCopyProof? _proof;
   void Function()? _unregister;
   String? get sourceLabel=>_source?.label;
   String? get newLabel=>_newLabel;
   StaffAdmissionPipeline? get graph=>_source?.graph;
-  void forget(){_unregister?.call();_unregister=null;_source=null;_newLabel=null;}
+  bool get mayConfirm=>_source!=null&&_proof!=null&&!_fence.attempts.containsKey(_key)&&_fence.attempts.length<2048;
+  bool get mayCheck{
+    final attempt=_fence.attempts[_key];
+    return _source!=null&&_proof!=null&&attempt!=null&&!attempt.busy&&!attempt.contradicted;
+  }
+  void forget(){_unregister?.call();_unregister=null;_source=null;_newLabel=null;_proof=null;}
+}
+
+final class _PipelineCopyReader{
+  _PipelineCopyReader(this.directory,this.school,this.link,this.lease,this.request);
+  final SchoolDirectory directory;
+  final SchoolMembership school;
+  final StaffAdmissionPipelineLink link;
+  final AccessLease lease;
+  final CancelToken request;
+  String get path=>'/api/v1/schools/${_comparisonId(school.id)}/admission-pipelines/${_comparisonId(link._id)}';
+  String get actor=>_pipelineCopyActorFromBearer(lease.token);
+  void current(){
+    if(request.isCancelled||!directory._session.isCurrentBearer(lease)||
+        !directory.canReviewKnownAdmissionPipelineCopy(school,link)){
+      throw _signedOut;
+    }
+  }
+  Future<void> live()async{
+    current();
+    try{if((await directory._session.access()).token!=lease.token)throw _signedOut;}
+    on NoWorkspaceSession{throw _signedOut;}
+    current();
+  }
+  Future<void> authority()async{
+    await live();
+    final rows=await directory._readMemberships(cancel:request,retryUnauthorized:false,
+      requireCompleteResponse:true,exactPrivateJson:true);
+    await live();
+    final exact=rows.where((s)=>s.id==school.id);
+    if(rows.map((s)=>_comparisonId(s.id)).toSet().length!=rows.length||
+        exact.length!=1||!exact.single.permissions.contains('admissions.configure')||
+        exact.single.slug.value!=school.slug.value||exact.single.displayName!=school.displayName){
+      throw _forbidden;
+    }
+  }
+  Future<({int status,String? raw})> read(String url,{Map<String,Object>? body,bool mutation=false,bool allowMissing=false,void Function()? beforeSend})async{
+    ResponseBody? remaining;
+    try{
+      await live();
+      if(mutation){
+        if(body==null||beforeSend==null||url!='$path/reviewed-copy')throw _invalid;
+        beforeSend();
+      }
+      final reply=await directory._dio.request<ResponseBody>(url,data:body,cancelToken:request,
+        options:Options(method:body==null?'GET':'POST',responseType:ResponseType.stream,
+          contentType:body==null?null:Headers.jsonContentType,followRedirects:false,receiveDataWhenStatusError:false,
+          validateStatus:(code)=>code==200||(mutation&&code==201)||(allowMissing&&code==404),
+          headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
+      remaining=reply.data;
+      await live();
+      if(allowMissing&&reply.statusCode==404){
+        final cache=(reply.headers['cache-control']??const <String>[]).expand((v)=>v.split(',')).map((v)=>v.trim().toLowerCase()).toList();
+        final age=reply.headers['age'];
+        const allowed={'no-store','no-cache','max-age=0','must-revalidate','private'};
+        if(!cache.contains('no-store')||cache.toSet().length!=cache.length||!cache.every(allowed.contains)||
+            reply.headers['content-range']!=null||(age!=null&&(age.length!=1||age.single.trim()!='0'))){
+          throw _invalid;
+        }
+        return (status:404,raw:null);
+      }
+      final envelope=_assignedCourseDraftEnvelope(reply.headers,_pipelineWireLimit),stream=remaining;
+      if(stream==null)throw _invalid;
+      remaining=null;
+      final raw=await readBoundedUtf8Body(stream.stream,maxBytes:_pipelineWireLimit,ensureCurrent:current,abort:request.cancel);
+      if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
+      await live();return (status:reply.statusCode!,raw:raw);
+    }on DioException catch(error){
+      await live();throw switch(error.response?.statusCode){401=>_signedOut,403||404||409=>_forbidden,_=>_unavailable};
+    }on FormatException{throw _invalid;}
+    finally{final body=remaining;if(body!=null){await body.stream.listen((_){}).cancel();}}
+  }
+  Future<_PipelineCopyGraph> source()async{
+    await authority();
+    final raw=(await read(path)).raw;
+    if(raw==null)throw _invalid;
+    final wire=_PipelineWire(raw),graph=_pipelineCopyGraph(wire,link:link);wire._end();
+    await authority();return graph;
+  }
+  Future<_PipelineCopyProof> review(_PipelineCopyGraph source,String label)async{
+    await authority();
+    final proof=_pipelineCopyProof(actor,school.id,source,label);
+    final raw=(await read('$path/copy-review',body:{'label':label})).raw;
+    if(raw==null)throw _invalid;
+    final wire=_PipelineWire(raw);
+    final row=wire._object({'source':()=>_pipelineCopyGraph(wire,link:link),
+      'newLabel':wire._string,'sourceFingerprint':wire._string,'operationId':wire._string});
+    wire._end();
+    if(!source.matches(row['source'] as _PipelineCopyGraph)||row['newLabel']!=label||
+        row['sourceFingerprint']!=proof.fingerprint||row['operationId']!=proof.operation){
+      throw _invalid;
+    }
+    await authority();return proof;
+  }
+  String receipt(String raw,_PipelineCopyGraph source,String label,_PipelineCopyProof proof,_PipelineCopyAttempt? attempt){
+    final wire=_PipelineWire(raw);
+    final row=wire._object({'sourcePipelineId':wire._string,'sourceFingerprint':wire._string,
+      'operationId':wire._string,'pipeline':()=>_pipelineCopyGraph(wire)});
+    wire._end();
+    final copied=row['pipeline'] as _PipelineCopyGraph;
+    if(row['sourcePipelineId']!=source.id||row['sourceFingerprint']!=proof.fingerprint||row['operationId']!=proof.operation||
+        copied.id!=proof.destination||copied.id==source.id||copied.label!=label||
+        !_pipelineCopyEqual(copied.stages,source.stages)||!_pipelineCopyEqual(copied.edges,source.edges)){
+      if(attempt!=null)attempt.contradicted=true;
+      throw _invalid;
+    }
+    if(attempt!=null){
+      final stamp=sha256.convert(utf8.encode(copied.created)).toString();
+      if(attempt.contradicted||(attempt.receiptInstant!=null&&attempt.receiptInstant!=stamp)){
+        attempt.contradicted=true;throw _invalid;
+      }
+      attempt.receiptInstant=stamp;
+    }
+    return copied.created;
+  }
+  Future<String?> observe(_PipelineCopyGraph source,String label,_PipelineCopyProof proof,_PipelineCopyAttempt? attempt)async{
+    await authority();
+    final raw=(await read('$path/copy-receipt/${proof.operation}',allowMissing:true)).raw;
+    final result=raw==null?null:receipt(raw,source,label,proof,attempt);
+    await authority();return result;
+  }
 }
 
 extension ReviewedAdmissionPipelineCopyDirectory on SchoolDirectory{
+  _PipelineCopyFence _pipelineCopyFence(){
+    var fence=_pipelineCopyFences[this];
+    if(fence==null||fence.generation!=_session.generation){
+      fence=_PipelineCopyFence(_session.generation);_pipelineCopyFences[this]=fence;
+    }
+    return fence;
+  }
   bool canReviewKnownAdmissionPipelineCopy(SchoolMembership school,StaffAdmissionPipelineLink link)=>
     school.permissions.contains('admissions.configure')&&link._scope==_pipelineScope(school)&&
     _session.phase==SessionPhase.signedIn&&!_session.protectedReadsSuspended;
+  bool _pipelineCopyCurrent(SchoolMembership school,StaffAdmissionPipelineLink link,KnownAdmissionPipelineCopyReview review)=>
+    identical(school,review._school)&&identical(link,review._link)&&
+    canReviewKnownAdmissionPipelineCopy(school,link)&&_session.isCurrentBearer(review._lease)&&
+    identical(_pipelineCopyFence(),review._fence)&&review._source!=null&&review._proof!=null;
   Future<KnownAdmissionPipelineCopyReview> reviewKnownAdmissionPipelineCopy(SchoolMembership school,
       StaffAdmissionPipelineLink link,String input,{required CancelToken cancel})async{
     if(!canReviewKnownAdmissionPipelineCopy(school,link))throw _forbidden;
@@ -134,68 +295,77 @@ extension ReviewedAdmissionPipelineCopyDirectory on SchoolDirectory{
     if(label==link._label)throw _invalid;
     final AccessLease lease;
     try{lease=await _session.access();}on NoWorkspaceSession{throw _signedOut;}
-    final actor=_pipelineCopyActorFromBearer(lease.token);
     final review=await _withStaffFollowupTransport(cancel,(request)async{
-      void current(){
-        if(request.isCancelled||!_session.isCurrentBearer(lease)||!canReviewKnownAdmissionPipelineCopy(school,link))throw _signedOut;
-      }
-      Future<void> live()async{
-        current();
-        try{if((await _session.access()).token!=lease.token)throw _signedOut;}
-        on NoWorkspaceSession{throw _signedOut;}
-        current();
-      }
-      Future<void> authority()async{
-        await live();
-        final rows=await _readMemberships(cancel:request,retryUnauthorized:false,requireCompleteResponse:true,exactPrivateJson:true);
-        await live();
-        final exact=rows.where((s)=>s.id==school.id);
-        if(rows.map((s)=>_comparisonId(s.id)).toSet().length!=rows.length||
-            exact.length!=1||!exact.single.permissions.contains('admissions.configure')||
-            exact.single.slug.value!=school.slug.value||exact.single.displayName!=school.displayName){
-          throw _forbidden;
-        }
-      }
-      Future<String> read(String path,{Map<String,Object>? body})async{
-        ResponseBody? remaining;
-        try{
-          await live();
-          final reply=await _dio.request<ResponseBody>(path,data:body,cancelToken:request,
-            options:Options(method:body==null?'GET':'POST',responseType:ResponseType.stream,
-              contentType:body==null?null:Headers.jsonContentType,followRedirects:false,
-              receiveDataWhenStatusError:false,validateStatus:(code)=>code==200,
-              headers:{'Authorization':'Bearer ${lease.token}','Accept':'application/json','Cache-Control':'no-store'}));
-          remaining=reply.data;
-          await live();
-          final envelope=_assignedCourseDraftEnvelope(reply.headers,_pipelineWireLimit),stream=remaining;
-          if(stream==null)throw _invalid;
-          remaining=null;
-          final raw=await readBoundedUtf8Body(stream.stream,maxBytes:_pipelineWireLimit,ensureCurrent:current,abort:request.cancel);
-          if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
-          await live();return raw;
-        }on DioException catch(error){
-          await live();throw switch(error.response?.statusCode){401=>_signedOut,403||404||409=>_forbidden,_=>_unavailable};
-        }on FormatException{throw _invalid;}
-        finally{final body=remaining;if(body!=null){await body.stream.listen((_){}).cancel();}}
-      }
-      final path='/api/v1/schools/${_comparisonId(school.id)}/admission-pipelines/${_comparisonId(link._id)}';
-      await authority();
-      final sourceWire=_PipelineWire(await read(path));
-      final source=_pipelineCopyGraph(sourceWire,link:link);sourceWire._end();
-      await authority();
-      final proof=_pipelineCopyProof(actor,school.id,source,label);
-      final response=_PipelineWire(await read('$path/copy-review',body:{'label':label}));
-      final row=response._object({'source':()=>_pipelineCopyGraph(response,link:link),
-        'newLabel':response._string,'sourceFingerprint':response._string,'operationId':response._string});
-      response._end();
-      if(!source.matches(row['source'] as _PipelineCopyGraph)||row['newLabel']!=label||
-          row['sourceFingerprint']!=proof.fingerprint||row['operationId']!=proof.operation){
-        throw _invalid;
-      }
-      await authority();
-      return KnownAdmissionPipelineCopyReview._(source,label);
+      final reader=_PipelineCopyReader(this,school,link,lease,request);
+      final source=await reader.source();
+      final proof=await reader.review(source,label);
+      final fence=_pipelineCopyFence(),key=fence.key(school.id,source.id,proof.operation);
+      return KnownAdmissionPipelineCopyReview._(school,link,lease,fence,key,source,label,proof);
     });
     try{review._unregister=_session.registerAccessCleanup(lease,review.forget);return review;}
     on NoWorkspaceSession{review.forget();throw _signedOut;}
+  }
+  Future<AdmissionPipelineCopyOutcome> confirmKnownAdmissionPipelineCopy(SchoolMembership school,
+      StaffAdmissionPipelineLink link,KnownAdmissionPipelineCopyReview review,{required CancelToken cancel})async{
+    final source=review._source,label=review._newLabel,proof=review._proof;
+    if(source==null||label==null||proof==null||!review.mayConfirm||!_pipelineCopyCurrent(school,link,review)){
+      return AdmissionPipelineCopyOutcome.notSent;
+    }
+    _PipelineCopyAttempt? attempt;
+    bool sent=false;
+    try{
+      final outcome=await _withStaffFollowupTransport(cancel,(request)async{
+        final reader=_PipelineCopyReader(this,school,link,review._lease,request);
+        if(!source.matches(await reader.source())||await reader.review(source,label)!=proof)return AdmissionPipelineCopyOutcome.notSent;
+        if(!_pipelineCopyCurrent(school,link,review)||!identical(review._source,source))return AdmissionPipelineCopyOutcome.notSent;
+        // Reserve the exact operation before checking receipt. Concurrent calls
+        // cannot race past the absence observation into a second submission.
+        attempt=review._fence.claim(review._key);
+        final claimed=attempt;
+        if(claimed==null)return AdmissionPipelineCopyOutcome.notSent;
+        final previous=await reader.observe(source,label,proof,claimed);
+        if(previous!=null)return AdmissionPipelineCopyOutcome.observed;
+        await reader.authority();
+        final reply=await reader.read('${reader.path}/reviewed-copy',body:{'label':label,
+          'expectedFingerprint':proof.fingerprint,'operationId':proof.operation},mutation:true,beforeSend:(){
+          reader.current();
+          if(!_pipelineCopyCurrent(school,link,review)||!identical(review._source,source)||
+              !identical(review._fence.attempts[review._key],claimed)||claimed.contradicted){
+            throw _forbidden;
+          }
+          sent=true;
+        });
+        final raw=reply.raw;
+        if(raw==null)throw _invalid;
+        final returned=reader.receipt(raw,source,label,proof,claimed);
+        final observed=await reader.observe(source,label,proof,claimed);
+        if(observed!=returned||claimed.contradicted)throw _invalid;
+        return reply.status==201?AdmissionPipelineCopyOutcome.recorded:AdmissionPipelineCopyOutcome.observed;
+      });
+      if(!_pipelineCopyCurrent(school,link,review)||!identical(review._source,source)){
+        return sent||attempt!=null?AdmissionPipelineCopyOutcome.uncertain:AdmissionPipelineCopyOutcome.notSent;
+      }
+      return outcome;
+    }catch(_){return sent||attempt!=null?AdmissionPipelineCopyOutcome.uncertain:AdmissionPipelineCopyOutcome.notSent;}
+    finally{if(attempt case final pending?)pending.busy=false;}
+  }
+  Future<AdmissionPipelineCopyOutcome> checkKnownAdmissionPipelineCopy(SchoolMembership school,
+      StaffAdmissionPipelineLink link,KnownAdmissionPipelineCopyReview review,{required CancelToken cancel})async{
+    final source=review._source,label=review._newLabel,proof=review._proof,attempt=review._fence.attempts[review._key];
+    if(source==null||label==null||proof==null||attempt==null||!review.mayCheck||
+        !_pipelineCopyCurrent(school,link,review)){
+      return AdmissionPipelineCopyOutcome.uncertain;
+    }
+    attempt.busy=true;
+    try{
+      final observed=await _withStaffFollowupTransport(cancel,(request)async{
+        final reader=_PipelineCopyReader(this,school,link,review._lease,request);
+        if(!source.matches(await reader.source()))throw _invalid;
+        return reader.observe(source,label,proof,attempt);
+      });
+      return observed!=null&&!attempt.contradicted&&_pipelineCopyCurrent(school,link,review)&&identical(review._source,source)
+        ?AdmissionPipelineCopyOutcome.observed:AdmissionPipelineCopyOutcome.uncertain;
+    }catch(_){return AdmissionPipelineCopyOutcome.uncertain;}
+    finally{attempt.busy=false;}
   }
 }

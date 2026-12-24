@@ -3,7 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart' show AppLifecycleState,Scrollable,TextField;
+import 'package:material_ui/material_ui.dart' show AppLifecycleState,FilledButton,Scrollable,TextField;
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,12 +51,20 @@ void main(){
   late Dio dio;
   late SchoolDirectory directory;
   late DirectoryAdapter api;
-  late bool granted,lateLoss;
+  late bool granted,lateLoss,stored,drop,lateWriteLoss,wrongReceipt,raceReplay;
+  late String observedInstant;
+  const createPath='$exact/reviewed-copy',receiptPath='$exact/copy-receipt/$operation';
+  Map<String,Object?> receipt({String? instant,bool wrong=false})=>{
+    'sourcePipelineId':sourceId,'sourceFingerprint':fingerprint,'operationId':operation,
+    'pipeline':{...source,'id':destination,'label':wrong?'Wrong independent name':label,
+      'createdAt':instant??'2027-01-02T00:00:00Z'},
+  };
   late Object reviewedSource;
   late String reviewedFingerprint;
   final member={...allowedSchool,'id':schoolId,'permissions':['admissions.configure']};
   setUp(()async{
-    granted=true;lateLoss=false;reviewedSource=source;reviewedFingerprint=fingerprint;
+    granted=true;lateLoss=false;stored=false;drop=false;lateWriteLoss=false;wrongReceipt=false;raceReplay=false;
+    observedInstant='2027-01-02T00:00:00Z';reviewedSource=source;reviewedFingerprint=fingerprint;
     session=WorkspaceSession(FakeAuth()..login=issued(jwt(),refresh:'synthetic-refresh'),MemoryVault(),now:()=>now);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));directory=SchoolDirectory(dio,session);
     api=DirectoryAdapter((r){
@@ -68,6 +76,22 @@ void main(){
         expect(r.method,'POST');expect(r.queryParameters,isEmpty);expect(r.data,{'label':label});
         if(lateLoss)granted=false;
         return (200,{'source':reviewedSource,'newLabel':label,'sourceFingerprint':reviewedFingerprint,'operationId':operation});
+      }
+      if(r.path==receiptPath){
+        expect(r.method,'GET');expect(r.queryParameters,isEmpty);expect(r.data,isNull);
+        if(raceReplay&&!stored){
+          // Another exact same-actor operation becomes recorded after this absence.
+          stored=true;return (404,null);
+        }
+        return stored?(200,receipt(instant:observedInstant)):(404,null);
+      }
+      if(r.path==createPath){
+        expect(r.method,'POST');expect(r.queryParameters,isEmpty);
+        expect(r.data,{'label':label,'expectedFingerprint':fingerprint,'operationId':operation});
+        if(raceReplay){expect(stored,isTrue);return (200,receipt());}
+        expect(stored,isFalse);stored=true;
+        if(lateWriteLoss)granted=false;
+        return drop?(503,null):(201,receipt(wrong:wrongReceipt));
       }
       fail('Unexpected route: ${r.path}');
     });
@@ -166,6 +190,120 @@ void main(){
     expect(find.text('Review independent pipeline copy'),findsNothing);
     expect(find.text('Review exact pipeline copy proposal'),findsNothing);
     expect(api.requests.where((r)=>r.method!='GET'),isEmpty);
+    expect(t.takeException(),isNull);
+  });
+  test('one explicit immutable copy, exact prior absence and independent receipt, duplicate concurrent send fenced',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    expect(checked.mayConfirm,isTrue);expect(checked.mayCheck,isFalse);
+    expect(api.requests.where((r)=>r.path==createPath),isEmpty);
+    final outcomes=await Future.wait([
+      directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),
+      directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),
+    ]);
+    expect(outcomes,unorderedEquals([AdmissionPipelineCopyOutcome.recorded,AdmissionPipelineCopyOutcome.notSent]));
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(2));
+    expect(checked.mayConfirm,isFalse);
+    expect(await directory.checkKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.observed);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  test('existing immutable receipt observed before any copy POST',()async{
+    final (school,link)=await select();stored=true;
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.observed);
+    expect(api.requests.where((r)=>r.path==createPath),isEmpty);
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(1));
+  });
+  test('native 200 exact same-actor replay after committed race is observed, never claimed as new copy',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    raceReplay=true;
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.observed);
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(2));
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.notSent);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  test('lost receipt fences same proposal through reopen and read-only exact recovery',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    drop=true;
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    checked.forget();
+    final reopened=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    expect(reopened.mayConfirm,isFalse);expect(reopened.mayCheck,isTrue);
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,reopened,cancel:CancelToken()),AdmissionPipelineCopyOutcome.notSent);
+    expect(await directory.checkKnownAdmissionPipelineCopy(school,link,reopened,cancel:CancelToken()),AdmissionPipelineCopyOutcome.observed);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  test('valid contradictory immutable copy receipt or creation time permanently fences matching later GET',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    wrongReceipt=true;
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    expect(checked.mayCheck,isFalse);
+    final prior=api.requests.where((r)=>r.path==receiptPath).length;
+    expect(await directory.checkKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(prior));
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  test('conflicting immutable creation instant in fresh GET cannot regress on later check',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    observedInstant='2027-01-02T00:00:01Z';
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    observedInstant='2027-01-02T00:00:00Z';
+    expect(checked.mayCheck,isFalse);
+    expect(await directory.checkKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  test('late configure grant loss after write withholds independent receipt and retry',()async{
+    final (school,link)=await select();
+    final checked=await directory.reviewKnownAdmissionPipelineCopy(school,link,label,cancel:CancelToken());
+    lateWriteLoss=true;
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(1));
+    expect(await directory.checkKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.uncertain);
+    expect(await directory.confirmKnownAdmissionPipelineCopy(school,link,checked,cancel:CancelToken()),AdmissionPipelineCopyOutcome.notSent);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+  });
+  testWidgets('copy creation requires separate checkbox and exact independent receipt only',(t)async{
+    await enterPipeline(t);
+    await tapEntry(t,'Review independent pipeline copy');
+    await t.enterText(find.byType(TextField),label);
+    await tapEntry(t,'Review exact pipeline copy proposal');
+    expect(api.requests.where((r)=>r.path==createPath),isEmpty);
+    final confirmation='I confirm creating this exact independent immutable pipeline once.';
+    final button=find.widgetWithText(FilledButton,'Create reviewed independent copy');
+    if(button.hitTestable().evaluate().isEmpty){
+      if(button.evaluate().length==1){await t.ensureVisible(button);await t.pump();}
+      else{await t.scrollUntilVisible(button.hitTestable(),120,maxScrolls:25,scrollable:find.byType(Scrollable).first);await t.pump();}
+    }
+    expect(button.hitTestable(),findsOneWidget);
+    expect(t.widget<FilledButton>(button).onPressed,isNull);
+    expect(api.requests.where((r)=>r.path==createPath),isEmpty);
+    await tapEntry(t,confirmation);
+    expect(t.widget<FilledButton>(button).onPressed,isNotNull);
+    // The exact original copy includes an explicit private 404 observation,
+    // a streamed receipt and a fresh independent readback. Let those I/O
+    // futures run in real time, rather than advancing only the fake clock
+    // while the progress indicator animates.
+    if(button.hitTestable().evaluate().isEmpty){
+      if(button.evaluate().length==1){await t.ensureVisible(button);await t.pump();}
+      else{await t.scrollUntilVisible(button.hitTestable(),120,maxScrolls:25,scrollable:find.byType(Scrollable).first);await t.pump();}
+    }
+    expect(button.hitTestable(),findsOneWidget);
+    await t.runAsync(()async{await t.tap(button.hitTestable());});
+    const success='Exact immutable copy recorded and independently verified. No form or case was changed or selected.';
+    for(var i=0;i<100&&find.text(success).evaluate().isEmpty;i++){
+      await t.runAsync(()async{await Future<void>.delayed(const Duration(milliseconds:10));});
+      await t.pump(const Duration(milliseconds:10));
+    }
+    expect(find.text(success),findsOneWidget);
+    expect(api.requests.where((r)=>r.path==createPath),hasLength(1));
+    expect(api.requests.where((r)=>r.path==receiptPath),hasLength(2));
+    expect(find.text('Create reviewed independent copy'),findsNothing);
     expect(t.takeException(),isNull);
   });
   test('source drift, wrong canonical proof and late grant loss do not reveal review',()async{
