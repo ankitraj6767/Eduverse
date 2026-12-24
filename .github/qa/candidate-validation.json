@@ -1,19 +1,16 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "8fd5db8f6c5e0122b7eb1d89cdd5813aa2b24550",
-  "candidate": "17aa1af42ddf5aa9e16485aa1e847b2249f00402",
-  "tree": "afa541d51a82ded487792614e0f0d621a3d318ed",
+  "base": "1f727e759809dfbf6e4df8f878a69c791968aa7c",
+  "candidate": "a36b790eb0146b02accacc4cd77b30035d652619",
+  "tree": "bb181df9b54b1e1a74d7ff0a4f2d06f6f09fc18c",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_class_calendar_event_creation.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_timetable_term_copy.dart",
+    "apps/mobile/lib/features/workspace/data/reviewed_assigned_lesson_correction.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/managed_timetable_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_class_calendar_event_creation_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_timetable_term_copy_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/school_calendar_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/reviewed_assigned_lesson_correction_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_assigned_learning_view.dart",
     "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_class_calendar_event_creation_test.dart",
-    "apps/mobile/test/reviewed_timetable_term_copy_test.dart"
+    "apps/mobile/test/reviewed_assigned_lesson_correction_test.dart"
   ]
 }
