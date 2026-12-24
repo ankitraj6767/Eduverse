@@ -36,6 +36,7 @@ class _SchoolTools extends StatelessWidget {
     required this.assignedTransportRoutes,
     required this.assignedTripClosure,
     required this.campusCatalogue,
+    required this.campusCatalogueCreation,
     required this.exactAssignedCampus,
     required this.exactCampusGrantReceipt,
     required this.exactTransportIssueReceipt,
@@ -117,6 +118,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback assignedTransportRoutes;
   final VoidCallback assignedTripClosure;
   final VoidCallback campusCatalogue;
+  final VoidCallback campusCatalogueCreation;
   final VoidCallback exactAssignedCampus;
   final VoidCallback exactCampusGrantReceipt;
   final VoidCallback exactTransportIssueReceipt;
@@ -775,6 +777,14 @@ class _SchoolTools extends StatelessWidget {
           description: 'Check recorded revocation for one known grant and campus.',
           allowed: true,
           open: exactCampusGrantReceipt,
+        ),
+      if (school.canCreateCampusCatalogue)
+        _tool(
+          icon: Icons.apartment_outlined,
+          label: 'Review campus catalogue creation',
+          description: 'Create one metadata-only catalogue entry without listing campus records.',
+          allowed: true,
+          open: campusCatalogueCreation,
         ),
       if (school.canReadCampusCatalogue)
         _tool(

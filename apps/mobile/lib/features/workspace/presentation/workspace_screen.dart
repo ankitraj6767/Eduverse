@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -47,6 +47,7 @@ part 'reviewed_admission_pipeline_copy_view.dart';
 part 'recorded_admission_stage_summary_view.dart';
 part 'assigned_classes_view.dart';
 part 'staff_assigned_learning_view.dart';
+part 'staff_assigned_quiz_author_view.dart';
 part 'reviewed_assigned_course_draft_edit_view.dart';
 part 'reviewed_assigned_course_publication_view.dart';
 part 'reviewed_assigned_course_archive_view.dart';
@@ -135,6 +136,7 @@ part 'transport_issue_receipt_view.dart';
 part 'reviewed_transport_issue_view.dart';
 part 'assigned_trip_closure_view.dart';
 part 'campus_catalogue_view.dart';
+part 'reviewed_campus_catalogue_creation_view.dart';
 part 'member_transport_trips_view.dart';
 part 'my_children_view.dart';
 part 'paged_students.dart';
@@ -249,6 +251,7 @@ enum _WorkspaceArea {
   assignedTransportRoutes,
   assignedTripClosure,
   campusCatalogue,
+  campusCatalogueCreation,
   exactAssignedCampus,
   exactCampusGrantReceipt,
   exactTransportIssueReceipt,
@@ -1260,6 +1263,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.campusCatalogueCreation =>
+                  _CampusCatalogueCreationGate(
+                    key: ObjectKey(school),
+                    school: school,
+                    runtime: widget.runtime,
+                    close: back,
+                  ),
                 _WorkspaceArea.campusCatalogue => _CampusCatalogueView(
                   key: _campusCatalogue,
                   school: school,
@@ -1804,6 +1814,14 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                   ),
                   campusCatalogue: () =>
                       setState(() => _area = _WorkspaceArea.campusCatalogue),
+                  campusCatalogueCreation: () {
+                    if (identical(_school, school) && _area == null &&
+                        !_showInvite && school.canCreateCampusCatalogue &&
+                        session.phase == SessionPhase.signedIn &&
+                        !session.protectedReadsSuspended) {
+                      setState(() => _area = _WorkspaceArea.campusCatalogueCreation);
+                    }
+                  },
                   learning: () =>
                       setState(() => _area = _WorkspaceArea.learning),
                   schoolAudit: () {
