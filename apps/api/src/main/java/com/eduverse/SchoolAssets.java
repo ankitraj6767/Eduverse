@@ -24,6 +24,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -174,12 +175,14 @@ class SchoolAssetService {
         if(!read&&!manage)throw forbidden();
         return new SchoolAssetCapability(read,manage);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<SchoolAssetCategory> categories(String actor,UUID school,int limit,UUID after) {
         access(actor,school,READ);
         var q=db.sql("select id,code,label,enabled,revision"+CATEGORY_SCOPE+pageSql(after)).param("school",school).param("limit",limit);
         if(after!=null)q.param("after",after);
-        return q.query(SchoolAssetCategory.class).list();
+        var rows=q.query(SchoolAssetCategory.class).list();
+        schools.require(actor,school,READ);
+        return rows;
     }
     @Transactional
     AssetWriteReceipt createCategory(String actor,UUID school,NewAssetCategory input) {
@@ -208,19 +211,23 @@ class SchoolAssetService {
         audit(actor,school,category,null,"inventory.assets.category.updated",null);
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<SchoolAsset> list(String actor,UUID school,UUID category,int limit,UUID after) {
         access(actor,school,READ);
-        requireCategory(school,category);
+        requireCategory(actor,school,category);
         var q=category(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+pageSql(after)),school,category).param("limit",limit);
         if(after!=null)q.param("after",after);
-        return q.query(SchoolAsset.class).list();
+        var rows=q.query(SchoolAsset.class).list();
+        schools.require(actor,school,READ);
+        return rows;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     SchoolAsset detail(String actor,UUID school,UUID category,UUID id) {
         access(actor,school,READ);
-        return asset(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+" and id=:asset"),school,category,id)
-            .query(SchoolAsset.class).optional().orElseThrow(SchoolAssetService::notFound);
+        var selected=asset(db.sql("select "+ASSET_FIELDS+ASSET_SCOPE+" and id=:asset"),school,category,id)
+            .query(SchoolAsset.class).optional();
+        schools.require(actor,school,READ);
+        return selected.orElseThrow(SchoolAssetService::notFound);
     }
     @Transactional(readOnly=true)
     Optional<SchoolAssetTagMatch> tagLookup(String actor,UUID school,String rawTag) {
@@ -264,15 +271,22 @@ class SchoolAssetService {
         audit(actor,school,id,category,"inventory.assets.renamed",null);
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<SchoolAssetEvent> history(String actor,UUID school,UUID category,UUID id,int limit,long after) {
         access(actor,school,READ);
-        lock(school,category,id,false);
+        try {
+            lock(school,category,id,false);
+        } catch(ResponseStatusException missing) {
+            schools.require(actor,school,READ);
+            throw missing;
+        }
         schools.require(actor,school,READ);
-        return asset(db.sql("""
+        var rows=asset(db.sql("""
             select id,asset_revision,before_state,after_state,changed_on,changed_at
             """+HISTORY_SCOPE+" and asset_revision>:after order by asset_revision limit :limit"),school,category,id)
             .param("after",after).param("limit",limit).query(SchoolAssetEvent.class).list();
+        schools.require(actor,school,READ);
+        return rows;
     }
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     AssetEventChange transition(String actor,UUID school,UUID category,UUID id,ChangeAssetState input) {
@@ -327,9 +341,12 @@ class SchoolAssetService {
         return asset(db.sql("select state,revision"+ASSET_SCOPE+" and id=:asset"+(writing?" for update":" for share")),school,category,id)
             .query(LockedSchoolAsset.class).optional().orElseThrow(SchoolAssetService::notFound);
     }
-    private void requireCategory(UUID school,UUID category) {
-        if(!category(db.sql("select exists(select 1 from school_asset_category where school_id=:school and id=:category)"),school,category)
-            .query(Boolean.class).single())throw notFound();
+    private void requireCategory(String actor,UUID school,UUID category) {
+        boolean exists=category(db.sql("select exists(select 1 from school_asset_category where school_id=:school and id=:category)"),school,category)
+            .query(Boolean.class).single();
+        // The category query can wait before revealing even a missing category.
+        schools.require(actor,school,READ);
+        if(!exists)throw notFound();
     }
     private SchoolAssetClock clock(UUID school) {
         return db.sql("""

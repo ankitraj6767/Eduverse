@@ -20,6 +20,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -77,7 +78,7 @@ class StaffTerminologyService {
     private final SchoolService schools;
     StaffTerminologyService(JdbcClient db,SchoolService schools){this.db=db;this.schools=schools;}
 
-    @Transactional(readOnly=true)
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     StaffTerminologyView read(String actor,UUID school){
         scope(school);
         requireRead(actor,school);
@@ -86,7 +87,7 @@ class StaffTerminologyService {
         return view(stored);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffTerminologyView configure(String actor,UUID school,StaffTerminologyInput input){
         scope(school);
         schools.require(actor,school,CONFIGURE);
@@ -98,6 +99,9 @@ class StaffTerminologyService {
             .param("key","eduverse:staff-terminology:"+school).query(Integer.class).single();
         schools.require(actor,school,CONFIGURE);
         var current=snapshot(school);
+        // The profile snapshot can wait independently of the advisory lock.
+        // Reprove even before no-op or stale-revision responses.
+        schools.require(actor,school,CONFIGURE);
         // Stale review must fail before testing for a no-op.
         if(current.revision()!=input.expectedRevision()||!reviewed.equals(input.expectedSchoolLocale())
                 ||!reviewed.equals(current.schoolLocale()))throw conflict();
@@ -112,13 +116,19 @@ class StaffTerminologyService {
                 where school_id=:school and revision=:revision
                 """).param("school",school).param("class",input.classTerm()).param("section",input.sectionTerm())
                 .param("revision",input.expectedRevision()).update();
-        if(saved!=1)throw conflict();
+        // The insert/update may itself wait; denial takes precedence over a CAS conflict.
         schools.require(actor,school,CONFIGURE);
+        if(saved!=1)throw conflict();
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
             values(:id,:school,:actor,'school.staff-terminology.changed',:school,clock_timestamp())
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor).update();
-        return view(new StoredStaffTerminology(reviewed,input.classTerm(),input.sectionTerm(),revision));
+        // The audit may also wait. A late loss rolls the profile and audit back together.
+        schools.require(actor,school,CONFIGURE);
+        var confirmed=snapshot(school);
+        schools.require(actor,school,CONFIGURE);
+        if(!confirmed.equals(new StoredStaffTerminology(reviewed,input.classTerm(),input.sectionTerm(),revision)))throw conflict();
+        return view(confirmed);
     }
 
     private StoredStaffTerminology snapshot(UUID school){

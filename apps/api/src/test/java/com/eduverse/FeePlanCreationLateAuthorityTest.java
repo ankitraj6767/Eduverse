@@ -64,11 +64,62 @@ class FeePlanCreationLateAuthorityTest {
         if(!audit)mvc.perform(get(f.path()).with(jwt().jwt(j->j.subject(ACTOR)))).andExpect(status().isOk()); // read retained, no create authority
     }
 
+    @Test void actualDuplicateUniqueWaitCannotDiscloseConflictAfterCurrentManageLoss()throws Exception{
+        var f=fixture(ACTOR);var peer=fixture(PEER);UUID prior=UUID.randomUUID();
+        try(var blocker=owner();var pool=Executors.newSingleThreadExecutor()){
+            blocker.setAutoCommit(false);
+            execute(blocker,"insert into fee_plan(school_id,id,year_id,class_id,label,currency) values (?,?,?,?,'Synthetic tuition','INR')",
+                f.school(),prior,YEAR,CLASS);
+            var pending=pool.submit(()->save(f,ACTOR).andReturn().getResponse());
+            try{
+                await(blocker,"insert into fee_plan(");
+                try(var c=owner()){
+                    execute(c,"delete from role_permission where school_id=? and role_id=? and permission='fees.manage'",f.school(),f.role());
+                }
+            }finally{blocker.commit();}
+            var denied=pending.get(30,TimeUnit.SECONDS);
+            assertThat(denied.getStatus()).isEqualTo(403);
+            assertThat(denied.getHeader("Cache-Control")).isEqualTo("no-store");
+            assertThat(denied.getContentAsString()).doesNotContain("Synthetic tuition","totalMinor");
+        }
+        try(var c=owner()){
+            assertThat(count(c,"select count(*) from fee_plan where school_id=? and id=? and revision=0 and not published",f.school(),prior)).isOne();
+            assertThat(count(c,"select count(*) from fee_plan where school_id=?",f.school())).isOne();
+            assertThat(count(c,"select count(*) from fee_plan_line where school_id=?",f.school())).isZero();
+            assertThat(count(c,"select count(*) from fee_invoice where school_id=?",f.school())).isZero();
+            assertThat(count(c,"select count(*) from audit_event where school_id=? and action='fees.plan.created'",f.school())).isZero();
+        }
+        empty(peer);
+    }
+
+    @Test void actualParentRelationWaitReprovesBeforeMissingYearOrClassResponse()throws Exception{
+        for(boolean yearWait:List.of(true,false)){
+            var f=fixture(ACTOR);var peer=fixture(PEER);
+            try(var blocker=owner();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);
+                execute(blocker,"lock table "+(yearWait?"academic_year":"academic_class")+" in access exclusive mode");
+                UUID missing=UUID.randomUUID();
+                var pending=pool.submit(()->save(f,ACTOR,yearWait?missing:YEAR,yearWait?CLASS:missing).andReturn().getResponse());
+                try{
+                    await(blocker,yearWait?"from academic_year":"from academic_class");
+                    try(var c=owner()){
+                        execute(c,"delete from role_permission where school_id=? and role_id=? and permission='fees.manage'",f.school(),f.role());
+                    }
+                }finally{blocker.rollback();}
+                var denied=pending.get(30,TimeUnit.SECONDS);
+                assertThat(denied.getStatus()).isEqualTo(403);
+                assertThat(denied.getHeader("Cache-Control")).isEqualTo("no-store");
+            }
+            empty(f);empty(peer);
+        }
+    }
+
     @Test void authorizedClassSpecificDraftPreservesExactMoneyDatesCurrencyAndPeerScope()throws Exception{
         var f=fixture(ACTOR);var peer=fixture(PEER);
         save(peer,ACTOR).andExpect(status().isForbidden());
         save(f,READER).andExpect(status().isForbidden());
-        save(f,ACTOR).andExpect(status().isCreated()).andExpect(jsonPath("$.plan.yearId").value(YEAR.toString()))
+        save(f,ACTOR).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)).andExpect(jsonPath("$.plan.yearId").value(YEAR.toString()))
             .andExpect(jsonPath("$.plan.classId").value(CLASS.toString()))
             .andExpect(jsonPath("$.plan.label").value("Synthetic tuition"))
             .andExpect(jsonPath("$.plan.currency").value("INR")).andExpect(jsonPath("$.plan.currencyMinorDigits").value(2))
@@ -78,7 +129,8 @@ class FeePlanCreationLateAuthorityTest {
             .andExpect(jsonPath("$.lines[0].amountMinor").value(12345)).andExpect(jsonPath("$.lines[0].dueOn").value("2032-02-29"))
             .andExpect(jsonPath("$.lines[1].label").value("Synthetic second"))
             .andExpect(jsonPath("$.lines[1].amountMinor").value(250)).andExpect(jsonPath("$.lines[1].dueOn").value("2032-06-01"));
-        save(f,ACTOR).andExpect(status().isConflict());
+        save(f,ACTOR).andExpect(status().isConflict()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
         try(var io=owner()){
             assertThat(count(io,"select count(*) from fee_plan where school_id=? and year_id=? and class_id=? and label='Synthetic tuition' and currency='INR' and not published and revision=0",f.school(),YEAR,CLASS)).isEqualTo(1);
             assertThat(count(io,"select count(*) from fee_plan_line where school_id=?",f.school())).isEqualTo(2);
@@ -89,12 +141,13 @@ class FeePlanCreationLateAuthorityTest {
         }
         empty(peer);
     }
-    private ResultActions save(Fixture f,String actor)throws Exception{
+    private ResultActions save(Fixture f,String actor)throws Exception{return save(f,actor,YEAR,CLASS);}
+    private ResultActions save(Fixture f,String actor,UUID year,UUID clazz)throws Exception{
         return mvc.perform(post(f.path()).with(jwt().jwt(j->j.subject(actor))).contentType(MediaType.APPLICATION_JSON).content("""
             {"yearId":"%s","classId":"%s","label":" Synthetic tuition ","currency":"INR","lines":[
                 {"label":" Synthetic first ","amountMinor":12345,"dueOn":"2032-02-29"},
                 {"label":"Synthetic second","amountMinor":250,"dueOn":"2032-06-01"}]}
-            """.formatted(YEAR,CLASS)));
+            """.formatted(year,clazz)));
     }
     private static Fixture fixture(String actor)throws Exception{
         UUID school=UUID.randomUUID(),role=UUID.randomUUID(),readerRole=UUID.randomUUID();

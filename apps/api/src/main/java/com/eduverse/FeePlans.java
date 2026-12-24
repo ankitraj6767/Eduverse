@@ -61,10 +61,17 @@ class FeePlans {
         }
     }
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    FeePlanView create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewFeePlan body) {
-        try { return plans.create(SchoolDirectory.subject(jwt),school,body); }
-        catch(DuplicateKeyException ignored) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
+    ResponseEntity<?> create(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@Valid @RequestBody NewFeePlan body) {
+        try {
+            return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON).body(plans.create(SchoolDirectory.subject(jwt),school,body));
+        } catch(DuplicateKeyException duplicate) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(HttpStatus.CONFLICT));
+        } catch(ResponseStatusException rejected) {
+            return ResponseEntity.status(rejected.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(rejected.getStatusCode()));
+        }
     }
     @PutMapping("/{id}/publication")
     FeePlanView publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID id,
@@ -149,27 +156,31 @@ class FeePlanService {
         String label=labelForStorage(body.label());
         var lines=body.lines().stream()
             .map(line->new FeeLine(labelForStorage(line.label()),line.amountMinor(),line.dueOn())).toList();
-        var year=db.sql("""
+        var selectedYear=db.sql("""
             select id,label,starts_on,ends_on from academic_year where school_id=:school and id=:year
-            """).param("school",school).param("year",body.yearId()).query(AcademicYear.class).optional()
-            .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            """).param("school",school).param("year",body.yearId()).query(AcademicYear.class).optional();
+        schools.require(actor,school,"fees.manage");
+        var year=selectedYear.orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         if(body.classId()!=null) {
             boolean exists=db.sql("""
                 select exists(select 1 from academic_class where school_id=:school and year_id=:year and id=:class)
                 """).param("school",school).param("year",body.yearId()).param("class",body.classId()).query(Boolean.class).single();
+            schools.require(actor,school,"fees.manage");
             if(!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         if(lines.stream().anyMatch(line->line.dueOn().isBefore(year.startsOn()) || line.dueOn().isAfter(year.endsOn())))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         UUID id=UUID.randomUUID();
-        db.sql("""
+        int created=db.sql("""
             insert into fee_plan(school_id,id,year_id,class_id,label,currency)
             values(:school,:id,:year,:class,:label,:currency)
+            on conflict do nothing
             """).param("school",school).param("id",id).param("year",body.yearId()).param("class",body.classId())
             .param("label",label).param("currency",body.currency()).update();
-        // The exact academic year/class FK can wait. Current create authority
-        // must still cover the complete planned schedule before adding lines.
+        // The exact academic year/class FK or duplicate uniqueness check can wait.
+        // Current authority must precede a conflict or any installment insert.
         schools.require(actor,school,"fees.manage");
+        if(created!=1)throw new ResponseStatusException(HttpStatus.CONFLICT);
         for(int i=0;i<lines.size();i++) {
             var line=lines.get(i);
             db.sql("""
@@ -178,11 +189,22 @@ class FeePlanService {
                 """).param("school",school).param("id",id).param("position",i+1)
                 .param("label",line.label()).param("amount",line.amountMinor()).param("due",line.dueOn()).update();
         }
-        audit(actor,school,id,"fees.plan.created");
-        var view=detail(school,id);
-        // Lines or the creation audit can wait separately. A late denial
-        // rolls back the whole draft, all installments and its audit.
         schools.require(actor,school,"fees.manage");
+        audit(actor,school,id,"fees.plan.created");
+        // A late audit wait must not return the draft or its immutable lines.
+        schools.require(actor,school,"fees.manage");
+        FeePlanView view;
+        try {
+            view=detail(school,id);
+        }catch(ResponseStatusException missing){
+            schools.require(actor,school,"fees.manage");
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
+        schools.require(actor,school,"fees.manage");
+        var expected=new FeePlanSummary(id,body.yearId(),body.classId(),label,body.currency(),false,0);
+        if(!view.plan().equals(expected)||!view.lines().equals(lines)
+                ||view.totalMinor()!=lines.stream().mapToLong(FeeLine::amountMinor).sum())
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
         return view;
     }
 

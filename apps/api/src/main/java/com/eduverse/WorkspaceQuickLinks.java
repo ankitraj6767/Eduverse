@@ -23,6 +23,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -101,7 +102,7 @@ class WorkspaceQuickLinkService {
         return current;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     WorkspaceQuickLinkConfiguration configure(String actor,UUID school,WorkspaceQuickLinkInput input){
         scope(actor,school,CONFIGURE);
         if(new HashSet<>(input.links()).size()!=input.links().size())
@@ -120,13 +121,20 @@ class WorkspaceQuickLinkService {
                 update school_workspace_quick_links set links=cast(:links as jsonb),revision=revision+1
                 where school_id=:school and revision=:expected
                 """).param("school",school).param("links",contents).param("expected",input.expectedRevision()).update();
-        if(updated!=1)throw conflict();
+        // Reprove current configure authority after a possibly blocked CAS,
+        // including before disclosing a failed revision comparison.
         schools.require(actor,school,CONFIGURE);
+        if(updated!=1)throw conflict();
         db.sql("""
             insert into audit_event(id,school_id,actor_subject,action,resource_id,occurred_at)
             values(:id,:school,:actor,'school.workspace-quick-links.changed',:school,clock_timestamp())
             """).param("id",UUID.randomUUID()).param("school",school).param("actor",actor).update();
-        return new WorkspaceQuickLinkConfiguration(current.revision()+1,proposed);
+        // A late audit wait does not stabilize the actor's current grant.
+        schools.require(actor,school,CONFIGURE);
+        var confirmed=stored(school,false);
+        schools.require(actor,school,CONFIGURE);
+        if(!confirmed.equals(new WorkspaceQuickLinkConfiguration(current.revision()+1,proposed)))throw conflict();
+        return confirmed;
     }
 
     private void layoutLock(UUID school,boolean shared){

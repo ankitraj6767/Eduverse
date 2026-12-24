@@ -28,6 +28,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -90,6 +91,7 @@ record CurriculumObjectiveReceipt(UUID snapshotId,long revision){}
 record CurriculumObjectivePointer(UUID draftId,UUID publishedId,long revision){}
 record StoredCurriculumDraft(UUID snapshotId,UUID publishedId,long revision,String authorSubject,String objectives){}
 record StoredPublishedObjectives(UUID snapshotId,String objectives){}
+record StoredCurriculumDraftReceipt(UUID snapshotId,String authorSubject,String objectives){}
 record DraftCurriculumObjectives(
     @JsonDeserialize(using=ObjectiveRevisionToken.class) @NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision,
     @JsonDeserialize(contentUsing=ObjectiveTextToken.class) @NotNull @Size(min=1,max=12) List<@NotNull String> objectives){
@@ -174,7 +176,7 @@ class CurriculumObjectivesService {
         return new CurriculumPublishedObjectives(result.snapshotId(),objects(result.objectives()));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CurriculumObjectiveReceipt edit(String actor,CurriculumObjectiveScope key,DraftCurriculumObjectives input){
         scope(actor,key.school());
         require(actor,key.school(),DRAFT);
@@ -182,7 +184,14 @@ class CurriculumObjectivesService {
         lock(key);
         var old=pointer(key);
         require(actor,key.school(),DRAFT);
-        collectContext(key);
+        try {
+            collectContext(key);
+        } catch(ResponseStatusException missing) {
+            // The exact parent tuple query may wait even when it is absent.
+            require(actor,key.school(),DRAFT);
+            throw missing;
+        }
+        require(actor,key.school(),DRAFT);
         long revision=old.map(CurriculumObjectivePointer::revision).orElse(0L);
         if(revision!=input.expectedRevision()||revision>=MAX_REVISION)throw conflict();
         UUID snapshot=UUID.randomUUID();
@@ -190,6 +199,7 @@ class CurriculumObjectivesService {
             insert into school_objective_snapshot(school_id,year_id,term_id,class_id,subject_id,id,author_subject,objectives)
             values(:school,:year,:term,:class,:subject,:snapshot,:actor,cast(:content as jsonb))
             """,key).param("snapshot",snapshot).param("actor",actor).param("content",asJson(normalized)).update();
+        require(actor,key.school(),DRAFT);
         if(old.isPresent()){
             updatePointer(key,revision,"draft_id=:snapshot",snapshot);
         }else{
@@ -200,6 +210,19 @@ class CurriculumObjectivesService {
         }
         require(actor,key.school(),DRAFT);
         audit(actor,key,snapshot,"curriculum.objectives.drafted");
+        // The audit may wait. Reprove and confirm only this exact draft and
+        // immutable normalized snapshot; publication remains independent.
+        require(actor,key.school(),DRAFT);
+        var confirmed=pointer(key);
+        require(actor,key.school(),DRAFT);
+        var expectedPublished=old.map(CurriculumObjectivePointer::publishedId).orElse(null);
+        if(confirmed.isEmpty()||!confirmed.get().equals(new CurriculumObjectivePointer(snapshot,expectedPublished,revision+1)))
+            throw conflict();
+        var body=bind("select id as snapshot_id,author_subject,objectives::text as objectives from school_objective_snapshot where "+SCOPE+" and id=:snapshot",key)
+            .param("snapshot",snapshot).query(StoredCurriculumDraftReceipt.class).optional();
+        require(actor,key.school(),DRAFT);
+        if(body.isEmpty()||!body.get().snapshotId().equals(snapshot)||!body.get().authorSubject().equals(actor)
+                ||!objects(body.get().objectives()).equals(normalized))throw conflict();
         return new CurriculumObjectiveReceipt(snapshot,revision+1);
     }
 

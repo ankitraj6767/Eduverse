@@ -25,6 +25,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
@@ -189,7 +190,7 @@ class OperationalChecklistService {
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     OperationalChecklistReceipt configure(String actor,UUID school,OperationalChecklistKind kind,
             OperationalChecklistConfiguration input){
         if(new HashSet<>(input.itemCodes()).size()!=input.itemCodes().size())
@@ -210,7 +211,10 @@ class OperationalChecklistService {
             var old=existing.get();
             assertRevision(old.revision(),input.expectedRevision());
             if(!old.state().equals("ACTIVE"))throw conflict();
-            if(codes(school,old.id(),old.version()).equals(input.itemCodes()))return old.receipt();
+            var previousCodes=codes(school,old.id(),old.version());
+            // The immutable manifest query may wait independently of the template lock.
+            schools.require(actor,school,CONFIGURE);
+            if(previousCodes.equals(input.itemCodes()))return old.receipt();
             id=old.id();revision=next(old.revision());
         }
 
@@ -225,7 +229,17 @@ class OperationalChecklistService {
         if(existing.isPresent())templateUpdate(school,id,"ACTIVE",input.expectedRevision(),revision,revision);
         schools.require(actor,school,CONFIGURE);
         audit(actor,school,id,null,"checklist.template.configured");
-        return new OperationalChecklistReceipt(id,revision,"ACTIVE");
+        // A late audit wait can lose authority. Keep the receipt and immutable
+        // manifest tied to this exact selected kind, not a refreshed list.
+        schools.require(actor,school,CONFIGURE);
+        var confirmed=header(school,kind,false);
+        schools.require(actor,school,CONFIGURE);
+        if(confirmed.isEmpty()||!confirmed.get().equals(new OperationalChecklistHeader(id,kind.name(),revision,revision,"ACTIVE")))
+            throw conflict();
+        var savedCodes=codes(school,id,revision);
+        schools.require(actor,school,CONFIGURE);
+        if(!savedCodes.equals(input.itemCodes()))throw conflict();
+        return confirmed.get().receipt();
     }
 
     @Transactional

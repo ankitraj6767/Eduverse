@@ -25,6 +25,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -271,11 +272,13 @@ class SchoolCanteenService {
         boolean active=enabled(school)&&isMember(actor,school);
         return new CanteenMemberCapability(active,active?day(now(),zone(school,false)):null,DISCLAIMER);
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<CanteenCategory> categories(String actor,UUID school,int limit,UUID after){
         scope(school);requireCategories(actor,school);
-        return page(tenant(db.sql("select id,code,label,enabled,revision"+CATS+suffix(after)),school),limit,after)
+        var rows=page(tenant(db.sql("select id,code,label,enabled,revision"+CATS+suffix(after)),school),limit,after)
             .query(CanteenCategory.class).list();
+        requireCategories(actor,school);
+        return rows;
     }
     @Transactional
     CanteenCategoryReceipt createCategory(String actor,UUID school,String code,String label) {
@@ -303,12 +306,11 @@ class SchoolCanteenService {
         audit(actor,school,saved.id(),"canteen.category.edited");
         return saved;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CanteenCategoryContext categoryContext(String actor,UUID school,UUID category) {
         scope(school);
-        if(!schools.hasPermission(actor,school,READ)&&!schools.hasPermission(actor,school,CAT_MANAGE)
-            &&!schools.hasPermission(actor,school,DRAFT))throw forbidden();
-        var parent=category(school,category,"");
+        requireCategoryContext(actor,school);
+        var parent=readCategory(school,category,()->requireCategoryContext(actor,school));
         return new CanteenCategoryContext(parent.id(),parent.label(),parent.enabled());
     }
     @Transactional
@@ -336,11 +338,11 @@ class SchoolCanteenService {
             return day;
         } catch(DateTimeException cause) {throw invalid();}
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CanteenServingDay currentOnDate(String actor,UUID school,UUID category,LocalDate day){
         if(day==null||day.getYear()<1900||day.getYear()>9999)throw invalid();
         access(actor,school,READ);
-        category(school,category,"");
+        readCategory(school,category,()->schools.require(actor,school,READ));
         // V72 enforces one non-withdrawn menu per school, category and civil serving date.
         var current=tenant(db.sql("select "+RECEIPT+MENUS+
             " and category_id=:category and serving_on=:day and state<>'WITHDRAWN'"),school)
@@ -348,20 +350,22 @@ class SchoolCanteenService {
         schools.require(actor,school,READ);
         return new CanteenServingDay(school,category,day,current.orElse(null));
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<CanteenStaffMenu> menus(String actor,UUID school,UUID category,int limit,UUID after){
         access(actor,school,READ);
-        category(school,category,"");
-        return page(tenant(db.sql("select "+FIELDS+MENUS+" and category_id=:category"+suffix(after)),school).param("category",category),limit,after)
+        readCategory(school,category,()->schools.require(actor,school,READ));
+        var rows=page(tenant(db.sql("select "+FIELDS+MENUS+" and category_id=:category"+suffix(after)),school).param("category",category),limit,after)
             .query(CanteenMenuRow.class).list().stream().map(this::staff).toList();
+        schools.require(actor,school,READ);
+        return rows;
     }
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     CanteenStaffMenu menu(String actor,UUID school,UUID category,UUID menu){
         access(actor,school,READ);
         var row=exact(db.sql("select "+FIELDS+MENUS+EXACT+" for share"),school,category,menu)
-            .query(CanteenMenuRow.class).optional().orElseThrow(SchoolCanteenService::notFound);
+            .query(CanteenMenuRow.class).optional();
         schools.require(actor,school,READ);
-        return staff(row);
+        return staff(row.orElseThrow(SchoolCanteenService::notFound));
     }
     @Transactional
     CanteenMenuReceipt save(String actor,UUID school,UUID category,UUID menu,LocalDate startDay,LocalTime start,LocalTime end,List<String> foods,long revision){
@@ -465,6 +469,17 @@ class SchoolCanteenService {
         if(!isMember(actor,school))throw forbidden();
         return memberMenu(row);
     }
+    private CanteenCategory readCategory(UUID school,UUID category,Runnable proof){
+        CanteenCategory row;
+        try {
+            row=category(school,category,"");
+        }catch(ResponseStatusException missing){
+            proof.run();
+            throw missing;
+        }
+        proof.run();
+        return row;
+    }
     private CanteenCategory category(UUID school,UUID category,String lock){
         return tenant(db.sql("select id,code,label,enabled,revision"+CATS+" and id=:category"+lock),school).param("category",category)
             .query(CanteenCategory.class).optional().orElseThrow(SchoolCanteenService::notFound);
@@ -501,6 +516,10 @@ class SchoolCanteenService {
             if(begin.isAfter(now)&&duration>=1&&duration<=480)return true;
         }
         return false;
+    }
+    private void requireCategoryContext(String actor,UUID school){
+        if(!schools.hasPermission(actor,school,READ)&&!schools.hasPermission(actor,school,CAT_MANAGE)
+            &&!schools.hasPermission(actor,school,DRAFT))throw forbidden();
     }
     private void requireCategories(String actor,UUID school){
         if(!schools.hasPermission(actor,school,READ)&&!schools.hasPermission(actor,school,CAT_MANAGE))throw forbidden();
