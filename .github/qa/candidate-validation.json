@@ -1,15 +1,16 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "4ebe55276b467607110869f710e1baffb4d5c23e",
-  "candidate": "1dc5f080938987fe4de370c8ce789c7a0da53f89",
-  "tree": "fb9850964436a88c8deb802aa79f0d4d9aa83b07",
+  "lane": "web",
+  "base": "2ed819c00bf3dd52f8b809a3a1a87f5cc4ad19ee",
+  "candidate": "bb25780b1f2ce14df7a6818d9a6978a33ea627c3",
+  "tree": "d0fe374d33d94ab79bcf0fd476da039f489b5c13",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/reviewed_admission_pipeline_copy.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_admission_pipeline_copy_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/staff_admission_pipelines_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/reviewed_admission_pipeline_copy_test.dart"
+    "apps/web/app/workspace/[schoolId]/inventory-stock/page.tsx",
+    "apps/web/e2e/stock-alerts.spec.ts",
+    "apps/web/lib/stock-read-authority.ts",
+    "apps/web/lib/stock-register-api.ts",
+    "apps/web/test/stock-alert-triage.test.ts",
+    "apps/web/test/stock-movement-review.test.ts",
+    "apps/web/test/stock-read-authority.test.ts"
   ]
 }
