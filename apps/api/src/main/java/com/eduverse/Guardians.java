@@ -9,12 +9,15 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -28,9 +31,15 @@ class Guardians {
     }
 
     @GetMapping("/my-children")
-    List<LinkedChild> myChildren(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+    ResponseEntity<?> myChildren(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
             @RequestParam(defaultValue="50") @Min(1) @Max(100) int limit,@RequestParam(required=false) UUID after) {
-        return guardians.children(SchoolDirectory.subject(jwt),school,limit,after);
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                .body(guardians.children(SchoolDirectory.subject(jwt),school,limit,after));
+        } catch(ResponseStatusException denied) {
+            return ResponseEntity.status(denied.getStatusCode()).cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(ProblemDetail.forStatus(denied.getStatusCode()));
+        }
     }
 
     @PostMapping("/students/{student}/guardian-invites")
@@ -71,14 +80,29 @@ class GuardianService {
     private final SchoolService schools;
     GuardianService(JdbcClient db,SchoolService schools) { this.db=db; this.schools=schools; }
 
-    @Transactional
+    @Transactional(readOnly=true,isolation=Isolation.READ_COMMITTED)
     List<LinkedChild> children(String actor,UUID school,int limit,UUID after) {
+        requireActiveMembership(actor,school);
+        schools.scope(school);
+        childPage(actor,school,limit,after);
+        requireActiveMembership(actor,school);
+        // The first page may have waited on the relationship or learner
+        // relation with an older statement snapshot. Return only the same
+        // bounded projection from a fresh statement, never its earlier rows.
+        var current=childPage(actor,school,limit,after);
+        requireActiveMembership(actor,school);
+        return current;
+    }
+
+    private void requireActiveMembership(String actor,UUID school) {
         boolean active=db.sql("""
             select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active
                 where m.school_id=:school and m.subject=:subject and m.active)
             """).param("school",school).param("subject",actor).query(Boolean.class).single();
         if (!active) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        schools.scope(school);
+    }
+
+    private List<LinkedChild> childPage(String actor,UUID school,int limit,UUID after) {
         String sql="""
             select g.student_id,s.display_name
             from guardian_relationship g

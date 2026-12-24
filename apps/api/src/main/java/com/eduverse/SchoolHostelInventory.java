@@ -202,17 +202,23 @@ class SchoolHostelInventoryService {
         return checkedRead(actor,school,inactive,()->bed(school,building,room,bed,inactive));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelBuilding newBuilding(String actor,UUID school,NewHostelBuilding input) {
-        write(actor,school);
-        var item=db.sql("""
+        beginCreate(actor,school);
+        var id=UUID.randomUUID();
+        var code=canonical(input.code());
+        var name=label(input.label());
+        var inserted=db.sql("""
             insert into hostel_building(school_id,id,code,label) values(:school,:id,:code,:label)
                 on conflict do nothing returning
-            """+BUILDING_FIELDS).param("school",school).param("id",UUID.randomUUID())
-            .param("code",canonical(input.code())).param("label",label(input.label()))
-            .query(HostelBuilding.class).optional().orElseThrow(SchoolHostelInventoryService::conflict);
+            """+BUILDING_FIELDS).param("school",school).param("id",id)
+            .param("code",code).param("label",name)
+            .query(HostelBuilding.class).optional();
+        schools.require(actor,school,MANAGE);
+        var item=inserted.orElseThrow(SchoolHostelInventoryService::conflict);
         audit(actor,school,"hostel.building.created",item.id(),null);
-        return item;
+        return checkedCreateReceipt(actor,school,item,new HostelBuilding(id,code,name,true,0),
+            ()->building(school,id,true,""));
     }
 
     @Transactional
@@ -229,21 +235,27 @@ class SchoolHostelInventoryService {
         return item;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelRoom newRoom(String actor,UUID school,UUID building,NewHostelRoom input) {
-        write(actor,school);
-        var parent=building(school,building,true," for share");
-        schools.require(actor,school,MANAGE);
+        beginCreate(actor,school);
+        var parent=checkedCreateRead(actor,school,()->building(school,building,true," for share"));
         requireActive(parent.active());
-        var item=db.sql("""
+        var id=UUID.randomUUID();
+        var code=canonical(input.code());
+        var name=label(input.label());
+        var floor=label(input.floorLabel());
+        var inserted=db.sql("""
             insert into hostel_room(school_id,building_id,id,code,label,floor_label,capacity)
                 values(:school,:building,:id,:code,:label,:floor,:capacity) on conflict do nothing returning
-            """+ROOM_FIELDS).param("school",school).param("building",building).param("id",UUID.randomUUID())
-            .param("code",canonical(input.code())).param("label",label(input.label()))
-            .param("floor",label(input.floorLabel())).param("capacity",input.capacity())
-            .query(HostelRoom.class).optional().orElseThrow(SchoolHostelInventoryService::conflict);
+            """+ROOM_FIELDS).param("school",school).param("building",building).param("id",id)
+            .param("code",code).param("label",name)
+            .param("floor",floor).param("capacity",input.capacity())
+            .query(HostelRoom.class).optional();
+        schools.require(actor,school,MANAGE);
+        var item=inserted.orElseThrow(SchoolHostelInventoryService::conflict);
         audit(actor,school,"hostel.room.created",item.id(),building);
-        return item;
+        return checkedCreateReceipt(actor,school,item,new HostelRoom(id,building,code,name,floor,input.capacity(),true,0),
+            ()->room(school,building,id,true,""));
     }
 
     @Transactional
@@ -267,19 +279,28 @@ class SchoolHostelInventoryService {
         return item;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     HostelBed newBed(String actor,UUID school,UUID building,UUID room,NewHostelBed input) {
-        write(actor,school);
-        var parent=activeLockedRoom(actor,school,building,room);
-        if(activeBeds(school,building,room)>=parent.capacity()) throw conflict();
-        var item=db.sql("""
+        beginCreate(actor,school);
+        // Keep exactly the existing building-share/room-update hierarchy.
+        var root=checkedCreateRead(actor,school,()->building(school,building,true," for share"));
+        var parent=checkedCreateRead(actor,school,()->room(school,building,room,true," for update"));
+        requireActive(root.active()&&parent.active());
+        var count=checkedCreateRead(actor,school,()->activeBeds(school,building,room));
+        if(count>=parent.capacity()) throw conflict();
+        var id=UUID.randomUUID();
+        var code=canonical(input.code());
+        var inserted=db.sql("""
             insert into hostel_bed(school_id,building_id,room_id,id,code) values(:school,:building,:room,:id,:code)
                 on conflict do nothing returning
             """+BED_FIELDS).param("school",school).param("building",building).param("room",room)
-            .param("id",UUID.randomUUID()).param("code",canonical(input.code()))
-            .query(HostelBed.class).optional().orElseThrow(SchoolHostelInventoryService::conflict);
+            .param("id",id).param("code",code)
+            .query(HostelBed.class).optional();
+        schools.require(actor,school,MANAGE);
+        var item=inserted.orElseThrow(SchoolHostelInventoryService::conflict);
         audit(actor,school,"hostel.bed.created",item.id(),room);
-        return item;
+        return checkedCreateReceipt(actor,school,item,new HostelBed(id,building,room,code,true,0),
+            ()->bed(school,building,room,id,true));
     }
 
     @Transactional
@@ -380,6 +401,29 @@ class SchoolHostelInventoryService {
         }
         currentReadAuthority(actor,school,inactive);
         return value;
+    }
+    // Only create routes use this exact current-authority boundary.
+    private void beginCreate(String actor,UUID school) {
+        schools.scope(school);
+        schools.require(actor,school,MANAGE);
+        SchoolModuleService.lock(db,school,"hostel",true);
+        schools.require(actor,school,MANAGE);
+    }
+    private <T> T checkedCreateRead(String actor,UUID school,java.util.function.Supplier<T> query) {
+        T value;
+        try { value=query.get(); }
+        catch(ResponseStatusException absent) {
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND)schools.require(actor,school,MANAGE);
+            throw absent;
+        }
+        schools.require(actor,school,MANAGE);
+        return value;
+    }
+    private <T> T checkedCreateReceipt(String actor,UUID school,T saved,T expected,java.util.function.Supplier<T> query) {
+        schools.require(actor,school,MANAGE);
+        var current=checkedCreateRead(actor,school,query);
+        if(!saved.equals(expected)||!current.equals(expected))throw conflict();
+        return current;
     }
     private void write(String actor,UUID school) {
         scope(school);

@@ -188,9 +188,9 @@ class SchoolLibraryService {
         return selected.orElseThrow(SchoolLibraryService::notFound);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     StaffLibraryBook create(String actor,UUID school,NewLibraryBook input) {
-        access(actor,school,true);
+        beginTitleAccess(actor,school,true);
         UUID id=UUID.randomUUID();
         int added=db.sql("""
             insert into library_book(school_id,id,title,author,isbn) values(:school,:id,:title,:author,:isbn)
@@ -198,9 +198,13 @@ class SchoolLibraryService {
             """).param("school",school).param("id",id).param("title",plain(input.title(),false))
             .param("author",plain(input.author(),true),java.sql.Types.VARCHAR)
             .param("isbn",isbn(input.isbn()),java.sql.Types.VARCHAR).update();
+        titleAuthority(actor,school,true);
         if(added!=1) throw conflict();
         audit(actor,school,id,"library.book.created");
-        return book(school,id,false);
+        titleAuthority(actor,school,true);
+        var selected=book(school,id,false);
+        titleAuthority(actor,school,true);
+        return selected;
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)

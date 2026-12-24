@@ -27,7 +27,8 @@ final class GuardianChildCurrentMembershipContractTest {
 
     @Test void activeGuardianGetsOnlyExactLinkedProjectionWithExistingCursor() throws Exception {
         var fixture=new Fixture(true,AFTER,List.of(new LinkedChild(CHILD,"Synthetic learner")));
-        fixture.read(AFTER).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+        fixture.read(AFTER).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(content().contentTypeCompatibleWith("application/json")).andExpect(jsonPath("$.length()").value(1))
             .andExpect(jsonPath("$[0].studentId").value(CHILD.toString()))
             .andExpect(jsonPath("$[0].displayName").value("Synthetic learner"));
         fixture.done();
@@ -35,14 +36,33 @@ final class GuardianChildCurrentMembershipContractTest {
 
     @Test void activeGuardianWithNoLinkedChildrenRemainsAnEmptyPage() throws Exception {
         var fixture=new Fixture(true,null,List.of());
-        fixture.read(null).andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        fixture.read(null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(0));
         fixture.done();
     }
 
     @Test void inactiveInitialScopeIsForbiddenWithoutChildQuery() throws Exception {
         var fixture=new Fixture(false,null,List.of());
-        fixture.read(null).andExpect(status().isForbidden());
+        fixture.read(null).andExpect(status().isForbidden()).andExpect(header().string("Cache-Control","no-store"));
         fixture.done();
+    }
+
+    @Test void staleOriginalPageIsNeverReturnedAfterTheFreshExactPageChanges() throws Exception {
+        var fixture=new Fixture(true,AFTER,List.of(new LinkedChild(CHILD,"Synthetic old name")),
+            true,List.of(),true);
+        fixture.read(AFTER).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.length()").value(0));
+        fixture.done();
+    }
+
+    @Test void memberLostAfterOriginalOrFreshPageCannotReceiveAnyProjection() throws Exception {
+        for(boolean afterOriginal:List.of(true,false)){
+            var child=new LinkedChild(CHILD,"Synthetic learner");
+            var fixture=new Fixture(true,AFTER,List.of(child),!afterOriginal,List.of(child),false);
+            fixture.read(AFTER).andExpect(status().isForbidden()).andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.studentId").doesNotExist()).andExpect(jsonPath("$.displayName").doesNotExist());
+            fixture.done();
+        }
     }
 
     private record Step(List<String> sql,Map<String,Object> bindings,Class<?> projection,String terminal,Object result) {}
@@ -50,12 +70,33 @@ final class GuardianChildCurrentMembershipContractTest {
         private final ArrayDeque<Step> steps=new ArrayDeque<>();
         private final MockMvc mvc;
         Fixture(boolean active,UUID after,List<LinkedChild> children){
-            steps.add(new Step(List.of("select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active",
-                "where m.school_id=:school and m.subject=:subject and m.active"),Map.of("school",SCHOOL,"subject",SUBJECT),
-                Boolean.class,"single",active));
+            this(active,after,children,active,children,active);
+        }
+
+        Fixture(boolean active,UUID after,List<LinkedChild> children,boolean afterFirst,List<LinkedChild> fresh,boolean afterFresh){
+            membership(active);
             if(active){
                 steps.add(new Step(List.of("select set_config('eduverse.school_id', :school, true)"),
                     Map.of("school",SCHOOL.toString()),String.class,"single",SCHOOL.toString()));
+                page(after,children);
+                membership(afterFirst);
+                if(afterFirst){
+                    page(after,fresh);
+                    membership(afterFresh);
+                }
+            }
+            JdbcClient db=this::statement;
+            mvc=MockMvcBuilders.standaloneSetup(new Guardians(new GuardianService(db,new SchoolService(db)),null))
+                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
+        }
+
+        private void membership(boolean active){
+            steps.add(new Step(List.of("select exists(select 1 from school_membership m join school s on s.id=m.school_id and s.active",
+                "where m.school_id=:school and m.subject=:subject and m.active"),Map.of("school",SCHOOL,"subject",SUBJECT),
+                Boolean.class,"single",active));
+        }
+
+        private void page(UUID after,List<LinkedChild> children){
                 var bindings=new HashMap<String,Object>(Map.of("school",SCHOOL,"subject",SUBJECT,"limit",5));
                 if(after!=null)bindings.put("after",after);
                 steps.add(new Step(List.of("select g.student_id,s.display_name",
@@ -65,10 +106,6 @@ final class GuardianChildCurrentMembershipContractTest {
                     "where g.school_id=:school and g.subject=:subject and g.revoked_at is null"
                         +(after==null?"":" and g.student_id>:after")+" order by g.student_id limit :limit"),
                     bindings,LinkedChild.class,"list",children));
-            }
-            JdbcClient db=this::statement;
-            mvc=MockMvcBuilders.standaloneSetup(new Guardians(new GuardianService(db,new SchoolService(db)),null))
-                .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver()).build();
         }
 
         ResultActions read(UUID after) throws Exception {

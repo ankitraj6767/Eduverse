@@ -28,6 +28,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -247,20 +248,20 @@ class LearningQuizService {
         return published;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<LearningQuiz> learnerList(String actor,UUID school,UUID course,int limit,UUID after) {
-        memberCourse(actor,school,null,course);
-        return page(school,course,limit,after,true);
+        UUID student=memberCourse(actor,school,null,course);
+        return checkedMemberRead(actor,school,course,student,()->page(school,course,limit,after,true));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearnerQuizPaper learnerPaper(String actor,UUID school,UUID course,UUID quiz) {
         UUID student=memberCourse(actor,school,null,course);
-        var item=quiz(school,course,quiz,true,false);
-        verifyPlacement(actor,school,course,student);
-        var questions=exact(db.sql("select id,position,prompt,choices::text as choices"+QUESTIONS+" order by position"),
+        var item=checkedMemberRead(actor,school,course,student,()->quiz(school,course,quiz,true,false));
+        var questions=checkedMemberRead(actor,school,course,student,()->exact(db.sql(
+            "select id,position,prompt,choices::text as choices"+QUESTIONS+" order by position"),
             school,course,quiz).query((rs,index)->new LearnerQuizQuestion(rs.getObject("id",UUID.class),rs.getInt("position"),
-                rs.getString("prompt"),choiceList(rs))).list();
+                rs.getString("prompt"),choiceList(rs))).list());
         return new LearnerQuizPaper(item,questions);
     }
 
@@ -343,16 +344,15 @@ class LearningQuizService {
         return new QuizSubmissionReceipt(previous,false);
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     LearningQuizScore score(String actor,UUID school,UUID child,UUID course,UUID quiz) {
         UUID student=memberCourse(actor,school,child,course);
-        quiz(school,course,quiz,true,false);
-        verifyPlacement(actor,school,course,student);
-        return exact(db.sql("select score,total"+ATTEMPT),school,course,quiz).param("student",student)
-            .query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::notFound);
+        checkedMemberRead(actor,school,course,student,()->quiz(school,course,quiz,true,false));
+        return checkedMemberRead(actor,school,course,student,()->exact(db.sql("select score,total"+ATTEMPT),school,course,quiz)
+            .param("student",student).query(LearningQuizScore.class).optional().orElseThrow(LearningQuizService::notFound));
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     List<GuardianQuizScore> guardianScores(String actor,UUID school,UUID child,UUID course,int limit,UUID after) {
         UUID student=memberCourse(actor,school,child,course);
         var q=course(db.sql("""
@@ -362,7 +362,22 @@ class LearningQuizService {
             """+(after==null?"":" and q.id>:after")+" order by q.id limit :limit"),school,course)
             .param("student",student).param("limit",limit);
         if(after!=null) q.param("after",after);
-        return q.query(GuardianQuizScore.class).list();
+        return checkedMemberRead(actor,school,course,student,()->q.query(GuardianQuizScore.class).list());
+    }
+
+    // Existing memberCourse owns the exact verified link and published course
+    // locks; quiz paper/point also hold the published quiz row. Fresh current
+    // placement/membership/school-day proof is still needed after data waits,
+    // including empty pages and missing immutable attempts.
+    private <T> T checkedMemberRead(String actor,UUID school,UUID course,UUID student,java.util.function.Supplier<T> query) {
+        T result;
+        try { result=query.get(); }
+        catch(ResponseStatusException absent) {
+            if(absent.getStatusCode()==HttpStatus.NOT_FOUND)verifyPlacement(actor,school,course,student);
+            throw absent;
+        }
+        verifyPlacement(actor,school,course,student);
+        return result;
     }
 
     @Transactional
