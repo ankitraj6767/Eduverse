@@ -358,7 +358,7 @@ void main() {
       expect(tester.widget<FilledButton>(review).onPressed, isNull);
       expect(find.text('Selected: 0 of up to 50'), findsOneWidget);
       await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
-      await tap(tester, 'Review selected marks');
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
       expect(find.textContaining('Not marked → Present'), findsOneWidget);
       expect(adapter.requests.where((r) => r.method == 'PUT'), isEmpty);
       await tester.tap(find.byTooltip('Back'));
@@ -792,9 +792,17 @@ void main() {
           adapter.requests.where((request) => request.method != 'GET');
 
       await mount(tester, adapter);
+      expect(
+        find.textContaining('Online only. Unsaved selections'),
+        findsOneWidget,
+      );
       await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
-      await tap(tester, 'Review selected marks');
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
       expect(find.textContaining('Not marked → Present'), findsOneWidget);
+      expect(
+        find.textContaining('Online only. Unsaved selections'),
+        findsOneWidget,
+      );
       final beforeFailure = adapter.requests.length;
       disconnected = true;
       await tap(tester, 'Confirm and save 1 mark');
@@ -802,6 +810,8 @@ void main() {
       expect(writes(), isEmpty);
       expect(find.text('Attendance could not be verified'), findsOneWidget);
       expect(find.textContaining('No save was attempted'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
 
       final afterFailure = adapter.requests.length;
       disconnected = false;
@@ -809,9 +819,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(since(afterFailure), isEmpty);
 
-      // Exit disposes the original editor; re-entry mounts a fresh editor for
-      // the same school, class and day instead of continuing the old review.
+      // Both Back controls and the explicit Return action protect only this
+      // proven unsent selection. Keeping it returns to the failure screen.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      expect(since(afterFailure), isEmpty);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Attendance could not be verified'), findsOneWidget);
+      expect(since(afterFailure), isEmpty);
       await tap(tester, 'Return to official attendance');
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      await tap(tester, 'Keep selections');
+      expect(find.text('Attendance could not be verified'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(since(afterFailure), isEmpty);
+
+      // Explicit discard disposes the original editor. Re-entry mounts a
+      // fresh editor for the same scope instead of continuing the old review.
+      await tap(tester, 'Return to official attendance');
+      await tap(tester, 'Discard and return');
       expect(since(afterFailure), [
         ('GET', myClassesPath),
         ('GET', projection28),
@@ -832,7 +860,7 @@ void main() {
 
       final beforeFreshReview = adapter.requests.length;
       await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Absent').first);
-      await tap(tester, 'Review selected marks');
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
       expect(find.textContaining('Not marked → Absent'), findsOneWidget);
       expect(find.textContaining('Not marked → Present'), findsNothing);
       expect(since(beforeFreshReview), isEmpty);
@@ -853,6 +881,84 @@ void main() {
   );
 
   testWidgets(
+    'same-generation bearer change scrubs the open pre-dispatch discard prompt',
+    (tester) async {
+      var disconnected = false;
+      final adapter = DirectoryAdapter((r) {
+        if (disconnected && r.path == _cap && r.method == 'GET') {
+          throw DioException.connectionError(
+            requestOptions: r,
+            reason: 'Synthetic pre-dispatch connection loss',
+          );
+        }
+        return setupResponse(r);
+      });
+      await mount(tester, adapter);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      disconnected = true;
+      await tap(tester, 'Confirm and save 1 mark');
+      await tap(tester, 'Return to official attendance');
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
+      final old = await session.access();
+      final before = adapter.requests.length;
+      final replacement = await session.access(rejected: old);
+      expect(session.generation, generation);
+      expect(session.protectedReadEpoch, epoch);
+      expect(session.isCurrentBearer(old), isFalse);
+      expect(session.isCurrentBearer(replacement), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.text('Discard unsent selections?'), findsNothing);
+      expect(find.text('Keep selections'), findsNothing);
+      expect(find.textContaining('selection has not been sent'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(
+        find.text('Attendance selections are no longer available'),
+        findsOneWidget,
+      );
+      expect(adapter.requests, hasLength(before));
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'access denial before write never offers to keep an unsent draft',
+    (tester) async {
+      var denied = false;
+      final adapter = DirectoryAdapter((r) {
+        if (denied && r.path == _cap && r.method == 'GET') {
+          return (403, null);
+        }
+        return setupResponse(r);
+      });
+      await mount(tester, adapter);
+      await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
+      denied = true;
+      await tap(tester, 'Confirm and save 1 mark');
+      expect(
+        find.text('Attendance access is no longer available'),
+        findsOneWidget,
+      );
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      final before = adapter.requests.length;
+      await tap(tester, 'Return to official attendance');
+      expect(find.text('Discard unsent selections?'), findsNothing);
+      expect(
+        adapter.requests.skip(before).map((r) => (r.method, r.path)),
+        [('GET', myClassesPath), ('GET', projection28)],
+      );
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets(
     'app background during confirmation preflight cancels and makes no write',
     (tester) async {
       var capLoads = 0;
@@ -863,7 +969,7 @@ void main() {
       });
       await mount(tester, adapter);
       await tapFinder(tester, find.widgetWithText(ChoiceChip, 'Present').first);
-      await tap(tester, 'Review selected marks');
+      await tapFinder(tester, find.text('Review selected marks'), step: -110);
       await tap(tester, 'Confirm and save 1 mark', settle: false);
       await tester.pump();
       for (var i = 0; i < 4; i++) {

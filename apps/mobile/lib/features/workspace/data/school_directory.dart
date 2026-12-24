@@ -125,6 +125,7 @@ part 'hostel_attendance.dart';
 part 'reviewed_hostel_mark.dart';
 part 'active_hostel_inventory.dart';
 part 'fee_plans.dart';
+part 'reviewed_fee_draft_creation.dart';
 part 'staff_invoice_issue.dart';
 part 'staff_draft_invoice_pair.dart';
 part 'recorded_fee_receipt_summary.dart';

@@ -7,10 +7,12 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show EditableText;
+import 'package:material_ui/material_ui.dart' show ChoiceChip, EditableText;
 
 import 'academic_browse_test.dart'
     show firstClassesPath, firstYear, firstClass, yearsPath;
+import 'assigned_classes_test.dart'
+    show firstAssignment, membershipPath, myClassesPath, staffMember;
 import 'class_roster_test.dart' show firstClassId, member, studentAt;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure;
 import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now;
@@ -489,6 +491,237 @@ void main() {
         findsOneWidget,
       );
       expect(adapter.requests, hasLength(before + 1));
+    },
+  );
+
+  testWidgets(
+    'same-generation bearer rotation clears loaded roster and cancels old pagination',
+    (tester) async {
+      final latePage = Completer<(int, Object?)>();
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == '/api/v1/me/schools') return (200, [attendanceMember]);
+        if (r.path == yearsPath) return (200, [attendanceYear]);
+        if (r.path == firstClassesPath) return (200, [firstClass]);
+        if (r.path == projection28) {
+          if (r.queryParameters['after'] != null) return latePage.future;
+          if (r.headers['Authorization'] == 'Bearer access-refresh') {
+            return (200, [entry(52, status: 'PRESENT', revision: 2)]);
+          }
+          return (
+            200,
+            List.generate(50, (i) => entry(i + 1)),
+          );
+        }
+        return (404, null);
+      });
+      await openClass(tester, adapter);
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Students loaded: 50. More students may be available.'),
+        findsOneWidget,
+      );
+      final more = find.text('Load more students');
+      await tester.ensureVisible(more);
+      await tester.tap(more);
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 10 && adapter.requests.last.queryParameters['after'] == null;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      final oldPage = adapter.requests.last;
+      expect(oldPage.queryParameters['after'], 'S-050');
+      final generation = session.generation;
+      final epoch = session.protectedReadEpoch;
+      final old = await session.access();
+      final before = adapter.requests.length;
+      final replacement = await session.access(rejected: old);
+      expect(session.generation, generation);
+      expect(session.protectedReadEpoch, epoch);
+      expect(session.isCurrentBearer(old), isFalse);
+      expect(session.isCurrentBearer(replacement), isTrue);
+      await tester.pumpAndSettle();
+      expect(oldPage.cancelToken?.isCancelled, isTrue);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.textContaining('Students loaded:'), findsNothing);
+      expect(find.text('Not marked: 50'), findsNothing);
+      expect(find.text('Load more students'), findsNothing);
+      expect(find.text('Show only unmarked students'), findsNothing);
+      expect(find.text('Reload official attendance'), findsOneWidget);
+      expect(adapter.requests, hasLength(before));
+
+      latePage.complete((200, [entry(51, status: 'ABSENT', revision: 1)]));
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic student 051'), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      await tester.ensureVisible(find.text('Reload official attendance'));
+      await tester.tap(find.text('Reload official attendance'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.path, projection28);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(
+        adapter.requests.last.headers['Authorization'],
+        'Bearer access-refresh',
+      );
+      expect(find.text('Synthetic student 052'), findsOneWidget);
+      expect(find.text('Attendance: Present'), findsOneWidget);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.text('Synthetic student 051'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'raw protected-read suspension clears official roster and requires fresh online reload',
+    (tester) async {
+      var changed = false;
+      final adapter = DirectoryAdapter(
+        (r) => switch (r.path) {
+          '/api/v1/me/schools' => (200, [attendanceMember]),
+          yearsPath => (200, [attendanceYear]),
+          firstClassesPath => (200, [firstClass]),
+          projection28 => (
+            200,
+            changed
+                ? [entry(2, status: 'LATE', revision: 2)]
+                : [entry(1, status: 'ABSENT', revision: 1)],
+          ),
+          _ => (404, null),
+        },
+      );
+      await openClass(tester, adapter);
+      await tester.tap(find.text('Class attendance'));
+      await tester.pumpAndSettle();
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic student 001'), findsOneWidget);
+      expect(find.text('Absent: 1'), findsOneWidget);
+      final before = adapter.requests.length;
+      final epoch = session.suspendProtectedReads();
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.text('Absent: 1'), findsNothing);
+      expect(find.text('Students in this roster: 1'), findsNothing);
+      expect(find.text('Reload official attendance'), findsOneWidget);
+      await tester.tap(find.text('Reload official attendance'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before));
+      changed = true;
+      await session.resumeProtectedReads(epoch, revalidate: false);
+      await tester.pumpAndSettle();
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      await tester.tap(find.text('Reload official attendance'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(before + 1));
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(find.text('Synthetic student 002'), findsOneWidget);
+      expect(find.text('Attendance: Late'), findsOneWidget);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(adapter.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'confirmed save remains historical after bearer change and fresh roster read',
+    (tester) async {
+      final batch = projection28.replaceFirst('/roster', '/batch');
+      final cap = '$batch/capabilities';
+      var saved = false;
+      final adapter = DirectoryAdapter((r) {
+        if (r.path == membershipPath) return (200, [staffMember]);
+        if (r.path == myClassesPath) return (200, [firstAssignment]);
+        if (r.path == projection28) {
+          return (
+            200,
+            [saved ? entry(1, status: 'PRESENT', revision: 1) : entry(1)],
+          );
+        }
+        if (r.path == cap) {
+          return (200, {'closed': false, 'requiresApprovalForExisting': false});
+        }
+        if (r.path == batch && r.method == 'PUT') {
+          saved = true;
+          return (
+            200,
+            {
+              'marks': [
+                {
+                  'studentId': entry(1)['studentId'],
+                  'status': 'PRESENT',
+                  'revision': 1,
+                },
+              ],
+            },
+          );
+        }
+        return (404, null);
+      });
+      dio.httpClientAdapter = adapter;
+      await signIn();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workspaceProvider.overrideWithValue(
+              WorkspaceRuntime(session, directory),
+            ),
+          ],
+          child: const EduverseApp(initialLocation: '/workspace'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Oak Grove'));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder finder, {double step = 110}) async {
+        final target = finder.hitTestable();
+        await tester.scrollUntilVisible(target, step);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      for (final label in [
+        'My classes',
+        'My assigned Grade One',
+        'Class attendance',
+      ]) {
+        await tap(find.text(label));
+      }
+      await pick(tester, '28');
+      await tester.pumpAndSettle();
+      await tap(find.text('Mark attendance'));
+      await tap(find.widgetWithText(ChoiceChip, 'Present').first);
+      await tap(find.text('Review selected marks'), step: -110);
+      await tap(find.text('Confirm and save 1 mark'));
+      expect(find.text('Saved 1 attendance mark.'), findsOneWidget);
+      expect(find.text('Attendance: Present'), findsOneWidget);
+      final before = adapter.requests.length;
+      final old = await session.access();
+      await session.access(rejected: old);
+      await tester.pumpAndSettle();
+      expect(find.text('Saved 1 attendance mark.'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.text('Attendance: Present'), findsNothing);
+      expect(find.textContaining('An earlier attendance save'), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      await tap(find.text('Reload official attendance'));
+      expect(
+        find.textContaining('An earlier attendance save was confirmed.'),
+        findsOneWidget,
+      );
+      expect(find.text('Attendance: Present'), findsOneWidget);
+      expect(find.text('Saved 1 attendance mark.'), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET'), hasLength(1));
+      expect(adapter.requests.last.path, projection28);
+      expect(adapter.requests.last.queryParameters, {'limit': 50});
+      expect(tester.takeException(), isNull);
     },
   );
 

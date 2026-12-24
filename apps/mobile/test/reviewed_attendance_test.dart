@@ -725,6 +725,12 @@ void main() {
         find.widgetWithText(ChoiceChip, 'Present').hitTestable(),
         findsWidgets,
       );
+      // Online-only guidance pushes this later roster row below the header.
+      await tester.scrollUntilVisible(
+        find.text('Direct changes are unavailable for this mark.').hitTestable(),
+        110,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(
         find.text('Direct changes are unavailable for this mark.'),
         findsOneWidget,
@@ -744,6 +750,116 @@ void main() {
       final checkpoint = adapter.requests.skip(beforeCheck).toList();
       expect(checkpoint.map((r) => r.path), [myClassesPath, _cap, _baseCap]);
       expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'reviewed pre-dispatch failure protects temporary choices without receipt or resend',
+    (tester) async {
+      var disconnected = false;
+      final adapter = DirectoryAdapter((r) {
+        if (disconnected && r.path == _baseCap && r.method == 'GET') {
+          throw DioException.connectionError(
+            requestOptions: r,
+            reason: 'Synthetic connection loss before reviewed attendance save',
+          );
+        }
+        return _standard(r);
+      });
+      await openOfficial(tester, adapter);
+      await tap(tester, find.text('Check receipt mode availability'));
+      await tap(tester, find.text('Mark attendance with receipt'));
+      expect(
+        find.textContaining('Online only. Unsaved selections'),
+        findsOneWidget,
+      );
+      await tap(tester, find.widgetWithText(ChoiceChip, 'Present').first);
+      await tap(tester, find.text('Review selected marks'), step: -140);
+      expect(
+        find.textContaining('Online only. Unsaved selections'),
+        findsOneWidget,
+      );
+      final beforeFailure = adapter.requests.length;
+      disconnected = true;
+      await tap(tester, find.text('Confirm and save 1 mark'));
+      expect(adapter.requests.last.path, _baseCap);
+      expect(
+        adapter.requests.skip(beforeFailure).every((r) => r.method == 'GET'),
+        isTrue,
+      );
+      expect(find.text('Attendance could not be verified'), findsOneWidget);
+      expect(find.textContaining('No save was attempted'), findsOneWidget);
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+
+      final afterFailure = adapter.requests.length;
+      disconnected = false;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(adapter.requests, hasLength(afterFailure));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      expect(find.text('Check whether saved'), findsNothing);
+      await tap(tester, find.text('Keep selections'));
+      expect(find.text('Attendance could not be verified'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(adapter.requests, hasLength(afterFailure));
+      await tap(tester, find.text('Return to official attendance'));
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      await tap(tester, find.text('Discard and return'));
+      expect(
+        adapter.requests.skip(afterFailure).map((r) => (r.method, r.path)),
+        [('GET', myClassesPath), ('GET', projection28)],
+      );
+      await tap(tester, find.text('Check receipt mode availability'));
+      await tap(tester, find.text('Mark attendance with receipt'));
+      expect(find.text('Selected: 0 of up to 50'), findsOneWidget);
+      expect(find.text('Check whether saved'), findsNothing);
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'raw protected-read suspension scrubs reviewed pre-dispatch prompt',
+    (tester) async {
+      var disconnected = false;
+      final adapter = DirectoryAdapter((r) {
+        if (disconnected && r.path == _baseCap && r.method == 'GET') {
+          throw DioException.connectionError(
+            requestOptions: r,
+            reason: 'Synthetic pre-dispatch connection loss',
+          );
+        }
+        return _standard(r);
+      });
+      await openOfficial(tester, adapter);
+      await markReviewed(tester, confirm: false);
+      disconnected = true;
+      await tap(tester, find.text('Confirm and save 1 mark'));
+      await tap(tester, find.text('Return to official attendance'));
+      expect(find.text('Discard unsent selections?'), findsOneWidget);
+      final before = adapter.requests.length;
+      final epoch = session.suspendProtectedReads();
+      await tester.pumpAndSettle();
+      expect(find.text('Discard unsent selections?'), findsNothing);
+      expect(find.text('Keep selections'), findsNothing);
+      expect(find.textContaining('selection has not been sent'), findsNothing);
+      expect(find.text('Synthetic student 001'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Check whether saved'), findsNothing);
+      await session.resumeProtectedReads(epoch, revalidate: false);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Attendance selections are no longer available'),
+        findsOneWidget,
+      );
+      expect(find.text('Discard unsent selections?'), findsNothing);
+      expect(adapter.requests, hasLength(before));
+      expect(adapter.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -825,6 +941,17 @@ void main() {
       expect(save.cancelToken?.isCancelled, isFalse);
       expect(adapter.requests, hasLength(beforeBack));
 
+      // Bearer rotation scrubs draft presentation but must never cancel an
+      // already dispatched write or reinterpret the result as unsent.
+      final generation = session.generation;
+      final old = await session.access();
+      await session.access(rejected: old);
+      expect(session.generation, generation);
+      expect(session.isCurrentBearer(old), isFalse);
+      await tester.pump();
+      expect(save.cancelToken?.isCancelled, isFalse);
+      expect(adapter.requests, hasLength(beforeBack));
+
       wire.complete((503, null));
       await tester.pumpAndSettle();
       expect(
@@ -836,6 +963,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(adapter.requests, hasLength(beforeSystemBack));
       expect(find.text('Check whether saved'), findsOneWidget);
+      expect(find.text('Discard unsent selections?'), findsNothing);
       expect(find.byType(ChoiceChip), findsNothing);
       expect(find.text('Synthetic student 001'), findsNothing);
 

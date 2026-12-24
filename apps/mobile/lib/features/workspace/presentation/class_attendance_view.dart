@@ -282,6 +282,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   String? _cursor;
   Object? _error;
   CancelToken? _request;
+  AccessLease? _rosterLease;
+  VoidCallback? _rosterCleanup;
+  bool _rosterAccessChanged = false;
+  int? _historicalConfirmationGeneration;
   AttendanceCorrectionDay? _correctionDay;
   AttendanceEntry? _chosenCorrection;
   bool _showCorrectionRequests = false;
@@ -317,7 +321,12 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   }
 
   void _enterBatch({ReviewedAttendanceAccess? reviewed}) {
+    if (!_rosterLeaseCurrent) {
+      setState(_clearRosterAccess);
+      return;
+    }
     setState(() {
+      _historicalConfirmationGeneration = null;
       _ordinarySave = null;
       _reloadOrdinaryPage = false;
       _reviewedReceipt = null;
@@ -336,11 +345,13 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       _chosenCorrection = null;
       _showCorrectionRequests = false;
       _correctionSent = false;
+      if (_rosterAccessChanged) _correctionDay = null;
     });
     return true;
   }
 
   bool get _correctionActionsReady =>
+      _rosterLeaseCurrent &&
       widget.corrections != null &&
       _correctionDay != null &&
       _request == null &&
@@ -360,7 +371,8 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     current:
         mounted &&
         widget.session.phase == SessionPhase.signedIn &&
-        !widget.session.protectedReadsSuspended,
+        !widget.session.protectedReadsSuspended &&
+        _rosterLeaseCurrent,
     ready:
         _request == null &&
         _error == null &&
@@ -377,16 +389,24 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
   }) async {
     _closeCorrections();
     _request?.cancel();
+    _releaseRosterLease();
+    final available = widget.session.phase == SessionPhase.signedIn &&
+        !widget.session.protectedReadsSuspended;
     setState(() {
       _request = null;
       _error = null;
       _clear();
-      _ordinarySave = saved;
-      _reloadOrdinaryPage = saved != null;
-      _reviewedReceipt = receipt;
-      _reloadReviewedPage = receipt != null;
+      _rosterAccessChanged = !available;
+      if ((saved != null || receipt != null) &&
+          widget.session.phase == SessionPhase.signedIn) {
+        _historicalConfirmationGeneration = widget.session.generation;
+      }
+      _ordinarySave = available ? saved : null;
+      _reloadOrdinaryPage = available && saved != null;
+      _reviewedReceipt = available ? receipt : null;
+      _reloadReviewedPage = available && receipt != null;
     });
-    await _load();
+    if (available) await _load();
   }
 
   void _dismissDatePicker(ModalRoute<DateTime> route) {
@@ -403,17 +423,70 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     if (_datePickerRoute case final route?) _dismissDatePicker(route);
     _datePickerRoute = null;
     _request?.cancel();
+    _releaseRosterLease();
     _clear();
     super.dispose();
   }
 
-  void _clear() {
+  bool get _rosterLeaseCurrent {
+    final lease = _rosterLease;
+    return lease != null && widget.session.isCurrentBearer(lease);
+  }
+
+  void _releaseRosterLease() {
+    _rosterCleanup?.call();
+    _rosterCleanup = null;
+    _rosterLease = null;
+  }
+
+  // Only the official-roster read owner is invalidated here. An already
+  // entered correction/batch child retains its independent result handling;
+  // returning from it cannot redisplay the old roster.
+  void _clearRosterAccess() {
+    final generation = _rosterLease?.generation;
+    if ((_ordinarySave != null || _reviewedReceipt != null) &&
+        generation != null &&
+        generation == widget.session.generation) {
+      _historicalConfirmationGeneration = generation;
+    }
+    if (_historicalConfirmationGeneration != widget.session.generation) {
+      _historicalConfirmationGeneration = null;
+    }
+    _releaseRosterLease();
+    _request?.cancel();
+    _request = null;
+    _error = null;
+    final activeCorrection =
+        _chosenCorrection != null || _showCorrectionRequests;
+    _clear(preserveCorrection: activeCorrection);
+    _ordinarySave = null;
+    _reviewedReceipt = null;
+    _reloadOrdinaryPage = false;
+    _reloadReviewedPage = false;
+    _rosterAccessChanged = true;
+  }
+
+  Future<void> _reloadRosterAfterAccessChange() async {
+    if (!_rosterAccessChanged ||
+        _date == null ||
+        widget.session.phase != SessionPhase.signedIn ||
+        widget.session.protectedReadsSuspended) {
+      return;
+    }
+    setState(() {
+      _clear();
+      _rosterAccessChanged = false;
+    });
+    await _load();
+  }
+
+  void _clear({bool preserveCorrection = false}) {
     _rosterFilter = AttendanceRosterFilter.all;
     _entries.clear();
     _ids.clear();
     _numbers.clear();
     _cursor = null;
-    _correctionDay = null;
+    if (!preserveCorrection) _correctionDay = null;
   }
 
   DateTime _localDate(DateTime value) =>
@@ -474,9 +547,12 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       return;
     }
     _request?.cancel();
+    _releaseRosterLease();
     setState(() {
       _request = null;
       _date = selected;
+      _rosterAccessChanged = false;
+      _historicalConfirmationGeneration = null;
       _ordinarySave = null;
       _reloadOrdinaryPage = false;
       _reviewedReceipt = null;
@@ -489,7 +565,13 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
 
   Future<void> _load() async {
     final date = _date;
-    if (_request != null || date == null) return;
+    if (_request != null || date == null || _rosterAccessChanged) return;
+    if (widget.session.phase != SessionPhase.signedIn ||
+        widget.session.protectedReadsSuspended ||
+        (_rosterLease != null && !_rosterLeaseCurrent)) {
+      setState(_clearRosterAccess);
+      return;
+    }
     final request = CancelToken();
     final generation = widget.session.generation;
     final epoch = widget.session.protectedReadEpoch;
@@ -499,12 +581,27 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         identical(request, _request) &&
         generation == widget.session.generation &&
         epoch == widget.session.protectedReadEpoch &&
+        widget.session.phase == SessionPhase.signedIn &&
         !widget.session.protectedReadsSuspended;
     setState(() {
       _request = request;
       _error = null;
     });
     try {
+      final lease = await widget.session.access();
+      if (!isCurrent()) return;
+      if (!widget.session.isCurrentBearer(lease) ||
+          (_rosterLease != null && !_rosterLeaseCurrent)) {
+        setState(_clearRosterAccess);
+        return;
+      }
+      _releaseRosterLease();
+      _rosterLease = lease;
+      _rosterCleanup = widget.session.registerAccessCleanup(lease, () {
+        if (mounted && identical(_rosterLease, lease)) {
+          setState(_clearRosterAccess);
+        }
+      });
       final receipt = _reloadReviewedPage ? _reviewedReceipt : null;
       final saved = _reloadOrdinaryPage ? _ordinarySave : null;
       final page = switch ((receipt, saved)) {
@@ -517,6 +614,10 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         _ => await widget.load(date, _cursor, request),
       };
       if (!isCurrent()) return;
+      if (!_rosterLeaseCurrent) {
+        setState(_clearRosterAccess);
+        return;
+      }
       if (page.entries.any(
         (entry) =>
             _ids.contains(entry.studentId) ||
@@ -536,12 +637,18 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
       });
     } catch (error) {
       if (!isCurrent()) return;
+      if (_rosterLease != null && !_rosterLeaseCurrent) {
+        setState(_clearRosterAccess);
+        return;
+      }
       setState(() {
         if (error is DirectoryFailure &&
             (error.kind == DirectoryFailureKind.signInRequired ||
                 error.kind == DirectoryFailureKind.forbidden ||
                 error.kind == DirectoryFailureKind.invalidDate)) {
+          _releaseRosterLease();
           _clear();
+          _historicalConfirmationGeneration = null;
           _ordinarySave = null;
           _reloadOrdinaryPage = false;
           _reviewedReceipt = null;
@@ -550,11 +657,16 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
         _error = error;
         _request = null;
       });
+    } finally {
+      if (mounted && identical(_request, request) && !isCurrent()) {
+        setState(_clearRosterAccess);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_rosterLease != null && !_rosterLeaseCurrent) _clearRosterAccess();
     final selectedDate = _date;
     final batch = widget.batch;
     if (_showBatch && selectedDate != null && batch != null) {
@@ -660,8 +772,23 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                         : 'Receipt confirmed for the submitted batch. Current attendance could not be refreshed.',
                   ),
                 ),
+              if (_historicalConfirmationGeneration ==
+                      widget.session.generation &&
+                  _ordinarySave == null &&
+                  _reviewedReceipt == null &&
+                  _rosterLeaseCurrent &&
+                  _request == null &&
+                  error == null)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    'An earlier attendance save was confirmed. These are '
+                    'freshly loaded official records.',
+                  ),
+                ),
               _summary(date, error, counts),
               if (batch != null &&
+                  _rosterLeaseCurrent &&
                   date != null &&
                   _request == null &&
                   error == null &&
@@ -671,6 +798,7 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                   child: const Text('Mark attendance'),
                 ),
               if (widget.reviewedAttendance != null &&
+                  _rosterLeaseCurrent &&
                   date != null &&
                   _request == null &&
                   error == null &&
@@ -689,9 +817,16 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
                   },
                   child: const Text('Attendance correction requests'),
                 ),
-              if (tools != null && correctionDay != null && _request == null)
+              if (tools != null &&
+                  correctionDay != null &&
+                  _rosterLeaseCurrent &&
+                  _request == null)
                 TextButton(
-                  onPressed: () => _refreshOfficialMarks(saved: _ordinarySave),
+                  onPressed: () {
+                    if (_rosterLeaseCurrent) {
+                      _refreshOfficialMarks(saved: _ordinarySave);
+                    }
+                  },
                   child: const Text('Refresh official attendance'),
                 ),
               if (_canRefreshOrdinary(date))
@@ -767,6 +902,21 @@ class _ClassAttendanceViewState extends State<_ClassAttendanceView> {
     Map<AttendanceStatus?, int> counts,
   ) {
     if (date == null) return const Text('Choose a date in the academic year.');
+    if (_rosterAccessChanged) {
+      return Semantics(
+        liveRegion: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Attendance access changed. Reload the roster online.'),
+            OutlinedButton(
+              onPressed: _reloadRosterAfterAccessChange,
+              child: const Text('Reload official attendance'),
+            ),
+          ],
+        ),
+      );
+    }
     if (_entries.isEmpty) {
       if (_request != null) return const _Busy();
       if (error != null) return _attendanceError(error);

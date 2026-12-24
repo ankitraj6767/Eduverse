@@ -62,6 +62,10 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   bool _leaveReceiptPrompt = false;
   late final int _openingAccount;
   late final int _openingEpoch;
+  AccessLease? _draftLease;
+  VoidCallback? _draftCleanup;
+  Map<AttendanceBatchLearner, AttendanceStatus>? _retainingRefreshDraft;
+  bool _draftAccessChanged = false;
 
   @override
   void initState() {
@@ -79,9 +83,44 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       widget.session.protectedReadEpoch == epoch &&
       !widget.session.protectedReadsSuspended;
 
+  bool get _draftLeaseCurrent {
+    final lease = _draftLease;
+    return lease != null && widget.session.isCurrentBearer(lease);
+  }
+
+  void _releaseDraftLease() {
+    _draftCleanup?.call();
+    _draftCleanup = null;
+    _draftLease = null;
+  }
+
+  // Scrub owned draft data synchronously even if the parent receives no
+  // session notification. An already confirmed save/receipt keeps its
+  // existing result or uncertainty path; never reinterpret it as unsent.
+  void _clearDraftAccess() {
+    _releaseDraftLease();
+    _retainingRefreshDraft?.clear();
+    _retainingRefreshDraft = null;
+    _sheet = null;
+    _draft.clear();
+    _draft = {};
+    _draftMessage = null;
+    _reviewing = false;
+    _discardPrompt = false;
+    _draftAccessChanged = true;
+    if (!_saving && _pendingProof == null) {
+      _request?.cancel();
+      _request = null;
+    }
+  }
+
   void _forget() {
     _request?.cancel();
+    _releaseDraftLease();
+    _retainingRefreshDraft?.clear();
+    _retainingRefreshDraft = null;
     _sheet = null;
+    _draft.clear();
     _draft = {};
     _pendingProof = null;
     _receiptMessage = null;
@@ -95,12 +134,12 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     super.dispose();
   }
 
-  bool get _activeUnsentEditor =>
+  bool get _idleDraftContext =>
+      _draftLeaseCurrent &&
       _sheet?.closed == false &&
       _request == null &&
       !_saving &&
       _loadError == null &&
-      _saveError == null &&
       _pendingProof == null &&
       !_receiptRequiresSignIn &&
       widget.session.phase == SessionPhase.signedIn &&
@@ -108,11 +147,35 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       widget.session.protectedReadEpoch == _openingEpoch &&
       !widget.session.protectedReadsSuspended;
 
+  bool get _activeUnsentEditor => _idleDraftContext && _saveError == null;
+
+  // Only this exact failure proves the confirmation stopped before dispatch.
+  // Stale/policy errors can also follow a server response, and uncertainty,
+  // denial or lost scope must never be recast as an unsent draft.
+  bool get _preDispatchUnavailableDraft =>
+      _idleDraftContext &&
+      _saveError == AttendanceBatchIssue.unavailableBeforeWrite &&
+      _draft.isNotEmpty;
+
+  bool get _canDiscardSelections =>
+      _activeUnsentEditor || _preDispatchUnavailableDraft;
+
+  static const _onlineOnly =
+      'Online only. Unsaved selections are lost when this screen closes.';
+
   bool _handleBack() {
     // Keep the exact reviewed operation in this session until it resolves or
     // the staff member explicitly chooses to return without checking it.
     if (widget.reviewed != null && (_saving || _pendingProof != null)) {
       if (_leaveReceiptPrompt) _keepReceiptCheck();
+      return true;
+    }
+    if (_preDispatchUnavailableDraft) {
+      if (_discardPrompt) {
+        _keepSelections();
+      } else {
+        setState(() => _discardPrompt = true);
+      }
       return true;
     }
     switch (attendanceDraftBackAction(
@@ -138,8 +201,16 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
   });
 
   void _discardSelectionsAndReturn() {
-    if (!_discardPrompt || !_activeUnsentEditor) return;
+    if (!_discardPrompt || !_canDiscardSelections) return;
     widget.exitAndRefresh();
+  }
+
+  void _returnFromFailure() {
+    if (_preDispatchUnavailableDraft) {
+      setState(() => _discardPrompt = true);
+    } else {
+      widget.exitAndRefresh();
+    }
   }
 
   bool _backFromPreview() {
@@ -150,10 +221,13 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
 
   Future<void> _load(AttendanceBatchCursor? page, {bool retain = false}) async {
     _request?.cancel();
-    final previous = retain ? _sheet : null;
-    final pending = retain
+    _retainingRefreshDraft?.clear();
+    final canRetain = retain && _draftLeaseCurrent;
+    final previous = canRetain ? _sheet : null;
+    final pending = canRetain
         ? _draft
         : <AttendanceBatchLearner, AttendanceStatus>{};
+    _retainingRefreshDraft = pending;
     final request = CancelToken();
     final account = widget.session.generation;
     final epoch = widget.session.protectedReadEpoch;
@@ -167,11 +241,29 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       _draftMessage = null;
       _reviewing = false;
       _discardPrompt = false;
+      _draftAccessChanged = false;
     });
     try {
+      final lease = await widget.session.access();
+      if (!_current(request, account, epoch)) return;
+      if (!widget.session.isCurrentBearer(lease)) {
+        setState(_clearDraftAccess);
+        return;
+      }
+      _releaseDraftLease();
+      _draftLease = lease;
+      _draftCleanup = widget.session.registerAccessCleanup(lease, () {
+        if (mounted && identical(_draftLease, lease)) {
+          setState(_clearDraftAccess);
+        }
+      });
       final load = widget.reviewed?.load ?? widget.tools.load;
       final sheet = await load(widget.date, page, request);
       if (!_current(request, account, epoch)) return;
+      if (!_draftLeaseCurrent) {
+        setState(_clearDraftAccess);
+        return;
+      }
       setState(() {
         _sheet = sheet;
         _request = null;
@@ -186,9 +278,15 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     } catch (error) {
       if (!_current(request, account, epoch)) return;
       setState(() {
+        _releaseDraftLease();
         _request = null;
         _loadError = error;
       });
+    } finally {
+      pending.clear();
+      if (identical(_retainingRefreshDraft, pending)) {
+        _retainingRefreshDraft = null;
+      }
     }
   }
 
@@ -199,6 +297,10 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         _saveError != null ||
         sheet == null ||
         _draft.isEmpty) {
+      return;
+    }
+    if (!_draftLeaseCurrent) {
+      setState(_clearDraftAccess);
       return;
     }
     final choices = Map<AttendanceBatchLearner, AttendanceStatus>.of(_draft);
@@ -215,12 +317,16 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         final saved = await widget.tools.save(sheet, choices, request);
         if (!_current(request, account, epoch)) return;
         _request = null;
+        _releaseDraftLease();
+        _draft.clear();
         _draft = {};
         widget.onSaved(saved);
       } else {
         final receipt = await reviewed.save(sheet, choices, request);
         if (!_current(request, account, epoch)) return;
         _request = null;
+        _releaseDraftLease();
+        _draft.clear();
         _draft = {};
         widget.onReviewedSaved!(receipt);
       }
@@ -229,7 +335,9 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       setState(() {
         _request = null;
         _saving = false;
+        _releaseDraftLease();
         _sheet = null;
+        _draft.clear();
         _draft = {};
         _reviewing = false;
         _pendingProof = error.pending;
@@ -363,6 +471,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       if (issue == AttendanceBatchIssue.accessLost ||
           issue == AttendanceBatchIssue.signedOut ||
           issue == AttendanceBatchIssue.unconfirmed) {
+        _releaseDraftLease();
+        _draft.clear();
         _draft = {};
         _sheet = null;
       }
@@ -377,6 +487,9 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
 
   @override
   Widget build(BuildContext context) {
+    // Expiry has no notification of its own. A rebuild must not reveal a
+    // stale draft or prompt even before another access call refreshes it.
+    if (_draftLease != null && !_draftLeaseCurrent) _clearDraftAccess();
     if (_saving) return const _Busy();
     if (_receiptRequiresSignIn) {
       return Semantics(
@@ -390,6 +503,22 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       );
     }
     if (_pendingProof != null) return _pendingReceiptNotice();
+    if (_draftAccessChanged &&
+        (_saveError == null ||
+            _saveError == AttendanceBatchIssue.unavailableBeforeWrite)) {
+      return Semantics(
+        liveRegion: true,
+        child: _Notice(
+          'Attendance selections are no longer available',
+          'Your access changed. Return to official attendance and reopen '
+              'marking to check current access.',
+          actions: [('Return to official attendance', widget.exitAndRefresh)],
+        ),
+      );
+    }
+    if (_discardPrompt && _preDispatchUnavailableDraft) {
+      return _discardNotice();
+    }
     if (_saveError case final issue?) return _failure(issue);
     if (_loadError case final error?) {
       return Semantics(
@@ -410,20 +539,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
         'The published school calendar blocks attendance marking for this date.',
       );
     }
-    if (_discardPrompt && _activeUnsentEditor) {
-      final count = _draft.length;
-      return Semantics(
-        liveRegion: true,
-        child: _Notice(
-          'Discard unsent selections?',
-          '$count attendance ${count == 1 ? 'selection has' : 'selections have'} not been sent. Discard them to return to official attendance.',
-          actions: [
-            ('Keep selections', _keepSelections),
-            ('Discard and return', _discardSelectionsAndReturn),
-          ],
-        ),
-      );
-    }
+    if (_discardPrompt && _activeUnsentEditor) return _discardNotice();
     if (_reviewing) return _review(context);
     return _List(
       count: sheet.learners.length + 3,
@@ -444,6 +560,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
               const Text(
                 'Choose each learner’s new status yourself. Unselected learners will not change.',
               ),
+              const Text(_onlineOnly),
               if (sheet.requiresApprovalForExisting)
                 const Text(
                   'Existing marks need an approved correction and cannot be changed here.',
@@ -540,6 +657,21 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
     );
   }
 
+  Widget _discardNotice() {
+    final count = _draft.length;
+    return Semantics(
+      liveRegion: true,
+      child: _Notice(
+        'Discard unsent selections?',
+        '$count attendance ${count == 1 ? 'selection has' : 'selections have'} not been sent. Discard them to return to official attendance.',
+        actions: [
+          ('Keep selections', _keepSelections),
+          ('Discard and return', _discardSelectionsAndReturn),
+        ],
+      ),
+    );
+  }
+
   Widget _review(BuildContext context) {
     final items = _draft.entries.toList();
     final count = items.length;
@@ -548,9 +680,16 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       item: (context, index) {
         if (index == 0) return _title(context, 'Review attendance changes');
         if (index == 1) {
-          return Text(
-            'Confirm $count selected ${count == 1 ? 'mark' : 'marks'}. All reviewed changes are sent together; other learners will not change.'
-            '${widget.reviewed == null ? '' : ' This route requests a receipt for the exact batch.'}',
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              Text(
+                'Confirm $count selected ${count == 1 ? 'mark' : 'marks'}. All reviewed changes are sent together; other learners will not change.'
+                '${widget.reviewed == null ? '' : ' This route requests a receipt for the exact batch.'}',
+              ),
+              const Text(_onlineOnly),
+            ],
           );
         }
         if (index == count + 2) {
@@ -608,7 +747,8 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
       ),
       AttendanceBatchIssue.unavailableBeforeWrite => (
         'Attendance could not be verified',
-        'No save was attempted. Refresh to verify your roster and review any unchanged selections.',
+        'No save was attempted. Your selections are temporary. Refresh online '
+            'to verify your roster and review any unchanged selections.',
       ),
       AttendanceBatchIssue.unconfirmed => (
         'Attendance save could not be confirmed',
@@ -631,7 +771,7 @@ class _AttendanceBatchViewState extends State<_AttendanceBatchView> {
           if (issue == AttendanceBatchIssue.signedOut)
             ('Sign out', widget.session.signOut)
           else
-            ('Return to official attendance', widget.exitAndRefresh),
+            ('Return to official attendance', _returnFromFailure),
         ],
       ),
     );
