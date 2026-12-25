@@ -252,6 +252,10 @@ class SchoolStudentRecognitionService {
     }
     @Transactional(isolation=Isolation.READ_COMMITTED)
     RecognitionActions actions(String actor,UUID school,UUID student,UUID id){
+        // Capture only the existing literal reviewer branch before module/row
+        // waits; a concurrently gained review grant cannot upgrade this read.
+        schools.scope(school);
+        boolean reviewAtEntry=schools.hasPermission(actor,school,REVIEW);
         boolean releaseGateHeld=false;
         if(withdrawalRecognitionGuardEnabled){
             schools.scope(school);
@@ -269,7 +273,7 @@ class SchoolStudentRecognitionService {
         schools.require(actor,school,READ);
         boolean review=schools.hasPermission(actor,school,REVIEW),publish=schools.hasPermission(actor,school,PUBLISH);
         if(!review&&!publish)throw forbidden();
-        boolean mayReview=review&&current.state().equals("DRAFT")&&!current.authorSubject().equals(actor);
+        boolean mayReview=reviewAtEntry&&review&&current.state().equals("DRAFT")&&!current.authorSubject().equals(actor);
         boolean mayRelease=publish&&current.state().equals("APPROVED")&&!current.authorSubject().equals(actor)&&!actor.equals(current.reviewerSubject())
             &&(!withdrawalRecognitionGuardEnabled||releaseGateHeld);
         boolean currentPlacement=false;
@@ -299,8 +303,47 @@ class SchoolStudentRecognitionService {
             // release option when only REVIEW remains current.
             releaseCurrent=releaseCurrent&&schools.hasPermission(actor,school,PUBLISH);
         }
-        return new RecognitionActions(mayReview&&currentPlacement,mayReview&&currentPlacement,
+        boolean reviewCurrent=mayReview&&currentPlacement;
+        if(mayReview){
+            // The first placement read can wait. Recheck the same exact
+            // placement on the current school day; do not resurrect a false
+            // prior projection or permit a late role gain.
+            schools.require(actor,school,READ);
+            reviewCurrent=reviewCurrent&&schools.hasPermission(actor,school,REVIEW);
+            if(reviewCurrent){
+                try{placement(school,student,current.academicYearId(),clock(school).schoolDay(),current.classId());}
+                catch(ResponseStatusException denied){
+                    if(denied.getStatusCode()!=HttpStatus.NOT_FOUND)throw denied;
+                    reviewCurrent=false;
+                }
+            }
+            var authority=currentReviewActionAuthority(actor,school);
+            if(!authority.canRead()||(!authority.canReview()&&!authority.canPublish()))throw forbidden();
+            reviewCurrent=reviewCurrent&&authority.canReview();
+        }
+        return new RecognitionActions(reviewCurrent,reviewCurrent,
             releaseCurrent,publish&&current.state().equals("RELEASED"));
+    }
+    private record ReviewActionAuthority(boolean canRead,boolean canReview,boolean canPublish) {}
+    private ReviewActionAuthority currentReviewActionAuthority(String actor,UUID school){
+        // One READ_COMMITTED observation, matching SchoolService.permission's
+        // tenant, active school/member and current module availability rules.
+        // Separate READ and REVIEW statements could mix different snapshots.
+        return db.sql("""
+            select coalesce(bool_or(rp.permission='recognition.records.read'),false) can_read,
+                   coalesce(bool_or(rp.permission='recognition.review'),false) can_review,
+                   coalesce(bool_or(rp.permission='recognition.publish'),false) can_publish
+            from school_membership m
+            join school s on s.id=m.school_id and s.active
+            join membership_role mr on mr.school_id=m.school_id and mr.subject=m.subject
+            join role_permission rp on rp.school_id=mr.school_id and rp.role_id=mr.role_id
+            where m.school_id=:school and m.subject=:actor and m.active
+              and rp.permission in ('recognition.records.read','recognition.review','recognition.publish')
+              and not exists(
+                select 1 from school_module_catalog module
+                left join school_module_setting setting on setting.school_id=m.school_id and setting.module_key=module.module_key
+                where module.module_key=split_part(rp.permission,'.',1) and not coalesce(setting.enabled,module.default_enabled))
+            """).param("school",school).param("actor",actor).query(ReviewActionAuthority.class).single();
     }
     @Transactional
     StaffStudentHonour staffOne(String actor,UUID school,UUID student,UUID id){
@@ -354,6 +397,10 @@ class SchoolStudentRecognitionService {
         String permission=reviews?REVIEW:PUBLISH;
         boolean releases=target.equals("RELEASED");
         if(releases)prospectiveGate(actor,school,PUBLISH);
+        if(reviews){
+            schools.scope(school);
+            schools.require(actor,school,REVIEW);
+        }
         staffAccess(actor,school,permission);
         var old=scope(db.sql("select state,revision,academic_year_id,class_id,author_subject,reviewer_subject"+FROM+EXACT+" for update"),
             school,student).param("record",id).query(RecognitionReview.class).optional().orElseThrow(SchoolStudentRecognitionService::notFound);
@@ -389,6 +436,14 @@ class SchoolStudentRecognitionService {
         var saved=command.query(StudentHonourReceipt.class).single();
         if(!withdrawing)verifyPlacement(school,student,old,time.schoolDay());
         audit(actor,school,saved.id(),"recognition.record."+target.toLowerCase(Locale.ROOT));
+        if(reviews){
+            // A blocked audit insert or final placement query cannot commit a
+            // stale reviewer decision. Preserve the existing review-only grant
+            // and exact author/placement CAS; never add a release guard here.
+            schools.require(actor,school,REVIEW);
+            verifyPlacement(school,student,old,clock(school).schoolDay());
+            schools.require(actor,school,REVIEW);
+        }
         if(releases&&withdrawalRecognitionGuardEnabled){
             var fresh=clock(school);
             if(!fresh.schoolDay().equals(time.schoolDay()))throw conflict();
