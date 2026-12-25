@@ -178,3 +178,70 @@ Later actual `27a89011` adds test-only native reviewed timetable-copy framing/at
 At subsequent actual `d7c82b71`, existing private report-template authority (969/109 selected, ordinary 969/109 + historical7/101), corrected combined Flutter explicit ordinary exam draft creation/known student name correction, timetable-copy review adapter only and fake offline conformance (2,873 host tests; previous 2,866+3 failed retained), native class EVENT test-only exact DRAFT0 receipt framing (964/109 pre-template selected), and exact host-only packaging source QA (15 methods) are published. Ordinary d7 canonical Live4/4 passed, API/Clients pending at inspection. [Exact tracker evidence](IMPLEMENTATION_TRACKER.md#later-qualified-report-template-academic-mobile-and-host-only-release-checkpoint-december-24-2026-ist). No timetable apply/teacher access, mobile calendar creation, real grades/identity/enrollment changes, actual offline persistence, signed/built device or target recovery/deployment inferred. Every A–J remains incomplete.
 
 At subsequent actual `97acfce7`, [dedicated genuine signed recorded-fee browser proof](https://github.com/ankitraj6767/Eduverse/actions/runs/51610445664/job/159521103524) passed one exact disposable real Keycloak/Chromium/API/PG case, zero skip/flaky, 16 verifier tests OK, exact selected owner comparison and cleanup: separate authorized staff record and reverse one fabricated internal receipt, linked family sees retained status/balances, sibling/peer/foreign isolation. All seven source pins match actual. No real funds/refund/provider/accounting/delivered notification or deployment. Prior ordinary d7 and manifest-only ordinary API969/109 + historical7/101 passed; actual 97a ordinary gates pending. [Exact tracker evidence](IMPLEMENTATION_TRACKER.md#genuine-signed-internal-recorded-fee-browser-proof-subsequent-actual-december-24-ist). All A–J stay incomplete; signed device/offline persistence, external provider/target and policy/activation prerequisites unchanged.
+
+
+---
+
+# Private institution profile — default-off preparation
+
+This narrow school configuration lane records a self-described **primary institution
+category** and **primary curriculum framework** as private, neutral metadata.
+It is one conservative step toward the onboarding wizard, not complete institutional
+onboarding or Scenario A. The closed choices include preschool, K12, international
+and custom frameworks. Multiple simultaneous frameworks, board affiliation verification,
+curriculum standards, accreditation, activity assessment/daycare, automated fee schedules,
+GPA policy, multilingual operation and simplified guardian dashboards are separate work.
+No free text, student information or external identifiers are accepted.
+
+## Access and rollout
+
+The migration adds `schools.profile.configure` to the catalogue and an independent
+`institution_profile` module with default false. Both are required at each private
+read and write, in the exact school, under current active membership and school state.
+The existing permission resolver uses the first segment of permission keys, so this
+new endpoint checks the independent module explicitly. Neither module enablement,
+the literal permission alone, school owner role label, branding permission nor
+academic-management permission provides profile access.
+
+No existing role is granted or backfilled, no module is enabled, no existing school
+row changes and no profile is populated. The existing platform provisioning rule
+copies the permission catalogue to future protected owner roles unchanged. A future
+owner may therefore see the literal grant after verified redemption, but cannot use
+this endpoint until the separate default-off module is explicitly enabled. Existing
+schools with no holder require the separate exact school-owner consent, recipient
+role/grant and operator review in [Existing-school permission rollout](EXISTING_SCHOOL_PERMISSION_ROLLOUT.md);
+that proposal is not a live grant workflow. Do not assign access or enable a module
+for a real school as part of source delivery. Explicit module enablement must use
+the existing reviewed module configuration flow, after school consent and authorized
+recipient approval. It does not populate a profile or enable any other module.
+
+## Private reviewed configuration
+
+Only `GET /api/v1/schools/{school}/institution-profile` and its reviewed `PUT`
+are introduced. See the [closed API contract](../contracts/openapi/institution-profile.yaml).
+GET returns exact school UUID, latest revision, primary category and framework.
+Absent metadata is revision 0 with both fields null, not an inferred profile.
+PUT echoes the exact previous revision and both previous values, plus both explicit
+target values. Both target fields must be chosen or both null. A deliberate clear
+appends a new revision, preserving prior history; an identical current target is a
+no-op and does not append an audit. A stale expected revision or previous value is
+a conflict, even if desired values happen to match the latest state. No automatic
+rebase or retry. A successful response identifies the recorded current revision
+and exact values, not proof that a previously unconfirmed attempt succeeded.
+
+Each actual change atomically appends an immutable school-scoped revision and one
+audit event with the exact version resource and school target. Current grant and
+module authority are rechecked after waits and before the private no-store receipt;
+late denial rolls back both. It never changes school branding/public content,
+module settings, grants, school membership, student data, academic curricula,
+grading rules, balances, fees, workflows, compliance or eligibility.
+No public endpoint exposes these profile values.
+
+The source-only API tests use disposable PostgreSQL restrictions and synthetic
+actors, separate explicit grants and module state, wrong-school/no-grant denial,
+exact closed wire, concurrent CAS, append-only history, private receipt and late
+revocation/rollback cases. The future-owner catalogue copy check is a synthetic
+role fixture and not a new actual provisioning or invite acceptance proof.
+No real school, owner, affiliation, payment or provider has been accessed.
+Web and mobile owners' reviewed setup editors require separate typed client work
+and hosted qualification after the API gate.

@@ -1,0 +1,78 @@
+openapi: 3.0.3
+info:
+  title: Eduverse private institution profile metadata
+  version: 1.0.0
+  description: >-
+    Closed, self-described primary institution category and curriculum framework only.
+    No legal affiliation, curriculum compliance, GPA, policy, module or public-setting claim.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/institution-profile:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: readPrivateInstitutionProfile
+      description: >-
+        Explicit current schools.profile.configure plus independently enabled institution_profile
+        module required in this school. Revision zero has null category and framework.
+      responses:
+        '200': {$ref: '#/components/responses/Current'}
+        '400': {description: Unexpected query parameter.}
+        '403': {$ref: '#/components/responses/Denied'}
+    put:
+      operationId: revisePrivateInstitutionProfile
+      description: >-
+        Review exact current school, revision and previous values before confirming target values.
+        Previous and target pairs must be both null or both closed choices. Clearing appends
+        another version. Matching current choices are a no-op. Stale review conflicts even
+        if target matches. No retry or auto-rebase. Current authority required throughout.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Change'}
+      responses:
+        '200': {$ref: '#/components/responses/Current'}
+        '400': {description: Invalid exact JSON, query, revision, field set or closed pair.}
+        '403': {$ref: '#/components/responses/Denied'}
+        '409': {description: Exact reviewed revision or previous values changed. No change.}
+        '413': {description: Request body exceeds 2048 bytes.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  responses:
+    Denied: {description: Current active school membership, exact literal permission and explicit module availability required.}
+    Current:
+      description: Exact current metadata receipt, not an affiliation or causal replay claim.
+      headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Profile'}
+  schemas:
+    Category:
+      type: string
+      nullable: true
+      enum: [PRESCHOOL, PRIMARY, SECONDARY, HIGHER_SECONDARY, K12, INTERNATIONAL, RESIDENTIAL, BOARDING, COACHING_TRAINING, OTHER, null]
+    Framework:
+      type: string
+      nullable: true
+      enum: [CBSE, ICSE, STATE_BOARD, IB, CAMBRIDGE, CUSTOM_INTERNATIONAL, ACTIVITY_BASED, COMPETENCY_BASED, INSTITUTION_DEFINED, OTHER, null]
+    Profile:
+      type: object
+      additionalProperties: false
+      required: [schoolId, revision, institutionCategory, curriculumFramework]
+      properties:
+        schoolId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+        institutionCategory: {$ref: '#/components/schemas/Category'}
+        curriculumFramework: {$ref: '#/components/schemas/Framework'}
+    Change:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, expectedInstitutionCategory, expectedCurriculumFramework, institutionCategory, curriculumFramework]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
+        expectedInstitutionCategory: {$ref: '#/components/schemas/Category'}
+        expectedCurriculumFramework: {$ref: '#/components/schemas/Framework'}
+        institutionCategory: {$ref: '#/components/schemas/Category'}
+        curriculumFramework: {$ref: '#/components/schemas/Framework'}
