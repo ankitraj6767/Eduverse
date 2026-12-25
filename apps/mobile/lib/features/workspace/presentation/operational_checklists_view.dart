@@ -19,6 +19,11 @@ class _OperationalChecklistsViewState
     extends State<_OperationalChecklistsView> {
   static const _notice = 'Routine completion is not safety certification.';
   RoutineTemplate? _selected, _ordering, _earlier;
+  (RoutineCatalogue, AccessLease)? _configurationCatalogue;
+  (RoutineTemplate, AccessLease)? _configuration;
+  VoidCallback? _unregisterConfiguration;
+  Timer? _configurationExpiry;
+  final _configurationPane = GlobalKey<_OperationalTemplateConfigurationViewState>();
   final _earlierInput = TextEditingController();
   CancelToken? _earlierRequest;
   PastRoutineDay? _earlierDay;
@@ -171,7 +176,83 @@ class _OperationalChecklistsViewState
     );
   }
 
+  void _forgetConfiguration() {
+    _configurationExpiry?.cancel();
+    _configurationExpiry = null;
+    _unregisterConfiguration?.call();
+    _unregisterConfiguration = null;
+    _configurationCatalogue = null;
+    _configuration = null;
+  }
+
+  Future<RoutineCatalogue> _loadCatalogue(CancelToken cancel) async {
+    _forgetConfiguration();
+    final runtime = widget.runtime;
+    final school = widget.school;
+    AccessLease? lease;
+    if (school.canReorderRoutineTemplates) {
+      // Capture the exact bearer before the existing catalogue read. If that
+      // read refreshed or replaced the bearer, no configuration selection is
+      // offered from its old lease. Daily and reorder-only paths are intact.
+      try {
+        lease = await runtime.session.access();
+      } on NoWorkspaceSession {
+        // Existing catalogue reader remains responsible for its failure.
+      }
+    }
+    final catalogue = await runtime.directory.operationalRoutines(school, cancel: cancel);
+    if (mounted && !cancel.isCancelled && identical(runtime, widget.runtime) &&
+        identical(school, widget.school) && lease != null &&
+        runtime.session.isCurrentBearer(lease)) {
+      try {
+        _unregisterConfiguration = runtime.session.registerAccessCleanup(lease, () {
+          _configurationPane.currentState?._forget();
+          _forgetConfiguration();
+          if (mounted) setState(() {});
+        });
+        _configurationCatalogue = (catalogue, lease);
+        _configurationExpiry = Timer.periodic(const Duration(seconds: 1), (_) {
+          final exact = _configurationCatalogue;
+          if (exact == null || !runtime.session.isCurrentBearer(exact.$2)) {
+            _configurationPane.currentState?._forget();
+            _forgetConfiguration();
+            if (mounted) setState(() {});
+          }
+        });
+      } on NoWorkspaceSession {
+        _forgetConfiguration();
+      }
+    }
+    return catalogue;
+  }
+
+  bool _canConfigure(RoutineCatalogue catalogue, RoutineTemplate template) {
+    final selected = _configurationCatalogue;
+    return selected != null && identical(selected.$1, catalogue) &&
+        widget.runtime.session.isCurrentBearer(selected.$2) &&
+        widget.runtime.directory.canReviewRoutineTemplateConfiguration(widget.school, template);
+  }
+
+  void _openConfiguration(RoutineCatalogue catalogue, RoutineTemplate template) {
+    final selected = _configurationCatalogue;
+    if (selected == null || !_canConfigure(catalogue, template)) return;
+    setState(() => _configuration = (template, selected.$2));
+  }
+
+  @override
+  void didUpdateWidget(covariant _OperationalChecklistsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime) ||
+        !identical(oldWidget.school, widget.school)) {
+      _forgetConfiguration();
+    }
+  }
+
   bool _back() {
+    if (_configuration != null) {
+      if (!(_configurationPane.currentState?._back() ?? false)) _catalogue();
+      return true;
+    }
     if (_earlier != null) {
       if (_showEarlierHistory) {
         _returnToEarlierDate();
@@ -226,6 +307,7 @@ class _OperationalChecklistsViewState
   }
 
   void _catalogue() => setState(() {
+    _forgetConfiguration();
     _clearEarlier();
     _earlier = null;
     _earlierInput.clear();
@@ -248,6 +330,7 @@ class _OperationalChecklistsViewState
 
   @override
   void dispose() {
+    _forgetConfiguration();
     _clearEarlier();
     _earlierInput.dispose();
     _clearClose();
@@ -342,6 +425,12 @@ class _OperationalChecklistsViewState
         ),
       );
     }
+    if (_configuration case (final template, final lease)) {
+      return _OperationalTemplateConfigurationView(
+        key: _configurationPane, school: widget.school, runtime: widget.runtime,
+        template: template, lease: lease, done: _catalogue,
+      );
+    }
     if (_ordering case final template?) {
       return _OperationalTemplateOrderView(
         key: _orderPane,
@@ -389,10 +478,7 @@ class _OperationalChecklistsViewState
     if (_review case final review?) return _reviewScreen(review);
     if (_selected case final template?) return _dayScreen(template);
     return _WorkspacePager<RoutineCatalogue, Never>(
-      load: (_, cancel) => widget.runtime.directory.operationalRoutines(
-        widget.school,
-        cancel: cancel,
-      ),
+      load: (_, cancel) => _loadCatalogue(cancel),
       signOut: widget.runtime.session.signOut,
       errorTitle: 'Operational checklists could not be verified',
       content: (catalogue, page, first, _) => _List(
@@ -430,18 +516,32 @@ class _OperationalChecklistsViewState
                         : 'Retired · View today’s existing routine, if available',
                   ),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => setState(() => _selected = template),
+                  onTap: () => setState(() {
+                    _forgetConfiguration();
+                    _selected = template;
+                  }),
                 ),
                 TextButton(
-                  onPressed: () => setState(() => _earlier = template),
+                  onPressed: () => setState(() {
+                    _forgetConfiguration();
+                    _earlier = template;
+                  }),
                   child: Text('Check a past school day · ${template.kind.label}'),
                 ),
                 if (template.active &&
                     template.orderedCodes.length > 1 &&
                     widget.school.canReorderRoutineTemplates)
                   TextButton(
-                    onPressed: () => setState(() => _ordering = template),
+                    onPressed: () => setState(() {
+                      _forgetConfiguration();
+                      _ordering = template;
+                    }),
                     child: Text('Reorder ${template.kind.label}'),
+                  ),
+                if (_canConfigure(catalogue, template))
+                  TextButton(
+                    onPressed: () => _openConfiguration(catalogue, template),
+                    child: Text('Change items · ${template.kind.label}'),
                   ),
               ],
             ),

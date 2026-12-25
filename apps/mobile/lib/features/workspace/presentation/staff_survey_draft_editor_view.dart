@@ -39,6 +39,8 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   StaffSurveyDraftEditReview? _review, _readback;
   String? _status;
   bool _showClosure = false;
+  bool _creating = false;
+  final _creationChild = GlobalKey<_StaffSurveyCreationPaneState>();
 
   bool get _current =>
       mounted &&
@@ -66,6 +68,8 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   }
 
   void _forget() {
+    _creationChild.currentState?._erase();
+    _creating = false;
     _request?.cancel();
     _request = null;
     _list = null;
@@ -96,7 +100,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   }
 
   Future<void> _load([StaffSurveyDraftList? next]) async {
-    if (!_current || _request != null) return;
+    if (!_current || _creating || _request != null) return;
     final request = CancelToken();
     setState(() {
       _request = request;
@@ -126,7 +130,7 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
 
   Future<void> _select(StaffSurveyDraftListEntry entry) async {
     if (!_current ||
-        _request != null ||
+        _creating || _request != null ||
         !(_list?.drafts.contains(entry) ?? false)) {
       return;
     }
@@ -332,6 +336,12 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
+    if (_creating) {
+      return _StaffSurveyCreationPane(
+        key: _creationChild, school: widget.school, runtime: widget.runtime,
+        close: () { if (mounted) setState(_forget); },
+      );
+    }
     if (_showClosure) {
       return _StaffSurveyClosurePane(
         school: widget.school,
@@ -399,6 +409,11 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
             child: const Text('Discard edits and return to draft list'),
           ),
         ] else ...[
+          if (widget.runtime.directory.canReviewStaffSurveyCreation(widget.school))
+            OutlinedButton(onPressed: () {
+              if (!_current || _creating || _request != null || _definition != null || _review != null || _readback != null) return;
+              setState(() { _forget(); _creating = true; });
+            }, child: const Text('Review new private staff survey')),
           TextButton(
             onPressed: () => setState(() => _showClosure = true),
             child: const Text('Manage open staff surveys'),
@@ -428,5 +443,245 @@ class _StaffSurveyDraftEditorState extends State<_StaffSurveyDraftEditorView> {
         ],
       ],
     );
+  }
+}
+
+
+// Deliberate creation is separate from editing, publication and voting.
+class _SurveyCreationQuestion {
+  final prompt = TextEditingController();
+  final choices = [TextEditingController(), TextEditingController()];
+  void clear() {
+    prompt.clear();
+    for (final choice in choices) { choice.clear(); }
+  }
+  void dispose() {
+    prompt.dispose();
+    for (final choice in choices) { choice.dispose(); }
+  }
+}
+
+class _StaffSurveyCreationPane extends StatefulWidget {
+  const _StaffSurveyCreationPane({required super.key, required this.school,
+    required this.runtime, required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final VoidCallback close;
+  @override
+  State<_StaffSurveyCreationPane> createState() => _StaffSurveyCreationPaneState();
+}
+
+class _StaffSurveyCreationPaneState extends State<_StaffSurveyCreationPane> {
+  late final _school = widget.school;
+  late final _runtime = widget.runtime;
+  late final _session = _runtime.session;
+  late final _generation = _session.generation, _epoch = _session.protectedReadEpoch;
+  final _title = TextEditingController();
+  final _questions = <_SurveyCreationQuestion>[_SurveyCreationQuestion()];
+  AccessLease? _lease;
+  VoidCallback? _unregister;
+  Timer? _expiry;
+  CancelToken? _request;
+  ReviewedStaffSurveyCreation? _review;
+  StaffSurveyCreationOutcome? _outcome;
+  bool _retired = false, _confirmed = false, _attempted = false, _invalid = false;
+
+  bool get _scope => mounted && !_retired && identical(widget.school, _school) &&
+    identical(widget.runtime, _runtime) && _generation == _session.generation &&
+    _epoch == _session.protectedReadEpoch &&
+    _runtime.directory.canReviewStaffSurveyCreation(_school);
+  bool get _current => _scope && _lease != null && _session.isCurrentBearer(_lease!);
+  bool _accept(CancelToken request) => _current && identical(_request, request) && !request.isCancelled;
+
+  @override
+  void initState() {
+    super.initState();
+    _session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _open());
+  }
+
+  Future<void> _open() async {
+    if (!_scope) return;
+    try {
+      final lease = await _session.access();
+      if (!_scope || !_session.isCurrentBearer(lease)) throw const NoWorkspaceSession();
+      _lease = lease;
+      _unregister = _session.registerAccessCleanup(lease, () {
+        if (mounted && !_retired) setState(_erase);
+      });
+      _expiry = Timer.periodic(const Duration(milliseconds: 250), (_) => _changed());
+      if (_current) setState(() {});
+    } catch (_) {
+      if (mounted && !_retired) setState(_erase);
+    }
+  }
+
+  void _clearText() {
+    _title.clear();
+    for (final question in _questions) { question.clear(); }
+    _confirmed = false;
+    _invalid = false;
+  }
+
+  void _erase() {
+    if (_retired) return;
+    _retired = true;
+    _unregister?.call(); _unregister = null;
+    _expiry?.cancel(); _expiry = null;
+    _request?.cancel(); _request = null;
+    _review?.forget(); _review = null;
+    _lease = null; _outcome = null;
+    _clearText();
+  }
+
+  void _changed() {
+    if (mounted && !_retired && (!_scope || (_lease != null && !_current))) {
+      setState(_erase);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaffSurveyCreationPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_scope) _erase();
+  }
+
+  @override
+  void dispose() {
+    _session.removeListener(_changed);
+    _erase();
+    _title.dispose();
+    for (final question in _questions) { question.dispose(); }
+    super.dispose();
+  }
+
+  void _close() {
+    if (!mounted) return;
+    _erase();
+    widget.close();
+  }
+
+  Future<void> _prepare() async {
+    if (!_current || _request != null || _review != null || _attempted) return;
+    final proposal = StaffSurveyCreationProposal.prepare(_title.text, [
+      for (final q in _questions) (prompt: q.prompt.text, choices: [for (final c in q.choices) c.text]),
+    ]);
+    if (proposal == null) { setState(() => _invalid = true); return; }
+    FocusScope.of(context).unfocus();
+    final request = CancelToken();
+    setState(() { _request = request; _clearText(); });
+    try {
+      final review = await _runtime.directory.reviewStaffSurveyCreation(_school, proposal, cancel: request);
+      if (!_accept(request)) { review.forget(); return; }
+      setState(() { _request = null; _review = review; });
+    } catch (_) {
+      if (_accept(request)) setState(_erase);
+    }
+  }
+
+  Future<void> _finish({required bool check}) async {
+    if (!_current || _request != null) return;
+    final review = _review;
+    if (review == null ||
+        (check ? (_outcome != StaffSurveyCreationOutcome.uncertain || !review.mayCheck) :
+          (_attempted || !_confirmed || !_runtime.directory.canConfirmStaffSurveyCreation(_school, review)))) {
+      return;
+    }
+    final request = CancelToken();
+    setState(() { _request = request; _attempted = true; _clearText(); });
+    final result = check
+      ? await _runtime.directory.checkStaffSurveyCreation(_school, review, cancel: request)
+      : await _runtime.directory.confirmStaffSurveyCreation(_school, review, confirmed: true, cancel: request);
+    if (!_accept(request)) return;
+    setState(() {
+      _request = null; _outcome = result;
+      if (result != StaffSurveyCreationOutcome.uncertain || !review.mayCheck) {
+        review.forget(); _review = null;
+      }
+    });
+  }
+
+  Widget _field(TextEditingController controller, String label, int max) => TextField(
+    controller: controller, maxLength: max, autocorrect: false, enableSuggestions: false,
+    decoration: InputDecoration(labelText: label),
+    onChanged: (_) { if (!_current && !_retired) setState(_erase); },
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (_lease != null && !_current) _erase();
+    if (_retired) {
+      return _Notice('Private survey creation unavailable',
+        'The exact current review was cleared. A dispatched creation may have been recorded. Nothing will be sent again.',
+        actions: [('Return to private drafts', _close)]);
+    }
+    if (!_current) return const _Busy();
+    final busy = _request != null, review = _review, outcome = _outcome;
+    final proposal = review?.proposal;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      OutlinedButton(onPressed: _close, child: const Text('Return to private drafts')),
+      _Heading('Create one private staff survey', _school.displayName),
+      const Text('Draft only. This does not publish, open a ballot, show responses or notify staff. Ask about school work only; do not include personal information.'),
+      if (busy) const LinearProgressIndicator(semanticsLabel: 'Checking private survey creation'),
+      if (!busy && review == null && outcome == null && !_attempted) ...[
+        _field(_title, 'New survey title', 120),
+        for (final (i, question) in _questions.indexed) ...[
+          _field(question.prompt, 'New question ${i + 1}', 200),
+          for (final (j, choice) in question.choices.indexed) ...[
+            _field(choice, 'New question ${i + 1}, choice ${j + 1}', 80),
+            if (question.choices.length > 2)
+              TextButton(onPressed: () {
+                if (!_current) return;
+                final removed = question.choices.removeAt(j);
+                removed.clear(); setState(() {});
+                WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
+              }, child: Text('Remove new choice ${j + 1}')),
+          ],
+          if (question.choices.length < 5)
+            OutlinedButton(onPressed: () {
+              if (_current) setState(() => question.choices.add(TextEditingController()));
+            }, child: Text('Add choice to new question ${i + 1}')),
+          if (_questions.length > 1)
+            TextButton(onPressed: () {
+              if (!_current) return;
+              final removed = _questions.removeAt(i);
+              removed.clear(); setState(() {});
+              WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
+            }, child: Text('Remove new question ${i + 1}')),
+        ],
+        if (_questions.length < 8)
+          OutlinedButton(onPressed: () {
+            if (_current) setState(() => _questions.add(_SurveyCreationQuestion()));
+          }, child: const Text('Add new question')),
+        if (_invalid) const Text('Check the title, question and distinct choices within the displayed limits.'),
+        FilledButton(onPressed: _prepare, child: const Text('Review exact new survey')),
+      ],
+      if (!busy && review != null && proposal != null && outcome == null && !_attempted) ...[
+        const Text('Exact reviewed unpublished survey'),
+        Text(proposal.title),
+        Text(review.guidance),
+        Text(review.privacyNotice),
+        for (final (i, question) in proposal.questions.indexed) ...[
+          Text('${i + 1}. ${question.prompt}'),
+          for (final (j, choice) in question.choices.indexed) Text('${j + 1}. $choice'),
+        ],
+        CheckboxListTile(value: _confirmed, onChanged: (value) {
+          if (_current) setState(() => _confirmed = value == true);
+        }, title: const Text('I confirm creating this exact private draft once.')),
+        FilledButton(onPressed: _confirmed && _runtime.directory.canConfirmStaffSurveyCreation(_school, review)
+          ? () => _finish(check: false) : null, child: const Text('Create reviewed private survey')),
+        OutlinedButton(onPressed: _close, child: const Text('Discard reviewed new survey')),
+      ],
+      if (!busy && outcome != null) ...[
+        Semantics(liveRegion: true, child: Text(switch (outcome) {
+          StaffSurveyCreationOutcome.recorded => 'Exact private survey draft confirmed by receipt and read-back. Not open for responses.',
+          StaffSurveyCreationOutcome.observed => 'Matching private draft observed by its known reference. This does not prove which request created it.',
+          StaffSurveyCreationOutcome.notSent => 'No creation request was sent from this confirmation. Return for a fresh review.',
+          StaffSurveyCreationOutcome.uncertain => 'Survey creation could not be verified. Do not resend or search by title.',
+        })),
+        if (outcome == StaffSurveyCreationOutcome.uncertain && review?.mayCheck == true)
+          OutlinedButton(onPressed: () => _finish(check: true), child: const Text('Check exact known survey draft only')),
+      ],
+    ]);
   }
 }

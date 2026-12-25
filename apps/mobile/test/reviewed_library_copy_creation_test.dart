@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/library_navigation_capability.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable,TextField,FilledButton,OutlinedButton;
+
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +49,7 @@ void main(){
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     api=DirectoryAdapter((r){
       if(r.path==membershipPath)return (200,members);
+      if(r.path=='/api/v1/schools/$schoolId/my-library/capability')return (200,{'enabled':true});
       if(r.path==_root&&r.method=='GET')return (200,[titleRow,otherRow]);
       if(r.path==_point&&r.method=='GET')return (200,titleRow);
       if(r.path==_otherPoint&&r.method=='GET')return (200,otherRow);
@@ -237,6 +244,42 @@ void main(){
     }finally{release.complete();await body.close();}
   });
 
+
+  test('silent accepted receipt stream detaches on raw relock before hostile cleanup',()async{
+    final r=await review((await selection()).first),caller=CancelToken();
+    final listening=Completer<void>(),detached=Completer<void>(),release=Completer<void>();
+    final body=StreamController<Uint8List>(onListen:(){
+      listening.complete();
+    },onCancel:(){
+      detached.complete();return release.future;
+    });
+    dio.interceptors.add(InterceptorsWrapper(onResponse:(reply,handler){
+      if(reply.requestOptions.path==_copies){
+        reply.data=ResponseBody(body.stream,201,headers:{
+          'content-type':['application/json'],'cache-control':['no-store'],
+        });
+      }
+      handler.next(reply);
+    }));
+    final pending=directory.confirmLibraryCopyCreation(_school,r,confirmed:true,cancel:caller);
+    try{
+      await listening.future.timeout(const Duration(seconds:2));
+      body.add(Uint8List.fromList([123,34]));
+      await Future<void>.delayed(Duration.zero);
+      final epoch=session.suspendProtectedReads();
+      expect(await pending.timeout(const Duration(seconds:2)),LibraryCopyCreationOutcome.uncertain);
+      await detached.future.timeout(const Duration(seconds:2));
+      expect(release.isCompleted,isFalse);expect(caller.isCancelled,isFalse);
+      expect(api.requests.singleWhere((q)=>q.path==_copies).cancelToken!.isCancelled,isTrue);
+      expect(r.title,isNull);expect(r.accession,isNull);expect(r.mayCheck,isFalse);
+      body.add(Uint8List.fromList([125]));
+      await session.resumeProtectedReads(epoch,revalidate:false);
+      expect(await check(r),LibraryCopyCreationOutcome.uncertain);
+      expect(await confirm(r),LibraryCopyCreationOutcome.notSent);
+      expect(creates(),1);expect(lookups(),0);noOtherPaths();
+    }finally{release.complete();await body.close();}
+  });
+
   test('idle expiry clears owned title/accession without waiting for session notification',()async{
     final book=(await selection()).first,r=await review(book);
     expect(r.title,'Synthetic title');expect(r.accession,_code);
@@ -276,4 +319,92 @@ void main(){
       expect(creates(),0);expect(lookups(),0);noOtherPaths();
     });
   }
+
+  Future<Finder> visible(WidgetTester tester,Finder finder,{double step=130})async{
+    if(finder.hitTestable().evaluate().isEmpty){
+      if(finder.evaluate().length==1){await tester.ensureVisible(finder);await tester.pump();}
+      else{await tester.scrollUntilVisible(finder,step,scrollable:find.byType(Scrollable).first,maxScrolls:100);await tester.pump();}
+    }
+    expect(finder.hitTestable(),findsOneWidget);return finder.hitTestable();
+  }
+  Future<void> tap(WidgetTester tester,String label,{double step=130})async{
+    await tester.tap(await visible(tester,find.text(label),step:step));await tester.pumpAndSettle();
+  }
+  Future<void> openDetail(WidgetTester tester)async{
+    await tester.pumpWidget(ProviderScope(overrides:[workspaceProvider.overrideWithValue(
+      WorkspaceRuntime(session,directory,libraryNavigation:LibraryNavigationCapabilityGateway(dio,session)),
+    )],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    await tap(tester,'Oak Grove');await tap(tester,'Library catalog');await tap(tester,'Review staff book register');
+    await tap(tester,'Synthetic title');
+  }
+
+  Future<void> openCopy(WidgetTester tester)async{
+    await openDetail(tester);await tap(tester,'Review creation of one copy record');
+  }
+  Future<void> prepareCopy(WidgetTester tester)async{
+    await openCopy(tester);
+    final input=find.widgetWithText(TextField,'New accession code');
+    await tester.enterText(await visible(tester,input),' copy-123.01 ');
+    await tap(tester,'Review exact copy record');
+    expect(find.text('Accession: COPY-123.01'),findsOneWidget);
+  }
+
+  testWidgets('selected draft copy exact reviewed receipt and no loan or physical inference',(tester)async{
+    await prepareCopy(tester);
+    final button=find.widgetWithText(FilledButton,'Create reviewed copy record');
+    await visible(tester,button);expect(tester.widget<FilledButton>(button).onPressed,isNull);
+    expect(creates(),0);
+    await tap(tester,'I confirm creating this exact copy record once.',step:-130);
+    await tap(tester,'Create reviewed copy record');
+    expect(find.text('Exact active copy record confirmed by private receipt and read-back.'),findsOneWidget);
+    expect(creates(),1);expect(lookups(),1);
+    expect(api.requests.where((r)=>r.path.contains('/loans')||r.path.contains('/reservations')),isEmpty);
+    expect(find.text('Create reviewed copy record'),findsNothing);
+  });
+  testWidgets('unknown copy receipt offers no lookup or resend',(tester)async{
+    await prepareCopy(tester);postStatus=503;
+    await tap(tester,'I confirm creating this exact copy record once.');await tap(tester,'Create reviewed copy record');
+    expect(find.text('Copy creation could not be confirmed. Do not resend.'),findsOneWidget);
+    expect(find.text('Check exact known copy record only'),findsNothing);
+    expect(creates(),1);expect(lookups(),0);
+  });
+  testWidgets('trusted copy receipt allows only exact known accession observation',(tester)async{
+    await prepareCopy(tester);lookupStatus=503;
+    await tap(tester,'I confirm creating this exact copy record once.');await tap(tester,'Create reviewed copy record');
+    expect(find.text('Copy creation could not be confirmed. Do not resend.'),findsOneWidget);
+    expect(creates(),1);expect(lookups(),1);
+    lookupStatus=200;await tap(tester,'Check exact known copy record only');
+    expect(find.textContaining('does not prove which request created it.'),findsOneWidget);
+    expect(creates(),1);expect(lookups(),2);
+  });
+
+  testWidgets('raw rotation clears exact copy review without mutation',(tester)async{
+    await prepareCopy(tester);final before=api.requests.length;
+    final old=await session.access();await session.access(rejected:old);await tester.pumpAndSettle();
+    expect(find.text('Accession: COPY-123.01'),findsNothing);expect(find.text('Create reviewed copy record'),findsNothing);
+    expect(creates(),0);expect(api.requests.length,before);
+  });
+
+  testWidgets('owned copy input scrubs on idle expiry before next frame',(tester)async{
+    await openCopy(tester);
+    final input=find.widgetWithText(TextField,'New accession code');
+    await tester.enterText(await visible(tester,input),'SECRET-CODE');
+    final controller=tester.widget<TextField>(input).controller!;
+    final action=tester.widget<FilledButton>(await visible(tester,find.widgetWithText(FilledButton,'Review exact copy record'))).onPressed!;
+    final before=api.requests.length;
+    (String,int)? snapshot;
+    clock=now.add(const Duration(days:1));
+    Timer(const Duration(milliseconds:300),(){final text=controller.text;action();snapshot=(text,api.requests.length);});
+    await tester.pump(const Duration(milliseconds:300));
+    expect(snapshot,('',before));await tester.pumpAndSettle();
+    expect(find.text('SECRET-CODE'),findsNothing);expect(creates(),0);expect(api.requests.length,before);
+  });
+  testWidgets('explicit return clears copy review and cannot resend',(tester)async{
+    await prepareCopy(tester);
+    final close=tester.widget<OutlinedButton>(await visible(tester,find.widgetWithText(OutlinedButton,'Return to library register'),step:-130)).onPressed!;
+    final before=api.requests.length;
+    close();await tester.pumpAndSettle();
+    expect(find.text('Accession: COPY-123.01'),findsNothing);expect(creates(),0);expect(api.requests.length,before);
+  });
 }

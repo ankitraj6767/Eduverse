@@ -9,10 +9,12 @@ Future<String> readBoundedUtf8Body(
   required int maxBytes,
   required void Function() ensureCurrent,
   required void Function() abort,
+  Future<Object?>? cancellation,
 }) {
   final bytes = BytesBuilder();
   final result = Completer<String>();
   StreamSubscription<List<int>>? subscription;
+  void Function()? forwardCancellation;
 
   void detach() {
     if (subscription case final active?) {
@@ -23,6 +25,8 @@ Future<String> readBoundedUtf8Body(
 
   void fail(Object error, StackTrace stackTrace) {
     if (result.isCompleted) return;
+    forwardCancellation = null;
+    bytes.clear();
     // Abort the upstream request, but do not wait for the downstream
     // subscription's cancellation future to report this read's failure.
     // A response pipe can delay that cleanup in its own event loop.
@@ -37,6 +41,20 @@ Future<String> readBoundedUtf8Body(
 
   try {
     ensureCurrent();
+    if (cancellation != null) {
+      // Keep only a detachable callback in the signal's future. On terminal
+      // completion it no longer owns the reader, buffer or subscription.
+      forwardCancellation = () {
+        try {
+          ensureCurrent();
+          throw StateError('Bounded response cancelled');
+        } catch (error, stackTrace) {
+          fail(error, stackTrace);
+        }
+      };
+      unawaited(cancellation.then<void>((_) => forwardCancellation?.call(),
+        onError: (Object _, StackTrace _) => forwardCancellation?.call()));
+    }
     subscription = stream.listen(
       (chunk) {
         if (result.isCompleted) return;
@@ -55,7 +73,10 @@ Future<String> readBoundedUtf8Body(
         if (result.isCompleted) return;
         try {
           ensureCurrent();
-          result.complete(utf8.decode(bytes.takeBytes()));
+          final decoded = utf8.decode(bytes.takeBytes());
+          forwardCancellation = null;
+          subscription = null;
+          result.complete(decoded);
         } catch (error, stackTrace) {
           fail(error, stackTrace);
         }

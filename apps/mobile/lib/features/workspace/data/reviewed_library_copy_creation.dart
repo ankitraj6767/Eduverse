@@ -88,6 +88,23 @@ extension ReviewedLibraryCopyCreationDirectory on SchoolDirectory{
       review._accession!=null&&review._scope==_staffCatalogScope(school)&&
       canReviewLibraryCopyCreation(school,book)&&_session.isCurrentBearer(review._lease);
   }
+  Future<void> verifyLibraryCopyCreationAccess(SchoolMembership school,StaffCatalogBook book,
+      AccessLease lease,{required CancelToken cancel})async{
+    if(cancel.isCancelled||!_session.isCurrentBearer(lease)||!canReviewLibraryCopyCreation(school,book)){
+      throw _forbidden;
+    }
+    final scope=_staffCatalogScope(school);
+    await _withStaffFollowupTransport(cancel,(request)async{
+      final reader=_LibraryCopyCreationReader(this,school,book,scope,lease,request);
+      await reader.prove().timeout(const Duration(seconds:15),onTimeout:(){
+        if(!request.isCancelled)request.cancel();
+        throw _unavailable;
+      });
+    });
+    if(cancel.isCancelled||!_session.isCurrentBearer(lease)||!canReviewLibraryCopyCreation(school,book)){
+      throw _forbidden;
+    }
+  }
   Future<ReviewedLibraryCopyCreation> reviewLibraryCopyCreation(SchoolMembership school,StaffCatalogBook book,
       String raw,{required CancelToken cancel})async{
     final code=reviewLibraryCopyAccession(raw);
@@ -246,7 +263,8 @@ final class _LibraryCopyCreationReader{
       final body=remaining,envelope=_classCreationEnvelope(reply.headers,bound);
       if(reply.statusCode!=(creating?201:200)||body==null)throw _invalid;
       remaining=null;
-      final raw=await readBoundedUtf8Body(body.stream,maxBytes:bound,ensureCurrent:live,abort:transport.cancel);
+      final raw=await readBoundedUtf8Body(body.stream,maxBytes:bound,ensureCurrent:live,abort:transport.cancel,
+        cancellation:transport.whenCancel);
       if(envelope.identity&&envelope.length!=null&&utf8.encode(raw).length!=envelope.length)throw _invalid;
       live();succeeded=true;return raw;
     }on DioException catch(error){

@@ -94,6 +94,47 @@ class _StaffLibraryCatalogView extends StatefulWidget {
 
 class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   StaffCatalogBook? _book;
+  StaffCatalogBook? _detailBook,_mutationSeed;
+  AccessLease? _detailLease,_mutationLease;
+  bool? _copyMutation;
+  bool _freshMutationRegister=false;
+  final _mutationPane=GlobalKey<_ReviewedLibrarySelectedMutationState>();
+
+  void _forgetSelectedMutation(){
+    _mutationPane.currentState?._retire();
+    _detailBook=null;_detailLease=null;_mutationSeed=null;_mutationLease=null;
+    _copyMutation=null;_book=null;_bookPosition=null;_freshMutationRegister=true;
+  }
+
+  Future<StaffCatalogBook> _readSelectedDetail(SchoolMembership school,WorkspaceRuntime runtime,
+      StaffCatalogBook selected,CancelToken cancel)async{
+    _detailBook=null;_detailLease=null;
+    AccessLease? lease;
+    if(school.permissions.contains('library.manage')){
+      try{lease=await runtime.session.access();}catch(_){}
+    }
+    final exact=await _readPage(cancel,()=>runtime.directory.staffLibraryBook(school,selected,cancel:cancel));
+    if(mounted&&!cancel.isCancelled&&identical(widget.school,school)&&identical(widget.runtime,runtime)&&
+        identical(_book,selected)&&lease!=null&&runtime.session.isCurrentBearer(lease)){
+      _detailBook=exact;_detailLease=lease;
+    }
+    return exact;
+  }
+
+  bool _canSelectedMutation(StaffCatalogBook book,bool copy){
+    final lease=_detailLease;
+    return mounted&&identical(_detailBook,book)&&lease!=null&&widget.runtime.session.isCurrentBearer(lease)&&
+      (copy?widget.runtime.directory.canReviewLibraryCopyCreation(widget.school,book):
+        widget.runtime.directory.canReviewLibraryTitleWithdrawal(widget.school,book));
+  }
+
+  void _openSelectedMutation(StaffCatalogBook selected,StaffCatalogBook book,bool copy){
+    if(!identical(_book,selected)||!_canSelectedMutation(book,copy))return;
+    setState((){
+      _mutationSeed=book;_mutationLease=_detailLease;_copyMutation=copy;
+      _detailBook=null;_detailLease=null;_book=null;_bookPosition=null;
+    });
+  }
   bool _publishingTitle=false;
   bool _creatingTitle=false,_freshTitleRegister=false;
   AccessLease? _creationEntryLease,_creationOwner;
@@ -173,6 +214,8 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.school, widget.school) ||
         !identical(oldWidget.runtime, widget.runtime)) {
+      if(_copyMutation!=null){_forgetSelectedMutation();}
+      _detailBook=null;_detailLease=null;
       _forgetTitleCreation(fresh:false);
       _book = null;
       _publishingTitle=false;
@@ -183,6 +226,9 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       _retirementCopy = null;
       _forgetCopyLoan();
     } else {
+      if(_copyMutation!=null&&!widget.school.permissions.contains('library.manage')){
+        _forgetSelectedMutation();
+      }
       if(_creatingTitle&&!widget.school.permissions.contains('library.manage')){
         _forgetTitleCreation();
       }
@@ -197,6 +243,8 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
 
   @override
   void dispose(){
+    _mutationPane.currentState?._retire();
+    _mutationSeed=null;_mutationLease=null;_detailBook=null;_detailLease=null;
     _creationUnregister?.call();_creationUnregister=null;
     _creationEntryLease=null;_creationOwner=null;
     super.dispose();
@@ -456,7 +504,11 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
   }
 
   bool _back() {
-    if (_creatingTitle) {
+    if(_copyMutation!=null){
+      setState(_forgetSelectedMutation);
+    }else if(_freshMutationRegister){
+      return false;
+    }else if (_creatingTitle) {
       setState(_forgetTitleCreation);
     } else if (_freshTitleRegister) {
       return false;
@@ -489,6 +541,22 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
     final school = widget.school;
     final runtime = widget.runtime;
     final selected = _book;
+    if(_copyMutation case final copy?){
+      final lease=_mutationLease;
+      if(lease==null||!runtime.session.isCurrentBearer(lease)){
+        _forgetSelectedMutation();
+      }else{
+        return _ReviewedLibrarySelectedMutation(key:_mutationPane,school:school,runtime:runtime,lease:lease,copy:copy,
+          take:(){final seed=_mutationSeed;_mutationSeed=null;return seed;},
+          forget:(){_mutationSeed=null;_mutationLease=null;},
+          close:()=>setState(_forgetSelectedMutation));
+      }
+    }
+    if(_freshMutationRegister){
+      return _Notice('Fresh library register required','The selected review was cleared. Load the current register explicitly.',
+        actions:runtime.session.phase==SessionPhase.signedIn&&!runtime.session.protectedReadsSuspended
+          ?[('Load fresh library register',()=>setState(()=>_freshMutationRegister=false))]:const []);
+    }
     if(_creatingTitle){
       final owner=_creationOwner;
       if(owner==null||!runtime.session.isCurrentBearer(owner)){
@@ -582,14 +650,7 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
       );
     } else if (!_showCopies) {
       content = _WorkspacePager<StaffCatalogBook, Never>(
-        load: (_, cancel) => _readPage(
-          cancel,
-          () => runtime.directory.staffLibraryBook(
-            school,
-            selected,
-            cancel: cancel,
-          ),
-        ),
+        load: (_, cancel) => _readSelectedDetail(school,runtime,selected,cancel),
         signOut: runtime.session.signOut,
         errorTitle: 'That exact book could not be verified',
         content: (book, _, _, _) => SingleChildScrollView(
@@ -607,6 +668,10 @@ class _StaffLibraryCatalogViewState extends State<_StaffLibraryCatalogView> {
                     setState((){_book=book;_publishingTitle=true;});
                   }
                 },child:const Text('Review publication of this draft title')),
+              if(_canSelectedMutation(book,false))
+                OutlinedButton(onPressed:()=>_openSelectedMutation(selected,book,false),child:const Text('Review withdrawal of this published title')),
+              if(_canSelectedMutation(book,true))
+                OutlinedButton(onPressed:()=>_openSelectedMutation(selected,book,true),child:const Text('Review creation of one copy record')),
               OutlinedButton(
                 onPressed: () => setState(() => _showCopies = true),
                 child: const Text('Review this book’s physical copies'),
@@ -1237,5 +1302,208 @@ class _StaffCopyRetirementPaneState extends State<_StaffCopyRetirementPane> {
         ],
       ),
     );
+  }
+}
+
+class _ReviewedLibrarySelectedMutation extends StatefulWidget{
+  const _ReviewedLibrarySelectedMutation({super.key,required this.school,required this.runtime,required this.lease,
+    required this.copy,required this.take,required this.forget,required this.close});
+  final SchoolMembership school;
+  final WorkspaceRuntime runtime;
+  final AccessLease lease;
+  final bool copy;
+  final StaffCatalogBook? Function() take;
+  final VoidCallback forget,close;
+  @override
+  State<_ReviewedLibrarySelectedMutation> createState()=>_ReviewedLibrarySelectedMutationState();
+}
+
+class _ReviewedLibrarySelectedMutationState extends State<_ReviewedLibrarySelectedMutation>{
+  late final _school=widget.school;
+  late final _runtime=widget.runtime;
+  late final _session=_runtime.session;
+  late final _lease=widget.lease;
+  late final _copy=widget.copy;
+  final _life=CancelToken();
+  final _accession=TextEditingController();
+  StaffCatalogBook? _book;
+  ReviewedLibraryCopyCreation? _copyReview;
+  ReviewedLibraryTitleWithdrawal? _withdrawReview;
+  CancelToken? _pending;
+  Timer? _expiry;
+  VoidCallback? _unregister;
+  bool _retired=false,_loading=true,_confirmed=false,_attempted=false,_invalid=false,_uncertain=false;
+  String? _status;
+
+  bool get _current=>mounted&&!_retired&&!_life.isCancelled&&identical(widget.school,_school)&&
+    identical(widget.runtime,_runtime)&&identical(widget.lease,_lease)&&widget.copy==_copy&&
+    _session.isCurrentBearer(_lease)&&_school.permissions.contains('library.manage');
+  bool _owns(CancelToken request)=>_current&&identical(_pending,request)&&!request.isCancelled;
+
+  @override
+  void initState(){
+    super.initState();
+    _book=widget.take();
+    _session.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_)=>_open());
+  }
+
+  void _retire(){
+    if(_retired)return;
+    _retired=true;
+    _expiry?.cancel();_expiry=null;_unregister?.call();_unregister=null;
+    _life.cancel();_pending?.cancel();_pending=null;
+    _copyReview?.forget();_copyReview=null;_withdrawReview?.forget();_withdrawReview=null;
+    _book=null;_status=null;_accession.clear();_confirmed=false;_invalid=false;_uncertain=false;
+    widget.forget();
+  }
+
+  void _changed(){if(mounted&&!_retired&&!_current)setState(_retire);}
+  @override
+  void didUpdateWidget(covariant _ReviewedLibrarySelectedMutation oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!_current){_retire();}
+  }
+  @override
+  void dispose(){
+    _session.removeListener(_changed);_retire();_accession.dispose();super.dispose();
+  }
+
+  void _close(){
+    if(!mounted)return;
+    _retire();widget.close();
+  }
+
+  Future<void> _open()async{
+    final book=_book;
+    if(!_current||book==null){
+      if(mounted)setState(_retire);
+      return;
+    }
+    try{
+      _unregister=_session.registerAccessCleanup(_lease,(){
+        if(mounted&&!_retired)setState(_retire);
+      });
+      _expiry=Timer.periodic(const Duration(milliseconds:250),(_)=>_changed());
+      if(_copy){
+        await _runtime.directory.verifyLibraryCopyCreationAccess(_school,book,_lease,cancel:_life);
+      }else{
+        final review=await _runtime.directory.reviewLibraryTitleWithdrawal(_school,book,_lease,cancel:_life);
+        if(!_current){review.forget();return;}
+        _withdrawReview=review;
+      }
+      if(!_current)return;
+      setState(()=>_loading=false);
+    }catch(_){
+      if(mounted&&!_retired)setState(_retire);
+    }
+  }
+
+  Future<void> _prepareCopy()async{
+    final book=_book;
+    if(!_current||!_copy||_pending!=null||_attempted||_copyReview!=null||book==null)return;
+    final raw=_accession.text;
+    if(reviewLibraryCopyAccession(raw)==null){setState(()=>_invalid=true);return;}
+    FocusScope.of(context).unfocus();
+    final request=CancelToken();
+    setState((){_pending=request;_accession.clear();_invalid=false;});
+    try{
+      final review=await _runtime.directory.reviewLibraryCopyCreation(_school,book,raw,cancel:request);
+      if(!_owns(request)){review.forget();return;}
+      setState((){_copyReview=review;_pending=null;});
+    }catch(_){
+      if(_owns(request))setState(_retire);
+    }
+  }
+
+  bool get _mayCheck=>_copy?_copyReview?.mayCheck==true:_withdrawReview?.mayCheck==true;
+  bool get _canConfirm=>_copy?(_copyReview!=null&&_runtime.directory.canConfirmLibraryCopyCreation(_school,_copyReview!)):
+    (_withdrawReview!=null&&_runtime.directory.canConfirmLibraryTitleWithdrawal(_school,_withdrawReview!));
+
+  Future<void> _finish({required bool check})async{
+    if(!_current||_pending!=null|| (check?(!_uncertain||!_mayCheck):(_attempted||!_confirmed||!_canConfirm))){
+      return;
+    }
+    final request=CancelToken();
+    setState((){_pending=request;_confirmed=false;_attempted=true;_accession.clear();});
+    String message;
+    bool uncertain;
+    if(_copy){
+      final review=_copyReview!;
+      final result=check?await _runtime.directory.checkLibraryCopyCreation(_school,review,cancel:request):
+        await _runtime.directory.confirmLibraryCopyCreation(_school,review,confirmed:true,cancel:request);
+      uncertain=result==LibraryCopyCreationOutcome.uncertain;
+      message=switch(result){
+        LibraryCopyCreationOutcome.recorded=>'Exact active copy record confirmed by private receipt and read-back.',
+        LibraryCopyCreationOutcome.observed=>'Matching accession record observed by an exact authorized check. This does not prove which request created it.',
+        LibraryCopyCreationOutcome.notSent=>'No copy creation request was sent from this review.',
+        LibraryCopyCreationOutcome.uncertain=>'Copy creation could not be confirmed. Do not resend.',
+      };
+    }else{
+      final review=_withdrawReview!;
+      final result=check?await _runtime.directory.checkLibraryTitleWithdrawal(_school,review,cancel:request):
+        await _runtime.directory.confirmLibraryTitleWithdrawal(_school,review,confirmed:true,cancel:request);
+      uncertain=result==LibraryTitleWithdrawalOutcome.uncertain;
+      message=switch(result){
+        LibraryTitleWithdrawalOutcome.recorded=>'Exact title withdrawn to private draft and matching revision verified.',
+        LibraryTitleWithdrawalOutcome.observed=>'Matching private draft revision observed. This does not prove which request changed it.',
+        LibraryTitleWithdrawalOutcome.notSent=>'No withdrawal request was sent from this review.',
+        LibraryTitleWithdrawalOutcome.uncertain=>'Title withdrawal could not be confirmed. Do not resend.',
+      };
+    }
+    if(!_owns(request))return;
+    setState((){
+      _pending=null;_uncertain=uncertain;_status=message;
+      if(!uncertain||!_mayCheck){
+        _copyReview?.forget();_copyReview=null;_withdrawReview?.forget();_withdrawReview=null;_book=null;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context){
+    if(!_current){_retire();}
+    if(_retired){
+      return _Notice('Library review unavailable','Current access changed or the exact record could not be verified. A dispatched action may have been recorded. Nothing will be resent.',
+        actions:[('Return to library register',_close)]);
+    }
+    if(_loading)return const _Busy();
+    final cr=_copyReview,wr=_withdrawReview,busy=_pending!=null;
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      OutlinedButton(onPressed:busy?null:_close,child:const Text('Return to library register')),
+      _Heading(_copy?'Create one recorded copy':'Withdraw one published title','Catalogue metadata only'),
+      const Text('This does not change loans, reservations, borrowers, or establish physical possession or availability.'),
+      if(busy)const LinearProgressIndicator(semanticsLabel:'Checking exact library review'),
+      if(!busy&&!_attempted&&_copy&&cr==null)...[
+        Text(_book!.title),
+        TextField(controller:_accession,maxLength:40,decoration:const InputDecoration(labelText:'New accession code'),
+          onChanged:(_){if(!_current&&!_retired){setState(_retire);}}),
+        if(_invalid)const Text('Enter a valid accession code.'),
+        FilledButton(onPressed:_prepareCopy,child:const Text('Review exact copy record')),
+      ],
+      if(!busy&&!_attempted&&((cr!=null&&_copy)||(wr!=null&&!_copy)))...[
+        if(cr!=null)...[
+          Text('Selected title: ${cr.title}'),
+          Text('Accession: ${cr.accession}'),
+          const Text('Initial record status: Active. Not a statement of physical availability.'),
+        ],
+        if(wr!=null)...[
+          Text('Selected title: ${wr.title}'),
+          if(wr.author case final author?)Text('Author: $author'),
+          if(wr.isbn case final isbn?)Text('ISBN: $isbn'),
+          Text('Expected revision: ${wr.expectedRevision}'),
+          const Text('Published → Private draft. Not archive or copy retirement.'),
+        ],
+        CheckboxListTile(value:_confirmed,onChanged:(value){if(_current)setState(()=>_confirmed=value==true);},
+          title:Text(_copy?'I confirm creating this exact copy record once.':'I confirm withdrawing this exact title once.')),
+        FilledButton(onPressed:_confirmed&&_canConfirm?()=>_finish(check:false):null,
+          child:Text(_copy?'Create reviewed copy record':'Confirm exact title withdrawal')),
+      ],
+      if(!busy&&_status!=null)
+        Semantics(liveRegion:true,child:Text(_status!)),
+      if(!busy&&_uncertain&&_mayCheck)
+        OutlinedButton(onPressed:()=>_finish(check:true),
+          child:Text(_copy?'Check exact known copy record only':'Check exact title revision only')),
+    ]);
   }
 }

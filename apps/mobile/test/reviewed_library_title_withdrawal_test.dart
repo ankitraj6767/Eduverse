@@ -1,6 +1,12 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:eduverse_mobile/app/eduverse_app.dart';
+import 'package:eduverse_mobile/features/workspace/data/library_navigation_capability.dart';
+import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable,FilledButton;
+
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +67,7 @@ void main() {
         return (200, [member, if (duplicate) member]);
       }
       if (r.path == _base && r.method == 'GET') return (200, [current]);
+      if(r.path=='/api/v1/schools/$schoolId/my-library/capability')return (200,{'enabled':true});
       expect(r.followRedirects, isFalse);
       expect(r.queryParameters, isEmpty);
       expect(r.headers['Cache-Control'], 'no-store');
@@ -286,5 +293,53 @@ void main() {
       throwsA(isA<DirectoryFailure>()));
     expect(points(), 1); expect(puts, 0);
     expect(session.isCurrentBearer(lease), isTrue);
+  });
+
+  Future<Finder> visible(WidgetTester tester,Finder finder,{double step=130})async{
+    if(finder.hitTestable().evaluate().isEmpty){
+      if(finder.evaluate().length==1){await tester.ensureVisible(finder);await tester.pump();}
+      else{await tester.scrollUntilVisible(finder,step,scrollable:find.byType(Scrollable).first,maxScrolls:100);await tester.pump();}
+    }
+    expect(finder.hitTestable(),findsOneWidget);return finder.hitTestable();
+  }
+  Future<void> tap(WidgetTester tester,String label,{double step=130})async{
+    await tester.tap(await visible(tester,find.text(label),step:step));await tester.pumpAndSettle();
+  }
+  Future<void> openDetail(WidgetTester tester)async{
+    await tester.pumpWidget(ProviderScope(overrides:[workspaceProvider.overrideWithValue(
+      WorkspaceRuntime(session,directory,libraryNavigation:LibraryNavigationCapabilityGateway(dio,session)),
+    )],child:const EduverseApp(initialLocation:'/workspace')));
+    await tester.pumpAndSettle();
+    await tap(tester,'Oak Grove');await tap(tester,'Library catalog');await tap(tester,'Review staff book register');
+    await tap(tester,'Synthetic title');
+  }
+
+  Future<void> openWithdrawal(WidgetTester tester)async{
+    await openDetail(tester);await tap(tester,'Review withdrawal of this published title');
+  }
+  testWidgets('selected published title withdraws exact one revision with private read-back',(tester)async{
+    await openWithdrawal(tester);
+    expect(find.text('Expected revision: 2'),findsOneWidget);
+    final button=find.widgetWithText(FilledButton,'Confirm exact title withdrawal');
+    await visible(tester,button);expect(tester.widget<FilledButton>(button).onPressed,isNull);expect(puts,0);
+    await tap(tester,'I confirm withdrawing this exact title once.',step:-130);await tap(tester,'Confirm exact title withdrawal');
+    expect(find.text('Exact title withdrawn to private draft and matching revision verified.'),findsOneWidget);
+    expect(puts,1);expect(current['state'],'DRAFT');expect(current['revision'],3);
+    expect(api.requests.where((r)=>r.path.contains('/copies')||r.path.contains('/loans')),isEmpty);
+    expect(find.text('Confirm exact title withdrawal'),findsNothing);
+  });
+  testWidgets('withdrawal review scrubs on raw scope suspension without mutation',(tester)async{
+    await openWithdrawal(tester);final before=api.requests.length;
+    session.suspendProtectedReads();await tester.pumpAndSettle();
+    expect(find.text('Expected revision: 2'),findsNothing);expect(find.text('Confirm exact title withdrawal'),findsNothing);
+    expect(puts,0);expect(api.requests.length,before);
+  });
+  testWidgets('withdrawal uncertain can only check exact title and never resend',(tester)async{
+    await openWithdrawal(tester);lost=true;
+    await tap(tester,'I confirm withdrawing this exact title once.');await tap(tester,'Confirm exact title withdrawal');
+    expect(find.text('Title withdrawal could not be confirmed. Do not resend.'),findsOneWidget);expect(puts,1);
+    final before=lists();await tap(tester,'Check exact title revision only');
+    expect(find.textContaining('does not prove which request changed it.'),findsOneWidget);
+    expect(puts,1);expect(lists(),before);
   });
 }

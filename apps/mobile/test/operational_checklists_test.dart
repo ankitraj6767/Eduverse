@@ -10,7 +10,7 @@ import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart'
-    show AppLifecycleState, FilledButton, Scrollable, Size, TextField;
+    show AppLifecycleState, FilledButton, Scrollable, Size, SizedBox, TextField;
 
 import 'my_children_test.dart' show activeMember, membershipPath, otherMember;
 import 'workspace_directory_test.dart' show DirectoryAdapter, failure, schoolId;
@@ -240,8 +240,9 @@ class _RoutineOrderFixture extends DirectoryAdapter {
   bool commit = true, saved = false, unknown = false, partial = false;
   bool wrongReceipt = false, revokeAfter = false, wrongReadback = false;
   int revision = 1;
+  List<String> resultingCodes = _codesAfter;
   String today = _today;
-  Completer<void>? pendingWrite;
+  Completer<void>? pendingWrite, pendingCatalogue, pendingRotatedCatalogue;
   List<RequestOptions> get writes =>
       requests.where((request) => request.method != 'GET').toList();
 
@@ -271,9 +272,16 @@ class _RoutineOrderFixture extends DirectoryAdapter {
         _template(
           version: revision,
           active: active,
-          codes: saved && !wrongReadback ? _codesAfter : _codesBefore,
+          codes: saved && !wrongReadback ? resultingCodes : _codesBefore,
         ),
       ];
+      // Freeze the response under the bearer that dispatched it, then hold
+      // it independently of any new-bearer catalogue request.
+      if (options.headers['Authorization'] == 'Bearer access-initial') {
+        await pendingCatalogue?.future;
+      } else {
+        await pendingRotatedCatalogue?.future;
+      }
     } else if (options.path == _day) {
       body = {
         ..._run(),
@@ -311,6 +319,7 @@ class _RoutineOrderFixture extends DirectoryAdapter {
 
 void main() {
   late WorkspaceSession session;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   final school = SchoolMembership.fromJson(_member);
@@ -318,7 +327,8 @@ void main() {
   final invalid = failure(DirectoryFailureKind.invalidResponse);
 
   setUp(() {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock = now;
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     directory = SchoolDirectory(dio, session);
   });
@@ -359,6 +369,7 @@ void main() {
     WidgetTester tester,
     DirectoryAdapter adapter, {
     bool useDay = true,
+    bool settleCatalogue = true,
   }) async {
     await signIn(adapter);
     await tester.pumpWidget(
@@ -374,7 +385,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Oak Grove'));
     await tester.pumpAndSettle();
-    await tap(tester, 'Operational checklists');
+    await tap(tester, 'Operational checklists', settle: settleCatalogue);
     if (useDay) await tap(tester, 'Opening routine');
   }
 
@@ -1465,6 +1476,7 @@ void main() {
       await open(tester, fixture, useDay: false);
       expect(find.text('Opening routine'), findsOneWidget);
       expect(find.text(_orderEntry), findsNothing);
+      expect(find.text('Change items · Opening routine'), findsNothing);
       expect(fixture.writes, isEmpty);
     });
   }
@@ -1589,4 +1601,193 @@ void main() {
       expect(fixture.writes, hasLength(1));
     },
   );
+  const membershipEntry = 'Change items · Opening routine';
+  const membershipReview = 'Review template item changes';
+  const membershipConfirm = 'Confirm template items once';
+  const memberCodes = ['SHARED_AREAS_READY', 'CLASSROOM_LAYOUT_READY', 'EQUIPMENT_STORED'];
+
+  Future<void> prepareMembership(WidgetTester tester, _RoutineOrderFixture fixture) async {
+    fixture.resultingCodes = memberCodes;
+    await open(tester, fixture, useDay: false);
+    await tap(tester, membershipEntry);
+    final before = fixture.requests.length;
+    await tap(tester, 'Equipment stored');
+    expect(fixture.requests, hasLength(before));
+    await tap(tester, membershipReview);
+    expect(fixture.writes, isEmpty);
+    await tester.scrollUntilVisible(find.text(membershipConfirm), 145,
+      scrollable: find.byType(Scrollable).first);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,membershipConfirm)).onPressed,isNull);
+    await tap(tester, 'Confirm changing exactly these future template items', step: -145);
+  }
+
+  testWidgets('separate membership review records one exact CAS and preserves opened day items', (tester) async {
+    final fixture = _RoutineOrderFixture();
+    try {
+      await prepareMembership(tester, fixture);
+      await tap(tester, membershipConfirm);
+      expect(find.text('Verified template item change recorded.'), findsOneWidget);
+      expect(fixture.writes.single.path,_orderPath);
+      expect(fixture.writes.single.method,'PUT');
+      expect(fixture.writes.single.data,{'expectedRevision':1,'itemCodes':memberCodes});
+      expect(fixture.requests.where((r)=>r.path==_day),isEmpty);
+      await tap(tester,'Back to routines');
+      await tap(tester,'Opening routine');
+      expect(find.textContaining('Frozen template version 1'),findsOneWidget);
+      await tester.runAsync(() async {
+        final actor=(await directory.memberships()).single;
+        final current=(await directory.operationalRoutines(actor)).templates.single;
+        expect(current.orderedCodes,[RoutineCode.sharedAreas,RoutineCode.layout,RoutineCode.equipment]);
+        final old=await directory.operationalRoutineDay(actor,current);
+        expect(old.day!.items.map((item)=>item.code),[RoutineCode.sharedAreas,RoutineCode.layout]);
+      });
+      expect(fixture.writes,hasLength(1));
+    } finally { await tester.pumpWidget(const SizedBox.shrink()); }
+  });
+
+
+  testWidgets('empty and unchanged membership cannot enter review or send', (tester) async {
+    final fixture=_RoutineOrderFixture();
+    try {
+      await open(tester,fixture,useDay:false);
+      await tap(tester,membershipEntry);
+      final before=fixture.requests.length;
+      await tap(tester,'Shared areas ready');
+      await tap(tester,'Classroom layout ready');
+      await tester.scrollUntilVisible(find.text(membershipReview),145,
+        scrollable:find.byType(Scrollable).first);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,membershipReview)).onPressed,isNull);
+      await tap(tester,'Classroom layout ready',step:-145);
+      await tap(tester,'Shared areas ready',step:-145);
+      await tester.scrollUntilVisible(find.text(membershipReview),145,
+        scrollable:find.byType(Scrollable).first);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,membershipReview)).onPressed,isNull);
+      expect(fixture.requests,hasLength(before));
+      expect(fixture.writes,isEmpty);
+    } finally { await tester.pumpWidget(const SizedBox.shrink()); }
+  });
+
+  testWidgets('membership loss is read-only recovery and cannot resend', (tester) async {
+    final fixture = _RoutineOrderFixture()..unknown=true;
+    try {
+      await prepareMembership(tester,fixture);
+      await tap(tester,membershipConfirm);
+      expect(find.text('The change could not be confirmed. Do not resend this template revision.'),findsOneWidget);
+      expect(find.text(membershipConfirm),findsNothing);
+      final before=fixture.writes.length;
+      await tap(tester,'Check exact template items only');
+      expect(find.text('The exact new items and order are recorded. This read does not prove which request changed them.'),findsOneWidget);
+      expect(fixture.writes,hasLength(before));
+      expect(before,1);
+      expect(fixture.requests.where((r)=>r.path==_day),isEmpty);
+    } finally { await tester.pumpWidget(const SizedBox.shrink()); }
+  });
+
+  testWidgets('membership review then current capability loss sends nothing', (tester) async {
+    final fixture = _RoutineOrderFixture();
+    try {
+      await prepareMembership(tester, fixture);
+      fixture.capability=false;
+      await tap(tester,membershipConfirm);
+      expect(find.text('No template change was sent. Reload the current template before editing.'),findsOneWidget);
+      expect(fixture.writes,isEmpty);
+      expect(find.text(membershipConfirm),findsNothing);
+    } finally { await tester.pumpWidget(const SizedBox.shrink()); }
+  });
+
+  testWidgets('membership held write loses owned lease and never displays late receipt', (tester) async {
+    final pending=Completer<void>();
+    final fixture=_RoutineOrderFixture()..pendingWrite=pending;
+    try {
+      await prepareMembership(tester, fixture);
+      await tap(tester,membershipConfirm,settle:false);
+      for(var frame=0;frame<45&&fixture.writes.isEmpty;frame++){
+        await tester.pump(const Duration(milliseconds:25));
+      }
+      final sent=fixture.writes.single;
+      session.suspendProtectedReads();
+      expect(sent.cancelToken?.isCancelled,isTrue);
+      await tester.pumpAndSettle();
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified template item change recorded.'),findsNothing);
+      expect(find.text(membershipConfirm),findsNothing);
+      expect(fixture.writes,hasLength(1));
+    } finally {
+      if(!pending.isCompleted)pending.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('same-generation bearer rotation during held catalogue never offers its stale membership selection', (tester) async {
+    final oldReply=Completer<void>(), newReply=Completer<void>();
+    final fixture=_RoutineOrderFixture()
+      ..pendingCatalogue=oldReply
+      ..pendingRotatedCatalogue=newReply;
+    try {
+      await open(tester,fixture,useDay:false,settleCatalogue:false);
+      for(var frame=0;frame<45 && !fixture.requests.any((r)=>r.path==_templates);frame++){
+        await tester.pump(const Duration(milliseconds:25));
+      }
+      final oldRequest=fixture.requests.singleWhere((r)=>r.path==_templates);
+      final oldLease=await session.access();
+      expect(oldRequest.headers['Authorization'],'Bearer ${oldLease.token}');
+      expect(find.text(membershipEntry),findsNothing);
+      final account=session.generation, epoch=session.protectedReadEpoch;
+      final rotated=await session.access(rejected:oldLease);
+      expect(session.generation,account);
+      expect(session.protectedReadEpoch,epoch);
+      expect(session.isCurrentBearer(oldLease),isFalse);
+      expect(session.isCurrentBearer(rotated),isTrue);
+      expect(rotated.token,isNot(oldLease.token));
+      // No new frame or new current catalogue reply was required to retire
+      // the old bearer. A late old response cannot create a selection.
+      expect(fixture.writes,isEmpty);
+      oldReply.complete();
+      for(var frame=0;frame<20;frame++){
+        await tester.pump(const Duration(milliseconds:25));
+      }
+      expect(find.text(membershipEntry),findsNothing);
+      expect(find.text('Change routine template items'),findsNothing);
+      expect(fixture.writes,isEmpty);
+      for(final request in fixture.requests.where((r)=>r.path==_templates&&r!=oldRequest)){
+        expect(request.headers['Authorization'],'Bearer ${rotated.token}');
+      }
+    } finally {
+      if(!oldReply.isCompleted)oldReply.complete();
+      if(!newReply.isCompleted)newReply.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('idle exact lease expiry refuses stale pre-frame confirmation and clears membership proposal', (tester) async {
+    final fixture=_RoutineOrderFixture();
+    try {
+      await prepareMembership(tester,fixture);
+      await tester.scrollUntilVisible(find.text(membershipConfirm),145,
+        scrollable:find.byType(Scrollable).first);
+      final confirm=tester.widget<FilledButton>(find.widgetWithText(FilledButton,membershipConfirm)).onPressed;
+      expect(confirm,isNotNull);
+      final lease=await session.access();
+      final account=session.generation, epoch=session.protectedReadEpoch;
+      clock=clock.add(const Duration(days:1));
+      expect(session.generation,account);
+      expect(session.protectedReadEpoch,epoch);
+      expect(session.isCurrentBearer(lease),isFalse);
+      final before=fixture.requests.length;
+      // Invoke the old rendered callback before any repaint. It must
+      // synchronously refuse an expired lease rather than dispatching.
+      confirm!();
+      expect(fixture.requests,hasLength(before));
+      expect(fixture.writes,isEmpty);
+      await tester.pump(const Duration(seconds:1));
+      await tester.pumpAndSettle();
+      expect(find.text(membershipConfirm),findsNothing);
+      expect(find.text('Review the exact template version and ordered membership'),findsNothing);
+      expect(find.text('New items'),findsNothing);
+      expect(find.text('3. Equipment stored'),findsNothing);
+      expect(fixture.writes,isEmpty);
+    } finally { await tester.pumpWidget(const SizedBox.shrink()); }
+  });
+
 }
