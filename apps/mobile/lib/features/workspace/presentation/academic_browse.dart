@@ -50,6 +50,7 @@ class _SchoolTools extends StatelessWidget {
     required this.managedTimetable,
     required this.schoolModuleOverview,
     required this.reviewedSchoolAccent,
+    required this.reviewedInstitutionProfile,
     required this.schoolRoleCapabilities,
     required this.schoolRoleDefinitions,
     required this.workspaceQuickLinkConfiguration,
@@ -133,6 +134,7 @@ class _SchoolTools extends StatelessWidget {
   final VoidCallback managedTimetable;
   final VoidCallback schoolModuleOverview;
   final VoidCallback reviewedSchoolAccent;
+  final VoidCallback reviewedInstitutionProfile;
   final VoidCallback schoolRoleCapabilities;
   final VoidCallback schoolRoleDefinitions;
   final VoidCallback workspaceQuickLinkConfiguration;
@@ -283,6 +285,10 @@ class _SchoolTools extends StatelessWidget {
           allowed: true,
           open: schoolModuleOverview,
         ),
+      if (school.permissions.contains('schools.profile.configure'))
+        _tool(icon:Icons.settings_outlined,label:'Review institution profile',
+          description:'Check exact current private institution metadata before any change.',
+          allowed:true,open:reviewedInstitutionProfile),
       if (school.permissions.contains('schools.brand.configure'))
         _tool(
           icon: Icons.settings_outlined,

@@ -29,6 +29,7 @@ import 'reviewed_class_staff_view.dart';
 part 'workspace_appearance_view.dart';
 part 'school_setup_review_view.dart';
 part 'reviewed_school_accent_view.dart';
+part 'reviewed_institution_profile_view.dart';
 part 'workspace_quick_links_view.dart';
 part 'workspace_quick_link_configuration_view.dart';
 part 'academic_browse.dart';
@@ -266,6 +267,7 @@ enum _WorkspaceArea {
   managedTimetable,
   schoolModuleOverview,
   reviewedSchoolAccent,
+  reviewedInstitutionProfile,
   schoolRoleCapabilities,
   schoolRoleDefinitions,
   workspaceQuickLinkConfiguration,
@@ -379,6 +381,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
   _AcademicCatalogueArea? _academicCatalogueArea;
   bool _showStaffTerminologySettings = false;
   final _setupReview=GlobalKey<_SchoolSetupReviewState>();
+  final _institutionProfile=GlobalKey<_ReviewedInstitutionProfileState>();
   final _subjectGroups = GlobalKey<_SubjectGroupsViewState>();
   AcademicClass? _course;
   StaffClassAgendaAccess? _classAgenda;
@@ -637,6 +640,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
 
   @override
   void dispose() {
+    _institutionProfile.currentState?._retire();
     widget.runtime.session.removeListener(_clearLibraryReturnsOnLock);
     widget.runtime.session.removeListener(_clearStudentNameOnSessionChange);
     _clearStudentNameCorrection();
@@ -779,6 +783,9 @@ class _SchoolPickerState extends State<_SchoolPicker> {
         _showInvite = false;
         // A sent request may have succeeded even when the form was left.
         _load();
+      } else if (_area==_WorkspaceArea.reviewedInstitutionProfile) {
+        _institutionProfile.currentState?._retire();
+        _area=null;
       } else if (_area==_WorkspaceArea.schoolSetupReview) {
         _setupReview.currentState?._retire();
         _area=null;
@@ -1366,6 +1373,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     school: school,
                     runtime: widget.runtime,
                   ),
+                _WorkspaceArea.reviewedInstitutionProfile => _ReviewedInstitutionProfileView(
+                  key:_institutionProfile,school:school,runtime:widget.runtime,onBack:(){
+                    if(identical(_school,school)&&_area==_WorkspaceArea.reviewedInstitutionProfile){
+                      _institutionProfile.currentState?._retire();
+                      setState(()=>_area=null);
+                    }
+                  }),
                 _WorkspaceArea.reviewedSchoolAccent =>
                   _ReviewedSchoolAccentView(
                     key: ValueKey(('reviewed-school-accent', school, widget.runtime)),
@@ -1778,6 +1792,13 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                       setState(
                         () => _area = _WorkspaceArea.schoolModuleOverview,
                       );
+                    }
+                  },
+                  reviewedInstitutionProfile: () {
+                    if(identical(_school,school)&&_area==null&&!_showInvite&&
+                        school.permissions.contains('schools.profile.configure')&&
+                        session.phase==SessionPhase.signedIn&&!session.protectedReadsSuspended){
+                      setState(()=>_area=_WorkspaceArea.reviewedInstitutionProfile);
                     }
                   },
                   reviewedSchoolAccent: () {
