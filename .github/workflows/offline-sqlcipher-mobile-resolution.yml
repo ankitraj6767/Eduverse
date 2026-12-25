@@ -1,0 +1,126 @@
+name: Exact disposable mobile SQLCipher dependency resolution
+# Exact successful prior target provenance receipt required before solver.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-mobile-resolution.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  disposable-lock-resolution-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: 4011286ba726fc323850af43815f64328ad9d576
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact one-use guard and required terminal target provenance receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          token="$GH_TOKEN"
+          unset GH_TOKEN
+          printf '%s' "$token" | /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_mobile_resolution.py --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+          unset token
+      - name: Resolve and replay disposable dependency inputs only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-lock-resolution.XXXXXX")
+          cleanup() {
+            status=$?
+            rm -rf -- "$private" >/dev/null 2>&1 || status=1
+            if [[ -e "$private" || -L "$private" ]]; then
+              printf '%s\n' 'LOCK_SCRATCH_CLEANUP FAILED'
+              status=1
+            else
+              printf '%s\n' 'LOCK_SCRATCH_CLEANUP SUCCESS'
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -m 700 "$private/home" "$private/tmp" "$private/resolved" "$private/replay" "$private/resolve-cache" "$private/replay-cache" "$private/replay-home" "$private/replay-tmp"
+          local_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8 CI=true PUB_CACHE="$private/resolve-cache" PUB_HOSTED_URL=https://pub.dev DART_DISABLE_ANALYTICS=true FLUTTER_SUPPRESS_ANALYTICS=true)
+          replay_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/replay-home" TMPDIR="$private/replay-tmp" LANG=C.UTF-8 CI=true PUB_CACHE="$private/replay-cache" PUB_HOSTED_URL=https://pub.dev DART_DISABLE_ANALYTICS=true FLUTTER_SUPPRESS_ANALYTICS=true)
+          "${local_env[@]}" /usr/bin/curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --location --max-redirs 5 --connect-timeout 15 --max-time 240 --max-filesize 2500000000 --output "$private/flutter.tar.xz" https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz >/dev/null 2>&1
+          printf '%s  %s\n' 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678 "$private/flutter.tar.xz" | /usr/bin/sha256sum -c --status
+          /usr/bin/tar -xJf "$private/flutter.tar.xz" -C "$private" >/dev/null 2>&1
+          rm -- "$private/flutter.tar.xz"
+          flutter="$private/flutter/bin/flutter"
+          dart="$private/flutter/bin/cache/dart-sdk/bin/dart"
+          [[ -x "$flutter" && -x "$dart" ]]
+          version=$("${local_env[@]}" "$dart" --version 2>&1)
+          [[ "${#version}" -le 256 && "$version" != *$'\n'* && "$version" =~ ^Dart[[:space:]]SDK[[:space:]]version:[[:space:]]3\.14\.0[[:space:]]\(stable\)[[:space:]] && "$version" == *'on "linux_x64"' ]]
+          printf '%s\n' 'RESOLUTION_SDK_VERIFIED'
+          # The pinned source performs only a strict byte-level overlay. It
+          # executes no product code or target native library.
+          validator="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_mobile_resolution/verify_lock.py"
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$validator")" == 'c41f12ab538b29d229fb39973c666a8f6c2760a1' ]]
+          "${local_env[@]}" /usr/bin/python3 -B -I - "$validator" "$GITHUB_WORKSPACE/candidate" "$private/resolved" <<'PY'
+          import importlib.util
+          from pathlib import Path
+          import sys
+          try:
+              spec = importlib.util.spec_from_file_location("qa_lock", sys.argv[1])
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              data, qa = mod.frozen_inputs(Path(sys.argv[2]))
+              mod.expected_rows(data["pubspec.lock"], qa)
+              out = Path(sys.argv[3])
+              for name, content in (("pubspec.yaml", mod.overlay_pubspec(data["pubspec.yaml"])),
+                                    ("pubspec.lock", data["pubspec.lock"])):
+                  with (out / name).open("xb") as stream:
+                      stream.write(content)
+              # Exact parser must reject every alternate ASCII line separator.
+              for sep in (b"\v", b"\f", b"\x1c", b"\x1d", b"\x1e", b"\r", b"\x00"):
+                  try:
+                      mod.parse_lock(data["pubspec.lock"].replace(b"\n", sep, 1), flutter=True)
+                  except ValueError:
+                      continue
+                  raise ValueError("alternate separator accepted")
+          except Exception:
+              sys.exit("Disposable input preparation rejected.")
+          PY
+          printf '%s\n' 'RESOLUTION_INPUT_PREPARED_AND_SEPARATOR_REFUSALS_VERIFIED'
+          cd "$private/resolved"
+          "${local_env[@]}" "$flutter" pub get --no-precompile >/dev/null 2>&1
+          printf '%s\n' 'DISPOSABLE_RESOLVE_SUCCESS'
+          [[ -f pubspec.lock && ! -L pubspec.lock && ! -e pubspec_overrides.yaml ]]
+          cp -- pubspec.yaml pubspec.lock "$private/replay/"
+          cd "$private/replay"
+          "${replay_env[@]}" "$flutter" pub get --enforce-lockfile --no-precompile >/dev/null 2>&1
+          printf '%s\n' 'DISPOSABLE_ENFORCED_REPLAY_SUCCESS'
+          "${local_env[@]}" /usr/bin/python3 -B -I "$validator" --repository "$GITHUB_WORKSPACE/candidate" --resolved "$private/resolved" --replay "$private/replay"
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          cd "$GITHUB_WORKSPACE"
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT HUP INT TERM
+          printf '%s\n' 'LOCK_SCRATCH_CLEANUP SUCCESS'
+          printf '%s\n' 'DISPOSABLE_LOCK_RESOLUTION_WITNESS_PASS exact union and fresh enforced replay; graph/license review still required; no product, target execution/build, device or Scenario E claim.'
