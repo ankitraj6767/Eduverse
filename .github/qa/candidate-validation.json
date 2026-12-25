@@ -1,16 +1,11 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "d54e92764ce6ff9cf28b82f4e14e71fd1c607d65",
-  "candidate": "cd1be08727afddeefba57ab5be4aac82554d51d6",
-  "tree": "37554cb5f56375cf271a46e03167bcb04c4bc5a2",
+  "lane": "api",
+  "base": "404c18eceef1187e79c1254c9890528b41255cd4",
+  "candidate": "4aa6acf21ff7c7d09f986e3caf110c3e50db5950",
+  "tree": "0b4bfdcaba197516ccd6c74ed13869be58bd5590",
   "paths": [
-    "apps/mobile/lib/features/workspace/data/own_assigned_conference_schedule.dart",
-    "apps/mobile/lib/features/workspace/data/school_directory.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/own_assigned_conference_schedule_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
-    "apps/mobile/test/own_assigned_conference_schedule_test.dart"
+    "apps/api/src/main/java/com/eduverse/SchoolCanteen.java",
+    "apps/api/src/test/java/com/eduverse/CanteenStaffReadCurrentAuthorityTest.java"
   ]
 }
