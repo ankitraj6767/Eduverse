@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "base": "d55db1b4c34c69df11273877340486804b2bcb1e",
+  "candidate": "91c96a8dc8c7896044150ae7967439415472f202",
+  "tree": "26b1c14fa23b0a5c3576f519fc95a0c725e7926b",
+  "paths": [
+    "apps/web/playwright.school-timezone-browser-live.config.ts",
+    "apps/web/qa-school-timezone-browser-live/school-timezone.spec.ts",
+    "docs/SIGNED_SCHOOL_TIMEZONE_BROWSER_SCOPE.md",
+    "infra/postgres/live-school-timezone-browser-owner.sql",
+    "infra/postgres/live-school-timezone-browser.sql",
+    "scripts/qa/run-signed-school-timezone-browser.sh"
+  ]
+}
