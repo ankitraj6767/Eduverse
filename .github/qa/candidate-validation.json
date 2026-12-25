@@ -1,11 +1,14 @@
 {
   "version": 1,
-  "lane": "api",
-  "base": "fe9214f90f50b3805aaf552da7987bd08ca9944f",
-  "candidate": "a121f9e9ba3ce670018a54e5e88a24e8e138dc78",
-  "tree": "d4569b0744564ee232f0fd678f9a609d2abd7875",
+  "lane": "flutter",
+  "base": "48e17fe7c0672b7d606f436be04b30f57eb466e2",
+  "candidate": "061bbf59d2feda5d6a0221a5ca95627e1760d164",
+  "tree": "468ab3ed67e1b5efae88964fdf4cf2b56f76b659",
   "paths": [
-    "apps/api/src/main/java/com/eduverse/SchoolGraduationRecords.java",
-    "apps/api/src/test/java/com/eduverse/WithdrawalGraduationGuardTest.java"
+    "apps/mobile/lib/features/workspace/data/reviewed_class_notice_creation.dart",
+    "apps/mobile/lib/features/workspace/data/school_directory.dart",
+    "apps/mobile/lib/features/workspace/presentation/staff_class_announcements_view.dart",
+    "apps/mobile/test/reviewed_class_notice_creation_test.dart",
+    "apps/mobile/test/staff_class_announcements_test.dart"
   ]
 }
