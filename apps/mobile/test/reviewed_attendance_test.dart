@@ -308,11 +308,22 @@ void main() {
         return _standard(r);
       });
       final (assigned, access) = await enter(adapter);
-      final pending = await sendUnknown(
-        assigned,
-        await planFor(assigned, access),
-      );
+      final plan = await planFor(assigned, access);
+      final pending = await sendUnknown(assigned, plan);
+      expect(pending, isNot(isA<ReviewedAttendancePlan>()));
       final before = adapter.requests.length;
+      // The claimed write remains unusable while the separate historical
+      // proof is pending. No preflight or second write may be attempted.
+      await expectLater(
+        directory.sendReviewedAttendance(
+          school,
+          assigned,
+          plan,
+          cancel: CancelToken(),
+        ),
+        issue(AttendanceBatchIssue.invalidDraft),
+      );
+      expect(adapter.requests, hasLength(before));
       expect(
         await directory.verifyReviewedAttendance(
           school,
@@ -329,6 +340,17 @@ void main() {
         cancel: CancelToken(),
       );
       expect(confirmed?.appliedCount, 1);
+      final afterObservation = adapter.requests.length;
+      await expectLater(
+        directory.sendReviewedAttendance(
+          school,
+          assigned,
+          plan,
+          cancel: CancelToken(),
+        ),
+        issue(AttendanceBatchIssue.invalidDraft),
+      );
+      expect(adapter.requests, hasLength(afterObservation));
       expect(adapter.requests.skip(before).map((r) => r.path), [
         myClassesPath,
         _cap,
@@ -348,6 +370,61 @@ void main() {
         expect(jsonEncode(proof.data), jsonEncode(write.data));
       }
       expect(adapter.requests.where((r) => r.path == _legacy), isEmpty);
+    },
+  );
+
+  test(
+    'verification-only proof preserves exact reviewed correction revision',
+    () async {
+      final adapter = DirectoryAdapter(
+        (r) => r.path == _reviewed ? (503, null) : _standard(r),
+      );
+      final (assigned, access) = await enter(adapter);
+      final sheet = await directory.reviewedAttendanceSheet(
+        school,
+        assigned,
+        access,
+        _date,
+        cancel: CancelToken(),
+      );
+      final plan = directory.sealReviewedAttendance(
+        school,
+        assigned,
+        access,
+        sheet,
+        {sheet.learners[1]: AttendanceStatus.absent},
+      )!;
+      final pending = await sendUnknown(assigned, plan);
+      final before = adapter.requests.length;
+      final receipt = await directory.verifyReviewedAttendance(
+        school,
+        assigned,
+        pending,
+        cancel: CancelToken(),
+      );
+      expect(receipt?.appliedCount, 1);
+      expect(adapter.requests.skip(before).map((r) => r.path), [
+        myClassesPath,
+        _cap,
+        _baseCap,
+        _verify,
+      ]);
+      final writes = adapter.requests.where((r) => r.method != 'GET').toList();
+      expect(writes.map((r) => (r.method, r.path)), [
+        ('PUT', _reviewed),
+        ('POST', _verify),
+      ]);
+      expect(writes.first.data, {
+        'operationId': isA<String>(),
+        'marks': [
+          {
+            'studentId': entry(2)['studentId'],
+            'status': 'ABSENT',
+            'expectedRevision': 7,
+          },
+        ],
+      });
+      expect(jsonEncode(writes.last.data), jsonEncode(writes.first.data));
     },
   );
 

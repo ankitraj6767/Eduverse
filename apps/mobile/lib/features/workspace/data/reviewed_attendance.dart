@@ -31,23 +31,67 @@ class ReviewedAttendancePlan {
   bool _claimed = false;
   int get count => _marks.length;
 
-  Map<String, Object> _body() => {
-    'operationId': _operation,
-    'marks': [
-      for (final mark in _marks)
-        {
-          'studentId': mark.$1,
-          'status': mark.$3.name.toUpperCase(),
-          'expectedRevision': mark.$4,
-        },
-    ],
-  };
+  Map<String, Object> _body() => _reviewedProofBody(_operation, [
+    for (final mark in _marks) (mark.$1, mark.$3, mark.$4),
+  ]);
 }
 
-/// Minted only for a dispatched, unconfirmed send, not a locally edited draft.
+typedef _ReviewedVerificationMark = (String, AttendanceStatus, int);
+
+Map<String, Object> _reviewedProofBody(
+  String operation,
+  List<_ReviewedVerificationMark> marks,
+) => {
+  'operationId': operation,
+  'marks': [
+    for (final mark in marks)
+      {
+        'studentId': mark.$1,
+        'status': mark.$2.name.toUpperCase(),
+        'expectedRevision': mark.$3,
+      },
+  ],
+};
+
+/// A read-only receipt request, not a write plan or a restorable entitlement.
+/// Only an already claimed online attempt can mint it. It keeps no previous
+/// mark, correction policy, claim flag or reference back to the write plan.
+final class _ReviewedAttendanceReceiptProof {
+  const _ReviewedAttendanceReceiptProof._(
+    this._access,
+    this._cursor,
+    this._operation,
+    this._marks,
+  );
+
+  factory _ReviewedAttendanceReceiptProof._fromClaimed(
+    ReviewedAttendancePlan plan,
+  ) {
+    if (!plan._claimed) throw StateError('Unclaimed reviewed attendance');
+    return _ReviewedAttendanceReceiptProof._(
+      plan._access,
+      plan._cursor,
+      plan._operation,
+      List.unmodifiable([
+        for (final mark in plan._marks) (mark.$1, mark.$3, mark.$4),
+      ]),
+    );
+  }
+
+  final ReviewedAttendanceAccess _access;
+  final AttendanceBatchCursor? _cursor;
+  final String _operation;
+  final List<_ReviewedVerificationMark> _marks;
+  int get count => _marks.length;
+
+  Map<String, Object> _body() => _reviewedProofBody(_operation, _marks);
+}
+
+/// Minted only for a claimed, unconfirmed send, not a locally edited draft.
+/// No public serialization, restoration or dispatch API.
 class PendingReviewedAttendance {
-  const PendingReviewedAttendance._(this._plan);
-  final ReviewedAttendancePlan _plan;
+  const PendingReviewedAttendance._(this._proof);
+  final _ReviewedAttendanceReceiptProof _proof;
 }
 
 class ReviewedAttendanceUnconfirmed implements Exception {
@@ -305,24 +349,22 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     }
 
     final path = _reviewedPath(school, assigned, scope.$7);
-    final pending = PendingReviewedAttendance._(plan);
+    final proof = _ReviewedAttendanceReceiptProof._fromClaimed(plan);
+    final pending = PendingReviewedAttendance._(proof);
     bool current() => _currentReviewed(school, assigned, scope, lease, cancel);
     try {
-      final wire = await _readReviewedWire(
+      final wire = await _writeReviewedWire(
         path,
-        method: 'PUT',
         plan: plan,
         lease: lease,
         caller: cancel,
         current: current,
-        stale: _signedOut,
-        expected: (code) => code == 200 || code == 201,
         onDispatch: onDispatch,
       );
       if (!current()) throw _signedOut;
       return _matchingReviewedReceipt(
         _ReviewedReceiptJson(wire).parse()!,
-        plan,
+        proof,
       );
     } on DioException catch (error) {
       if (!current()) {
@@ -351,8 +393,8 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     PendingReviewedAttendance pending, {
     required CancelToken cancel,
   }) async {
-    final plan = pending._plan;
-    final scope = plan._access._scope;
+    final proof = pending._proof;
+    final scope = proof._access._scope;
     final current = await _freshReviewedAssignment(
       school,
       assigned,
@@ -372,7 +414,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
         final approval = data['requiresApprovalForExisting'];
         final closed = data['closed'];
         if (approval is! bool || closed is! bool) throw _invalid;
-        if (closed || (approval && plan._marks.any((mark) => mark.$4 > 0))) {
+        if (closed || (approval && proof._marks.any((mark) => mark.$3 > 0))) {
           throw _forbidden;
         }
         return true;
@@ -394,19 +436,16 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
     try {
       // A POST with private proof, but the server VERIFIES only. Do not reread
       // names or compare current revisions to the original committed review.
-      final wire = await _readReviewedWire(
-        '$reviewedPath/verify',
-        method: 'POST',
-        plan: plan,
+      final wire = await _verifyReviewedWire(
+        reviewedPath,
+        proof: proof,
         lease: lease,
         caller: cancel,
         current: currentScope,
-        stale: _forbidden,
-        expected: (code) => code == 200,
       );
       if (!currentScope()) throw _forbidden;
       final receipt = _ReviewedReceiptJson(wire).parse(verification: true);
-      return receipt == null ? null : _matchingReviewedReceipt(receipt, plan);
+      return receipt == null ? null : _matchingReviewedReceipt(receipt, proof);
     } on DioException catch (error) {
       if (!currentScope()) throw _forbidden;
       throw switch (error.response?.statusCode) {
@@ -455,10 +494,48 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
       _session.isCurrent(lease) &&
       scope == _batchScope(school, assigned, scope.$7);
 
+  Future<String> _writeReviewedWire(
+    String path, {
+    required ReviewedAttendancePlan plan,
+    required AccessLease lease,
+    required CancelToken caller,
+    required bool Function() current,
+    void Function()? onDispatch,
+  }) => _readReviewedWire(
+    path,
+    method: 'PUT',
+    makeBody: plan._body,
+    lease: lease,
+    caller: caller,
+    current: current,
+    stale: _signedOut,
+    expected: (code) => code == 200 || code == 201,
+    onDispatch: onDispatch,
+  );
+
+  Future<String> _verifyReviewedWire(
+    String path, {
+    required _ReviewedAttendanceReceiptProof proof,
+    required AccessLease lease,
+    required CancelToken caller,
+    required bool Function() current,
+  }) => _readReviewedWire(
+    '$path/verify',
+    method: 'POST',
+    makeBody: proof._body,
+    lease: lease,
+    caller: caller,
+    current: current,
+    stale: _forbidden,
+    expected: (code) => code == 200,
+  );
+
+  // Shared bounded response transport. Only the two private typed callers
+  // above choose a method, endpoint or payload; proof is never a PUT input.
   Future<String> _readReviewedWire(
     String path, {
     required String method,
-    required ReviewedAttendancePlan plan,
+    required Map<String, Object> Function() makeBody,
     required AccessLease lease,
     required CancelToken caller,
     required bool Function() current,
@@ -484,7 +561,7 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
       onDispatch?.call();
       final response = await _dio.request<ResponseBody>(
         path,
-        data: plan._body(),
+        data: makeBody(),
         cancelToken: transport,
         options: Options(
           method: method,
@@ -539,12 +616,12 @@ extension ReviewedAttendanceDirectory on SchoolDirectory {
 
   ReviewedAttendanceReceipt _matchingReviewedReceipt(
     (String, int) receipt,
-    ReviewedAttendancePlan plan,
+    _ReviewedAttendanceReceiptProof proof,
   ) {
-    if (receipt.$1 != plan._operation || receipt.$2 != plan.count) {
+    if (receipt.$1 != proof._operation || receipt.$2 != proof.count) {
       throw _invalid;
     }
-    return ReviewedAttendanceReceipt._(plan._access, plan._cursor, plan.count);
+    return ReviewedAttendanceReceipt._(proof._access, proof._cursor, proof.count);
   }
 }
 
