@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "48e17fe7c0672b7d606f436be04b30f57eb466e2",
-  "candidate": "061bbf59d2feda5d6a0221a5ca95627e1760d164",
-  "tree": "468ab3ed67e1b5efae88964fdf4cf2b56f76b659",
+  "base": "92cea91926511f7c27593046c1a7979c4094f61d",
+  "candidate": "9f414223b5c0fc1c8562744404cca75b00dbab38",
+  "tree": "c179dda92f0ba41fd43262ae72bc8d2fd579182f",
   "paths": [
     "apps/mobile/lib/features/workspace/data/reviewed_class_notice_creation.dart",
     "apps/mobile/lib/features/workspace/data/school_directory.dart",
