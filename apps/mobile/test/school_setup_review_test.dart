@@ -6,7 +6,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable;
+import 'package:material_ui/material_ui.dart' show Scrollable, SizedBox;
 import 'workspace_directory_test.dart' show DirectoryAdapter,allowedSchool,schoolId,failure;
 import 'workspace_session_test.dart' show FakeAuth,MemoryVault,now,issued;
 
@@ -14,7 +14,7 @@ const _root='/api/v1/schools/$schoolId',_membership='/api/v1/me/schools';
 const _year='c33f0baa-5d2d-4430-861a-e864231b1a95',_class='b12efd11-35a6-41ff-9cd0-123456789123';
 const _years='$_root/academic-years',_brand='$_root/branding',_modules='$_root/modules',
   _home='$_root/website/homepage',_campus='$_root/campuses',
-  _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales';
+  _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales',_profile='$_root/institution-profile';
 const _yearRow={'id':_year,'label':'Review year','startsOn':'2028-01-01','endsOn':'2028-12-31'};
 final _grants=['academics.manage','academics.read','schools.brand.configure','schools.modules.manage',
   'campuses.directory.manage','campuses.directory.read','website.homepage.draft'];
@@ -26,12 +26,15 @@ void main(){
   late DateTime clock;
   late List<String> grants;
   bool failedBrand=false,duplicateYear=false,loseCampus=false;
-  Completer<(int,Object?)>? heldBrand,heldModules,heldSubjects,heldGrading;
+  Completer<(int,Object?)>? heldBrand,heldModules,heldSubjects,heldGrading,heldProfile;
+  late Map<String,Object?> profile;
+  late bool profileEnabled;
   late List<Map<String,Object?>> feeRows,gradeRows,moduleRows;
   Completer<void>? laterStarted;
   setUp(()async{
     clock=now;grants=[..._grants];failedBrand=false;duplicateYear=false;loseCampus=false;heldBrand=null;heldModules=null;heldSubjects=null;laterStarted=null;
-    heldGrading=null;
+    heldGrading=null;heldProfile=null;profileEnabled=true;
+    profile={'schoolId':schoolId,'revision':1,'institutionCategory':'K12','curriculumFramework':'CBSE'};
     feeRows=[{'id':_class,'yearId':_year,'classId':null,'label':'Private fee label',
       'currency':'INR','currencyMinorDigits':2,'published':false,'revision':0}];
     gradeRows=[{'id':_class,'key':'standard','label':'Private grading label','version':1}];
@@ -59,6 +62,11 @@ void main(){
       if(r.path==_modules){
         if(heldModules!=null){laterStarted?.complete();return heldModules!.future;}
         return (200,moduleRows);
+      }
+      if(r.path==_profile){
+        expect(r.queryParameters,isEmpty);
+        if(heldProfile!=null){laterStarted?.complete();return heldProfile!.future;}
+        return profileEnabled?(200,profile):(403,null);
       }
       if(r.path==_fees){
         expect(r.queryParameters,{'limit':25});
@@ -233,6 +241,58 @@ void main(){
     expect(api.requests.where((r)=>r.path==_grading),hasLength(1));
   });
 
+  test('institution profile status has independent exact grant and native module proof without expanding opening gate',()async{
+    grants=['schools.profile.configure'];
+    expect(school().canOpenSchoolSetupReview,isFalse);
+    await expectLater(read(school()),failure(DirectoryFailureKind.signInRequired));
+    grants=['academics.manage','schools.modules.manage'];
+    final noGrant=await read(school());
+    expect(noGrant.institutionProfile.state,SetupReviewState.noGrant);
+    expect(api.requests.where((r)=>r.path==_profile),isEmpty);
+    grants=['academics.manage','schools.profile.configure'];
+    expect((await read(school())).institutionProfile.value,isTrue);
+    expect(api.requests.where((r)=>r.path==_modules),hasLength(1));
+    profile={'schoolId':schoolId,'revision':0,'institutionCategory':null,'curriculumFramework':null};
+    expect((await read(school())).institutionProfile.value,isFalse);
+    profileEnabled=false;
+    final denied=await read(school());
+    expect(denied.institutionProfile.state,SetupReviewState.denied);
+    expect(denied.institutionProfile.value,isNull);
+    profileEnabled=true;
+    profile={'schoolId':schoolId,'revision':1,'institutionCategory':'K12','curriculumFramework':null};
+    final malformed=await read(school());
+    expect(malformed.institutionProfile.state,SetupReviewState.unavailable);
+    expect(malformed.institutionProfile.value,isNull);
+  });
+
+  test('late profile read revocation redacts own and earlier evidence at aggregate return',()async{
+    grants=['academics.manage','schools.brand.configure','schools.profile.configure'];
+    heldProfile=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    final pending=read(school());
+    await laterStarted!.future;
+    grants.remove('schools.brand.configure');grants.remove('schools.profile.configure');
+    heldProfile!.complete((200,profile));
+    final result=await pending;
+    expect(result.institutionProfile.state,SetupReviewState.denied);
+    expect(result.institutionProfile.value,isNull);
+    expect(result.brand.state,SetupReviewState.denied);
+    expect(result.brand.value,isNull);
+  });
+
+  test('profile destination independently rechecks current native module and exact grant',()async{
+    grants=['academics.manage','schools.profile.configure'];
+    final member=school(),lease=await session.access();
+    await directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.institutionProfile,cancel:CancelToken());
+    expect(api.requests.where((r)=>r.path==_profile),hasLength(1));
+    profileEnabled=false;
+    await expectLater(directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.institutionProfile,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    grants.remove('schools.profile.configure');
+    await expectLater(directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.institutionProfile,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.where((r)=>r.path==_profile),hasLength(2));
+  });
+
   Future<void> tap(WidgetTester tester,String label)async{
     final target=find.text(label).hitTestable();
     await tester.scrollUntilVisible(target,150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
@@ -310,6 +370,48 @@ void main(){
     expect(api.requests.where((r)=>r.path==_grading),hasLength(1));
     expect(api.requests.every((r)=>r.method=='GET'),isTrue);
   });
+  testWidgets('profile status exposes only a boolean saved fact and opens existing editor',(tester)async{
+    grants=['academics.manage','schools.profile.configure'];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('A private institution profile is recorded.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('A private institution profile is recorded.'),findsOneWidget);
+    expect(find.text('K12'),findsNothing);expect(find.text('CBSE'),findsNothing);
+    await tap(tester,'Open institution profile review');
+    expect(find.text('Review school setup'),findsNothing);
+    expect(find.text('Check exact current profile authority'),findsOneWidget);
+    expect(api.requests.where((r)=>r.path==_profile),hasLength(2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for(final loss in ['grant','module']){
+    testWidgets('held year detail loss of profile $loss retires saved status and editor link',(tester)async{
+    grants=['academics.manage','academics.read','schools.profile.configure'];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('Open institution profile review'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('A private institution profile is recorded.'),findsOneWidget);
+    expect(find.text('Open institution profile review'),findsOneWidget);
+    final year=find.text('Review year · 2028-01-01 to 2028-12-31').hitTestable();
+    await tester.scrollUntilVisible(year,-150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    heldSubjects=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    await tester.tap(year);
+    for(var i=0;i<100&&!laterStarted!.isCompleted;i++){await tester.pump(const Duration(milliseconds:10));}
+    expect(laterStarted!.isCompleted,isTrue);
+    expect(find.text('A private institution profile is recorded.'),findsNothing);
+    expect(find.text('Open institution profile review'),findsNothing);
+    if(loss=='grant'){grants.remove('schools.profile.configure');}
+    else{profileEnabled=false;}
+    heldSubjects!.complete((200,[{'id':_class,'code':'SCI','label':'Private subject'}]));
+    await tester.pumpAndSettle();
+    expect(find.text('School setup review unavailable'),findsOneWidget);
+    expect(find.text('A private institution profile is recorded.'),findsNothing);
+    expect(find.text('Open institution profile review'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_profile),hasLength(loss=='grant'?1:2));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+    });
+  }
   for(final loss in ['rotation','raw lock','idle expiry']){
     testWidgets('setup review clears current private evidence on $loss',(tester)async{
       await openReview(tester);

@@ -69,7 +69,8 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
     final request=CancelToken();
     setState((){_year=year;_yearReview=null;_pending=request;});
     try{
-      final review=await _runtime.directory.readSchoolSetupYear(_school,_lease!,year,cancel:request);
+      final review=await _runtime.directory.readSchoolSetupYear(_school,_lease!,year,cancel:request,
+        expectedInstitutionProfile:_snapshot?.institutionProfile.value);
       if(!_owns(request))return;
       setState((){_yearReview=review;_pending=null;});
     }catch(_){if(_owns(request))setState(_retire);}
@@ -182,7 +183,14 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
       if(allowed(SchoolSetupDestination.grading)&&snapshot.grading.state==SetupReviewState.verified)
         _link(SchoolSetupDestination.grading,'Open grading scale configuration'),
       const Text('No invoices, payments, grading bands, GPA or readiness were verified here.'),
-      const Text('Not verified here: institution profile, workflow configuration, communications or delivery, data imports, domain activation or overall readiness.'),
+      if(allowed(SchoolSetupDestination.institutionProfile))...[
+        const _Heading('Institution profile','Private saved status only'),
+        _state(snapshot.institutionProfile,(configured)=>Text(configured?'A private institution profile is recorded.':'The private institution profile is unconfigured.')),
+        if(snapshot.institutionProfile.state==SetupReviewState.verified)
+          _link(SchoolSetupDestination.institutionProfile,'Open institution profile review'),
+        const Text('This does not verify affiliation, compliance, curriculum or public settings.'),
+      ],
+      const Text('Not verified here: workflow configuration, communications or delivery, data imports, domain activation or overall readiness.'),
     ]);
   }
 }

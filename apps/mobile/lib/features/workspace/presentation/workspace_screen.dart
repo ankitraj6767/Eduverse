@@ -1164,6 +1164,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         SchoolSetupDestination.modules=>_WorkspaceArea.schoolModuleOverview,
                         SchoolSetupDestination.fees=>_WorkspaceArea.fees,
                         SchoolSetupDestination.grading=>_WorkspaceArea.staffGradeScales,
+                        SchoolSetupDestination.institutionProfile=>_WorkspaceArea.reviewedInstitutionProfile,
                       };
                     });
                   }),
