@@ -1,0 +1,111 @@
+openapi: 3.0.3
+info:
+  title: Eduverse reviewed private library draft replacement
+  version: 1.0.0
+  description: >-
+    Correct a never-published DRAFT revision zero title record by atomically archiving
+    the original immutable metadata and creating a new DRAFT revision zero. No copy,
+    loan, reservation, physical availability, circulation or financial state is changed.
+    All recorded children, including retired, returned and terminal records, forbid replacement.
+    Existing tenant ISBN uniqueness includes archived records. Same nonnull ISBN is not
+    reusable, even on correction. An explicitly selected null ISBN or different valid
+    unused ISBN is required; no automatic removal, reassignment or substitution.
+security: [{bearerAuth: []}]
+paths:
+  /api/v1/schools/{school}/library/books/{book}/draft-replacement-review:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: reviewLibraryDraftReplacement
+      description: >-
+        Current exact library.manage and enabled library module required. Read the exact
+        empty nonpublished original under the same book lock as the writer; the review
+        does not reserve the title or guarantee later eligibility.
+      responses:
+        '200':
+          description: Exact reviewed original with canonical metadata and revision zero.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Review'}
+        '400': {description: Unexpected request body or query.}
+        '403': {description: Current exact management authority unavailable.}
+        '404': {description: Exact book absent in authorized school.}
+        '409': {description: Original is not an eligible empty never-published draft.}
+  /api/v1/schools/{school}/library/books/{book}/reviewed-draft-replacement:
+    parameters:
+      - {in: path, name: school, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: book, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: replaceReviewedLibraryDraft
+      description: >-
+        Submit the exact reviewed revision zero and canonical original fields, plus explicit
+        target metadata. Existing normalization and ISBN checks apply. The original archived
+        revision one retains its metadata; the replacement is a new private draft zero.
+        Two reciprocal existing audit actions bind original and replacement. Stale or replayed
+        requests, unchanged metadata, newly recorded children or ISBN conflicts make no change.
+        Late denial rolls back both records and both audits. Do not resend an uncertain attempt;
+        the receipt identifies the new record only when this exact request completes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Change'}
+      responses:
+        '201':
+          description: Exact successfully recorded replacement; no physical claim.
+          headers: {Cache-Control: {schema: {type: string, enum: [no-store]}}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '400': {description: Invalid closed JSON, text, ISBN or query.}
+        '403': {description: Current exact management authority unavailable; no change.}
+        '404': {description: Exact book absent in authorized school.}
+        '409': {description: Stale or ineligible source, unchanged metadata or persistent ISBN conflict; no change.}
+        '413': {description: Request exceeds 8192 bytes.}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Title:
+      type: object
+      additionalProperties: false
+      required: [title, author, isbn]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 180}
+        author: {type: string, nullable: true, maxLength: 160}
+        isbn: {type: string, nullable: true, pattern: '^97[89][0-9]{10}$'}
+    Review:
+      type: object
+      additionalProperties: false
+      required: [schoolId, originalId, revision, original]
+      properties:
+        schoolId: {type: string, format: uuid}
+        originalId: {type: string, format: uuid}
+        revision: {type: integer, enum: [0]}
+        original: {$ref: '#/components/schemas/Title'}
+    Change:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, expectedTitle, expectedAuthor, expectedIsbn, title, author, isbn]
+      properties:
+        expectedRevision: {type: integer, enum: [0]}
+        expectedTitle: {type: string, minLength: 1, maxLength: 180}
+        expectedAuthor: {type: string, nullable: true, maxLength: 160}
+        expectedIsbn: {type: string, nullable: true, maxLength: 24}
+        title: {type: string, minLength: 1, maxLength: 180}
+        author: {type: string, nullable: true, maxLength: 160}
+        isbn: {type: string, nullable: true, maxLength: 24}
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [schoolId, originalId, originalRevision, replacementId, replacementRevision, original, replacement]
+      properties:
+        schoolId: {type: string, format: uuid}
+        originalId: {type: string, format: uuid}
+        originalRevision: {type: integer, enum: [1]}
+        replacementId: {type: string, format: uuid}
+        replacementRevision: {type: integer, enum: [0]}
+        original: {$ref: '#/components/schemas/Title'}
+        replacement: {$ref: '#/components/schemas/Title'}

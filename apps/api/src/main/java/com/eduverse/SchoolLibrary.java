@@ -1,5 +1,19 @@
 package com.eduverse;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.List;
@@ -51,6 +65,21 @@ class SchoolLibrary {
     ResponseEntity<StaffLibraryBook> publish(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,@PathVariable UUID book,
         @Valid @RequestBody LibraryBookState input) {
         return ok(library.change(SchoolDirectory.subject(jwt),school,book,input));
+    }
+
+    @GetMapping("/library/books/{book}/draft-replacement-review")
+    ResponseEntity<LibraryDraftReplacementReview> reviewDraftReplacement(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID book,HttpServletRequest request){
+        LibraryDraftReplacementInput.noQuery(request);
+        if(request.getContentLengthLong()>0||request.getHeader("Transfer-Encoding")!=null)throw LibraryDraftReplacementInput.invalid();
+        return ok(library.reviewDraftReplacement(SchoolDirectory.subject(jwt),school,book));
+    }
+
+    @PostMapping(value="/library/books/{book}/reviewed-draft-replacement",consumes="application/json")
+    ResponseEntity<LibraryDraftReplacementReceipt> replaceDraft(@AuthenticationPrincipal Jwt jwt,@PathVariable UUID school,
+            @PathVariable UUID book,HttpServletRequest request){
+        LibraryDraftReplacementInput.noQuery(request);
+        return created(library.replaceDraft(SchoolDirectory.subject(jwt),school,book,LibraryDraftReplacementInput.read(request)));
     }
 
     @GetMapping("/library/books/{book}/copies")
@@ -105,6 +134,54 @@ record LibraryAccessionRecord(UUID bookId,String accessionCode,String status,lon
 record LookupLibraryCopy(@NotBlank @Pattern(regexp="^[A-Z0-9][A-Z0-9.-]{0,39}$") String accessionCode) {}
 record AddLibraryCopy(@NotBlank @Size(max=40) String accessionCode) {}
 record RetireLibraryCopy(@NotNull @Min(0) @Max(9007199254740990L) Long expectedRevision) {}
+
+@JsonInclude(JsonInclude.Include.ALWAYS)
+record LibraryDraftTitle(String title,String author,String isbn){}
+record LibraryDraftReplacementReview(UUID schoolId,UUID originalId,long revision,LibraryDraftTitle original){}
+record LibraryDraftReplacementReceipt(UUID schoolId,UUID originalId,long originalRevision,UUID replacementId,long replacementRevision,
+    LibraryDraftTitle original,LibraryDraftTitle replacement){}
+record LibraryDraftReplacementInput(LibraryDraftTitle expected,LibraryDraftTitle target){
+    private static final int MAX_BYTES=8192;
+    private static final Set<String> FIELDS=Set.of("expectedRevision","expectedTitle","expectedAuthor","expectedIsbn","title","author","isbn");
+    private static final JsonFactory FACTORY=JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+        .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(2).maxStringLength(180).maxNameLength(32).maxNumberLength(1).build()).build();
+    private static final ObjectMapper JSON=new ObjectMapper(FACTORY);
+    static void noQuery(HttpServletRequest request){
+        if(request.getQueryString()!=null||!request.getParameterMap().isEmpty())throw invalid();
+    }
+    static LibraryDraftReplacementInput read(HttpServletRequest request){
+        if(request.getContentLengthLong()>MAX_BYTES)throw tooLarge();
+        try{
+            byte[] bytes=request.getInputStream().readNBytes(MAX_BYTES+1);
+            if(bytes.length>MAX_BYTES)throw tooLarge();
+            if(request.getContentLengthLong()>=0&&request.getContentLengthLong()!=bytes.length)throw invalid();
+            String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+            try(var parser=FACTORY.createParser(text)){
+                while(parser.nextToken()!=null){
+                    if(parser.hasToken(JsonToken.FIELD_NAME)&&parser.currentName().equals("expectedRevision")){
+                        if(parser.nextToken()!=JsonToken.VALUE_NUMBER_INT||!parser.getText().equals("0"))throw invalid();
+                    }
+                }
+            }
+            JsonNode node=JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(text);
+            if(node==null||!node.isObject()||node.size()!=FIELDS.size()||!FIELDS.stream().allMatch(node::has)
+                ||!node.get("expectedRevision").isIntegralNumber()||node.get("expectedRevision").intValue()!=0)throw invalid();
+            return new LibraryDraftReplacementInput(
+                new LibraryDraftTitle(field(node,"expectedTitle",180,false),field(node,"expectedAuthor",160,true),field(node,"expectedIsbn",24,true)),
+                new LibraryDraftTitle(field(node,"title",180,false),field(node,"author",160,true),field(node,"isbn",24,true)));
+        }catch(IOException malformed){throw invalid();}
+    }
+    private static String field(JsonNode node,String name,int max,boolean nullable){
+        JsonNode value=node.get(name);
+        if(nullable&&value.isNull())return null;
+        if(!value.isTextual()||value.textValue().length()>max||(!nullable&&value.textValue().isBlank())
+            ||value.textValue().codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))throw invalid();
+        return value.textValue();
+    }
+    static ResponseStatusException invalid(){return new ResponseStatusException(HttpStatus.BAD_REQUEST);}
+    private static ResponseStatusException tooLarge(){return new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);}
+}
 
 @Service
 class SchoolLibraryService {
@@ -205,6 +282,89 @@ class SchoolLibraryService {
         var selected=book(school,id,false);
         titleAuthority(actor,school,true);
         return selected;
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    LibraryDraftReplacementReview reviewDraftReplacement(String actor,UUID school,UUID id){
+        replacementActor(actor);
+        beginTitleAccess(actor,school,true);
+        SchoolLibraryReservationService.lockEnabled(db,school);
+        titleAuthority(actor,school,true);
+        try{SchoolLibraryReservationService.bookLock(db,school,id,true);}
+        catch(ResponseStatusException absent){titleAuthority(actor,school,true);throw absent;}
+        titleAuthority(actor,school,true);
+        var original=replaceableDraft(actor,school,id);
+        return new LibraryDraftReplacementReview(school,id,original.revision(),title(original));
+    }
+
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    LibraryDraftReplacementReceipt replaceDraft(String actor,UUID school,UUID id,LibraryDraftReplacementInput input){
+        replacementActor(actor);
+        beginTitleAccess(actor,school,true);
+        // Even when reservations are disabled, retain their configuration lock;
+        // then take the same exclusive book row lock used by reservation/copy/loan writers.
+        SchoolLibraryReservationService.lockEnabled(db,school);
+        titleAuthority(actor,school,true);
+        try{SchoolLibraryReservationService.bookLock(db,school,id,true);}
+        catch(ResponseStatusException absent){titleAuthority(actor,school,true);throw absent;}
+        titleAuthority(actor,school,true);
+        var original=replaceableDraft(actor,school,id);
+        var before=title(original);
+        if(!before.equals(input.expected()))throw conflict();
+        if(input.target().isbn()!=null&&input.target().isbn().isBlank())throw LibraryDraftReplacementInput.invalid();
+        var target=new LibraryDraftTitle(plain(input.target().title(),false),plain(input.target().author(),true),isbn(input.target().isbn()));
+        if(before.equals(target))throw conflict();
+        UUID replacement=UUID.randomUUID();
+        int archived=key("""
+            update library_book set state='ARCHIVED',revision=revision+1
+            where school_id=:school and id=:book and state='DRAFT' and revision=0
+            """,school,id).update();
+        titleAuthority(actor,school,true);
+        if(archived!=1)throw conflict();
+        int added=db.sql("""
+            insert into library_book(school_id,id,title,author,isbn) values(:school,:id,:title,:author,:isbn)
+            on conflict do nothing
+            """).param("school",school).param("id",replacement).param("title",target.title())
+            .param("author",target.author(),java.sql.Types.VARCHAR).param("isbn",target.isbn(),java.sql.Types.VARCHAR).update();
+        titleAuthority(actor,school,true);
+        if(added!=1)throw conflict();
+        // Keep both existing append-only audit actions and bind each exact counterpart.
+        int audits=db.sql("""
+            insert into audit_event(id,school_id,actor_subject,action,resource_id,target_resource_id)
+            values(:archive,:school,:actor,'library.book.archived',:original,:replacement),
+                  (:create,:school,:actor,'library.book.created',:replacement,:original)
+            """).param("archive",UUID.randomUUID()).param("create",UUID.randomUUID()).param("school",school)
+            .param("actor",actor).param("original",id).param("replacement",replacement).update();
+        var oldRecorded=titleRow(school,id);
+        var newRecorded=titleRow(school,replacement);
+        boolean history=hasRecordedCirculation(school,id)||hasRecordedCirculation(school,replacement);
+        titleAuthority(actor,school,true);
+        if(audits!=2||history||oldRecorded.isEmpty()||newRecorded.isEmpty()
+            ||!oldRecorded.get().equals(new StaffLibraryBook(id,before.title(),before.author(),before.isbn(),"ARCHIVED",1,0,0))
+            ||!newRecorded.get().equals(new StaffLibraryBook(replacement,target.title(),target.author(),target.isbn(),"DRAFT",0,0,0)))throw conflict();
+        return new LibraryDraftReplacementReceipt(school,id,1,replacement,0,before,target);
+    }
+
+    private StaffLibraryBook replaceableDraft(String actor,UUID school,UUID id){
+        var selected=titleRow(school,id);
+        boolean history=hasRecordedCirculation(school,id);
+        titleAuthority(actor,school,true);
+        var draft=selected.orElseThrow(SchoolLibraryService::notFound);
+        if(!draft.state().equals("DRAFT")||draft.revision()!=0||history||draft.activeCopies()!=0||draft.availableCopies()!=0)throw conflict();
+        return draft;
+    }
+
+    private boolean hasRecordedCirculation(UUID school,UUID id){
+        return key("""
+            select exists(select 1 from library_copy where school_id=:school and book_id=:book)
+                or exists(select 1 from library_loan where school_id=:school and book_id=:book)
+                or exists(select 1 from library_reservation where school_id=:school and book_id=:book)
+            """,school,id).query(Boolean.class).single();
+    }
+    private static LibraryDraftTitle title(StaffLibraryBook row){return new LibraryDraftTitle(row.title(),row.author(),row.isbn());}
+    private static void replacementActor(String actor){
+        if(actor.codePoints().anyMatch(cp->cp==0||Character.getType(cp)==Character.SURROGATE))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
