@@ -1,20 +1,12 @@
 {
   "version": 1,
-  "lane": "flutter",
-  "base": "94d83e71d21e77752e2dd3da4215187f4eb807dc",
-  "candidate": "25766cffda6843cb9553bdf2b79fdda809c9c2fa",
-  "tree": "5d97742cb593414fd9e85ea7b9cf0a01345bd888",
+  "lane": "web",
+  "base": "a2f47f92cd542ee7429e1e8377a09f355e975128",
+  "candidate": "b278fe81dccffd625dc15db896d851b6e62677ae",
+  "tree": "4016e0df835d098031d0728ebb8985336119ca3e",
   "paths": [
-    "apps/mobile/lib/features/workspace/auth/workspace_session.dart",
-    "apps/mobile/lib/features/workspace/data/assigned_classes.dart",
-    "apps/mobile/lib/features/workspace/data/attendance_batch.dart",
-    "apps/mobile/lib/features/workspace/data/reviewed_attendance.dart",
-    "apps/mobile/lib/features/workspace/presentation/assigned_classes_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/attendance_batch_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/class_attendance_view.dart",
-    "apps/mobile/lib/features/workspace/presentation/reviewed_attendance_entry.dart",
-    "apps/mobile/test/attendance_batch_test.dart",
-    "apps/mobile/test/reviewed_attendance_test.dart",
-    "apps/mobile/test/workspace_session_test.dart"
+    "apps/web/app/workspace/[schoolId]/setup-review/page.tsx",
+    "apps/web/lib/school-setup-review-api.ts",
+    "apps/web/test/school-setup-review.test.ts"
   ]
 }
