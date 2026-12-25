@@ -1,9 +1,9 @@
 {
   "version": 1,
   "lane": "flutter",
-  "base": "91358aa306e184168dbf52600f59d2410a0abdaf",
-  "candidate": "79c5d873a6ebca0777e586de6d1d942f144871fd",
-  "tree": "58d04af02b6f9566da0bfc8dab889a09ca6f8d46",
+  "base": "2213a4c1886e7f94392fa5f0790c0f4f0e7376bd",
+  "candidate": "2163dd984209c405f8c555c138b99d93ee391120",
+  "tree": "705fe05247e2a54ffff2dca674d553a6dc389112",
   "paths": [
     "apps/mobile/lib/features/workspace/data/staff_assigned_quiz_author.dart",
     "apps/mobile/lib/features/workspace/presentation/staff_assigned_quiz_author_view.dart",
