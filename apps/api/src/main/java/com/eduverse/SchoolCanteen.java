@@ -384,10 +384,9 @@ class SchoolCanteenService {
         }
         schools.require(actor,school,DRAFT);
         var when=now();
-        var today=day(when,zone);
-        if(startDay.isBefore(today)||startDay.isAfter(today.plusDays(90)))throw invalid();
+        requireDraftDate(startDay,zone,when);
         var schedule=schedule(startDay,start,end,zone);
-        if(!schedule.start().isAfter(when))throw conflict();
+        requireDraftStart(schedule,when);
         var q=create?db.sql("""
             insert into school_canteen_menu(school_id,id,category_id,category_label,serving_on,starts_at,ends_at,
                 timezone,starts_instant,ends_instant,foods,author_subject,editor_subject)
@@ -405,6 +404,31 @@ class SchoolCanteenService {
         var saved=bound.query(CanteenMenuReceipt.class).optional().orElseThrow(SchoolCanteenService::conflict);
         schools.require(actor,school,DRAFT);
         audit(actor,school,saved.id(),create?"canteen.menu.drafted":"canteen.menu.edited");
+        if(create) {
+            // The audit insert or exact readback can wait while the author's
+            // current authority changes. Reprove only the existing draft
+            // grant; do not require the separate staff-read or publish grant.
+            schools.require(actor,school,DRAFT);
+            if(!saved.id().equals(menu))throw conflict();
+            var recorded=exact(db.sql("select "+FIELDS+MENUS+EXACT),school,category,saved.id())
+                .query(CanteenMenuRow.class).optional().orElseThrow(SchoolCanteenService::conflict);
+            var identity=state(school,category,saved.id(),false);
+            schools.require(actor,school,DRAFT);
+            if(!saved.equals(new CanteenMenuReceipt(recorded.id(),recorded.state(),recorded.revision()))
+                ||!recorded.state().equals("DRAFT")||recorded.revision()!=0
+                ||!recorded.categoryLabel().equals(categoryRow.label())||!recorded.servingOn().equals(startDay)
+                ||!recorded.startsAt().equals(start.toString())||!recorded.endsAt().equals(end.toString())
+                ||!recorded.timezone().equals(zone.getId())||!contents(recorded.foods()).equals(foods)
+                ||!identity.authorSubject().equals(actor)||!identity.editorSubject().equals(actor)
+                ||!identity.timezone().equals(zone.getId())||!identity.servingOn().equals(startDay)
+                ||!identity.startsAt().equals(start)||!identity.endsAt().equals(end)
+                ||!identity.startsInstant().isEqual(schedule.start())||!identity.endsInstant().isEqual(schedule.end())
+                ||!identity.state().equals("DRAFT")||identity.revision()!=0)throw conflict();
+            var receiptTime=now();
+            requireDraftDate(startDay,zone,receiptTime);
+            requireDraftStart(schedule,receiptTime);
+            schools.require(actor,school,DRAFT);
+        }
         return saved;
     }
     @Transactional
@@ -552,6 +576,13 @@ class SchoolCanteenService {
     private String encode(List<String> foods){
         try{return json.writeValueAsString(foods);}
         catch(IOException e){throw new IllegalStateException("Cannot encode menu array",e);}
+    }
+    static void requireDraftDate(LocalDate offered,ZoneId zone,OffsetDateTime observed){
+        var today=day(observed,zone);
+        if(offered.isBefore(today)||offered.isAfter(today.plusDays(90)))throw invalid();
+    }
+    static void requireDraftStart(CanteenSchedule schedule,OffsetDateTime observed){
+        if(!schedule.start().isAfter(observed))throw conflict();
     }
     static CanteenSchedule schedule(LocalDate day,LocalTime start,LocalTime end,ZoneId zone){
         if(!end.isAfter(start))throw invalid();

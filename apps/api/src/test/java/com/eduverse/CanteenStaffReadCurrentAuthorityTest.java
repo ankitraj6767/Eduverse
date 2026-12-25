@@ -2,6 +2,11 @@ package com.eduverse;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -21,9 +26,12 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -138,6 +146,75 @@ class CanteenStaffReadCurrentAuthorityTest {
             }
             assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
         }
+    }
+
+    @Test void exactExistingDraftDateAndFutureStartGuardsReapplyAtReceiptWithoutWallClockSleeps(){
+        var zone=ZoneId.of("Pacific/Kiritimati");
+        var day=LocalDate.of(2028,1,2);
+        var schedule=SchoolCanteenService.schedule(day,LocalTime.of(8,0),LocalTime.of(9,30),zone);
+        var before=schedule.start().minusMinutes(1);
+        SchoolCanteenService.requireDraftDate(day,zone,before);
+        SchoolCanteenService.requireDraftStart(schedule,before);
+        assertThatThrownBy(()->SchoolCanteenService.requireDraftStart(schedule,schedule.start()))
+            .isInstanceOf(ResponseStatusException.class)
+            .satisfies(error->assertThat(((ResponseStatusException)error).getStatusCode().value()).isEqualTo(409));
+        var nextDay=OffsetDateTime.parse("2028-01-03T00:00:00+14:00");
+        assertThatThrownBy(()->SchoolCanteenService.requireDraftDate(day,zone,nextDay))
+            .isInstanceOf(ResponseStatusException.class)
+            .satisfies(error->assertThat(((ResponseStatusException)error).getStatusCode().value()).isEqualTo(400));
+        SchoolCanteenService.requireDraftDate(day.plusDays(90),zone,before);
+        assertThatThrownBy(()->SchoolCanteenService.requireDraftDate(day.plusDays(91),zone,before))
+            .isInstanceOf(ResponseStatusException.class)
+            .satisfies(error->assertThat(((ResponseStatusException)error).getStatusCode().value()).isEqualTo(400));
+    }
+
+    @Test void privateDraftOnlyAuthorReceiptAndExactReaderPreserveSchoolLocalPlan()throws Exception{
+        var f=fixture(READER);var peer=fixture(PEER);var peerBefore=stored(peer);
+        var day=LocalDate.now(ZoneOffset.UTC).plusDays(2);
+        var created=create(f,DRAFT,FIRST,day).andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.state").value("DRAFT")).andExpect(jsonPath("$.revision").value(0))
+            .andExpect(jsonPath("$.foods").doesNotExist()).andReturn().getResponse();
+        var menu=UUID.fromString(new com.fasterxml.jackson.databind.ObjectMapper().readTree(created.getContentAsString()).get("id").asText());
+        detail(f,DRAFT,FIRST,menu).andExpect(status().isForbidden());
+        detail(f,READER,FIRST,menu).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"))
+            .andExpect(jsonPath("$.id").value(menu.toString())).andExpect(jsonPath("$.categoryLabel").value("Synthetic first"))
+            .andExpect(jsonPath("$.servingOn").value(day.toString())).andExpect(jsonPath("$.startsAt").value("08:00"))
+            .andExpect(jsonPath("$.endsAt").value("09:30")).andExpect(jsonPath("$.timezone").value("UTC"))
+            .andExpect(jsonPath("$.foods[0]").value("Toast")).andExpect(jsonPath("$.foods[1]").value("Rice"))
+            .andExpect(jsonPath("$.state").value("DRAFT")).andExpect(jsonPath("$.revision").value(0));
+        detail(peer,PEER,FIRST,menu).andExpect(status().isNotFound());
+        assertThat(stored(peer)).isEqualTo(peerBefore);
+    }
+
+    @Test void realDraftAuditWaitReprovesCurrentGrantMembershipAndModuleBeforeReceipt()throws Exception{
+        for(String gate:List.of("grant","membership","module")){
+            var f=fixture(READER);var peer=fixture(PEER);var before=stored(f);var peerBefore=stored(peer);
+            var day=LocalDate.now(ZoneOffset.UTC).plusDays(2);
+            try(var blocker=db();var observer=db();var pool=Executors.newSingleThreadExecutor()){
+                blocker.setAutoCommit(false);long pid=count(blocker,"select pg_backend_pid()");
+                exec(blocker,"lock table audit_event in access exclusive mode");
+                var pending=pool.submit(()->create(f,DRAFT,FIRST,day).andReturn().getResponse());
+                try{
+                    await(observer,pid,"%insert into audit_event%",pending);
+                    try(var c=db()){
+                        switch(gate){
+                            case "grant"->exec(c,"delete from role_permission where school_id=? and role_id=? and permission='canteen.menus.manage'",f.school(),f.draftRole());
+                            case "membership"->exec(c,"update school_membership set active=false where school_id=? and subject=?",f.school(),DRAFT);
+                            default->exec(c,"update school_module_setting set enabled=false where school_id=? and module_key='canteen'",f.school());
+                        }
+                    }
+                }finally{blocker.rollback();}
+                var response=pending.get(30,TimeUnit.SECONDS);
+                assertThat(response.getStatus()).as(gate).isEqualTo(403);
+                assertThat(response.getContentAsString()).doesNotContain("Toast","Rice","categoryLabel","revision");
+            }
+            assertThat(stored(f)).isEqualTo(before);assertThat(stored(peer)).isEqualTo(peerBefore);
+        }
+    }
+
+    private ResultActions create(Fixture f,String actor,UUID category,LocalDate day)throws Exception{
+        var body="{\"servingOn\":\""+day+"\",\"startsAt\":\"08:00\",\"endsAt\":\"09:30\",\"foods\":[\"Toast\",\"Rice\"]}";
+        return mvc.perform(post(f.menus(category)).contentType("application/json").content(body).with(jwt().jwt(j->j.subject(actor))));
     }
 
     private ResultActions categories(Fixture f,String actor,UUID after,int limit)throws Exception{
