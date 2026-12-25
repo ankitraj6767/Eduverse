@@ -1,11 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:eduverse_mobile/app/eduverse_app.dart';
 import 'package:eduverse_mobile/features/workspace/data/library_navigation_capability.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:material_ui/material_ui.dart' show Scrollable,FilledButton;
+import 'package:material_ui/material_ui.dart' show Scrollable,FilledButton,TextField;
 
 import 'package:eduverse_mobile/features/workspace/auth/workspace_session.dart';
 import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
@@ -18,6 +20,8 @@ import 'workspace_session_test.dart' show FakeAuth, MemoryVault, now, issued;
 const _base = '/api/v1/schools/$schoolId/library/books';
 const _id = 'ad510321-0000-4000-8000-000000000001';
 const _point = '$_base/$_id', _state = '$_point/state';
+const _replacementReviewPath='$_point/draft-replacement-review',_replacementPostPath='$_point/reviewed-draft-replacement';
+const _replacementId='ad510321-0000-4000-8000-000000000009',_replacementPoint='$_base/$_replacementId';
 const _title = 'Synthetic title', _author = 'Synthetic author', _isbn = '9780306406157';
 final _member = {...activeMember, 'permissions': ['library.manage']};
 final _school = SchoolMembership.fromJson(_member);
@@ -40,16 +44,51 @@ void main() {
   String? fault;
   int puts = 0, pointStatus = 200;
   Completer<void>? held, started;
+  bool replaceEnabled=false,replaceEligible=true,loseReplacementReceipt=false;
+  int replacementPosts=0,replacementPointStatus=200;
+  Map<String,Object?>? newDraft;
+  Object? replacementReceiptOverride;
+  String? malformedReplacementMembership,silentReplacementPath;
+  bool malformedAfterReceipt=false,rejectSilentEnvelope=false;
+  StreamController<Uint8List>? silentReplacementBody;
+  Completer<void>? silentReplacementReady,silentReplacementDetached;
 
   setUp(() async {
     clock = now; current = row(); receiptOverride = null; pointOverride = null;
     granted = true; duplicate = false; lost = false; lateLoss = false; unauthorized = false;
     fault = null; puts = 0; pointStatus = 200; held = null; started = null;
+    replaceEnabled=false;replaceEligible=true;loseReplacementReceipt=false;replacementPosts=0;replacementPointStatus=200;newDraft=null;replacementReceiptOverride=null;
+    malformedReplacementMembership=null;malformedAfterReceipt=false;silentReplacementPath=null;rejectSilentEnvelope=false;
+    silentReplacementBody=null;silentReplacementReady=null;silentReplacementDetached=null;
     session = WorkspaceSession(FakeAuth()..onRefresh = (_) => issued('withdraw-rotated', expires: 600),
         MemoryVault(), now: () => clock);
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     dio.interceptors.add(InterceptorsWrapper(onResponse: (reply, handler) {
       reply.headers.set('Cache-Control', 'no-store');
+      if(replaceEnabled&&reply.data is ResponseBody){
+        final path=reply.requestOptions.path;
+        if(path==membershipPath&&malformedReplacementMembership!=null&&(!malformedAfterReceipt||replacementPosts>0)){
+          final original=reply.data as ResponseBody;
+          unawaited(original.stream.listen((_){}).cancel());
+          final member=jsonEncode(_member);
+          final raw=switch(malformedReplacementMembership){
+            'duplicate id'=>'[${member.substring(0,member.length-1)},"id":"$schoolId"}]',
+            'duplicate permissions'=>'[${member.substring(0,member.length-1)},"permissions":["library.manage"]}]',
+            _=>jsonEncode([{..._member,'permissions':['library.manage','library.manage']}]),
+          };
+          reply.data=ResponseBody.fromString(raw,200,headers:{'content-type':['application/json'],'cache-control':['no-store']});
+        }
+        if(path==silentReplacementPath){
+          final original=reply.data as ResponseBody;
+          unawaited(original.stream.listen((_){}).cancel());
+          final detached=silentReplacementDetached=Completer<void>();
+          final stream=silentReplacementBody=StreamController<Uint8List>(onCancel:(){if(!detached.isCompleted)detached.complete();});
+          stream.add(Uint8List.fromList(utf8.encode('{"partial":')));
+          if(rejectSilentEnvelope)reply.headers.set('Cache-Control','public');
+          reply.data=ResponseBody(stream.stream,200,headers:{'content-type':['application/json'],'cache-control':[rejectSilentEnvelope?'public':'no-store']});
+          silentReplacementReady?.complete();
+        }
+      }
       if (reply.requestOptions.path == _point || reply.requestOptions.path == _state) {
         switch (fault) {
           case 'public': reply.headers.set('Cache-Control', 'public');
@@ -71,6 +110,26 @@ void main() {
       expect(r.followRedirects, isFalse);
       expect(r.queryParameters, isEmpty);
       expect(r.headers['Cache-Control'], 'no-store');
+      if(replaceEnabled&&r.path==_replacementReviewPath&&r.method=='GET'){
+        if(!replaceEligible||current['state']!='DRAFT'||current['revision']!=0)return (409,null);
+        return (200,{'schoolId':schoolId,'originalId':_id,'revision':0,'original':{
+          'title':current['title'],'author':current['author'],'isbn':current['isbn'],
+        }});
+      }
+      if(replaceEnabled&&r.path==_replacementPostPath&&r.method=='POST'){
+        expect(r.data,{'expectedRevision':0,'expectedTitle':_title,'expectedAuthor':_author,'expectedIsbn':_isbn,
+          'title':'Corrected synthetic title','author':null,'isbn':null});
+        replacementPosts++;
+        current={...current,'state':'ARCHIVED','revision':1};
+        newDraft={'id':_replacementId,'title':'Corrected synthetic title','author':null,'isbn':null,
+          'state':'DRAFT','revision':0,'activeCopies':0,'availableCopies':0};
+        started?.complete();await held?.future;
+        return loseReplacementReceipt?(503,null):(201,replacementReceiptOverride??{
+          'schoolId':schoolId,'originalId':_id,'originalRevision':1,'replacementId':_replacementId,'replacementRevision':0,
+          'original':{'title':_title,'author':_author,'isbn':_isbn},'replacement':{'title':'Corrected synthetic title','author':null,'isbn':null},
+        });
+      }
+      if(replaceEnabled&&r.path==_replacementPoint&&r.method=='GET')return (replacementPointStatus,newDraft);
       if (r.path == _point && r.method == 'GET') {
         return unauthorized ? (401, null) : (pointStatus, pointOverride ?? current);
       }
@@ -342,4 +401,200 @@ void main() {
     expect(find.textContaining('does not prove which request changed it.'),findsOneWidget);
     expect(puts,1);expect(lists(),before);
   });
+  void emptyDraft(){
+    replaceEnabled=true;
+    current={...row(state:'DRAFT',revision:0),'activeCopies':0,'availableCopies':0};
+  }
+  Future<ReviewedLibraryDraftReplacement> replacementReview({CancelToken? lifetime})async{
+    final (book,lease)=await selection();
+    return directory.reviewLibraryDraftReplacement(_school,book,lease,' Corrected synthetic title ','','',
+      explicitNullIsbn:true,cancel:lifetime??CancelToken());
+  }
+  Future<LibraryDraftReplacementOutcome> replace(ReviewedLibraryDraftReplacement review,{bool confirmed=true})=>
+    directory.confirmLibraryDraftReplacement(_school,review,confirmed:confirmed,cancel:CancelToken());
+  Future<LibraryDraftReplacementOutcome> observeReplacement(ReviewedLibraryDraftReplacement review)=>
+    directory.checkLibraryDraftReplacement(_school,review,cancel:CancelToken());
+
+  test('replacement uses exact server DRAFT0 proof, explicit null and single immutable archived/new receipt',()async{
+    emptyDraft();
+    final r=await replacementReview(),other=await replacementReview();
+    expect(r.originalTitle,_title);expect(r.title,'Corrected synthetic title');expect(r.isbn,isNull);
+    final before=api.requests.length;
+    expect(await replace(r,confirmed:false),LibraryDraftReplacementOutcome.notSent);
+    expect(api.requests.length,before);
+    expect(await replace(r),LibraryDraftReplacementOutcome.recorded);
+    expect(current['state'],'ARCHIVED');expect(newDraft!['state'],'DRAFT');
+    expect(await replace(other),LibraryDraftReplacementOutcome.notSent);
+    expect(replacementPosts,1);
+    expect(api.requests.where((x)=>x.path==_replacementPoint),hasLength(1));
+    expect(api.requests.where((x)=>x.path.contains('/copies')||x.path.contains('/loans')),isEmpty);
+  });
+
+  test('local ISBN requires explicit null or valid different value and exact eligible server proof',()async{
+    emptyDraft();
+    expect(reviewLibraryDraftReplacementText('Title','','',explicitNullIsbn:false),isNull);
+    expect(reviewLibraryDraftReplacementText('Title','',' ',explicitNullIsbn:false),isNull);
+    expect(reviewLibraryDraftReplacementText('Title','','9780134685991',explicitNullIsbn:true),isNull);
+    expect(reviewLibraryDraftReplacementText('Title','','9780134685991',explicitNullIsbn:false)?.isbn,'9780134685991');
+    final (book,lease)=await selection();
+    await expectLater(directory.reviewLibraryDraftReplacement(_school,book,lease,'Other','','0-306-40615-2',
+      explicitNullIsbn:false,cancel:CancelToken()),throwsA(isA<DirectoryFailure>()));
+    replaceEligible=false;
+    await expectLater(replacementReview(),throwsA(isA<DirectoryFailure>()));
+    replaceEligible=true;
+    final r=await replacementReview();
+    granted=false;
+    expect(await replace(r),LibraryDraftReplacementOutcome.notSent);
+    expect(replacementPosts,0);
+  });
+
+  for(final known in [true,false]){
+    test('replacement uncertainty known=$known checks exact receipt IDs only, no list or resend',()async{
+      emptyDraft();
+      final r=await replacementReview();
+      loseReplacementReceipt=!known;replacementPointStatus=503;
+      expect(await replace(r),LibraryDraftReplacementOutcome.uncertain);
+      expect(r.mayCheck,known);
+      final before=api.requests.length,priorLists=lists();
+      replacementPointStatus=200;
+      expect(await observeReplacement(r),known?LibraryDraftReplacementOutcome.observed:LibraryDraftReplacementOutcome.uncertain);
+      expect(lists(),priorLists);
+      expect(api.requests.skip(before).where((x)=>x.path==_replacementPoint),hasLength(known?1:0));
+      expect(await replace(r),LibraryDraftReplacementOutcome.notSent);
+      expect(replacementPosts,1);
+    });
+  }
+
+  test('known receipt with contradictory replacement target latches without another write',()async{
+    emptyDraft();
+    final r=await replacementReview();
+    replacementPointStatus=503;
+    expect(await replace(r),LibraryDraftReplacementOutcome.uncertain);
+    replacementPointStatus=200;
+    newDraft={...newDraft!,'title':'Different'};
+    expect(await observeReplacement(r),LibraryDraftReplacementOutcome.uncertain);
+    expect(r.mayCheck,isFalse);
+    final before=api.requests.length;
+    expect(await observeReplacement(r),LibraryDraftReplacementOutcome.uncertain);
+    expect(api.requests.length,before);expect(replacementPosts,1);
+  });
+
+  for(final loss in ['raw','rotation','lifetime']){
+    test('owned held replacement $loss erases exact metadata and suppresses known readback',()async{
+      emptyDraft();
+      final lifetime=CancelToken(),r=await replacementReview(lifetime:lifetime),caller=CancelToken();
+      started=Completer<void>();held=Completer<void>();
+      final pending=directory.confirmLibraryDraftReplacement(_school,r,confirmed:true,cancel:caller);
+      await started!.future;
+      if(loss=='raw'){session.suspendProtectedReads();}
+      else if(loss=='rotation'){await session.access(rejected:await session.access());}
+      else{lifetime.cancel();}
+      expect(await pending.timeout(const Duration(seconds:2)),LibraryDraftReplacementOutcome.uncertain);
+      expect(caller.isCancelled,isFalse);expect(r.title,isNull);expect(r.originalTitle,isNull);expect(r.mayCheck,isFalse);
+      held!.complete();await Future<void>.delayed(Duration.zero);
+      expect(await replace(r),LibraryDraftReplacementOutcome.notSent);
+      expect(replacementPosts,1);
+      expect(api.requests.where((x)=>x.path==_replacementPoint),isEmpty);
+    });
+  }
+
+
+  for(final malformed in ['duplicate id','duplicate permissions','duplicate permission array']){
+    test('replacement strict membership denies $malformed before dispatch and after authenticated receipt',()async{
+      emptyDraft();
+      final first=await replacementReview();
+      malformedReplacementMembership=malformed;
+      expect(await replace(first),LibraryDraftReplacementOutcome.notSent);
+      expect(replacementPosts,0);
+      malformedReplacementMembership=null;
+      final review=await replacementReview();
+      malformedAfterReceipt=true;malformedReplacementMembership=malformed;
+      expect(await replace(review),LibraryDraftReplacementOutcome.uncertain);
+      expect(review.mayCheck,isTrue);expect(replacementPosts,1);
+      final before=api.requests.length;
+      expect(await observeReplacement(review),LibraryDraftReplacementOutcome.uncertain);
+      expect(api.requests.skip(before).where((r)=>r.path==_replacementPoint),isEmpty);
+      malformedReplacementMembership=null;
+      expect(await observeReplacement(review),LibraryDraftReplacementOutcome.observed);
+      expect(await replace(review),LibraryDraftReplacementOutcome.notSent);
+      expect(replacementPosts,1);
+    });
+  }
+
+  for(final loss in ['raw','rotation']){
+    test('replacement silent postheader membership detaches on $loss before write',()async{
+      emptyDraft();
+      final review=await replacementReview(),caller=CancelToken();
+      silentReplacementPath=membershipPath;silentReplacementReady=Completer<void>();
+      final pending=directory.confirmLibraryDraftReplacement(_school,review,confirmed:true,cancel:caller);
+      await silentReplacementReady!.future;
+      await Future<void>.delayed(Duration.zero);
+      if(loss=='raw'){session.suspendProtectedReads();}
+      else{await session.access(rejected:await session.access());}
+      expect(await pending.timeout(const Duration(seconds:2)),LibraryDraftReplacementOutcome.notSent);
+      await silentReplacementDetached!.future.timeout(const Duration(seconds:2));
+      expect(caller.isCancelled,isFalse);
+      expect(review.title,isNull);expect(review.mayCheck,isFalse);expect(replacementPosts,0);
+      await silentReplacementBody!.close();
+    });
+  }
+  for(final loss in ['raw','rotation']){
+    test('replacement silent known point detaches on $loss after one POST',()async{
+      emptyDraft();
+      final review=await replacementReview(),caller=CancelToken();
+      silentReplacementPath=_replacementPoint;silentReplacementReady=Completer<void>();
+      final pending=directory.confirmLibraryDraftReplacement(_school,review,confirmed:true,cancel:caller);
+      await silentReplacementReady!.future;
+      await Future<void>.delayed(Duration.zero);
+      if(loss=='raw'){session.suspendProtectedReads();}
+      else{await session.access(rejected:await session.access());}
+      expect(await pending.timeout(const Duration(seconds:2)),LibraryDraftReplacementOutcome.uncertain);
+      await silentReplacementDetached!.future.timeout(const Duration(seconds:2));
+      expect(caller.isCancelled,isFalse);expect(review.title,isNull);expect(review.mayCheck,isFalse);expect(replacementPosts,1);
+      await silentReplacementBody!.close();
+      expect(await replace(review),LibraryDraftReplacementOutcome.notSent);
+    });
+  }
+
+  test('replacement rejected private membership envelope detaches unread stream without cancelling caller',()async{
+    emptyDraft();
+    final review=await replacementReview(),caller=CancelToken();
+    silentReplacementPath=membershipPath;silentReplacementReady=Completer<void>();rejectSilentEnvelope=true;
+    expect(await directory.confirmLibraryDraftReplacement(_school,review,confirmed:true,cancel:caller)
+      .timeout(const Duration(seconds:2)),LibraryDraftReplacementOutcome.notSent);
+    await silentReplacementDetached!.future.timeout(const Duration(seconds:2));
+    expect(caller.isCancelled,isFalse);expect(replacementPosts,0);
+    await silentReplacementBody!.close();
+  });
+
+  Future<void> prepareReplacementWidget(WidgetTester tester)async{
+    emptyDraft();await openDetail(tester);
+    await tap(tester,'Review replacement of this empty draft title');
+    await tester.enterText(await visible(tester,find.widgetWithText(TextField,'Corrected title')),'Corrected synthetic title');
+    await tester.pumpAndSettle();
+    await tap(tester,'Explicitly create replacement without ISBN');
+    await tap(tester,'Review exact draft replacement');
+    expect(find.text('New private draft: Corrected synthetic title'),findsOneWidget);
+    expect(find.text('New ISBN: Explicitly none'),findsOneWidget);
+  }
+  testWidgets('selected draft replacement explicitly reviews archive/new and confirms once',(tester)async{
+    await prepareReplacementWidget(tester);
+    expect(replacementPosts,0);
+    final button=find.widgetWithText(FilledButton,'Confirm exact draft replacement');
+    await visible(tester,button);expect(tester.widget<FilledButton>(button).onPressed,isNull);
+    await tap(tester,'I confirm this exact draft replacement once.',step:-130);
+    await tap(tester,'Confirm exact draft replacement');
+    expect(find.text('Exact original archived and replacement draft confirmed by receipt and read-back.'),findsOneWidget);
+    expect(replacementPosts,1);
+  });
+  testWidgets('replacement review raw scope loss removes corrected metadata without write',(tester)async{
+    await prepareReplacementWidget(tester);
+    final before=api.requests.length;
+    session.suspendProtectedReads();await tester.pumpAndSettle();
+    expect(find.text('New private draft: Corrected synthetic title'),findsNothing);
+    expect(find.text('Confirm exact draft replacement'),findsNothing);
+    expect(api.requests.length,before);expect(replacementPosts,0);
+  });
+
+
 }
