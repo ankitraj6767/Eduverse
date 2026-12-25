@@ -17,17 +17,20 @@ final class SetupReviewEvidence<T>{
 typedef SetupBrandReview=({int revision,bool publicEnabled,String color,String timezone,String locale});
 typedef SetupHomepageReview=({bool hasDraft,int draftCount,int publishedCount,bool matches});
 typedef SetupCampusReview=({bool active,bool more,int returned});
+typedef SetupConfigurationCount=({int count,bool more});
 typedef SchoolSetupReviewSnapshot=({
   SetupReviewEvidence<List<AcademicYear>> years,
   SetupReviewEvidence<SetupBrandReview> brand,
   SetupReviewEvidence<SetupHomepageReview> homepage,
   SetupReviewEvidence<SetupCampusReview> campus,
   SetupReviewEvidence<List<SchoolModuleSetting>> modules,
+  SetupReviewEvidence<SetupConfigurationCount> fees,
+  SetupReviewEvidence<SetupConfigurationCount> grading,
 });
 typedef SetupYearReview=({
   SetupReviewEvidence<int> terms,SetupReviewEvidence<int> classes,SetupReviewEvidence<int> subjects,
 });
-enum SchoolSetupDestination { academics, branding, homepage, campus, campusCreate, modules }
+enum SchoolSetupDestination { academics, branding, homepage, campus, campusCreate, modules, fees, grading }
 
 extension SchoolSetupReviewDirectory on SchoolDirectory{
   void _setupCurrent(SchoolMembership school,AccessLease lease,CancelToken cancel){
@@ -87,6 +90,75 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
     return _AcademicCatalogueWire(await _setupRaw(school,lease,cancel,'academic-years',262144))
       .read(const {'id','label','startsOn','endsOn'},200,(row)=>AcademicYear._parse(scope,school.id,row));
   }
+  Future<SetupConfigurationCount> _setupConfigurationCount(
+    SchoolMembership school,AccessLease lease,CancelToken cancel,
+    {required bool fees}
+  )async{
+    final limit=fees?24:25;
+    final raw=await _setupRaw(school,lease,cancel,
+      fees?'fee-plans':'exam-grading-scales',65536,query:{'limit':limit+1});
+    final wire=_StaffCategoryWire(raw),nullClass=Object(),keys=<String>{};
+    String? previous;
+    var count=0;
+    wire._require(0x5b);
+    if(!wire._take(0x5d)){
+      do{
+        if(count>=limit+1)throw _invalid;
+        final row=wire._object(fees?8:4,(key)=>switch(key){
+          'id'||'label'=>wire._string(),
+          'yearId'||'currency' when fees=>wire._string(),
+          'classId' when fees=>(() {
+            wire._space();
+            if(wire._wire.startsWith('null',wire._at)){wire._at+=4;return nullClass;}
+            return wire._string();
+          })(),
+          'published' when fees=>wire._boolean(),
+          'revision'||'currencyMinorDigits' when fees=>wire._revision(),
+          'key' when !fees=>wire._string(),
+          'version' when !fees=>wire._revision(),
+          _=>throw _invalid,
+        });
+        final id=_id(row);
+        if(previous!=null&&id.compareTo(previous)<=0)throw _invalid;
+        previous=id;
+        if(fees){
+          if(identical(row['classId'],nullClass)){row['classId']=null;}
+          FeePlanSummary._parse(_feeScope(school),row);
+        }else{
+          _field(row,'label',100);
+          final key=_field(row,'key',40),version=row['version'];
+          if(_gradeScaleKey.stringMatch(key)!=key||!keys.add(key)||version is! int||version<1){
+            throw _invalid;
+          }
+        }
+        count++;
+      }while(wire._take(0x2c));
+      wire._require(0x5d);
+    }
+    wire._end();
+    _setupCurrent(school,lease,cancel);
+    return (count:count>limit?limit:count,more:count>limit);
+  }
+  Future<SetupReviewEvidence<SetupConfigurationCount>> _setupConfiguration(
+    SchoolMembership school,AccessLease lease,CancelToken cancel,
+    SetupReviewEvidence<List<SchoolModuleSetting>> modules,{required bool fees}
+  )async{
+    final module=fees?'fees':'exams',grant=fees?'fees.manage':'exams.manage';
+    final disabled=modules.state==SetupReviewState.verified&&
+      (modules.value?.any((row)=>row.key==module&&!row.enabled)??false);
+    if(disabled){
+      // A disabled claim requires the exact module-management grant and a
+      // fresh explicit false setting. Never turn a changed setting into a
+      // list read or infer disablement from a denied configuration endpoint.
+      return _setupEvidence<SetupConfigurationCount>(school,lease,cancel,{'schools.modules.manage'},()async{
+        final current=_readSchoolModuleSettings(await _setupRaw(school,lease,cancel,'modules',16384));
+        if(!current.any((row)=>row.key==module&&!row.enabled))throw _unavailable;
+        return null;
+      });
+    }
+    return _setupEvidence(school,lease,cancel,{grant},()=>
+      _setupConfigurationCount(school,lease,cancel,fees:fees));
+  }
   Future<SchoolSetupReviewSnapshot> readSchoolSetupReview(SchoolMembership school,AccessLease lease,
       {required CancelToken cancel})async{
     await _setupMember(school,lease,cancel);
@@ -142,6 +214,8 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
     });
     final modules=await _setupEvidence(school,lease,cancel,{'schools.modules.manage'},()async=>
       _readSchoolModuleSettings(await _setupRaw(school,lease,cancel,'modules',16384)));
+    final fees=await _setupConfiguration(school,lease,cancel,modules,fees:true);
+    final grading=await _setupConfiguration(school,lease,cancel,modules,fees:false);
     final current=await _setupMember(school,lease,cancel);
     SetupReviewEvidence<T> retain<T>(SetupReviewEvidence<T> evidence,Set<String> grants){
       if((evidence.state==SetupReviewState.verified||evidence.state==SetupReviewState.disabled)&&
@@ -153,7 +227,9 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
     _setupCurrent(school,lease,cancel);
     return (years:retain(years,{'academics.read'}),brand:retain(brand,{'schools.brand.configure'}),
       homepage:retain(homepage,{'website.homepage.draft','website.homepage.publish'}),
-      campus:retain(campus,{'campuses.directory.read'}),modules:retain(modules,{'schools.modules.manage'}));
+      campus:retain(campus,{'campuses.directory.read'}),modules:retain(modules,{'schools.modules.manage'}),
+      fees:retain(fees,fees.state==SetupReviewState.disabled?{'schools.modules.manage'}:{'fees.manage'}),
+      grading:retain(grading,grading.state==SetupReviewState.disabled?{'schools.modules.manage'}:{'exams.manage'}));
   }
   Future<SetupYearReview> readSchoolSetupYear(SchoolMembership school,AccessLease lease,AcademicYear year,
       {required CancelToken cancel})async{
@@ -181,7 +257,18 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
       if(_academicCatalogueSubjectCode.stringMatch(code)!=code||!codes.add(code))throw _invalid;
     });
     final current=await _setupMember(school,lease,cancel);
-    if(!_setupSharedGrant(school,current,grant))throw _forbidden;
+    // Selecting a year temporarily leaves all earlier snapshot sections
+    // retained by the owner. Do not restore them after another awaited read
+    // unless every relevant original exact grant still survives. A new grant
+    // cannot substitute for a revoked one or upgrade earlier evidence.
+    const snapshotGrants={
+      ..._setupOpenGrants,'academics.read','campuses.directory.read',
+      'fees.manage','exams.manage',
+    };
+    if(!_setupSharedGrant(school,current,grant)||
+        school.permissions.any((g)=>snapshotGrants.contains(g)&&!current.permissions.contains(g))){
+      throw _forbidden;
+    }
     _setupCurrent(school,lease,cancel);
     return (terms:terms,classes:classes,subjects:subjects);
   }
@@ -192,6 +279,8 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
     SchoolSetupDestination.campus=>{'campuses.directory.read'},
     SchoolSetupDestination.campusCreate=>{'campuses.directory.manage'},
     SchoolSetupDestination.modules=>{'schools.modules.manage'},
+    SchoolSetupDestination.fees=>{'fees.manage'},
+    SchoolSetupDestination.grading=>{'exams.manage'},
   };
   bool canOpenSchoolSetupDestination(SchoolMembership school,SchoolSetupDestination destination)=>
     school.canOpenSchoolSetupReview&&_setupGrant(school,_setupDestinationGrants(destination));
@@ -199,6 +288,11 @@ extension SchoolSetupReviewDirectory on SchoolDirectory{
       {required CancelToken cancel})async{
     final grants=_setupDestinationGrants(destination);
     if(!_setupGrant(school,grants)||!_setupSharedGrant(school,await _setupMember(school,lease,cancel),grants))throw _forbidden;
+    if(destination==SchoolSetupDestination.fees||destination==SchoolSetupDestination.grading){
+      final evidence=await _setupEvidence(school,lease,cancel,grants,()=>
+        _setupConfigurationCount(school,lease,cancel,fees:destination==SchoolSetupDestination.fees));
+      if(evidence.state!=SetupReviewState.verified)throw _forbidden;
+    }
     _setupCurrent(school,lease,cancel);
   }
 }

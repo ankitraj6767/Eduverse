@@ -1147,6 +1147,7 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                     setState((){
                       _year=destination==SchoolSetupDestination.academics?year:null;
                       _course=null;_academicCatalogueArea=null;
+                      if(destination==SchoolSetupDestination.fees){_feePlan=null;}
                       _area=switch(destination){
                         SchoolSetupDestination.academics=>_WorkspaceArea.academics,
                         SchoolSetupDestination.branding=>_WorkspaceArea.reviewedSchoolAccent,
@@ -1154,6 +1155,8 @@ class _SchoolPickerState extends State<_SchoolPicker> {
                         SchoolSetupDestination.campus=>_WorkspaceArea.campusCatalogue,
                         SchoolSetupDestination.campusCreate=>_WorkspaceArea.campusCatalogueCreation,
                         SchoolSetupDestination.modules=>_WorkspaceArea.schoolModuleOverview,
+                        SchoolSetupDestination.fees=>_WorkspaceArea.fees,
+                        SchoolSetupDestination.grading=>_WorkspaceArea.staffGradeScales,
                       };
                     });
                   }),

@@ -13,7 +13,8 @@ import 'workspace_session_test.dart' show FakeAuth,MemoryVault,now,issued;
 const _root='/api/v1/schools/$schoolId',_membership='/api/v1/me/schools';
 const _year='c33f0baa-5d2d-4430-861a-e864231b1a95',_class='b12efd11-35a6-41ff-9cd0-123456789123';
 const _years='$_root/academic-years',_brand='$_root/branding',_modules='$_root/modules',
-  _home='$_root/website/homepage',_campus='$_root/campuses';
+  _home='$_root/website/homepage',_campus='$_root/campuses',
+  _fees='$_root/fee-plans',_grading='$_root/exam-grading-scales';
 const _yearRow={'id':_year,'label':'Review year','startsOn':'2028-01-01','endsOn':'2028-12-31'};
 final _grants=['academics.manage','academics.read','schools.brand.configure','schools.modules.manage',
   'campuses.directory.manage','campuses.directory.read','website.homepage.draft'];
@@ -25,10 +26,16 @@ void main(){
   late DateTime clock;
   late List<String> grants;
   bool failedBrand=false,duplicateYear=false,loseCampus=false;
-  Completer<(int,Object?)>? heldBrand,heldModules,heldSubjects;
+  Completer<(int,Object?)>? heldBrand,heldModules,heldSubjects,heldGrading;
+  late List<Map<String,Object?>> feeRows,gradeRows,moduleRows;
   Completer<void>? laterStarted;
   setUp(()async{
     clock=now;grants=[..._grants];failedBrand=false;duplicateYear=false;loseCampus=false;heldBrand=null;heldModules=null;heldSubjects=null;laterStarted=null;
+    heldGrading=null;
+    feeRows=[{'id':_class,'yearId':_year,'classId':null,'label':'Private fee label',
+      'currency':'INR','currencyMinorDigits':2,'published':false,'revision':0}];
+    gradeRows=[{'id':_class,'key':'standard','label':'Private grading label','version':1}];
+    moduleRows=[{'key':'library','enabled':false,'revision':0}];
     session=WorkspaceSession(FakeAuth()..onRefresh=(_)=>issued('rotated',expires:600),MemoryVault(),now:()=>clock);
     dio=Dio(BaseOptions(baseUrl:'https://api.example.test'));
     api=DirectoryAdapter((r){
@@ -51,7 +58,16 @@ void main(){
       }
       if(r.path==_modules){
         if(heldModules!=null){laterStarted?.complete();return heldModules!.future;}
-        return (200,[{'key':'library','enabled':false,'revision':0}]);
+        return (200,moduleRows);
+      }
+      if(r.path==_fees){
+        expect(r.queryParameters,{'limit':25});
+        return (200,feeRows);
+      }
+      if(r.path==_grading){
+        expect(r.queryParameters['limit'],anyOf(26,15));
+        if(heldGrading!=null){laterStarted?.complete();return heldGrading!.future;}
+        return (200,gradeRows);
       }
       if(r.path=='$_years/$_year/terms')return (200,[{'id':_class,'label':'Term one','startsOn':'2028-01-01','endsOn':'2028-06-01'}]);
       if(r.path=='$_years/$_year/classes')return (200,[{'id':_class,'yearId':_year,'label':'Private class','section':'A'}]);
@@ -136,6 +152,87 @@ void main(){
       failure(DirectoryFailureKind.forbidden));
   });
 
+  test('policy summaries require exact manage grants without expanding opening authority',()async{
+    grants=['academics.manage','fees.read','exams.read'];
+    final denied=await read(school());
+    expect(denied.fees.state,SetupReviewState.noGrant);
+    expect(denied.grading.state,SetupReviewState.noGrant);
+    expect(api.requests.where((r)=>r.path==_fees||r.path==_grading),isEmpty);
+    grants=['fees.manage','exams.manage'];
+    final noOpen=school();
+    expect(noOpen.canOpenSchoolSetupReview,isFalse);
+    await expectLater(read(noOpen),failure(DirectoryFailureKind.signInRequired));
+    grants=['academics.manage','fees.manage','exams.manage'];
+    final verified=await read(school());
+    expect(verified.fees.value,(count:1,more:false));
+    expect(verified.grading.value,(count:1,more:false));
+    expect(api.requests.where((r)=>r.path==_modules),isEmpty);
+    expect(api.requests.where((r)=>r.path.startsWith('$_fees/')||r.path.startsWith('$_grading/')),isEmpty);
+  });
+
+  test('bounded lookahead and malformed duplicated summaries fail closed',()async{
+    grants=['academics.manage','fees.manage','exams.manage'];
+    String id(int n)=>'a0000000-0000-4000-8000-${n.toString().padLeft(12,'0')}';
+    feeRows=[for(var i=0;i<25;i++) {...feeRows.single,'id':id(i)}];
+    gradeRows=[for(var i=0;i<26;i++) {...gradeRows.single,'id':id(i),'key':'scale-$i'}];
+    final full=await read(school());
+    expect(full.fees.value,(count:24,more:true));
+    expect(full.grading.value,(count:25,more:true));
+    feeRows.add({...feeRows.last,'id':id(25)});
+    gradeRows[1]={...gradeRows[1],'key':gradeRows.first['key']};
+    final malformed=await read(school());
+    expect(malformed.fees.state,SetupReviewState.unavailable);
+    expect(malformed.grading.state,SetupReviewState.unavailable);
+    expect(malformed.fees.value,isNull);
+    expect(malformed.grading.value,isNull);
+  });
+
+  test('explicit disabled module metadata uses only current module manager authority',()async{
+    grants=['schools.modules.manage'];
+    moduleRows=[{'key':'fees','enabled':false,'revision':1},{'key':'exams','enabled':false,'revision':1}];
+    final review=await read(school());
+    expect(review.fees.state,SetupReviewState.disabled);
+    expect(review.grading.state,SetupReviewState.disabled);
+    expect(api.requests.where((r)=>r.path==_fees||r.path==_grading),isEmpty);
+    expect(api.requests.where((r)=>r.path==_modules),hasLength(3));
+    expect(directory.canOpenSchoolSetupDestination(school(),SchoolSetupDestination.fees),isFalse);
+    expect(directory.canOpenSchoolSetupDestination(school(),SchoolSetupDestination.grading),isFalse);
+  });
+
+  test('held grading read revokes earlier fee and disabled policy evidence at aggregate return',()async{
+    grants=['academics.manage','fees.manage','exams.manage','schools.modules.manage'];
+    heldGrading=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    final pending=read(school());
+    await laterStarted!.future;
+    grants.remove('fees.manage');
+    heldGrading!.complete((200,gradeRows));
+    final report=await pending;
+    expect(report.fees.state,SetupReviewState.denied);
+    expect(report.fees.value,isNull);
+    expect(report.grading.value,(count:1,more:false));
+    heldGrading=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    moduleRows=[{'key':'fees','enabled':false,'revision':1}];
+    final disabledPending=read(school());
+    await laterStarted!.future;
+    grants.remove('schools.modules.manage');
+    heldGrading!.complete((200,gradeRows));
+    final disabledReport=await disabledPending;
+    expect(disabledReport.fees.state,SetupReviewState.denied);
+    expect(disabledReport.modules.state,SetupReviewState.denied);
+    expect(disabledReport.grading.value,(count:1,more:false));
+  });
+
+  test('policy destination rejects changed exact grant before fetching',()async{
+    grants=['academics.manage','fees.manage','exams.manage'];
+    final member=school(),lease=await session.access();
+    grants.remove('fees.manage');
+    await expectLater(directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.fees,cancel:CancelToken()),
+      failure(DirectoryFailureKind.forbidden));
+    expect(api.requests.where((r)=>r.path==_fees),isEmpty);
+    await directory.verifySchoolSetupDestination(member,lease,SchoolSetupDestination.grading,cancel:CancelToken());
+    expect(api.requests.where((r)=>r.path==_grading),hasLength(1));
+  });
+
   Future<void> tap(WidgetTester tester,String label)async{
     final target=find.text(label).hitTestable();
     await tester.scrollUntilVisible(target,150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
@@ -158,6 +255,59 @@ void main(){
     expect(find.text('Private subject'),findsNothing);
     await tap(tester,'Open academic setup');
     expect(find.text('Review school setup'),findsNothing);
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+  testWidgets('setup review shows only bounded policy counts and current grading configuration link',(tester)async{
+    grants=['academics.manage','fees.manage','exams.manage'];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('1 fee plan recorded on the checked page.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('1 fee plan recorded on the checked page.'),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('1 grading scale recorded on the checked page.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('1 grading scale recorded on the checked page.'),findsOneWidget);
+    expect(find.text('Private fee label'),findsNothing);
+    expect(find.text('Private grading label'),findsNothing);
+    await tap(tester,'Open grading scale configuration');
+    expect(find.text('Review school setup'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_grading),hasLength(3));
+    expect(api.requests.every((r)=>r.method=='GET'),isTrue);
+  });
+  testWidgets('held selected-year detail revocation retires all earlier policy and school evidence',(tester)async{
+    grants=['academics.manage','academics.read','fees.manage','exams.manage','schools.brand.configure'];
+    await openReview(tester);
+    await tester.scrollUntilVisible(find.text('1 fee plan recorded on the checked page.'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('1 fee plan recorded on the checked page.'),findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Open grading scale configuration'),150,
+      scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    expect(find.text('1 grading scale recorded on the checked page.'),findsOneWidget);
+    expect(find.text('Open grading scale configuration'),findsOneWidget);
+    final year=find.text('Review year · 2028-01-01 to 2028-12-31').hitTestable();
+    await tester.scrollUntilVisible(year,-150,scrollable:find.byType(Scrollable).first,maxScrolls:150);
+    heldSubjects=Completer<(int,Object?)>();laterStarted=Completer<void>();
+    await tester.tap(year);
+    for(var i=0;i<100&&!laterStarted!.isCompleted;i++){
+      await tester.pump(const Duration(milliseconds:10));
+    }
+    expect(laterStarted!.isCompleted,isTrue);
+    expect(find.text('1 fee plan recorded on the checked page.'),findsNothing);
+    expect(find.text('1 grading scale recorded on the checked page.'),findsNothing);
+    expect(find.text('Open fee plan configuration'),findsNothing);
+    expect(find.text('Open grading scale configuration'),findsNothing);
+    expect(find.text('Open school accent settings'),findsNothing);
+    grants.remove('fees.manage');grants.remove('exams.manage');grants.remove('schools.brand.configure');
+    heldSubjects!.complete((200,[{'id':_class,'code':'SCI','label':'Private subject'}]));
+    await tester.pumpAndSettle();
+    expect(find.text('School setup review unavailable'),findsOneWidget);
+    expect(find.text('1 fee plan recorded on the checked page.'),findsNothing);
+    expect(find.text('1 grading scale recorded on the checked page.'),findsNothing);
+    expect(find.text('Open fee plan configuration'),findsNothing);
+    expect(find.text('Open grading scale configuration'),findsNothing);
+    expect(find.text('Open school accent settings'),findsNothing);
+    expect(find.text('Subjects: 1 recorded'),findsNothing);
+    expect(api.requests.where((r)=>r.path==_fees),hasLength(1));
+    expect(api.requests.where((r)=>r.path==_grading),hasLength(1));
     expect(api.requests.every((r)=>r.method=='GET'),isTrue);
   });
   for(final loss in ['rotation','raw lock','idle expiry']){

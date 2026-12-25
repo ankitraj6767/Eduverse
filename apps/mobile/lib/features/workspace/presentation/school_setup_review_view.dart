@@ -97,6 +97,9 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
   }
   Widget _count(String label,SetupReviewEvidence<int> value,int limit)=>
     _state(value,(n)=>Text('$label: ${n==0?'No records returned':(n>=limit?'At least $n recorded':'$n recorded')}'));
+  Widget _configurationCount(String singular,String plural,SetupReviewEvidence<SetupConfigurationCount> evidence)=>
+    _state(evidence,(value)=>Text(value.count==0?'No $plural were returned on the checked page.':
+      '${value.more?'At least ':''}${value.count} ${value.count==1?singular:plural} recorded on the checked page.'));
   String _date(DateTime d)=>'${d.year.toString().padLeft(4,'0')}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
   Widget _link(SchoolSetupDestination destination,String label)=>
     OutlinedButton(onPressed:_pending==null?()=>_open(destination):null,child:Text(label));
@@ -105,7 +108,9 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
   Widget build(BuildContext context){
     if(_lease!=null&&!_current){_retire();}
     if(_retired)return const _Notice('School setup review unavailable','Return to school tools for a fresh current review. No readiness status was inferred.');
-    if(_loading)return const _Busy();
+    // The selected-year read must reprove the retained snapshot before any
+    // earlier private evidence or editor link can become visible again.
+    if(_loading||(_year!=null&&_yearReview==null&&_pending!=null))return const _Busy();
     final snapshot=_snapshot!,year=_year,review=_yearReview;
     final busy=_pending!=null;
     bool allowed(SchoolSetupDestination destination)=>_runtime.directory.canOpenSchoolSetupDestination(_school,destination);
@@ -167,6 +172,16 @@ class _SchoolSetupReviewState extends State<_SchoolSetupReviewView>{
       ])),
       if(allowed(SchoolSetupDestination.modules)&&snapshot.modules.state==SetupReviewState.verified)
         _link(SchoolSetupDestination.modules,'Open module settings'),
+      const _Heading('Fee and grading policies','Bounded saved configuration counts only'),
+      const Text('Configured fee plans'),
+      _configurationCount('fee plan','fee plans',snapshot.fees),
+      if(allowed(SchoolSetupDestination.fees)&&snapshot.fees.state==SetupReviewState.verified)
+        _link(SchoolSetupDestination.fees,'Open fee plan configuration'),
+      const Text('Latest grading scale versions'),
+      _configurationCount('grading scale','grading scales',snapshot.grading),
+      if(allowed(SchoolSetupDestination.grading)&&snapshot.grading.state==SetupReviewState.verified)
+        _link(SchoolSetupDestination.grading,'Open grading scale configuration'),
+      const Text('No invoices, payments, grading bands, GPA or readiness were verified here.'),
       const Text('Not verified here: institution profile, workflow configuration, communications or delivery, data imports, domain activation or overall readiness.'),
     ]);
   }
