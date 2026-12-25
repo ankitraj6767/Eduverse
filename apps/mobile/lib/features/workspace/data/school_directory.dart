@@ -152,6 +152,7 @@ part 'school_role_capabilities.dart';
 part 'school_role_definitions.dart';
 part 'member_canteen.dart';
 part 'staff_canteen.dart';
+part 'reviewed_canteen_draft_creation.dart';
 part 'staff_canteen_archive.dart';
 part 'staff_canteen_publish.dart';
 part 'staff_canteen_abandon.dart';
