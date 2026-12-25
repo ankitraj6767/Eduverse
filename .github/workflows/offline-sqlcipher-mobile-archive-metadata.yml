@@ -1,0 +1,158 @@
+name: Exact mobile public dependency archive metadata
+# Exact terminal lock receipt; no actual graph invocation or package execution.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/qa/offline-sqlcipher-mobile-archive-metadata.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  public-archive-metadata-only:
+    if: github.repository == 'ankitraj6767/Eduverse' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ankitraj6767/Eduverse
+          ref: cce6300c3f97ff86744ab72e0bb09207ce5f87df
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact one-use guard and required terminal dependency lock receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          token="$GH_TOKEN"
+          unset GH_TOKEN
+          printf '%s' "$token" | /usr/bin/python3 -B -I control/scripts/qa/offline_sqlcipher_mobile_archive_metadata.py --control "$GITHUB_WORKSPACE/control" --candidate "$GITHUB_WORKSPACE/candidate"
+          unset token
+      - name: Authenticate public archives and inspect bounded metadata only
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          private=$(mktemp -d "$RUNNER_TEMP/eduverse-archive-metadata.XXXXXX")
+          cleanup() {
+            status=$?
+            rm -rf -- "$private" >/dev/null 2>&1 || status=1
+            if [[ -e "$private" || -L "$private" ]]; then
+              printf '%s\n' 'ARCHIVE_SCRATCH_CLEANUP FAILED'
+              status=1
+            else
+              printf '%s\n' 'ARCHIVE_SCRATCH_CLEANUP SUCCESS'
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          trap 'exit 1' HUP INT TERM
+          mkdir -m 700 "$private/home" "$private/tmp"
+          local_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME="$private/home" TMPDIR="$private/tmp" LANG=C.UTF-8)
+          source="$GITHUB_WORKSPACE/candidate/qa/offline_sqlcipher_mobile_graph"
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/verify_archives.py")" == ad0ab502c85bdc9bca55cb3e0fe6e0c5ecbea19a ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/test_verify_archives.py")" == a3b8e98cd1b5c4d92cf96fce01202247fbfd4561 ]]
+          [[ "$("${local_env[@]}" /usr/bin/git hash-object --no-filters "$source/resolved.qa.lock")" == 0ef8edf4207bb171d3fc4755ea6e0d8b5a1cfe9b ]]
+          "${local_env[@]}" /usr/bin/python3 -I -B "$source/test_verify_archives.py" >"$private/tests.log" 2>&1
+          printf '%s\n' 'ARCHIVE_VALIDATOR_SYNTHETIC_TESTS SUCCESS'
+          "${local_env[@]}" /usr/bin/python3 -I -B - "$source" "$private" <<'PY'
+          import hashlib
+          import importlib.util
+          import json
+          from pathlib import Path
+          import re
+          import signal
+          import sys
+          import urllib.request
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  raise ValueError("unexpected archive redirect")
+
+          def deadline(*_):
+              raise TimeoutError("archive time limit")
+
+          phase = "SETUP"
+          index = 0
+          try:
+              source, private = (Path(x) for x in sys.argv[1:])
+              spec = importlib.util.spec_from_file_location("archive_witness", source / "verify_archives.py")
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              lock = mod.read(source / "resolved.qa.lock", 65536)
+              mod.require(mod.sha(lock) == mod.LOCK_SHA == "08dec7102ad2ea4ea9a8f7f6d08080ae4ce7f212d93f8d01d1939034033f219b")
+              hosted = {name: row for name,row in mod.ROWS.items() if row[1] == "hosted"}
+              mod.require(len(hosted) == 79 and len(mod.ROWS) == 84)
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              signal.signal(signal.SIGALRM, deadline)
+              results = []
+              total = 0
+              for name, row in sorted(hosted.items()):
+                  version, digest = row[2:]
+                  mod.require(re.fullmatch(r"[a-z][a-z0-9_]*", name) is not None
+                              and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.]+)?", version) is not None)
+                  url = "https://pub.dev/api/archives/" + name + "-" + version + ".tar.gz"
+                  request = urllib.request.Request(url, headers={
+                      "User-Agent": "Eduverse-QA-public-archive-witness",
+                      "Accept": "application/octet-stream, application/gzip",
+                      "Accept-Encoding": "identity"})
+                  index += 1
+                  phase = "DOWNLOAD"
+                  signal.alarm(60)
+                  with opener.open(request, timeout=15) as response:
+                      mod.require(response.status == 200 and response.geturl() == url
+                                  and response.headers.get("Content-Encoding", "identity") == "identity")
+                      lengths = response.headers.get_all("Content-Length", [])
+                      mod.require(len(lengths) <= 1)
+                      if lengths:
+                          mod.require(re.fullmatch(r"[0-9]+", lengths[0]) is not None
+                                      and 0 < int(lengths[0]) <= mod.MAX_ARCHIVE)
+                      data = response.read(mod.MAX_ARCHIVE + 1)
+                      mod.require(not lengths or len(data) == int(lengths[0]))
+                  signal.alarm(0)
+                  phase = "HASH"
+                  total += len(data)
+                  mod.require(total <= 512*1024*1024)
+                  # Authenticate each exact compressed archive before its
+                  # bounded metadata-only parser; do not write package bytes.
+                  mod.require(0 < len(data) <= mod.MAX_ARCHIVE and mod.sha(data) == digest)
+                  phase = "METADATA"
+                  results.append(mod.archive_metadata(data, name, version, digest))
+                  del data
+              mod.require(len(results) == 79)
+              phase = "SUMMARY"
+              report = json.dumps({"lockSha256":mod.LOCK_SHA, "archives":results},
+                                  sort_keys=True, separators=(",", ":")).encode("utf-8")
+              mod.require(0 < len(report) <= 8*1024*1024)
+              with (private / "metadata.json").open("xb") as out:
+                  out.write(report)
+              print("PUBLIC_ARCHIVE_METADATA_VERIFIED 79/79 archive hashes and root legal metadata")
+              print("ARCHIVE_METADATA_SHA256 " + hashlib.sha256(report).hexdigest())
+          except Exception:
+              print("ARCHIVE_WITNESS_REFUSED", phase, index)
+              sys.exit("Public archive metadata refused; no qualification claim.")
+          PY
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/control" status --porcelain --untracked-files=all)" ]]
+          [[ -z "$(git -C "$GITHUB_WORKSPACE/candidate" status --porcelain --untracked-files=all)" ]]
+          rm -rf -- "$private" >/dev/null 2>&1
+          [[ ! -e "$private" && ! -L "$private" ]]
+          trap - EXIT HUP INT TERM
+          printf '%s\n' 'ARCHIVE_SCRATCH_CLEANUP SUCCESS'
+          printf '%s\n' 'PUBLIC_ARCHIVE_METADATA_WITNESS_PASS exact retained lock and all 79 public hosted archive metadata; no actual graph, package execution, legal approval, product, target build/device or Scenario E claim.'
