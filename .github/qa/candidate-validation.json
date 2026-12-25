@@ -1,12 +1,13 @@
 {
   "version": 1,
-  "lane": "web",
-  "base": "402d4d030d45fd41ab1b685a4e2a060a7e8f8252",
-  "candidate": "933b4091ac4e45b2a9da66f400c9e96a8cf46d08",
-  "tree": "954cf7ec35873c9f4f722e2d1499ec0139b92900",
+  "lane": "flutter",
+  "base": "cf1b182307754f20414cfae47042474a6712d73d",
+  "candidate": "839469c54966acae1358b81971e455edf78fc666",
+  "tree": "3550d9b62b8668739c89fd11c007256dd7f61ee0",
   "paths": [
-    "apps/web/app/workspace/[schoolId]/setup-review/page.tsx",
-    "apps/web/lib/school-setup-review-api.ts",
-    "apps/web/test/school-setup-review.test.ts"
+    "apps/mobile/lib/features/workspace/data/school_setup_review.dart",
+    "apps/mobile/lib/features/workspace/presentation/school_setup_review_view.dart",
+    "apps/mobile/lib/features/workspace/presentation/workspace_screen.dart",
+    "apps/mobile/test/school_setup_review_test.dart"
   ]
 }
