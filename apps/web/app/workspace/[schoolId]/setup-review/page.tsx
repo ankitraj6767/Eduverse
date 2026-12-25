@@ -10,6 +10,9 @@ import {canOpenSchoolSetupReview,schoolSetupReviewPath,schoolSetupReviewQuery,SE
 import {FEES_MANAGE} from '../../../../lib/fee-plan-contracts';
 import {EXAMS_MANAGE} from '../../../../lib/exam-contracts';
 import {HomeworkFrame} from '../homework/frame';
+import {currentProfile} from '../../../../lib/institution-profile-api';
+import {PROFILE_CONFIGURE,profilePath} from '../../../../lib/institution-profile-contracts';
+import {sessionToken} from '../../../../lib/auth';
 
 export const metadata:Metadata={title:'Review school setup',robots:{index:false,follow:false},referrer:'no-referrer'};
 export const dynamic='force-dynamic';
@@ -56,6 +59,15 @@ export default async function SchoolSetupReview({params,searchParams}:{
   if(query.data.year&&years?.kind==='available'&&!selected)notFound();
   let academic=selected?await academicView(setupYearDetails(token,school.id,selected)):undefined;
 
+  // Only the original literal grant may request the exact private profile.
+  // The native GET itself proves the independent module and grant. Keep
+  // only a boolean for discoverability; no profile values reach this page.
+  let profileAvailable=false;
+  if(first(PROFILE_CONFIGURE)){
+    const proof=await currentProfile(token,school.id).catch(()=>null);
+    profileAvailable=!!proof&&proof.member.id===school.id&&proof.member.slug===school.slug&&proof.member.displayName===school.displayName;
+  }
+
   // The render can await independent sections and the selected year's reads.
   // Reprove once after ALL reads, preserving only original still-current grants.
   const final=await academicView(setupCurrentMembership(token,school));
@@ -74,6 +86,7 @@ export default async function SchoolSetupReview({params,searchParams}:{
   if(!campusRead)campus=undefined;
   if(fees?.kind==='disabled'?!modulesAllowed:!has(FEES_MANAGE))fees=undefined;
   if(grading?.kind==='disabled'?!modulesAllowed:!has(EXAMS_MANAGE))grading=undefined;
+  if(profileAvailable)profileAvailable=has(PROFILE_CONFIGURE)&&token===await sessionToken();
 
   return <HomeworkFrame schoolId={school.id} schoolName={school.displayName} caption="Private school onboarding" title="Review school setup">
     <p className="lead">Review saved setup for this school, then continue to the authorized editor. This page makes no changes, publishes nothing and is not a launch-readiness checklist.</p>
@@ -143,6 +156,10 @@ export default async function SchoolSetupReview({params,searchParams}:{
       <h3>Latest grading scale versions</h3><PolicyStatus review={grading} kind="grading scales" href={base+'/grading-scales'}/>
       <p>Recorded scale versions do not establish GPA, assessment results or curriculum compliance.</p>
     </section>
+    {profileAvailable&&<section className="panel" aria-labelledby="setup-institution-profile">
+      <h2 id="setup-institution-profile">Institution profile</h2>
+      <p><a href={profilePath(school.id)}>Open private institution profile</a></p>
+    </section>}
     <p className="hint">This review does not verify institution profile details, workflow configuration, communications or delivery, data imports, or domain activation.</p>
   </HomeworkFrame>;
 }

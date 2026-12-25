@@ -268,3 +268,48 @@ test('strict private envelope and original duplicate keys fail neutral; final ma
     {headers:{'Content-Type':'application/json','Cache-Control':'no-store'}})});
   await assert.rejects(badFinal.render(),missing);
 });
+
+
+const profileGrant='schools.profile.configure',profileUrl='/institution-profile';
+const profileRow={schoolId:school,revision:5,institutionCategory:'PRESCHOOL',curriculumFramework:'ACTIVITY_BASED'};
+test('setup links only the exact verified current private institution profile without revealing metadata',async()=>{
+  const f=fixture({grants:['schools.brand.configure',profileGrant],overrides:{[profileUrl]:profileRow}});
+  const html=await f.render();
+  assert.match(html,new RegExp('href="/workspace/'+school+'/institution-profile">Open private institution profile'));
+  assert.doesNotMatch(html,/PRESCHOOL|ACTIVITY_BASED|Revision 5|Not configured/);
+  assert.deepEqual(f.calls,[started[0],suffix+urls.brand,started[0],suffix+profileUrl,started[0],started[0]]);
+  const empty=fixture({grants:['schools.brand.configure',profileGrant],overrides:{[profileUrl]:{schoolId:school,revision:0,institutionCategory:null,curriculumFramework:null}}});
+  assert.match(await empty.render(),/Open private institution profile/);
+  const year=fixture({grants:[...manage,profileGrant],overrides:{[profileUrl]:profileRow}});
+  assert.match(await year.render({year:id(3)}),/Open private institution profile/);
+  assert.ok(year.calls.indexOf(suffix+urls.subjects)<year.calls.indexOf(suffix+profileUrl));
+  assert.equal(year.calls.at(-1),started[0]);
+});
+test('profile grant alone cannot open setup and module management or late grant gain cannot discover profile',async()=>{
+  const no=fixture({grants:[profileGrant],overrides:{[profileUrl]:profileRow}});
+  await assert.rejects(no.render(),missing);assert.deepEqual(no.calls,[started[0]]);
+  const modules=fixture({grants:['schools.modules.manage'],overrides:{[urls.modules]:[{key:'institution_profile',enabled:true,revision:2}],[profileUrl]:profileRow}});
+  assert.doesNotMatch(await modules.render(),/Open private institution profile/);
+  assert.ok(!modules.calls.includes(suffix+profileUrl));
+  const gained=fixture({grants:['schools.brand.configure'],laterAt:2,laterGrants:['schools.brand.configure',profileGrant],overrides:{[profileUrl]:profileRow}});
+  assert.doesNotMatch(await gained.render(),/Open private institution profile/);assert.ok(!gained.calls.includes(suffix+profileUrl));
+});
+test('unavailable, wrong school, malformed or nonprivate profile and late grant loss withhold the exact editor link',async()=>{
+  for(const bad of [
+    Response.json({}, {status:403,headers:{'Cache-Control':'no-store'}}),
+    Response.json({}, {status:503,headers:{'Cache-Control':'no-store'}}),
+    Response.json(profileRow),
+    Response.json({...profileRow,schoolId:second},{headers:{'Cache-Control':'no-store'}}),
+    Response.json({...profileRow,curriculumFramework:null},{headers:{'Cache-Control':'no-store'}}),
+  ]){
+    const f=fixture({grants:['schools.brand.configure',profileGrant],overrides:{[profileUrl]:bad}});
+    const html=await f.render();assert.doesNotMatch(html,/Open private institution profile|PRESCHOOL|ACTIVITY_BASED/);
+    assert.equal(f.calls.at(-1),started[0]);
+  }
+  for(const laterAt of [2,3,4]){
+    const f=fixture({grants:['schools.brand.configure',profileGrant],laterGrants:['schools.brand.configure'],laterAt,overrides:{[profileUrl]:profileRow}});
+    const html=await f.render();assert.doesNotMatch(html,/Open private institution profile|PRESCHOOL|ACTIVITY_BASED/);
+    assert.equal(f.calls.at(-1),started[0]);
+    if(laterAt===2)assert.ok(!f.calls.includes(suffix+profileUrl));
+  }
+});
