@@ -9,7 +9,7 @@ import 'package:eduverse_mobile/features/workspace/data/school_directory.dart';
 import 'package:eduverse_mobile/features/workspace/data/workspace_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show FilledButton, Scrollable;
+import 'package:material_ui/material_ui.dart' show FilledButton, Scrollable, TextField, SizedBox;
 
 import 'academic_browse_test.dart' show firstId;
 import 'assigned_classes_test.dart'
@@ -55,6 +55,7 @@ class _NoticeAdapter implements HttpClientAdapter {
   bool enabled = true;
   bool canManage = true;
   bool commitPublication = true;
+  bool dropCreationReceipt=false;
   bool dropResponse = false;
   bool noStore = true;
   bool contentRange = false;
@@ -96,7 +97,13 @@ class _NoticeAdapter implements HttpClientAdapter {
         };
         break;
       case _root:
-        body = [row];
+        if(options.method=='POST'){
+          final data=options.data as Map<String,Object?>;
+          expect(options.queryParameters,isEmpty);
+          expect(data,{'yearId':firstId,'classId':firstClassId,'title':'New private class title','body':'New private class body.'});
+          row={..._notice(revision:0),'title':data['title'],'body':data['body']};
+          status=dropCreationReceipt?503:201;body=dropCreationReceipt?null:row;
+        }else{body=[row];}
         break;
       case _detail:
         body = row;
@@ -152,13 +159,15 @@ Matcher _publicationFailure(ClassNoticePublicationIssue issue) =>
 
 void main() {
   late WorkspaceSession session;
+  late DateTime clock;
   late Dio dio;
   late SchoolDirectory directory;
   late _NoticeAdapter adapter;
   final school = SchoolMembership.fromJson(_author);
 
   setUp(() async {
-    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => now);
+    clock=now;
+    session = WorkspaceSession(FakeAuth(), MemoryVault(), now: () => clock);
     adapter = _NoticeAdapter();
     dio = Dio(BaseOptions(baseUrl: 'https://api.example.test'));
     dio.httpClientAdapter = adapter;
@@ -575,4 +584,80 @@ void main() {
     expect(find.text(_publish), findsNothing);
     expect(adapter.writes, isEmpty);
   });
+  Future<void> openCreation(WidgetTester tester)async{
+    await openDrafts(tester);await tap(tester,'Create private class draft');
+  }
+  Future<void> prepareCreation(WidgetTester tester)async{
+    await openCreation(tester);
+    Future<void> enter(String label,String value)async{
+      final target=find.widgetWithText(TextField,label).hitTestable();
+      await tester.scrollUntilVisible(target,120,scrollable:find.byType(Scrollable).first);
+      await tester.enterText(target,value);await tester.pumpAndSettle();
+    }
+    await enter('Class draft title',' New private class title ');
+    await enter('Class draft body',' New private class body. ');
+    await tap(tester,'Review exact class draft');
+    expect(find.text('Reviewed title: New private class title'),findsOneWidget);
+    expect(find.text('Reviewed body: New private class body.'),findsOneWidget);
+  }
+  testWidgets('class draft author confirms exact fixed class and year once, no publication or delivery',(tester)async{
+    await prepareCreation(tester);
+    expect(find.textContaining('Oak Grove · My assigned Grade One · Section A · Assigned year'),findsOneWidget);
+    expect(adapter.writes,isEmpty);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Save private class draft once')).onPressed,isNull);
+    await tap(tester,'Confirm this exact private class draft once');await tap(tester,'Save private class draft once');
+    expect(find.textContaining('Nothing was published or sent'),findsOneWidget);
+    expect(adapter.writes,hasLength(1));expect(adapter.writes.single.method,'POST');
+    expect(adapter.requests.where((r)=>r.path==_publication),isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('creation denied after selected pager has no title or body form',(tester)async{
+    await openDrafts(tester);adapter.canManage=false;
+    await tap(tester,'Create private class draft');
+    expect(find.text('Current class draft authority could not be verified. No draft is offered.'),findsOneWidget);
+    expect(find.widgetWithText(TextField,'Class draft title'),findsNothing);
+    expect(adapter.writes,isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('published list never offers draft creation',(tester)async{
+    await openDrafts(tester);await tap(tester,'View published class notices');
+    expect(find.text('Create private class draft'),findsNothing);
+    expect(adapter.writes,isEmpty);
+  });
+  testWidgets('unknown class draft send offers no scan, check or resend without receipt',(tester)async{
+    await prepareCreation(tester);adapter.dropCreationReceipt=true;
+    await tap(tester,'Confirm this exact private class draft once');await tap(tester,'Save private class draft once');
+    expect(find.textContaining('Do not resend or search'),findsOneWidget);
+    expect(find.text('Save private class draft once'),findsNothing);
+    expect(find.text('Check exact class draft without saving'),findsNothing);
+    expect(adapter.writes,hasLength(1));expect(adapter.requests.where((r)=>r.path==_detail),isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('known receipt uncertainty offers only exact current class point check',(tester)async{
+    await prepareCreation(tester);adapter.brokenPath=_detail;adapter.httpStatus=503;
+    await tap(tester,'Confirm this exact private class draft once');await tap(tester,'Save private class draft once');
+    expect(find.text('Save private class draft once'),findsNothing);
+    adapter.brokenPath=null;
+    await tap(tester,'Check exact class draft without saving');
+    expect(find.textContaining('Exact private class draft observed'),findsOneWidget);
+    expect(adapter.writes,hasLength(1));
+    expect(adapter.requests.where((r)=>r.path==_detail),hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  for(final loss in ['raw','rotation','expiry','return']){
+    testWidgets('owned class draft preview retires on $loss before another save',(tester)async{
+      await prepareCreation(tester);
+      if(loss=='raw'){session.suspendProtectedReads();}
+      else if(loss=='rotation'){await session.access(rejected:await session.access());}
+      else if(loss=='expiry'){clock=now.add(const Duration(days:1));await tester.pump(const Duration(milliseconds:300));}
+      else{await tap(tester,'Return to class drafts');}
+      await tester.pumpAndSettle();
+      expect(find.text('Reviewed title: New private class title'),findsNothing);
+      expect(find.text('Reviewed body: New private class body.'),findsNothing);
+      expect(find.text('Save private class draft once'),findsNothing);
+      expect(adapter.writes,isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
 }

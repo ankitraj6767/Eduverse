@@ -141,6 +141,7 @@ part 'guardian_exam_results.dart';
 part 'linked_children.dart';
 part 'member_announcements.dart';
 part 'staff_class_announcements.dart';
+part 'reviewed_class_notice_creation.dart';
 part 'staff_school_notice_draft.dart';
 part 'reviewed_school_notice_creation.dart';
 part 'private_academic_programs_draft.dart';
