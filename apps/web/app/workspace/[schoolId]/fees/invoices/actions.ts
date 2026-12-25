@@ -9,8 +9,10 @@ import { schoolIdSchema } from '../../../../../lib/contracts';
 import { draftRevisionSchema, FEES_ISSUE, issueRevisionSchema, type InvoiceSummary } from '../../../../../lib/fee-invoice-contracts';
 import { draftInvoice, issueInvoice } from '../../../../../lib/fee-invoices';
 import { FEES_READ } from '../../../../../lib/fee-plan-contracts';
+import {invoicePair,type InvoicePair,type InvoicePairObservation} from '../../../../../lib/staff-fee-invoice-pair-contracts';
+import {observeInvoicePair} from '../../../../../lib/staff-fee-invoice-pair-api';
 
-export type InvoiceState = { kind: 'idle' | 'success' | 'error' | 'conflict'; message?: string; saved?: InvoiceSummary };
+export type InvoiceState = { kind: 'idle' | 'success' | 'error' | 'conflict' | 'unconfirmed'; message?: string; saved?: InvoiceSummary; pair?: InvoicePair };
 const fail = (message: string): InvoiceState => ({ kind: 'error', message });
 
 async function authorize(raw: string) {
@@ -40,6 +42,7 @@ function errors(cause: unknown, mode: 'draft' | 'issue'): InvoiceState {
 
 export async function generateDraft(rawSchool: string, rawPlan: string, form: FormData): Promise<InvoiceState> {
   let destination: string;
+  let dispatched:InvoicePair|undefined;
   try {
     const auth = await authorize(rawSchool);
     if (auth.error) return auth.error;
@@ -48,12 +51,28 @@ export async function generateDraft(rawSchool: string, rawPlan: string, form: Fo
     const student = schoolIdSchema.safeParse(form.get('studentId'));
     const revision = draftRevisionSchema.safeParse(form.get('expectedPlanRevision'));
     if (!plan.success || !student.success || !revision.success) return fail('Choose a valid student and fee plan.');
+    const exact=invoicePair.safeParse({schoolId:auth.schoolId.toLowerCase(),planId:plan.data.toLowerCase(),studentId:student.data.toLowerCase()});
+    if(!exact.success)return fail('Choose a valid exact student and fee plan.');
+    dispatched=exact.data;
     const result = await draftInvoice(auth.token, auth.schoolId, plan.data, student.data, revision.data);
     const base = '/workspace/' + auth.schoolId + '/fees/invoices';
     revalidatePath(base);
     destination = base + '/' + result.invoice.id;
-  } catch (cause) { return errors(cause, 'draft'); }
+  } catch (cause) {
+    if(dispatched&&!(cause instanceof ApiError&&[400,401,403,404,409,422].includes(cause.status)))
+      return {kind:'unconfirmed',pair:dispatched,message:'The draft response could not be confirmed. Do not submit it again. Check this exact selected invoice pair only.'};
+    return errors(cause, 'draft');
+  }
   redirect(destination);
+}
+
+export async function checkDraftPair(raw:unknown):Promise<InvoicePairObservation>{
+  try{
+    const pair=invoicePair.safeParse(raw);
+    if(!pair.success||(await headers()).get('origin')!==appOrigin())return {kind:'unavailable'};
+    const token=await sessionToken();if(!token)return {kind:'unavailable'};
+    return await observeInvoicePair(token,pair.data);
+  }catch{return {kind:'unavailable'};}
 }
 
 export async function issueDraft(rawSchool: string, rawInvoice: string, form: FormData): Promise<InvoiceState> {

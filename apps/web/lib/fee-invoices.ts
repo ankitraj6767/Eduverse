@@ -30,7 +30,12 @@ export async function staffInvoice(token: string, schoolId: string, invoiceId: s
 }
 export async function draftInvoice(token: string, schoolId: string, planId: string, studentId: string, expectedPlanRevision: number) {
   const path = school(schoolId) + '/fee-plans/' + z.uuid().parse(planId) + '/draft-invoices/' + z.uuid().parse(studentId);
-  const value = feeInvoiceSchema.parse(await (await response(path, token, { expectedPlanRevision }, 'PUT')).json());
+  const result=await response(path, token, { expectedPlanRevision }, 'PUT');
+  if(result.status!==200||result.redirected||result.headers.has('Content-Range')||
+    !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(result.headers.get('content-type')?.trim()??'')){
+    void result.body?.cancel().catch(()=>{});throw new Error('Incomplete draft invoice acknowledgement');
+  }
+  const value = feeInvoiceSchema.parse(await result.json());
   if (value.invoice.planId !== planId || value.invoice.studentId !== studentId) throw new Error('Unexpected invoice draft');
   return value;
 }
